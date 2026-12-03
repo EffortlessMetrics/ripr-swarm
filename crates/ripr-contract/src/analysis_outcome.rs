@@ -7,7 +7,9 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 pub(crate) const ANALYSIS_OUTCOME_SCHEMA_VERSION: &str = "0.1";
 /// The fixed claim boundary carried by every serialized analysis outcome.
@@ -612,9 +614,39 @@ impl AnalysisLimitation {
     }
 }
 
+/// Transient producer authority for Rust match-arm owner admission.
+/// Never serialized; a deserialized outcome cannot mint it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RustMatchArmScope {
+    /// Commitment digest of the consumed Rust sources.
+    pub epoch: String,
+    /// Bound input identity when sealed by the producing run.
+    pub input_identity: Option<String>,
+    /// Per-finding match-arm owner admission receipts.
+    pub receipts: BTreeMap<String, MatchArmOwnerReceipt>,
+}
+
+/// One finding's bounded Rust match-arm owner admission receipt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatchArmOwnerReceipt {
+    /// Digest of the finding's probe and related tests.
+    pub finding_digest: String,
+    /// Matched test callers as `(file, start_line, body_digest)`.
+    pub callers: Vec<(PathBuf, usize, String)>,
+    /// Canonical owner function identifier.
+    pub owner: String,
+    /// Consumed source digests by path.
+    pub sources: BTreeMap<PathBuf, String>,
+    /// Whether match-arm owner identity and caller checks admitted this finding.
+    pub admitted: bool,
+}
+
 /// A validated outcome whose serialization carries only portable facts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisOutcome {
+    /// Transient producer authority; a serialized outcome cannot mint it.
+    #[serde(skip)]
+    pub rust_match_arm_scope: Option<RustMatchArmScope>,
     /// The version validated before accepting a serialized outcome.
     pub schema_version: String,
     /// The producer's validated completeness state.
@@ -748,6 +780,7 @@ impl AnalysisOutcome {
             claim_boundary: ANALYSIS_OUTCOME_CLAIM_BOUNDARY.to_string(),
             check_findings_inputs: None,
             language_view: None,
+            rust_match_arm_scope: None,
             changed_lines: None,
         })
     }

@@ -1,6 +1,53 @@
 use super::*;
 use std::path::PathBuf;
 
+#[test]
+fn projected_error_abstention_requires_an_asserted_call_entering_the_guard() -> Result<(), String> {
+    let callee = "Decoder::parse";
+    let matches = |assertion: &str| {
+        compares_unwrapped_owner_error(
+            assertion,
+            callee,
+            "Fault::Odd",
+            "input",
+            "input.len() % 2 != 0",
+        )
+    };
+    for (assertion, expected) in [
+        (
+            r#"assert_eq!(Decoder::parse("a").unwrap_err(), Fault::Odd)"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(Fault::Odd, Decoder::parse("abc").unwrap_err())"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(Decoder::parse("é").unwrap_err(), Fault::Odd)"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(Decoder::parse(value).unwrap_err(), Fault::Odd)"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(Other::parse("a").unwrap_err(), Fault::Odd)"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(Decoder::parse("a").unwrap_err(), Fault::Other)"#,
+            false,
+        ),
+    ] {
+        if matches(assertion) != expected {
+            return Err(format!(
+                "unexpected projected error evidence for {assertion}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn stage(state: StageState, summary: &str) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, summary)
 }
@@ -36,65 +83,65 @@ fn marked() -> Finding {
             drafted_boundary: None,
         });
     Finding {
-        analysis_scope: crate::domain::AnalysisScope::Diff,
-        confidence_basis: Vec::new(),
-        id: "probe:gap-admission".to_string(),
-        canonical_gap: None,
-        probe: Probe {
-            before_condition: None,
-            id: ProbeId("probe:gap-admission".to_string()),
-            location: SourceLocation::new("src/lib.rs", 10, 1),
-            owner: None,
-            family: ProbeFamily::Predicate,
-            delta: DeltaKind::Control,
-            before: None,
-            after: None,
-            expression: "n > 99".to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        },
-        class: ExposureClass::ReachableUnrevealed,
-        ripr: RiprEvidence {
-            reach: stage(StageState::Yes, "Related tests appear to reach owner"),
-            infect: yes(),
-            propagate: yes(),
-            reveal: RevealEvidence {
-                observe: stage(StageState::No, ASSERTION_CONTEXT_UNESTABLISHED),
-                discriminate: stage(StageState::No, "unestablished"),
+            analysis_scope: crate::domain::AnalysisScope::Diff,
+            confidence_basis: Vec::new(),
+            id: "probe:gap-admission".to_string(),
+            canonical_gap: None,
+            probe: Probe {
+                before_condition: None,
+                id: ProbeId("probe:gap-admission".to_string()),
+                location: SourceLocation::new("src/lib.rs", 10, 1),
+                owner: None,
+                family: ProbeFamily::Predicate,
+                delta: DeltaKind::Control,
+                before: None,
+                after: None,
+                expression: "n > 99".to_string(),
+                expected_sinks: Vec::new(),
+                required_oracles: Vec::new(),
             },
-        },
-        confidence: 0.79,
-        evidence: vec![
-            "assertion not credited: `assert_eq!` in test_format_u8 at src/lib.rs:41: the test carries `#[cfg(feature = \"std\")]`".to_string(),
-            REFUSALS_ARE_ANALYZER_LIMITS.to_string(),
-        ],
-        missing: vec!["No relevant oracle was detected".to_string()],
-        flow_sinks: Vec::new(),
-        activation,
-        stop_reasons: Vec::new(),
-        related_tests_matched_total: None,
-        related_tests: vec![related("test_format_u8")],
-        recommended_next_step: None,
-        language: Some(LanguageId::Rust),
-        language_status: None,
-        owner_kind: None,
-        static_limit_kind: None,
-        changed_sink: None,
-        observed_sink: None,
-        oracle_alignment: None,
-        alignment_reason: None,
-        source_currentness: SourceCurrentness::CandidateCurrent,
-        base_line: None,
-    }
+            class: ExposureClass::ReachableUnrevealed,
+            ripr: RiprEvidence {
+                reach: stage(StageState::Yes, "Related tests appear to reach owner"),
+                infect: yes(),
+                propagate: yes(),
+                reveal: RevealEvidence {
+                    observe: stage(StageState::No, ASSERTION_CONTEXT_UNESTABLISHED),
+                    discriminate: stage(StageState::No, "unestablished"),
+                },
+            },
+            confidence: 0.79,
+            evidence: vec![
+                "assertion not credited: `assert_eq!` in test_format_u8 at src/lib.rs:41: the test carries `#[cfg(feature = \"std\")]`".to_string(),
+                REFUSALS_ARE_ANALYZER_LIMITS.to_string(),
+            ],
+            missing: vec!["No relevant oracle was detected".to_string()],
+            flow_sinks: Vec::new(),
+            activation,
+            stop_reasons: Vec::new(),
+            related_tests_matched_total: None,
+            related_tests: vec![related("test_format_u8")],
+            recommended_next_step: None,
+            language: Some(LanguageId::Rust),
+            language_status: None,
+            owner_kind: None,
+            static_limit_kind: None,
+            changed_sink: None,
+            observed_sink: None,
+            oracle_alignment: None,
+            alignment_reason: None,
+            source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
+        }
 }
 
 #[test]
 fn value_guard_refusal_limitation_edge_does_not_name_standard_macro() -> Result<(), String> {
     let mut finding = marked();
     finding.evidence = vec![
-        "assertion not credited: `assert_eq!` in weighs at src/lib.rs:9: an earlier `if weight(2) > 1000 { return; }` spares the value the assertion expects, so whether the assertion runs depends on the value of `weight(2)`, which ripr does not evaluate".to_string(),
-        REFUSALS_ARE_ANALYZER_LIMITS.to_string(),
-    ];
+            "assertion not credited: `assert_eq!` in weighs at src/lib.rs:9: an earlier `if weight(2) > 1000 { return; }` spares the value the assertion expects, so whether the assertion runs depends on the value of `weight(2)`, which ripr does not evaluate".to_string(),
+            REFUSALS_ARE_ANALYZER_LIMITS.to_string(),
+        ];
     assert!(withhold_unsupported_gap(&mut finding));
     let edge = finding
         .evidence
@@ -317,278 +364,278 @@ fn withholding_twice_adds_one_stop_reason() {
 }
 
 const LOG_SOURCE: &str = r##"
-pub fn audit(amount: u32) {
-    log::info!("audited {}", amount * 7);
-}
+    pub fn audit(amount: u32) {
+        log::info!("audited {}", amount * 7);
+    }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    #[cfg(test)]
+    mod tests {
+        use super::*;
 
-    struct Capture(std::sync::Mutex<Vec<String>>);
+        struct Capture(std::sync::Mutex<Vec<String>>);
 
-    impl log::Log for Capture {
-        fn enabled(&self, _: &log::Metadata) -> bool {
-            true
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
         }
-        fn log(&self, record: &log::Record) {
-            self.0.lock().unwrap().push(record.args().to_string());
-        }
-        fn flush(&self) {}
-    }
 
-    fn capture() -> &'static Capture {
-        let logger: &'static Capture = Box::leak(Box::new(Capture(Default::default())));
-        log::set_logger(logger).unwrap();
-        logger
-    }
-
-    #[test]
-    fn audit_logs_the_scaled_amount() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_runs() {
-        audit(6);
-    }
-
-    #[test]
-    fn audit_then_capture() {
-        audit(6);
-        let logger = capture();
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_asserts_elsewhere() {
-        let _logger = capture();
-        audit(6);
-        let total = 6 * 7;
-        assert_eq!(total, 42);
-    }
-
-    static LOGGER: Capture = Capture(std::sync::Mutex::new(Vec::new()));
-
-    #[test]
-    fn audit_direct_install() {
-        log::set_logger(&LOGGER).unwrap();
-        audit(6);
-        assert_eq!(*LOGGER.0.lock().unwrap(), vec!["audited 42".to_string()]);
-    }
-
-    fn capture_once() -> &'static Capture {
-        static ONCE: std::sync::OnceLock<&'static Capture> = std::sync::OnceLock::new();
-        ONCE.get_or_init(|| {
+        fn capture() -> &'static Capture {
             let logger: &'static Capture = Box::leak(Box::new(Capture(Default::default())));
-            let _ = log::set_logger(logger);
+            log::set_logger(logger).unwrap();
             logger
-        })
+        }
+
+        #[test]
+        fn audit_logs_the_scaled_amount() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_runs() {
+            audit(6);
+        }
+
+        #[test]
+        fn audit_then_capture() {
+            audit(6);
+            let logger = capture();
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_asserts_elsewhere() {
+            let _logger = capture();
+            audit(6);
+            let total = 6 * 7;
+            assert_eq!(total, 42);
+        }
+
+        static LOGGER: Capture = Capture(std::sync::Mutex::new(Vec::new()));
+
+        #[test]
+        fn audit_direct_install() {
+            log::set_logger(&LOGGER).unwrap();
+            audit(6);
+            assert_eq!(*LOGGER.0.lock().unwrap(), vec!["audited 42".to_string()]);
+        }
+
+        fn capture_once() -> &'static Capture {
+            static ONCE: std::sync::OnceLock<&'static Capture> = std::sync::OnceLock::new();
+            ONCE.get_or_init(|| {
+                let logger: &'static Capture = Box::leak(Box::new(Capture(Default::default())));
+                let _ = log::set_logger(logger);
+                logger
+            })
+        }
+
+        #[test]
+        fn audit_through_once_lock() {
+            let logger = capture_once();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert!(lines.iter().any(|l| l == "audited 42"), "{lines:?}");
+        }
+
+        #[test]
+        fn audit_again_after_late_capture() {
+            audit(1);
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_counts_lines() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines.len(), "audited 42".len());
+        }
+
+        #[test]
+        fn audit_checks_line_width() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines.iter().next().map(String::len), Some(10));
+        }
+
+        #[test]
+        fn audit_checks_install_result() {
+            let installed = log::set_logger(&LOGGER);
+            audit(6);
+            assert_eq!(installed.is_ok(), true);
+        }
+
+        fn silence() -> &'static str {
+            log::set_logger(&LOGGER).ok();
+            "six"
+        }
+
+        struct Plain(std::sync::Mutex<Vec<String>>);
+
+        static RAW: Plain = Plain(std::sync::Mutex::new(Vec::new()));
+
+        fn install_plain() -> &'static Plain {
+            log::set_logger(&RAW).ok();
+            &RAW
+        }
+
+        #[test]
+        fn audit_with_plain_store() {
+            let store = install_plain();
+            audit(6);
+            assert_eq!(*store.0.lock().unwrap(), vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_with_helper_value() {
+            let word = silence();
+            audit(6);
+            assert_eq!(word, "six");
+        }
+
+        mod other {
+            pub fn audit(_amount: u32) {}
+        }
+
+        #[test]
+        fn audit_path_call() {
+            let logger = capture();
+            other::audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_asserts_before_call() {
+            let logger = capture();
+            assert_eq!(*logger.0.lock().unwrap(), vec!["audited 42".to_string()]);
+            audit(6);
+        }
+
+        #[test]
+        fn audit_counts_through_a_binding() {
+            let logger = capture();
+            audit(6);
+            let n = logger.0.lock().unwrap().len();
+            assert_eq!(n.to_string(), "audited 1");
+        }
+
+        #[test]
+        fn audit_checks_prefix() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines[0].starts_with("audited "), true);
+        }
+
+        #[test]
+        fn audit_shadows_the_store() {
+            let logger = capture();
+            audit(6);
+            let logger = 5;
+            assert_eq!(logger.to_string(), "audited 5");
+        }
+
+        #[test]
+        fn audit_quote_in_comment() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, expected_lines() /* "audited " */);
+        }
+
+        #[test]
+        fn audit_through_super() {
+            let logger = capture();
+            super::audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_not_equal() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_ne!(lines, vec!["audited 0".to_string()]);
+        }
+
+        #[test]
+        fn audit_raw_quoted() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec![r#"before "audited 42" after"#.to_string()]);
+        }
+
+        #[test]
+        fn audit_cooked_quoted() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["before \"audited 42\" after".to_string()]);
+        }
+
+        #[test]
+        fn audit_split_literals() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string(), ": ok".to_string()]);
+        }
+
+        #[test]
+        fn audit_nested_comment() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["other" /* a /* b */ "audited 42" */]);
+        }
+
+        static UNRELATED: Capture = Capture(std::sync::Mutex::new(Vec::new()));
+
+        fn capture_other() -> &'static Capture {
+            log::set_logger(&LOGGER).ok();
+            &UNRELATED
+        }
+
+        #[test]
+        fn audit_with_other_logger() {
+            let logger = capture_other();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, vec!["audited 42".to_string()]);
+        }
+
+        #[test]
+        fn audit_diagnostic_only() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert_eq!(lines, Vec::<String>::new(), "audited ");
+        }
+
+        #[test]
+        fn audit_relational() {
+            let logger = capture();
+            audit(6);
+            let lines = logger.0.lock().unwrap().clone();
+            assert!(lines.contains(&"audited 42".to_string()));
+        }
     }
-
-    #[test]
-    fn audit_through_once_lock() {
-        let logger = capture_once();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert!(lines.iter().any(|l| l == "audited 42"), "{lines:?}");
-    }
-
-    #[test]
-    fn audit_again_after_late_capture() {
-        audit(1);
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_counts_lines() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines.len(), "audited 42".len());
-    }
-
-    #[test]
-    fn audit_checks_line_width() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines.iter().next().map(String::len), Some(10));
-    }
-
-    #[test]
-    fn audit_checks_install_result() {
-        let installed = log::set_logger(&LOGGER);
-        audit(6);
-        assert_eq!(installed.is_ok(), true);
-    }
-
-    fn silence() -> &'static str {
-        log::set_logger(&LOGGER).ok();
-        "six"
-    }
-
-    struct Plain(std::sync::Mutex<Vec<String>>);
-
-    static RAW: Plain = Plain(std::sync::Mutex::new(Vec::new()));
-
-    fn install_plain() -> &'static Plain {
-        log::set_logger(&RAW).ok();
-        &RAW
-    }
-
-    #[test]
-    fn audit_with_plain_store() {
-        let store = install_plain();
-        audit(6);
-        assert_eq!(*store.0.lock().unwrap(), vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_with_helper_value() {
-        let word = silence();
-        audit(6);
-        assert_eq!(word, "six");
-    }
-
-    mod other {
-        pub fn audit(_amount: u32) {}
-    }
-
-    #[test]
-    fn audit_path_call() {
-        let logger = capture();
-        other::audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_asserts_before_call() {
-        let logger = capture();
-        assert_eq!(*logger.0.lock().unwrap(), vec!["audited 42".to_string()]);
-        audit(6);
-    }
-
-    #[test]
-    fn audit_counts_through_a_binding() {
-        let logger = capture();
-        audit(6);
-        let n = logger.0.lock().unwrap().len();
-        assert_eq!(n.to_string(), "audited 1");
-    }
-
-    #[test]
-    fn audit_checks_prefix() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines[0].starts_with("audited "), true);
-    }
-
-    #[test]
-    fn audit_shadows_the_store() {
-        let logger = capture();
-        audit(6);
-        let logger = 5;
-        assert_eq!(logger.to_string(), "audited 5");
-    }
-
-    #[test]
-    fn audit_quote_in_comment() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, expected_lines() /* "audited " */);
-    }
-
-    #[test]
-    fn audit_through_super() {
-        let logger = capture();
-        super::audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_not_equal() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_ne!(lines, vec!["audited 0".to_string()]);
-    }
-
-    #[test]
-    fn audit_raw_quoted() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec![r#"before "audited 42" after"#.to_string()]);
-    }
-
-    #[test]
-    fn audit_cooked_quoted() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["before \"audited 42\" after".to_string()]);
-    }
-
-    #[test]
-    fn audit_split_literals() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string(), ": ok".to_string()]);
-    }
-
-    #[test]
-    fn audit_nested_comment() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["other" /* a /* b */ "audited 42" */]);
-    }
-
-    static UNRELATED: Capture = Capture(std::sync::Mutex::new(Vec::new()));
-
-    fn capture_other() -> &'static Capture {
-        log::set_logger(&LOGGER).ok();
-        &UNRELATED
-    }
-
-    #[test]
-    fn audit_with_other_logger() {
-        let logger = capture_other();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, vec!["audited 42".to_string()]);
-    }
-
-    #[test]
-    fn audit_diagnostic_only() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert_eq!(lines, Vec::<String>::new(), "audited ");
-    }
-
-    #[test]
-    fn audit_relational() {
-        let logger = capture();
-        audit(6);
-        let lines = logger.0.lock().unwrap().clone();
-        assert!(lines.contains(&"audited 42".to_string()));
-    }
-}
-"##;
+    "##;
 
 fn log_index() -> RustIndex {
     let facts = crate::analysis::rust_index::summarize_file(
@@ -615,6 +662,54 @@ fn log_finding(test: &str, expression: &str) -> Finding {
 }
 
 const AUDIT_LOG: &str = "log::info!(\"audited {}\", amount * 7);";
+
+#[test]
+fn captured_log_owner_resolution_follows_semantic_refusal_per_consultation() -> Result<(), String> {
+    let index = log_index();
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "audit_through_once_lock")
+        .ok_or("captured-log test fixture missing")?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.contains(".iter().any("))
+        .ok_or("exact membership assertion missing")?;
+    let calls = std::cell::Cell::new(0);
+    let resolve = || {
+        calls.set(calls.get() + 1);
+        Some("audit")
+    };
+    for expression in ["n >= 10", "log::info!(\"{}\", amount)"] {
+        assert!(!assertion_confirms_captured_log_exact_membership(
+            expression, test, assertion, resolve, &index,
+        ));
+    }
+    assert_eq!(
+        calls.get(),
+        0,
+        "semantic refusals must not resolve the owner"
+    );
+    for expected in 1..=2 {
+        assert!(assertion_confirms_captured_log_exact_membership(
+            AUDIT_LOG, test, assertion, resolve, &index,
+        ));
+        assert_eq!(
+            calls.get(),
+            expected,
+            "each applicable consultation resolves"
+        );
+    }
+    assert!(!assertion_confirms_captured_log_exact_membership(
+        AUDIT_LOG,
+        test,
+        assertion,
+        || None,
+        &index,
+    ));
+    Ok(())
+}
 
 #[test]
 fn a_captured_log_assertion_withholds_the_gap_under_its_own_limit() {
@@ -677,7 +772,11 @@ fn exact_membership_any_on_captured_log_matches_template_with_one_literal() {
         {
             assert!(matches!(assertion.kind, OracleKind::ExactValue));
             assert!(assertion_confirms_captured_log_exact_membership(
-                AUDIT_LOG, test, assertion, "audit", &index,
+                AUDIT_LOG,
+                test,
+                assertion,
+                || Some("audit"),
+                &index,
             ));
             confirmed = true;
         }
@@ -703,7 +802,11 @@ fn relational_contains_on_captured_log_does_not_confirm_membership() {
             .filter(|assertion| assertion.text.contains(".contains("))
         {
             assert!(!assertion_confirms_captured_log_exact_membership(
-                AUDIT_LOG, test, assertion, "audit", &index,
+                AUDIT_LOG,
+                test,
+                assertion,
+                || Some("audit"),
+                &index,
             ));
             let mut finding = log_finding("audit_relational", AUDIT_LOG);
             assert!(!withhold_log_capture_gap(
@@ -1058,31 +1161,31 @@ fn a_panic_macro_is_read_by_its_own_name() {
 }
 
 const PANIC_SOURCE: &str = r#"pub fn row(index: usize) -> usize {
-    if index >= 100 {
-        panic!("index past the end");
+        if index >= 100 {
+            panic!("index past the end");
+        }
+        index / 4
     }
-    index / 4
-}
 
-#[test]
-#[should_panic]
-fn bare() { row(100); }
+    #[test]
+    #[should_panic]
+    fn bare() { row(100); }
 
-#[test]
-#[should_panic(expected = "past the")]
-fn owned_message() { row(100); }
+    #[test]
+    #[should_panic(expected = "past the")]
+    fn owned_message() { row(100); }
 
-#[test]
-#[should_panic(expected = "grid needs columns")]
-fn foreign_message() { row(100); }
+    #[test]
+    #[should_panic(expected = "grid needs columns")]
+    fn foreign_message() { row(100); }
 
-#[test]
-#[should_panic(expected = "")]
-fn empty_message() { row(100); }
+    #[test]
+    #[should_panic(expected = "")]
+    fn empty_message() { row(100); }
 
-#[test]
-fn plain() { row(100); }
-"#;
+    #[test]
+    fn plain() { row(100); }
+    "#;
 
 #[test]
 fn a_should_panic_test_expects_the_owner_panic_only_when_the_message_matches() {

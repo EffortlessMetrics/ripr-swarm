@@ -961,6 +961,288 @@ fn opaque_macro_detection_separates_keywords_from_macro_paths() {
     assert_eq!(macro_path_before("(a) "), (Vec::<&str>::new(), false));
 }
 
+#[test]
+fn transparent_macro_scan_reuses_index_authority_and_invalidates() {
+    let mut index = RustIndex::default();
+    let path = PathBuf::from("src/lib.rs");
+    let insert = |index: &mut RustIndex, source: &str| {
+        index.insert_file_only(
+            path.clone(),
+            FileFacts {
+                path: path.clone(),
+                source: source.into(),
+                ..Default::default()
+            },
+        );
+    };
+    insert(&mut index, "pub fn safe() {}\n");
+    assert!(!transparent_macro_name_rebound("safe();", &index));
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    for _ in 0..8 {
+        assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    }
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let cloned = index.clone();
+    assert!(!transparent_macro_name_rebound(
+        "println!(\"ok\");",
+        &cloned
+    ));
+    assert_eq!(
+        cloned
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    insert(&mut index, "macro_rules! println { ($($t:tt)*) => {} }\n");
+    assert!(transparent_macro_name_rebound("println!(\"ok\");", &index));
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let file = index.file_data_mut(&path);
+    assert!(file.is_some());
+    if let Some(file) = file {
+        file.source = "pub fn safe() {}\n".into();
+    }
+    assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+    insert(&mut index, "use foreign::*;\n");
+    assert!(transparent_macro_name_rebound("println!(\"ok\");", &index));
+    assert_eq!(
+        transparent_macro_name_rebound_uncached(&index),
+        transparent_macro_name_rebound("println!(\"ok\");", &index)
+    );
+    let before_scope = index
+        .call_identity_memos
+        .transparent_macro_scans
+        .load(std::sync::atomic::Ordering::Relaxed);
+    index.macro_owned_crates.insert("foreign".to_string());
+    assert_eq!(
+        transparent_macro_name_rebound_uncached(&index),
+        transparent_macro_name_rebound("println!(\"ok\");", &index)
+    );
+    assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        before_scope + 1
+    );
+    let before_manifest = index
+        .call_identity_memos
+        .transparent_macro_scans
+        .load(std::sync::atomic::Ordering::Relaxed);
+    index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::default();
+    assert_eq!(
+        transparent_macro_name_rebound_uncached(&index),
+        transparent_macro_name_rebound("println!(\"ok\");", &index)
+    );
+    assert_eq!(
+        index
+            .call_identity_memos
+            .transparent_macro_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        before_manifest + 1
+    );
+}
+
+#[test]
+fn transparent_macro_scan_concurrent_calls_preserve_uncached_answer() -> Result<(), String> {
+    let mut index = RustIndex::default();
+    let path = PathBuf::from("src/lib.rs");
+    index.insert_file_only(
+        path.clone(),
+        FileFacts {
+            path,
+            source: "macro_rules! println { ($($t:tt)*) => {} }\n".into(),
+            ..Default::default()
+        },
+    );
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let index = &index;
+            handles.push(scope.spawn(move || {
+                assert!(transparent_macro_name_rebound("println!(\"ok\");", index));
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|error| format!("macro scan worker panicked: {error:?}"))?;
+        }
+        Ok(())
+    })?;
+    assert!(transparent_macro_name_rebound_uncached(&index));
+    let scans = index
+        .call_identity_memos
+        .transparent_macro_scans
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!((1..=8).contains(&scans));
+    Ok(())
+}
+
+#[test]
+fn transparent_macro_scan_respects_replaced_and_poisoned_manifest_authority() -> Result<(), String>
+{
+    let root = std::env::temp_dir().join(format!(
+        "ripr-transparent-macro-manifest-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    let manifest = root.join("Cargo.toml");
+    let plain = "[package]\nname='demo'\nversion='0.0.0'\n";
+    let shadow = "[package]\nname='demo'\nversion='0.0.0'\n[dependencies]\nstd='1'\n";
+    std::fs::write(&manifest, plain).map_err(|error| error.to_string())?;
+    let mut index = RustIndex::default();
+    let path = PathBuf::from("src/lib.rs");
+    index.insert_file_only(
+        path.clone(),
+        FileFacts {
+            path,
+            source: "use std::prelude::v1::*;\n".into(),
+            ..Default::default()
+        },
+    );
+    assert!(transparent_macro_name_rebound("println!(\"ok\");", &index));
+    index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+    assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    index.drop_in_manifests.poison_verdict_cache_for_test();
+    std::fs::write(&manifest, shadow).map_err(|error| error.to_string())?;
+    assert!(transparent_macro_name_rebound("println!(\"ok\");", &index));
+    assert_eq!(
+        transparent_macro_name_rebound_uncached(&index),
+        transparent_macro_name_rebound("println!(\"ok\");", &index)
+    );
+    std::fs::write(&manifest, plain).map_err(|error| error.to_string())?;
+    assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn transparent_macro_scan_waits_for_concurrent_verifier_poison() -> Result<(), String> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-transparent-concurrent-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(&manifest, "[package]\nname='demo'\nversion='0.0.0'\n")
+        .map_err(|error| error.to_string())?;
+    let mut index = RustIndex::default();
+    let path = PathBuf::from("src/lib.rs");
+    index.insert_file_only(
+        path.clone(),
+        FileFacts {
+            path,
+            source: "use std::prelude::v1::*;\n".into(),
+            ..Default::default()
+        },
+    );
+    index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+    assert!(!transparent_macro_name_rebound("println!(\"ok\");", &index));
+    std::thread::scope(|scope| -> Result<(), String> {
+        let (locked_tx, locked_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let authority = index.drop_in_manifests.clone();
+        let poisoner = scope.spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                authority.hold_and_poison_standard_root_for_test(locked_tx, release_rx);
+            }));
+        });
+        locked_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| error.to_string())?;
+        let (attempt_tx, attempt_rx) = mpsc::sync_channel(0);
+        if !index
+            .drop_in_manifests
+            .notify_before_standard_lock_for_test(attempt_tx)
+        {
+            let _ = release_tx.send(());
+            return Err("could not arm verifier lock hook".to_string());
+        }
+        let (result_tx, result_rx) = mpsc::sync_channel(1);
+        let reader_index = &index;
+        let reader = scope.spawn(move || {
+            let _ = result_tx.send(transparent_macro_name_rebound(
+                "println!(\"ok\");",
+                reader_index,
+            ));
+        });
+        if let Err(error) = attempt_rx.recv_timeout(Duration::from_secs(5)) {
+            let _ = release_tx.send(());
+            return Err(error.to_string());
+        }
+        let early = result_rx.recv_timeout(Duration::from_millis(100));
+        let blocked = matches!(early, Err(RecvTimeoutError::Timeout));
+        let write_result = std::fs::write(
+            &manifest,
+            "[package]\nname='demo'\nversion='0.0.0'\n[dependencies]\nstd='1'\n",
+        );
+        let release_result = release_tx.send(());
+        write_result.map_err(|error| error.to_string())?;
+        release_result.map_err(|error| error.to_string())?;
+        let result = match early {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout) => result_rx
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| error.to_string())?,
+            Err(error) => return Err(error.to_string()),
+        };
+        poisoner
+            .join()
+            .map_err(|error| format!("manifest poisoner panicked: {error:?}"))?;
+        reader
+            .join()
+            .map_err(|error| format!("manifest reader panicked: {error:?}"))?;
+        assert!(
+            blocked,
+            "cached lookup returned while verifier lock was held"
+        );
+        assert!(
+            result,
+            "poisoned verifier must recompute the changed manifest verdict"
+        );
+        Ok(())
+    })?;
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 // #10357 item 3: literal/bool std macros (`cfg!`, `line!`, …) expand with
 // no `return`, but were missing from the transparent allowlist.
 #[test]
@@ -1250,7 +1532,7 @@ fn test_call_is_shadowed_on_the_lexical_fallback_path() {
     test.end_line = 14;
     assert!(test.nested_fn_names.is_empty() && test.let_bindings.is_empty());
     test.body = "{\n    assert_eq!(order_discount(9), 0);\n    let order_discount = |_: u32| 5;\n    assert_eq!(order_discount(10), 5);\n}"
-        .into();
+            .into();
     assert!(idx.files().get(&test.file).is_none(), "fallback path only");
     // The binding on body line 2 shadows the call on line 3, not line 1.
     assert!(test_call_is_shadowed(&idx, &test, "order_discount", 13));
@@ -1262,7 +1544,7 @@ fn test_call_is_shadowed_on_the_lexical_fallback_path() {
     assert!(test_call_is_shadowed(&idx, &test, "order_discount", 11));
     // A renamed import shadows; a plain body does not.
     test.body = "{\n    use crate::other::fake as order_discount;\n    assert_eq!(order_discount(10), 5);\n}"
-        .into();
+            .into();
     assert!(test_call_is_shadowed(&idx, &test, "order_discount", 12));
     test.body = "{\n    assert_eq!(order_discount(10), 5);\n}".into();
     assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 11));
@@ -1309,7 +1591,7 @@ fn test_call_is_shadowed_memo_matches_uncached_uniqueness_and_import() {
     let mut test = test_summary_calling("order_discount", "order_discount(10)");
     test.start_line = 10;
     test.body = "{\n    assert_eq!(order_discount(9), 0);\n    let order_discount = |_: u32| 5;\n    assert_eq!(order_discount(10), 5);\n}"
-        .into();
+            .into();
     let uncached = |line: usize| {
         let source = test.body.as_str();
         let import_defeat = {
@@ -1668,10 +1950,10 @@ fn helper_return_value_evaluates_identity_tails_and_fails_closed_otherwise() -> 
     // An identity closure evaluates through the #3295 families.
     let evaluated = FunctionSummary {
         body: "pub fn first_char(input: &str) -> char {
-    let prev = input.chars().next().map_or('?', |c| c);
-    prev
-}
-"
+        let prev = input.chars().next().map_or('?', |c| c);
+        prev
+    }
+    "
         .into(),
         start_line: 1,
         ..function("src/lib.rs", "first_char", &[])
@@ -1686,10 +1968,10 @@ fn helper_return_value_evaluates_identity_tails_and_fails_closed_otherwise() -> 
     // fails closed instead of guessing a boolean.
     let closed = FunctionSummary {
         body: "pub fn is_word_start(input: &str) -> bool {
-    let prev = input.chars().next().map_or(true, |c| c == ' ');
-    prev
-}
-"
+        let prev = input.chars().next().map_or(true, |c| c == ' ');
+        prev
+    }
+    "
         .into(),
         start_line: 1,
         ..function("src/lib.rs", "is_word_start", &[])

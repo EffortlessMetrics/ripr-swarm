@@ -971,6 +971,13 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         unary_tail,
         literal_condition,
     } = owner_inputs;
+    if !matches!(probe.family, ProbeFamily::Predicate)
+        && let Some(reason) = unresolved_boundary.filter(|reason| {
+            reason.starts_with(super::activation::ERROR_RETURN_GUARD_UNRESOLVED_MARKER)
+        })
+    {
+        return StageEvidence::new(StageState::Unknown, Confidence::Low, reason.to_string());
+    }
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
     // Weak or unresolved boundary evidence also applies to the returned
@@ -2592,9 +2599,9 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
+    // Name the inspection without promising that literals supply a missing mapping.
     let next = if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+        "; inspect how existing test inputs reach this operand; literal inputs do not guarantee that ripr can trace the required value mapping"
     } else {
         ""
     };

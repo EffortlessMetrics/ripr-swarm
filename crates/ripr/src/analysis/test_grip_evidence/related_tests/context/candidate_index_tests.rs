@@ -420,6 +420,121 @@ fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
 }
 
 #[test]
+fn seam_owner_memo_requires_span_identity_and_preserves_evidence_ancestry() -> Result<(), String>
+{
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let source = "fn price(n:i32)->bool { n > 10 } #[test] fn check(){ fn helper()->bool { 777 > 666 } assert!(price(11)); }";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: facts.functions.clone(),
+        tests: facts.tests.clone(),
+        ..Default::default()
+    });
+    index.insert_file_only(path.clone(), facts.clone());
+    let context = CompactGripContext::new(&index);
+    let seams = crate::analysis::seam_inventory::inventory_seams_from_index_checked(
+        std::slice::from_ref(&path),
+        &index,
+    )?;
+    let seam = seams
+        .iter()
+        .find(|s| s.expression() == "n > 10")
+        .ok_or("missing production seam")?;
+    assert_eq!(
+        context.owner_for_seam(seam).map(|f| f.id.0.as_str()),
+        Some("src/lib.rs::price")
+    );
+    // The ordinary line lookup deliberately remains unchanged.
+    assert_ne!(
+        context.owner_function(&path, 1).map(|f| f.id.0.as_str()),
+        Some("src/lib.rs::price")
+    );
+    let mut wrong_id = serde_json::to_value(seam).map_err(|e| e.to_string())?;
+    wrong_id["owner"] = serde_json::json!("src/lib.rs::helper");
+    let wrong_id = serde_json::from_value(wrong_id).map_err(|e| e.to_string())?;
+    assert!(context.owner_for_seam(&wrong_id).is_none());
+    let mut nested = serde_json::to_value(seam).map_err(|e| e.to_string())?;
+    nested["owner"] = serde_json::json!("src/lib.rs::helper");
+    nested["byte_offset"] =
+        serde_json::json!(source.find("777 > 666").ok_or("missing test predicate")?);
+    let nested = serde_json::from_value(nested).map_err(|e| e.to_string())?;
+    assert!(context.owner_for_seam(&nested).is_none());
+    let mut ambiguous = facts.clone();
+    let mut duplicate = ambiguous.functions[0].clone();
+    duplicate.id.0 = "src/lib.rs::different_definition".into();
+    ambiguous.functions.push(duplicate);
+    let mut ambiguous_index = RustIndex::default();
+    ambiguous_index.insert_file_only(path, ambiguous);
+    assert!(
+        CompactGripContext::new(&ambiguous_index)
+            .owner_for_seam(seam)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn seam_owner_synthetic_fallback_cannot_override_measured_identity() -> Result<(), String> {
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let source =
+        "pub fn price(n:i32)->bool { n > 10 }\n#[test] fn check(){ assert!(price(11)); }";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let mut index = RustIndex::default();
+    index.insert_file_only(path.clone(), facts);
+    let context = CompactGripContext::new(&index);
+    let seams = crate::analysis::seam_inventory::inventory_seams_from_index_checked(
+        std::slice::from_ref(&path),
+        &index,
+    )?;
+    let seam = seams
+        .iter()
+        .find(|s| s.expression() == "n > 10")
+        .ok_or("missing predicate")?;
+    let original = serde_json::to_value(seam).map_err(|e| e.to_string())?;
+    // Offset 0 precedes `fn` (the source begins `pub `): it is deliberately
+    // unmeasured for a synthetic profile, never an anchor in another fn.
+    for (anchor, geometry, expected) in [
+        (0, false, true),
+        (source.len() + 20, false, true),
+        (0, true, false),
+        (usize::MAX, false, false),
+        (
+            source.find("assert!").ok_or("missing test anchor")?,
+            false,
+            false,
+        ),
+    ] {
+        let mut value = original.clone();
+        value["byte_offset"] = serde_json::json!(anchor);
+        if !geometry {
+            value["span"] = serde_json::Value::Null;
+        }
+        let input = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        assert_eq!(
+            context.owner_for_seam(&input).is_some(),
+            expected,
+            "anchor={anchor} geometry={geometry}"
+        );
+    }
+    let same_line = source.replace('\n', " ");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, &same_line)?;
+    let mut ambiguous = RustIndex::default();
+    ambiguous.insert_file_only(path, facts);
+    let mut value = original;
+    value["byte_offset"] = serde_json::json!(0);
+    value["span"] = serde_json::Value::Null;
+    let input = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    assert!(
+        CompactGripContext::new(&ambiguous)
+            .owner_for_seam(&input)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn owner_and_fixture_memos_match_the_per_seam_scans() -> Result<(), String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     // Nested functions, two functions on one line, a fixture by name, a

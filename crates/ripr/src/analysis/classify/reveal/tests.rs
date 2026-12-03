@@ -1,5 +1,7 @@
 use super::*;
 
+mod sink_identity_tests;
+
 /// RIPR-SPEC-0228 rule 2: the field collection is read after the owner
 /// call on the same, unrebound binding; comments and strings never call.
 #[test]
@@ -376,6 +378,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_has_known_implicit_observer: &|_, _| None,
         owner_return_pin_required: false,
         returned_closure_pin_required: false,
+        primitive_bool_projected_result_identity: &|_, _| false,
         owner_return_pin: &|_, _| false,
         fixture_receiver_pin: &|_, _| false,
         wrapper_return_pin: &|_, _| false,
@@ -389,9 +392,12 @@ fn keyed_field_read_refuses_should_panic_tests() {
         expected_reaches_owner: &|_, _| false,
         expected_operand_value: &|_, _| None,
         effect_state_carried: &|_, _| true,
+        effect_observer_identity: &|_, _| false,
+        value_observer_identity: &|_, _| false,
         setter_writes_field: &|_, _, _| false,
         getter_reads_field: &|_, _, _| false,
         collection_argument_observed: &|_, _| false,
+        successful_push_call: &|_, _| false,
         pushed_literal_observed: &|_, _| false,
         assigned_field_observed: &|_, _| false,
         out_parameter_read: &|_, _| None,
@@ -1913,9 +1919,11 @@ fn error_path_is_confirmed_only_by_an_error_observing_assertion() -> Result<(), 
         );
         let (_, discriminate, _) =
             reveal_evidence(&probe, &[(&failing, RelationReason::DirectOwnerCall)]);
-        if discriminate.state != StageState::Yes {
+        if discriminate.state != StageState::Weak
+            || !discriminate.summary.contains("identity_unresolved")
+        {
             return Err(format!(
-                "error-observing assertion `{text}` lost confirmation: {discriminate:?}"
+                "error-observing assertion `{text}` lost token observation or incorrectly acquired identity: {discriminate:?}"
             ));
         }
     }
@@ -2043,6 +2051,7 @@ fn discriminate_with_owner_pin(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &pin,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2056,8 +2065,11 @@ fn discriminate_with_owner_pin(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -2147,6 +2159,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2160,8 +2173,11 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| true,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
@@ -2333,6 +2349,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2347,8 +2364,11 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| true,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
@@ -2389,8 +2409,11 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
             OracleStrength::Strong,
         )],
     );
-    if reveal(&deletion, &names_method).state != StageState::Yes {
-        return Err("the target's method token must still confirm".to_string());
+    let method = reveal(&deletion, &names_method);
+    if method.state != StageState::Weak || !method.summary.contains("identity_unresolved") {
+        return Err(format!(
+            "a method token without bound identity stays weak: {method:?}"
+        ));
     }
     let parameter = probe(ProbeFamily::CallDeletion, "cache.insert(\"k\", value);");
     let parameter_observer = test_with_assertions(
@@ -2401,8 +2424,11 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
             OracleStrength::Strong,
         )],
     );
-    if reveal(&parameter, &parameter_observer).state != StageState::Yes {
-        return Err("a receiver that is not an owner local must still confirm".to_string());
+    let parameter = reveal(&parameter, &parameter_observer);
+    if parameter.state != StageState::Weak || !parameter.summary.contains("identity_unresolved") {
+        return Err(format!(
+            "a parameter token without bound identity stays weak: {parameter:?}"
+        ));
     }
     Ok(())
 }
@@ -2451,6 +2477,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2465,8 +2492,11 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| true,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
@@ -2577,9 +2607,9 @@ fn name_only_test_cannot_supply_the_oracle_for_reach_from_another_test() -> Resu
             ],
             &|_| true,
         );
-        if discriminate.state != StageState::Yes {
+        if discriminate.state != StageState::Weak {
             return Err(format!(
-                "{proximity:?} test lost its oracle credit: {discriminate:?}"
+                "{proximity:?} test acquired sink identity from possible reach alone: {discriminate:?}"
             ));
         }
     }
@@ -2596,9 +2626,9 @@ fn name_only_test_cannot_supply_the_oracle_for_reach_from_another_test() -> Resu
         ],
     ] {
         let (_, discriminate, _) = reveal_evidence(&probe, &related);
-        if discriminate.state != StageState::Yes {
+        if discriminate.state != StageState::Weak {
             return Err(format!(
-                "relation with no reach-bearing test lost its oracle reading: {discriminate:?}"
+                "name-only relation acquired unproved identity: {discriminate:?}"
             ));
         }
     }
@@ -2625,7 +2655,11 @@ fn name_only_test_cannot_supply_the_oracle_for_reach_from_another_test() -> Resu
 #[test]
 fn equally_strong_confirmed_oracle_preserves_discrimination_in_either_order() -> Result<(), String>
 {
-    let probe = probe(ProbeFamily::ReturnValue, "compute_score(input)");
+    let probe = owned_probe(
+        ProbeFamily::ReturnValue,
+        "compute_score(input)",
+        "compute_score",
+    );
     let unrelated = oracle(
         "assert_eq!(unrelated, 42);",
         OracleKind::ExactValue,
@@ -2708,9 +2742,10 @@ fn local_assertion_macro_credit_never_reads_as_a_discriminator() {
 
 #[test]
 fn reveal_evidence_records_matching_assertions_and_sorts_related_tests() {
-    let probe = probe(
+    let probe = owned_probe(
         ProbeFamily::ErrorPath,
         "return Err(AuthError::RevokedToken);",
+        "score",
     );
     let late = test_with_assertions(
         "z_error_path",
@@ -2885,6 +2920,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2899,8 +2935,11 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -2985,6 +3024,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2999,8 +3039,11 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -3305,6 +3348,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
     ] {
         let context = RevealMatchContext {
             probe_tokens: &empty,
+            confirmation_tokens: None,
             effect_literals: &empty,
             match_arm_variants: &empty,
             match_arm_literals: &pattern_literals,
@@ -3475,15 +3519,16 @@ return Err(\"boxed identity should survive\".into());
 // involved.
 #[test]
 fn typed_variant_site_loses_credit_when_witness_pin_removed() {
-    let typed_probe = probe(
+    let typed_probe = owned_probe(
         ProbeFamily::ErrorPath,
         "return Err(ParseSummaryError::MalformedSource);",
+        "try_parse_summary",
     );
     let exact_witness = test_with_body_assertions(
         "try_parse_summary_fails_closed_on_malformed_source",
         "let result = try_parse_summary(\"@bad;\");",
         vec![oracle(
-            "if !matches!(result, Err(ParseSummaryError::MalformedSource)) {
+            "if !matches!(try_parse_summary(\"@bad;\"), Err(ParseSummaryError::MalformedSource)) {
 return Err(\"typed pin\".into());
 }",
             OracleKind::ExactErrorVariant,
@@ -3655,14 +3700,15 @@ fn sibling_variant_assertion_does_not_confirm_field_construction_error_construct
 
 #[test]
 fn aligned_variant_assertion_confirms_field_construction_error_construction() {
-    let probe = probe(
+    let probe = owned_probe(
         ProbeFamily::FieldConstruction,
         "outcome: Err(CalcError::TooLarge)",
+        "build_outcome",
     );
     let test = test_with_assertions(
         "too_large_outcome_asserted",
         vec![oracle(
-            "assert_eq!(err, CalcError::TooLarge);",
+            "assert_eq!(build_outcome(), Outcome { outcome: Err(CalcError::TooLarge) });",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -3814,7 +3860,11 @@ fn discriminate_evidence_names_strength_and_oracle_kind() {
 /// variant assertion" as the oracle for a predicate it does not pin.
 #[test]
 fn proximity_only_error_variant_assertion_is_not_named_for_a_predicate() {
-    let probe = probe(ProbeFamily::Predicate, "should_remove_con_len");
+    let probe = owned_probe(
+        ProbeFamily::Predicate,
+        "should_remove_con_len",
+        "parse_resp",
+    );
     let exact_error = oracle(
         "assert!(matches!(parse_resp(Some(37)), Err(Parse::TooLarge)));",
         OracleKind::ExactErrorVariant,
@@ -3822,7 +3872,7 @@ fn proximity_only_error_variant_assertion_is_not_named_for_a_predicate() {
     );
     let test = test_with_assertions("max_header_size", vec![exact_error]);
     let (_, proximity, _) = reveal_evidence(&probe, &[(&test, RelationReason::SameTestFile)]);
-    assert_eq!(proximity.state, StageState::Yes, "{proximity:?}");
+    assert_eq!(proximity.state, StageState::Weak, "{proximity:?}");
     assert!(
         !proximity.summary.contains("error variant"),
         "proximity-linked assertion kind was named: {proximity:?}"
@@ -3830,6 +3880,7 @@ fn proximity_only_error_variant_assertion_is_not_named_for_a_predicate() {
     // Discriminating alternate: the same assertion reached by a call
     // keeps its kind-specific wording.
     let (_, called, _) = reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
+    assert_eq!(called.state, StageState::Yes);
     assert_eq!(
         called.summary, "Strong oracle found: exact error variant assertion",
         "{called:?}"
@@ -3848,10 +3899,10 @@ fn name_token_proximity_error_variant_assertion_names_no_kind_or_location() {
     );
     let test = test_with_assertions("max_header_size", vec![exact_error]);
     let (_, proximity, _) = reveal_evidence(&probe, &[(&test, RelationReason::SameTestFile)]);
-    assert_eq!(proximity.state, StageState::Yes, "{proximity:?}");
+    assert_eq!(proximity.state, StageState::Weak, "{proximity:?}");
     assert_eq!(
         proximity.summary,
-        "Strong oracle found: assertion kind not established (test linked by file, module or name proximity only)",
+        "Discriminator uncredited: strongest oracle reaches only through same_test_file linkage without sink-level evidence (identity_unresolved)",
         "{proximity:?}"
     );
 }
@@ -4421,6 +4472,10 @@ fn reveal_with_assigned_field_read(
             effect_state_carried: &|_, _| true,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            primitive_bool_projected_result_identity: &|_, _| false,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed,
             out_parameter_read: &|_, _| None,
@@ -4904,6 +4959,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -4918,8 +4974,11 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -4983,6 +5042,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -4997,8 +5057,11 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5031,6 +5094,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5045,8 +5109,11 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5100,6 +5167,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5114,8 +5182,11 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5171,6 +5242,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5185,8 +5257,11 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5422,6 +5497,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5436,8 +5512,11 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5475,6 +5554,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5489,8 +5569,11 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -5560,11 +5643,41 @@ fn builder_override_test(statement: &str, assertion: &str) -> TestSummary {
     )
 }
 
+fn builder_reveal_evidence(
+    probe: &Probe,
+    related: &[(&TestSummary, RelationReason)],
+) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
+    let source = "#[derive(Clone)] pub struct RetryBuilder { attempts: u32, delay_ms: u64 }
+impl RetryBuilder { pub fn new()->Self { Self { attempts: 4, delay_ms: 100 } } pub fn build(self)->Self { self } pub fn attempts(mut self, n:u32)->Self { self.attempts=n; self } pub fn delay_ms(mut self,n:u64)->Self { self.delay_ms=n; self } pub fn with_attempts(&self,n:u32)->Self { Self { attempts:n, ..self.clone() } } pub fn with_other(self,_other:Self)->Self { self } }";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = crate::analysis::rust_index::summarize_file(path.clone(), source.to_string());
+    let mut index = crate::analysis::rust_index::RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    index.package_names.insert("fixture".to_string());
+    for (test, _) in related {
+        let source = format!("use fixture::RetryBuilder; {}", test.body);
+        let facts = crate::analysis::rust_index::summarize_file(test.file.clone(), source);
+        index.insert_file_only(test.file.clone(), facts);
+    }
+    // Both fixture files are complete independent crate roots; there are
+    // no module/include edges. Supply the same closed execution-context
+    // premise as the owner-pin fixtures, rather than bypassing admission.
+    index.execution_module_parents = Some(Default::default());
+    let syntax = crate::analysis::classify::OwnerPinSyntax::default();
+    let expansion_memo = crate::analysis::classify::ImplicitExpansionMemo::default();
+    let expansion =
+        crate::analysis::classify::ImplicitExpansionContext::new(&index, &expansion_memo);
+    reveal_evidence_with_value_identity(probe, related, &|test, assertion| {
+        crate::analysis::classify::builder_override::owner_field_read_identity(
+            probe, &index, test, assertion, &syntax, &expansion,
+        )
+    })
+}
+
 fn builder_override_probe(family: ProbeFamily, expression: &str) -> Probe {
     Probe {
-        owner: Some(SymbolId(
-            "src/settings.rs::impl RetryBuilder::new".to_string(),
-        )),
+        owner: Some(SymbolId("src/lib.rs::impl RetryBuilder::new".to_string())),
         ..probe(family, expression)
     }
 }
@@ -5588,7 +5701,7 @@ fn struct_literal_field_overridden_by_test_is_unverified() {
         builder_override_probe(ProbeFamily::FieldConstruction, "attempts: 4"),
     ] {
         let (observe, discriminate, _related) =
-            reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
+            builder_reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
         assert_eq!(observe.state, StageState::Yes, "{}", probe.expression);
         assert_eq!(discriminate.state, StageState::Weak, "{}", probe.expression);
         assert_eq!(discriminate.summary, BUILDER_OVERRIDE_UNOBSERVED_SUMMARY);
@@ -5612,7 +5725,7 @@ fn untouched_field_assertion_does_not_confirm_a_partly_changed_literal() {
         "assert_eq!(retry.delay_ms, 100);",
     );
     let (_, discriminate, _) =
-        reveal_evidence(&probe, &[(&untouched, RelationReason::DirectOwnerCall)]);
+        builder_reveal_evidence(&probe, &[(&untouched, RelationReason::DirectOwnerCall)]);
     assert_ne!(
         discriminate.state,
         StageState::Yes,
@@ -5624,7 +5737,7 @@ fn untouched_field_assertion_does_not_confirm_a_partly_changed_literal() {
         "assert_eq!(retry.attempts, 4);",
     );
     let (_, discriminate, _) =
-        reveal_evidence(&probe, &[(&changed, RelationReason::DirectOwnerCall)]);
+        builder_reveal_evidence(&probe, &[(&changed, RelationReason::DirectOwnerCall)]);
     assert_eq!(
         discriminate.state,
         StageState::Yes,
@@ -5634,7 +5747,7 @@ fn untouched_field_assertion_does_not_confirm_a_partly_changed_literal() {
     // Control: with no `before`, every field stays in play.
     probe.before = None;
     let (_, discriminate, _) =
-        reveal_evidence(&probe, &[(&untouched, RelationReason::DirectOwnerCall)]);
+        builder_reveal_evidence(&probe, &[(&untouched, RelationReason::DirectOwnerCall)]);
     assert_eq!(
         discriminate.state,
         StageState::Yes,
@@ -5675,7 +5788,7 @@ fn struct_literal_default_field_read_stays_exposed() {
             builder_override_probe(ProbeFamily::FieldConstruction, "attempts: 4"),
         ] {
             let (_observe, discriminate, _related) =
-                reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
+                builder_reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
             assert_eq!(
                 discriminate.state,
                 StageState::Yes,
@@ -5692,7 +5805,7 @@ fn struct_literal_default_field_read_stays_exposed() {
 #[test]
 fn match_arm_probe_with_token_match_keeps_discriminate_yes() {
     // probe expression "Status::Idle => 0," — Idle and Status are extractable
-    let probe = probe(ProbeFamily::MatchArm, "Status::Idle => 0,");
+    let probe = owned_probe(ProbeFamily::MatchArm, "Status::Idle => 0,", "classify");
     let test = test_with_assertions(
         "idle_arm_returns_zero",
         vec![oracle(
@@ -5749,7 +5862,7 @@ fn return_value_family_match_only_without_token_downgrades_discriminate_to_weak(
 #[test]
 fn return_value_with_token_match_keeps_discriminate_yes() {
     // "score + 1" — tokens: ["score"] (len 5). Assertion contains "score".
-    let probe = probe(ProbeFamily::ReturnValue, "score + 1");
+    let probe = owned_probe(ProbeFamily::ReturnValue, "score + 1", "score");
     let test = test_with_assertions(
         "score_incremented",
         vec![oracle(
@@ -5797,13 +5910,13 @@ fn field_construction_family_match_only_without_token_downgrades_to_weak() {
 /// must stay exposed (StageState::Yes).
 #[test]
 fn field_construction_with_token_match_keeps_discriminate_yes() {
-    // "priority: 3" — tokens: ["priority"]. Assertion "assert_eq!(item.priority, 3);"
+    // "priority: 3" — tokens: ["priority"]. Assertion "assert_eq!(make_item(), Item { priority: 3 });"
     // contains "priority".
-    let probe = probe(ProbeFamily::FieldConstruction, "priority: 3");
+    let probe = owned_probe(ProbeFamily::FieldConstruction, "priority: 3", "make_item");
     let test = test_with_assertions(
         "item_has_priority",
         vec![oracle(
-            "assert_eq!(item.priority, 3);",
+            "assert_eq!(make_item(), Item { priority: 3 });",
             OracleKind::ExactValue,
             OracleStrength::Strong,
         )],
@@ -5919,7 +6032,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
         for (text, expected) in [
             (
                 "assert_eq!(persist_audit(record), expected);",
-                StageState::Yes,
+                StageState::Weak,
             ),
             ("assert_eq!(parsed, expected);", StageState::Weak),
         ] {
@@ -5953,12 +6066,14 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     owner_argument_names: &[],
                     getter_reads_key: &|_, _, _| None,
                     collection_argument_observed: &|_, _| false,
+                    successful_push_call: &|_, _| false,
                     pushed_literal_observed: &|_, _| false,
                     assigned_field_observed: &|_, _| false,
                     out_parameter_read: &|_, _| None,
                     assertion_has_known_implicit_observer: &|_, _| Some(false),
                     owner_return_pin_required: false,
                     returned_closure_pin_required: false,
+                    primitive_bool_projected_result_identity: &|_, _| false,
                     owner_return_pin: &|_, _| false,
                     fixture_receiver_pin: &|_, _| false,
                     wrapper_return_pin: &|_, _| false,
@@ -5972,6 +6087,8 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     effect_state_carried: &|_, _| true,
+                    effect_observer_identity: &|_, _| false,
+                    value_observer_identity: &|_, _| false,
                     setter_writes_field: &|_, _, _| false,
                     getter_reads_field: &|_, _, _| false,
                 },
@@ -6040,11 +6157,13 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 owner_argument_names: &[],
                 getter_reads_key: &|_, _, _| None,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 returned_closure_pin_required: false,
                 out_parameter_read: &|_, _| None,
                 owner_return_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6060,16 +6179,18 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 effect_state_carried: &|_, _| true,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| false,
                 getter_reads_field: &|_, _, _| false,
             },
             None,
         );
         assert_eq!(implicit.state, StageState::Yes);
-        // A solitary proximity observer retains the prior reading.
+        // A solitary proximity observer has no sink identity (#12010).
         let (_, alone, _) = reveal_evidence(&probe, &[(&sibling, RelationReason::SameTestFile)]);
-        assert_eq!(alone.state, StageState::Yes);
-        // Direct/helper relations confirm without a shared token.
+        assert_eq!(alone.state, StageState::Weak);
+        // A direct/helper relation cannot bind an unrelated sibling oracle.
         for reason in [
             RelationReason::DirectOwnerCall,
             RelationReason::HelperOwnerCall,
@@ -6081,9 +6202,9 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                     (&sibling, reason),
                 ],
             );
-            assert_eq!(direct.state, StageState::Yes);
+            assert_eq!(direct.state, StageState::Weak);
         }
-        // Actual token confirmation remains independent of kind.
+        // Token confirmation alone still cannot bind this sibling to the sink.
         let token = test_with_assertions(
             "effect_named",
             vec![oracle(
@@ -6100,8 +6221,8 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
             ],
             &|_| true,
         );
-        assert_eq!(confirmed.state, StageState::Yes);
-        // The established opaque-macro allowance remains explicit.
+        assert_eq!(confirmed.state, StageState::Weak);
+        // Opaque macro reach alone cannot establish sink identity either.
         let mut opaque = sibling.clone();
         opaque.body = "fixture_setup!();".into();
         let (_, allowed, _) = reveal_evidence(
@@ -6111,7 +6232,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 (&opaque, RelationReason::SameTestFile),
             ],
         );
-        assert_eq!(allowed.state, StageState::Yes);
+        assert_eq!(allowed.state, StageState::Weak);
     }
 }
 
@@ -6138,6 +6259,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6152,8 +6274,11 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &carried,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| true,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
@@ -6377,10 +6502,10 @@ fn match_arm_proximity_test_pinning_another_function_cannot_confirm() {
     assert_eq!(may_reach.state, StageState::Weak, "{}", may_reach.summary);
     assert_eq!(may_reach.summary, PROXIMITY_CONFIRMATION_WITHHELD);
 
-    // Without the pin the unindexed-call allowance still confirms.
+    // Without the pin, possible reach still does not establish sink identity.
     let (_, unpinned, _) =
         reveal_evidence_proximity_reach_pinning(&probe, &related, &|_| true, &|_, _| false);
-    assert_eq!(unpinned.state, StageState::Yes, "{}", unpinned.summary);
+    assert_eq!(unpinned.state, StageState::Weak, "{}", unpinned.summary);
 }
 
 /// #6297: a same-file test that names the arm's variant through another
@@ -6440,10 +6565,9 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
     assert_eq!(reaching_only.state, StageState::Weak);
     assert_ne!(reaching_only.summary, PROXIMITY_CONFIRMATION_WITHHELD);
 
-    // Alone, the same-file test still confirms: proximity keeps crediting
-    // when no related test reaches the owner by a call.
+    // Alone, the same-file test still lacks sink identity (#12010).
     let (_, alone, _) = reveal_evidence(&probe, &[(&naming, RelationReason::SameTestFile)]);
-    assert_eq!(alone.state, StageState::Yes, "{}", alone.summary);
+    assert_eq!(alone.state, StageState::Weak, "{}", alone.summary);
 
     // A seam callee call runs the callee, not the owner, so it does not
     // withhold the same-file confirmation either.
@@ -6456,13 +6580,13 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
     );
     assert_eq!(
         beside_seam.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         beside_seam.summary
     );
 
     // A same-file test that may run the owner (it calls a public wrapper
-    // of `seconds`) keeps confirming beside the reaching test.
+    // of `seconds`) still lacks an admitted sink-identity witness.
     let (_, may_reach, _, _) = reveal_evidence_with_expression(
         &probe,
         &probe.expression,
@@ -6477,6 +6601,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6491,8 +6616,11 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -6508,7 +6636,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
         },
         None,
     );
-    assert_eq!(may_reach.state, StageState::Yes, "{}", may_reach.summary);
+    assert_eq!(may_reach.state, StageState::Weak, "{}", may_reach.summary);
 }
 
 /// #7063: an exact error variant is shared by every function returning
@@ -6571,12 +6699,12 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             reveal_evidence(&probe, &[(&other_owner, RelationReason::SameTestFile)]);
         assert_eq!(
             alone.state,
-            StageState::Yes,
+            StageState::Weak,
             "{expression}: {}",
             alone.summary
         );
 
-        // A same-file test that may run the owner keeps confirming.
+        // Possible reach alone does not bind the changed sink (#12010).
         let (_, may_reach, _, _) = reveal_evidence_with_expression(
             &probe,
             &probe.expression,
@@ -6591,6 +6719,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                primitive_bool_projected_result_identity: &|_, _| false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6605,8 +6734,11 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
+                effect_observer_identity: &|_, _| false,
+                value_observer_identity: &|_, _| false,
                 setter_writes_field: &|_, _, _| true,
                 collection_argument_observed: &|_, _| false,
+                successful_push_call: &|_, _| false,
                 pushed_literal_observed: &|_, _| false,
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
@@ -6624,7 +6756,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
         );
         assert_eq!(
             may_reach.state,
-            StageState::Yes,
+            StageState::Weak,
             "{expression}: {}",
             may_reach.summary
         );
@@ -6648,6 +6780,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6662,8 +6795,11 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -6708,8 +6844,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
         PROXIMITY_VARIANT_CONFIRMATION_WITHHELD
     );
 
-    // A return value that names no error variant keeps the #4486
-    // same-file credit beside a reaching test.
+    // A return value that names no error variant still needs sink identity;
+    // possible reach through a same-file sibling cannot supply it (#12010).
     let ok_probe = probe(ProbeFamily::ReturnValue, "return Ok(amount + 1);");
     let same_file_ok = test_with_assertions(
         "refund_adds_one",
@@ -6728,7 +6864,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
         &|_| true,
     );
     assert_ne!(ok_beside.summary, PROXIMITY_VARIANT_CONFIRMATION_WITHHELD);
-    assert_eq!(ok_beside.state, StageState::Yes, "{}", ok_beside.summary);
+    assert_eq!(ok_beside.state, StageState::Weak, "{}", ok_beside.summary);
 }
 
 /// #9167: beside a test that calls the owner, a same-file test that cannot
@@ -6839,7 +6975,7 @@ fn unrelated_proximity_test_supplies_no_oracle_beside_a_reaching_test() {
 #[test]
 fn match_arm_variant_token_match_keeps_discriminate_yes() {
     // probe expression "Mode::Frozen => -1," — variant "Frozen" appears in assertion.
-    let probe = probe(ProbeFamily::MatchArm, "Mode::Frozen => -1,");
+    let probe = owned_probe(ProbeFamily::MatchArm, "Mode::Frozen => -1,", "classify");
     let test = test_with_assertions(
         "frozen_arm_returns_minus_one",
         vec![oracle(
@@ -6925,7 +7061,18 @@ fn predicate_probe_credits_no_constant_of_another_pure_function() {
     let (observe, discriminate, _) =
         reveal_evidence_closed_constant(&probe, &related, &|_, _, _| false);
     assert_eq!(observe.state, StageState::Yes);
-    assert_eq!(discriminate.state, StageState::Yes);
+    // #12010: the assertion still observes through token confirmation,
+    // but it names no sink-level identity for the changed predicate (it
+    // asserts on another function's constant), so discrimination stays
+    // weak. The closed-constant drop above is what removes observation
+    // entirely; identity is a separate gate.
+    assert_eq!(
+        discriminate.state,
+        StageState::Weak,
+        "{}",
+        discriminate.summary
+    );
+    assert!(discriminate.summary.contains("identity_unresolved"));
 }
 
 /// #15476: only a test tied to the owner by a reach relation drops a
@@ -7035,12 +7182,16 @@ fn error_path_exact_variant_oracle_keeps_discriminate_yes() {
     // (`a_payload_change_needs_the_whole_value_owner_pin`).
     let probe = Probe {
         before: Some("Err(ParseError::Empty)".to_string()),
-        ..probe(ProbeFamily::ErrorPath, "Err(ParseError::TooLong(len))")
+        ..owned_probe(
+            ProbeFamily::ErrorPath,
+            "Err(ParseError::TooLong(len))",
+            "parse",
+        )
     };
     let test = test_with_assertions(
         "too_long_error_pinned",
         vec![oracle(
-            "assert_eq!(err, ParseError::TooLong(12));",
+            "assert_eq!(parse(), Err(ParseError::TooLong(12)));",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -7085,7 +7236,7 @@ fn sibling_variant_exact_value_pin_cannot_confirm_a_changed_error_variant() {
     let sibling = test_with_assertions(
         "limit_is_pinned",
         vec![oracle(
-            "assert!(matches!(e, PayError::Limit))",
+            "assert!(matches!(pay(), Err(PayError::Limit)))",
             OracleKind::ExactValue,
             OracleStrength::Strong,
         )],
@@ -7093,7 +7244,7 @@ fn sibling_variant_exact_value_pin_cannot_confirm_a_changed_error_variant() {
     let exact = test_with_assertions(
         "insufficient_is_pinned",
         vec![oracle(
-            "assert!(matches!(e, PayError::Insufficient))",
+            "assert!(matches!(pay(), Err(PayError::Insufficient)))",
             OracleKind::ExactValue,
             OracleStrength::Strong,
         )],
@@ -7103,7 +7254,7 @@ fn sibling_variant_exact_value_pin_cannot_confirm_a_changed_error_variant() {
         ProbeFamily::ReturnValue,
         ProbeFamily::FieldConstruction,
     ] {
-        let probe = probe(family.clone(), "return Err(PayError::Insufficient);");
+        let probe = owned_probe(family.clone(), "return Err(PayError::Insufficient);", "pay");
         let (_observe, discriminate, _related) =
             reveal_evidence(&probe, &[(&sibling, RelationReason::DirectOwnerCall)]);
         assert_ne!(
@@ -7143,11 +7294,11 @@ fn ok_or_question_mark_line_carries_its_variant_into_the_sibling_gate() {
         error_path_variant_path("let d = digit(c).ok_or(CodeError::NotDigit);"),
         None
     );
-    let probe = probe(ProbeFamily::ErrorPath, LINE);
+    let probe = owned_probe(ProbeFamily::ErrorPath, LINE, "parse_code");
     let sibling = test_with_assertions(
         "too_long_is_pinned",
         vec![oracle(
-            "assert_eq!(err, CodeError::TooLong);",
+            "assert_eq!(parse_code(), Err(CodeError::TooLong));",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -7163,7 +7314,7 @@ fn ok_or_question_mark_line_carries_its_variant_into_the_sibling_gate() {
     let exact = test_with_assertions(
         "not_digit_is_pinned",
         vec![oracle(
-            "assert_eq!(err, CodeError::NotDigit);",
+            "assert_eq!(parse_code(), Err(CodeError::NotDigit));",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -7204,12 +7355,16 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
     // (`a_payload_change_needs_the_whole_value_owner_pin`).
     let probe = Probe {
         before: Some("Err(ParseError::Empty)".to_string()),
-        ..probe(ProbeFamily::ErrorPath, "Err(ParseError::TooLong(len))")
+        ..owned_probe(
+            ProbeFamily::ErrorPath,
+            "Err(ParseError::TooLong(len))",
+            "parse",
+        )
     };
     let test = test_with_assertions(
         "too_long_is_exact",
         vec![oracle(
-            "assert_eq!(err, ParseError::TooLong(12));",
+            "assert_eq!(parse(), Err(ParseError::TooLong(12)));",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -7226,6 +7381,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -7240,8 +7396,11 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -7305,12 +7464,16 @@ fn error_path_matches_variant_oracle_keeps_discriminate_yes() {
     // (`a_payload_change_needs_the_whole_value_owner_pin`).
     let probe = Probe {
         before: Some("Err(ParseError::Empty)".to_string()),
-        ..probe(ProbeFamily::ErrorPath, "Err(ParseError::TooLong(len))")
+        ..owned_probe(
+            ProbeFamily::ErrorPath,
+            "Err(ParseError::TooLong(len))",
+            "parse",
+        )
     };
     let test = test_with_assertions(
         "too_long_error_matches",
         vec![oracle(
-            "assert!(matches!(err, ParseError::TooLong(_)));",
+            "assert!(matches!(parse(), Err(ParseError::TooLong(_))));",
             OracleKind::ExactErrorVariant,
             OracleStrength::Strong,
         )],
@@ -7782,6 +7945,7 @@ fn tax_reveal_with_operand(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -7796,8 +7960,11 @@ fn tax_reveal_with_operand(
             expected_reaches_owner: reaches,
             expected_operand_value: operand_value,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -7860,7 +8027,12 @@ fn owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner() {
         "let subtotal = tax(300);\nassert_eq!(subtotal, 24);",
         vec![exact("assert_eq!(subtotal, 24);")],
     );
-    let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", &bound, &params, &|_, _| false);
+    // The indexed bound-result pin is an explicit precondition in this
+    // matching-unit harness. The workspace integration independently tests
+    // genuine bound-result production and shadow/discard refusals.
+    let bound_probe = owned_probe(ProbeFamily::ReturnValue, "subtotal * 8 / 1000", "tax");
+    let discriminate =
+        discriminate_with_owner_pin(&bound_probe, &bound_probe.expression, &bound, true);
     assert_eq!(
         discriminate.state,
         StageState::Yes,
@@ -7868,12 +8040,12 @@ fn owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner() {
         discriminate.summary
     );
 
-    // Without the parameter list the old token rule still confirms, which
-    // is what the first case relied on before #5830.
+    // Missing parameter metadata cannot turn the unrelated subtotal oracle
+    // into a read of tax's result (#12010).
     let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", &unrelated, &[], &|_, _| false);
     assert_eq!(
         discriminate.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         discriminate.summary
     );
@@ -7969,12 +8141,13 @@ fn self_computed_expected_value_is_weak_and_unconfirmed() {
     );
 
     // The same assertion against an `invoice` that never calls `tax`
-    // compares tax with an independent value and keeps its credit.
+    // keeps its oracle strength. Without a producer pin, this non-whole
+    // comparison still has no established owner-result identity.
     let (discriminate, strength) = tax_reveal("subtotal * 8 / 1000", &test, &params, &|_, _| false);
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
         discriminate.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         discriminate.summary
     );

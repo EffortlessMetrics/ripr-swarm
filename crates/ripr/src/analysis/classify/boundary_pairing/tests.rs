@@ -12,6 +12,7 @@ fn entry<'a>(
     chain.map(|chain| WrapperEntryPairing {
         chain,
         test_activation: rows,
+        entry_admitted: &|_, _| true,
         entry_loan: &|_, _| None,
     })
 }
@@ -2204,6 +2205,78 @@ fn line_activation_does_not_pair_through_another_owner_call_on_the_line() {
         pairing_with_admitted_oracles(&probe, Some(&owner), &[&alone], &activation),
         "a line holding only the asserted owner call keeps the activation fallback"
     );
+}
+
+#[test]
+fn nested_owner_input_cannot_lend_boundary_credit_to_a_masking_outer_call() {
+    let probe = predicate_probe("input >= 10");
+    let mut owner = gate_owner();
+    // Exercise the parser-authenticated free-function route. The shared
+    // synthetic owner deliberately defaults to unknown dispatch context.
+    owner.impl_context = crate::analysis::facts::FunctionImplContext::Free;
+    owner.item.container = crate::analysis::facts::FunctionContainer::Free;
+    owner.body = "pub fn gate(input: u32) -> u32 { if input >= 10 { 2 } else { 1 } }".into();
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 1,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    for (text, oracle, paired) in [
+        ("assert_eq!(gate(10), 2);", "assert_eq!(gate(10), 2);", true),
+        (
+            "assert_eq!(gate(gate(10)), 1);",
+            "assert_eq!(gate(gate(10)), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(gate (gate(10)), 1);",
+            "assert_eq!(gate (gate(10)), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(gate /* outer */ (gate(10)), 1);",
+            "assert_eq!(gate /* outer */ (gate(10)), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(gate(crate::gate(10)), 1);",
+            "assert_eq!(gate(crate::gate(10)), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(gate(gate(gate(10))), 1);",
+            "assert_eq!(gate(gate(gate(10))), 1);",
+            false,
+        ),
+        (
+            "let _ = gate(10); assert_eq!(gate(50), 2);",
+            "assert_eq!(gate(50), 2);",
+            false,
+        ),
+        (
+            "let _ = gate(gate(50)); assert_eq!(gate(10), 2);",
+            "assert_eq!(gate(10), 2);",
+            true,
+        ),
+    ] {
+        let test = test_summary(
+            "nested",
+            text,
+            vec![call("gate", text)],
+            vec![exact(oracle)],
+            &["10"],
+        );
+        assert_eq!(
+            pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+            paired,
+            "{text}"
+        );
+    }
 }
 
 #[test]

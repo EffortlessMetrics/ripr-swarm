@@ -46,6 +46,7 @@ mod path_arg;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
+pub(in crate::analysis) use operator_dispatch::assertion_observes_named_add_result;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;

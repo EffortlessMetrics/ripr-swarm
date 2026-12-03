@@ -355,3 +355,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — predicate_pairing_compound_assigned_binding (29)
+
+Reason:
+RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
+
+Command:
+`cargo xtask goldens bless predicate_pairing_compound_assigned_binding --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

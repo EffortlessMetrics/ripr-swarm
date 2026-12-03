@@ -1,3 +1,4 @@
+use super::super::classify::is_wildcard_discard_binding;
 use super::super::diff::{ChangedFile, ChangedLine};
 use super::super::rust_index::{
     RustIndex, SyntaxNodeFact, changed_nodes_for_lines, extract_identifier_tokens, find_file_facts,
@@ -24,6 +25,7 @@ use super::lexical::{
     classify_changed_line, classify_changed_line_against, is_accumulator_rewrite_of,
 };
 use super::macro_definition::MacroMap;
+use super::subprocess::bounded_subprocess_family;
 use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_leading_attribute};
@@ -518,6 +520,22 @@ pub(crate) fn probes_for_file_with_relations(
             continue;
         }
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx) {
+            continue;
+        }
+        // RIPR-SPEC-0456 (public ripr #1455): a bounded literal allowlisted
+        // subprocess adapter is recognized ahead of the parser-shape pipeline so
+        // the adapter family is not reclassified by generic syntax shapes.
+        if let Some(family) =
+            bounded_subprocess_family(index, &changed.path, added.new_side_line, text)
+        {
+            let before = removed_before(added.new_side_line, text, changed, &added_run_starts);
+            probes.push(SeededProbe::from_probe(build_probe(
+                &build_context,
+                added,
+                family,
+                before,
+                Some(text.to_string()),
+            )));
             continue;
         }
         if let Some(carrier) =
@@ -1148,7 +1166,7 @@ pub(crate) fn probes_for_file_with_relations(
             .collect();
     }
 
-    let represented_short_lines = represented_short_replacements(changed, &probes);
+    let represented_lines = represented_replacements(changed, &probes);
     let represented_value_lines = represented_value_replacements(changed, &probes);
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
@@ -1243,7 +1261,7 @@ pub(crate) fn probes_for_file_with_relations(
                 changed,
                 &added_static_only,
                 &added_run_starts,
-            ) || represented_short_lines.contains(&(removed.line, family.as_str())))
+            ) || represented_lines.contains(&(removed.line, family.as_str())))
                 && (!removed_bounds.lines[removed_index]
                     || probes
                         .iter()
@@ -1662,7 +1680,7 @@ fn changed_binding_return_flow(
 
 fn canonical_probe_text(changed_head: &str, parser_expression: &str) -> String {
     let changed_head = changed_head.trim();
-    if changed_head.starts_with("let _ =") {
+    if is_wildcard_discard_binding(changed_head) {
         changed_head.to_string()
     } else {
         parser_expression.to_string()
@@ -2707,8 +2725,8 @@ const MAX_ATTRIBUTE_LOOKBEHIND_LINES: usize = 32;
 
 /// One inline module scope: 1-based lines strictly inside the braces.
 /// `close_line` is the closing-brace line, or [`usize::MAX`] when the
-/// block never closes. The opening and closing lines themselves are
-/// never members (fail-closed: bare syntax lines stay eligible).
+/// block never closes. The opening line is never a member (fail-closed:
+/// bare syntax lines stay eligible); the closing line is (#1428).
 struct InlineModuleRange {
     open_line: usize,
     close_line: usize,
@@ -2724,11 +2742,14 @@ fn test_module_ranges_for(index: &RustIndex, path: &Path) -> Vec<InlineModuleRan
 }
 
 /// Whether `line` (1-based) sits inside a `requires_test` inline-module
-/// range (#3718).
+/// range (#3718). The closing brace belongs to its module (#1428): it is
+/// test-only text, and excluding it mints production-debt seams on added
+/// test modules. The opener stays outside: it may carry the module's own
+/// declaration weight.
 fn line_in_module_ranges(ranges: &[InlineModuleRange], line: usize) -> bool {
     ranges
         .iter()
-        .any(|range| range.requires_test && range.open_line < line && line < range.close_line)
+        .any(|range| range.requires_test && range.open_line < line && line <= range.close_line)
 }
 
 /// Whether `line` (1-based) sits inside an inline `mod` block whose own
@@ -3185,11 +3206,13 @@ fn has_matching_added_line(
 }
 
 /// #7807: absence of long identifier tokens is not absence of a replacement.
+/// The same proof also prevents a canonical parsed field edit from emitting
+/// a second historical whole-line field when lexical classification changes.
 /// Admit an exact old line/family only when an emitted probe at its positional
 /// counterpart faithfully carries the edit. A whole old `before` beside a
 /// smaller `after` is insufficient: one selected constructor may not own all
 /// edits on that line. Uneven blocks and unrepresented families stay historical.
-fn represented_short_replacements(
+fn represented_replacements(
     changed: &ChangedFile,
     probes: &[SeededProbe],
 ) -> std::collections::BTreeSet<(usize, &'static str)> {
@@ -3205,7 +3228,9 @@ fn represented_short_replacements(
         let Some(removed) = counterparts.get(&probe.location.line) else {
             continue;
         };
-        if !extract_identifier_tokens(&removed.text).is_empty() {
+        if !(extract_identifier_tokens(&removed.text).is_empty()
+            || probe.family == ProbeFamily::FieldConstruction && seeded.parser_span.is_some())
+        {
             continue;
         }
         let Some(added) = added_at.get(&probe.location.line) else {

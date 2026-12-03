@@ -6537,3 +6537,194 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
 }
+
+#[test]
+fn split_top_level_args_respects_char_literals() {
+    // #1724 review: brackets inside `'['`/`']'` must not suppress the
+    // top-level comma, or `close` is mislabeled as `open`.
+    assert_eq!(
+        split_top_level_args("\"[]\", '[', ']'"),
+        vec!["\"[]\"".to_string(), "'['".to_string(), "']'".to_string()]
+    );
+    // A lifetime is not a char literal and must not swallow arguments.
+    assert_eq!(
+        split_top_level_args("text: &'a str, other: &'b str"),
+        vec!["text: &'a str".to_string(), "other: &'b str".to_string()]
+    );
+}
+
+fn guard_owner() -> FunctionSummary {
+    function(
+        "pub fn score(cancelled: bool) -> i32 {\n    if cancelled {\n        1\n    } else {\n        0\n    }\n}",
+    )
+}
+
+fn guard_sink(line: usize) -> FlowSinkFact {
+    FlowSinkFact {
+        kind: FlowSinkKind::ErrorVariant,
+        text: "Result::Err(OpError { code: -32800 })".to_string(),
+        line,
+        owner: None,
+    }
+}
+
+fn guard_test(name: &str, body: &str, strong_oracle: bool) -> TestSummary {
+    TestSummary {
+        name: name.to_string(),
+        file: PathBuf::from("tests/score.rs"),
+        start_line: 10,
+        end_line: 14,
+        body: body.to_string().into(),
+        calls: vec![CallFact {
+            name: "score".to_string(),
+            line: 11,
+            text: "score(true)".to_string().into(),
+        }]
+        .into(),
+        assertions: if strong_oracle {
+            vec![OracleFact {
+                kind: OracleKind::ExactValue,
+                strength: OracleStrength::Strong,
+                line: 12,
+                text: "assert_eq!(err, cancelled_error());".to_string(),
+                observed_tokens: Vec::new(),
+                ok_value_observed: None,
+            }]
+        } else {
+            Vec::new()
+        },
+        literals: Default::default(),
+        attrs: Default::default(),
+        nested_fn_names: Default::default(),
+        let_bindings: Default::default(),
+        generated: None,
+    }
+}
+
+// #1726 review T1: a mutable guard parameter (`mut cancelled`)
+// still names the guard edge; only the comparison is normalized.
+#[test]
+fn guard_error_edge_names_mutable_guard_parameter() -> Result<(), String> {
+    let index = crate::analysis::rust_index::RustIndex::default();
+    let mut owner = guard_owner();
+    owner.body = "pub fn score(mut cancelled: bool) -> i32 {\n    if cancelled {\n        1\n    } else {\n        0\n    }\n}"
+        .into();
+    let probe = probe(ProbeFamily::Predicate, "cancelled");
+    let test = guard_test(
+        "cancelled_return_is_exact",
+        "let err = score(true).expect_err(\"x\");\nassert_eq!(err, cancelled_error());",
+        true,
+    );
+
+    let Some(reason) = unresolved_guard_error_edge(
+        &probe,
+        Some(&owner),
+        &[&test],
+        &[guard_sink(3)],
+        None,
+        &index,
+    ) else {
+        return Err("mutable guard must name the edge".to_string());
+    };
+    if !reason.contains("`cancelled`") {
+        return Err(format!("reason must name the guard: {reason}"));
+    }
+    Ok(())
+}
+
+// #1579: a bare guard parameter over a changed error return an
+// exact observer already covers names the guard edge.
+#[test]
+fn guard_error_edge_names_guard_for_exactly_observed_return() -> Result<(), String> {
+    let index = crate::analysis::rust_index::RustIndex::default();
+    let owner = guard_owner();
+    let probe = probe(ProbeFamily::Predicate, "cancelled");
+    let test = guard_test(
+        "cancelled_return_is_exact",
+        "let err = score(true).expect_err(\"x\");\nassert_eq!(err, cancelled_error());",
+        true,
+    );
+
+    let Some(reason) = unresolved_guard_error_edge(
+        &probe,
+        Some(&owner),
+        &[&test],
+        &[guard_sink(3)],
+        None,
+        &index,
+    ) else {
+        return Err("bare guard with exact observer must name the edge".to_string());
+    };
+    for needle in [
+        ERROR_RETURN_GUARD_UNRESOLVED_MARKER,
+        "`cancelled`",
+        "not a supported operation chain",
+    ] {
+        if !reason.contains(needle) {
+            return Err(format!("reason must carry {needle}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+// #1579 paired controls: each missing signal withholds the marker
+// so satisfiable repairs stay prescribable.
+#[test]
+fn guard_error_edge_withholds_without_each_signal() {
+    let index = crate::analysis::rust_index::RustIndex::default();
+    let owner = guard_owner();
+    let exact = guard_test(
+        "cancelled_return_is_exact",
+        "let err = score(true).expect_err(\"x\");\nassert_eq!(err, cancelled_error());",
+        true,
+    );
+    let weak = guard_test(
+        "cancelled_return_is_weak",
+        "let err = score(true).expect_err(\"x\");",
+        false,
+    );
+    let guarded = probe(ProbeFamily::Predicate, "cancelled");
+    let literal_guard = probe(ProbeFamily::Predicate, "amount >= threshold");
+    let foreign_guard = probe(ProbeFamily::Predicate, "other_flag");
+    let edge =
+        |probe: &Probe, owner: Option<&FunctionSummary>, test: &TestSummary, sink: FlowSinkFact| {
+            unresolved_guard_error_edge(probe, owner, &[test], &[sink], None, &index)
+        };
+
+    // Guard with visible literals keeps its boundary repair.
+    assert!(
+        edge(&literal_guard, Some(&owner), &exact, guard_sink(3)).is_none(),
+        "literal guard must not take the unresolved edge"
+    );
+    // Guard that is not an owner parameter names no edge.
+    assert!(
+        edge(&foreign_guard, Some(&owner), &exact, guard_sink(3)).is_none(),
+        "non-parameter guard must not take the unresolved edge"
+    );
+    // Sink on the probe line is not behind the guard.
+    assert!(
+        edge(&guarded, Some(&owner), &exact, guard_sink(2)).is_none(),
+        "sink on the guard line must not take the unresolved edge"
+    );
+    // No exact observer means the assertion gap stays actionable.
+    assert!(
+        edge(&guarded, Some(&owner), &weak, guard_sink(3)).is_none(),
+        "missing exact observer must not take the unresolved edge"
+    );
+    // A sink the evaluator resolves is not an unresolved edge.
+    let resolved = FlowSinkFact {
+        kind: FlowSinkKind::ErrorVariant,
+        text: "\"operation cancelled\"".to_string(),
+        line: 3,
+        owner: None,
+    };
+    assert!(
+        edge(&guarded, Some(&owner), &exact, resolved).is_none(),
+        "resolvable sink must not take the unresolved edge"
+    );
+    // No owner means no guard identity to name.
+    assert!(
+        edge(&guarded, None, &exact, guard_sink(3)).is_none(),
+        "missing owner must not take the unresolved edge"
+    );
+}

@@ -113,6 +113,7 @@ fn a_bare_assert_on_the_kept_field_is_a_field_pin() {
         "assert!(!(over(9).big));",
         "assert!(over(10).clone().big);",
         "assert!(over(10).unwrap().big);",
+        "assert_eq!(over(10).big, true);",
     ] {
         assert!(pins(assertion, assertion), "{assertion}");
     }
@@ -129,7 +130,6 @@ fn a_bare_assert_on_the_kept_field_is_a_field_pin() {
         "assert!(other(10).big);",
         "assert!(over(10).big());",
         "debug_assert!(over(10).big);",
-        "assert_eq!(over(10).big, true);",
         "assert!(matches!(over(10), Opts { big: true, .. }));",
         "my::assert!(over(10).big);",
         // A namesake path or a method of the same name may be another

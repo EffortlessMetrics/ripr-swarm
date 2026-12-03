@@ -52,12 +52,20 @@ mod multi_site_tests;
 #[cfg(test)]
 mod receiver_shape_tests;
 mod receiver_value;
+mod result_identity;
 pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
     is_receiver_cell, project_receiver_field, receiver_cell_value,
 };
+pub(in crate::analysis) use result_identity::{
+    asserting_entry_result_identity, free_mapped_entry_result_identity,
+    method_entry_result_identity,
+};
 mod selected_inherent_call;
-pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
+pub(in crate::analysis) use field_projection::{
+    ARITHMETIC_FIELD_LIMIT_PREFIX, FieldProjectionReceipt, field_projection_receipt,
+    transformed_field_arithmetic_limitation,
+};
 pub(in crate::analysis) use selected_inherent_call::{
     SelectedInherentCall, selected_inherent_calls,
 };
@@ -1172,6 +1180,86 @@ pub(crate) fn resolve_chain(
         return resolve_multi_caller(callee_name, &callers, index, workspace_complete, visited);
     }
     chain_through_caller(callers[0], callee_name, index, workspace_complete, visited)
+}
+
+/// Repo boundary pairing may independently inspect one wrapper even when a
+/// test also calls the owner directly. This does not change the global chain:
+/// the pairing consumer must still establish the test's wrapper binding,
+/// forwarded result and boundary row on the same assertion.
+pub(crate) fn resolve_repo_boundary_chain(callee_name: &str, index: &RustIndex) -> HelperChain {
+    let refused = || HelperChain {
+        hops: Vec::new(),
+        stop_above: Some("repo boundary wrapper identity is unestablished".into()),
+    };
+    if !callee_is_unique(callee_name, index) {
+        return refused();
+    }
+    let Some(owner) = index
+        .functions()
+        .iter()
+        .find(|function| function.name == callee_name)
+    else {
+        return refused();
+    };
+    let callers = chain_callers(callee_name, index);
+    let mut production = callers
+        .iter()
+        .copied()
+        .filter(|caller| !caller.source_role.registers_executable_test());
+    let (Some(caller), None) = (production.next(), production.next()) else {
+        return refused();
+    };
+    if caller.file != owner.file {
+        return refused();
+    }
+    // Prove the bare same-file edge with the parser-backed scope owner and
+    // its production-item/cfg and local-binding gates. No name-only fallback.
+    let synthetic = crate::analysis::rust_index::TestSummary {
+        name: caller.name.clone(),
+        file: caller.file.clone(),
+        start_line: caller.start_line,
+        end_line: caller.end_line,
+        body: caller.body.clone(),
+        calls: caller.calls.clone(),
+        assertions: Vec::new(),
+        literals: caller.literals.clone(),
+        attrs: caller.attrs.clone(),
+        nested_fn_names: caller.nested_fn_names.clone(),
+        let_bindings: caller.let_bindings.clone(),
+        generated: None,
+    };
+    let syntax = super::owner_pin::OwnerPinSyntax::default();
+    if !super::owner_pin::same_file_free_helper_call_reaches_owner(
+        &synthetic, owner, None, index, &syntax,
+    ) || !super::owner_pin::targeted_free_call_reaches_owner(
+        &synthetic, owner, None, index, &syntax,
+    ) {
+        return refused();
+    }
+    // Bind only this parser-established edge. Do not ask the global resolver to
+    // infer uniqueness or higher callers from a partial workspace.
+    let Some(sites) = call_sites(caller, callee_name, index) else {
+        return refused();
+    };
+    let [(call_text, arguments)] = sites.as_slice() else {
+        return refused();
+    };
+    HelperChain {
+        hops: vec![HelperHop {
+            caller: caller.clone(),
+            call_text: call_text.clone(),
+            arguments: arguments.clone(),
+            receiver: None,
+            multi_site: false,
+            through_macro: false,
+            module_qualified: false,
+            crate_qualifier: None,
+            transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+            verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
+            diverging_handlers: diverging_handlers(caller, callee_name, index),
+        }],
+        stop_above: Some("repo pairing proves only this same-file edge".into()),
+    }
 }
 
 /// How many direct calls of `callee_name` one recorded call text holds: a
@@ -2369,10 +2457,43 @@ pub(crate) fn chain_entry_pin_admits(
     chain_forwards_return_to_observed_hops(owner_name, chain, related_tests, index, identity)
 }
 
-/// Whether `operand` is exactly one direct call of `name` (`entry(1)`),
-/// after optional grouping parens and `&`: no path qualifier, receiver,
-/// operator or trailing projection.
-fn operand_is_exact_call(operand: &str, name: &str) -> bool {
+/// Resolve a qualified entry spelling only for this assertion's whole-call
+/// operand. A same-named call elsewhere in the test supplies no authority.
+pub(in crate::analysis) fn assertion_bound_qualified_entry_path(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    assertion: &crate::analysis::facts::OracleFact,
+    entry: &FunctionSummary,
+) -> Option<String> {
+    if !assertion.text.contains("::") {
+        return None;
+    }
+    let operands = super::reveal::assertion_comparison_operands(&assertion.text)?;
+    let last_line = assertion
+        .line
+        .checked_add(assertion.text.matches('\n').count())?;
+    test.calls
+        .iter()
+        .filter(|call| {
+            call.name == entry.name
+                && (assertion.line..=last_line).contains(&call.line)
+                && !test_call_is_shadowed_for_entry(index, test, entry, call.line)
+        })
+        .find_map(|call| {
+            super::related_tests::own_crate_qualified_entry_path(index, test, entry, call.line)
+                .filter(|path| {
+                    path.contains("::")
+                        && operands
+                            .iter()
+                            .any(|operand| operand_is_exact_call(operand, path))
+                })
+        })
+}
+
+/// Whether `operand` is exactly one call of the supplied callee spelling,
+/// after grouping and `&`, with no operator or trailing projection. A
+/// qualified spelling is used only after the caller establishes its binding.
+pub(super) fn operand_is_exact_call(operand: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(operand);
     let mut text = masked.trim();
     loop {
@@ -3643,7 +3764,14 @@ const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
 /// `!` invokes no macro, so the index scan is skipped for it. The
 /// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller
 /// invokes them bare; any rebinding found still refuses every bare macro.
-fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
+/// Ordinary-only scans reuse the authority-checked memo, while body-scoped
+/// scans run uncached so a rebound body-scoped macro cannot poison the
+/// ordinary-wrapper memo.
+pub(super) fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
+    if !caller_body.contains('!') {
+        return false;
+    }
+    let mut uses_body_scoped = false;
     let names: Vec<&str> = TRANSPARENT_STD_MACROS
         .iter()
         .copied()
@@ -3653,12 +3781,28 @@ fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool 
             // invocation reads the scan, and the word in a string or comment
             // (`println!("anyhow error")`) or a qualified path invokes
             // nothing the scan could rebind (#16388, #16420).
-            !BODY_SCOPED_TRANSPARENT_MACROS.contains(name) || invokes_bare_macro(caller_body, name)
+            if !BODY_SCOPED_TRANSPARENT_MACROS.contains(name) {
+                true
+            } else if invokes_bare_macro(caller_body, name) {
+                uses_body_scoped = true;
+                true
+            } else {
+                false
+            }
         })
         .collect();
-    if !caller_body.contains('!') {
-        return false;
+    if uses_body_scoped {
+        transparent_macro_name_rebound_for_names(index, &names)
+    } else {
+        index
+            .call_identity_memos
+            .transparent_macro_rebound(index, || {
+                transparent_macro_name_rebound_for_names(index, &names)
+            })
     }
+}
+
+fn transparent_macro_name_rebound_for_names(index: &RustIndex, names: &[&str]) -> bool {
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
@@ -3690,7 +3834,7 @@ fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool 
         .collect();
     let bound_anywhere = std::cell::OnceCell::new();
     index.files().iter().any(|(path, file)| {
-        if !may_bind_any(&file, &names) || sites(&file, path, &names, &names).is_empty() {
+        if !may_bind_any(&file, names) || sites(&file, path, names, names).is_empty() {
             return false;
         }
         let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
@@ -3707,8 +3851,18 @@ fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool 
             .copied()
             .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
             .collect();
-        !sites(&file, path, &names, &context).is_empty()
+        !sites(&file, path, names, &context).is_empty()
     })
+}
+
+#[cfg(test)]
+fn transparent_macro_name_rebound_uncached(index: &RustIndex) -> bool {
+    let names: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !BODY_SCOPED_TRANSPARENT_MACROS.contains(name))
+        .collect();
+    transparent_macro_name_rebound_for_names(index, &names)
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.
@@ -3737,7 +3891,7 @@ pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) 
 /// is opaque even under `std::` or `tracing::`: a crate alias
 /// (`use crate as tracing;`) can route the path to an exported user macro,
 /// and ripr does not resolve path roots here (#10351).
-fn caller_invokes_opaque_macro(body: &str, transparent_macros_rebound: bool) -> bool {
+pub(super) fn caller_invokes_opaque_macro(body: &str, transparent_macros_rebound: bool) -> bool {
     macro_invocation_is_unestablished(
         body,
         transparent_macros_rebound,

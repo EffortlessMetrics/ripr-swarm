@@ -512,10 +512,28 @@ fn proximity_tests_beside_a_helper_behind_a_tested_caller_are_not_a_revealed_gap
 fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), String> {
     use crate::domain::ExposureClass;
 
-    let class_for = |array_tail: &str| -> Result<ExposureClass, String> {
+    struct Workspace(PathBuf);
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let class_for = |array_tail: &str, test_body: &str| -> Result<ExposureClass, String> {
         let source = format!(
-            "pub struct Row {{\n    pub total: u32,\n}}\n\npub fn rows(a: u32, b: u32) -> [Row; 2] {{\n    {array_tail}\n}}\n\n#[test]\nfn pins_second_row() {{\n    let rows = rows(30, 3);\n    assert_eq!(rows[1].total, 33);\n}}\n"
+            "pub struct Row {{\n    pub total: u32,\n}}\n\npub fn rows(a: u32, b: u32) -> [Row; 2] {{\n    {array_tail}\n}}\n\n#[test]\nfn pins_second_row() {{\n    {test_body}\n}}\n"
         );
+        // The element authority requires a real dependency-closed Cargo
+        // context, just as the production array controls supply.
+        let root = Workspace(crate::analysis::facts::drop_in::temp_workspace(
+            "returned-array-evidence",
+            &[
+                (
+                    "Cargo.toml",
+                    "[package]\nname='array_evidence'\nversion='0.0.0'\nedition='2024'\n",
+                ),
+                ("src/lib.rs", &source),
+            ],
+        )?);
         let path = PathBuf::from("src/lib.rs");
         let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, &source)?;
         let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
@@ -524,7 +542,8 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
             files: [(path, facts)].into_iter().collect(),
             ..Default::default()
         });
-        crate::analysis::facts::compose_fixture_source_roles(&mut index, std::path::Path::new(""));
+        index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root.0);
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root.0);
         let owner = index
             .functions()
             .iter()
@@ -564,13 +583,29 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
         Ok(evidence.classify(&probe))
     };
     assert_eq!(
-        class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
+        class_for(
+            "[Row { total: { std::process::exit(0) } }, Row { total: a + b }]",
+            "let rows = rows(30, 3);\n    assert_eq!(rows[1].total, 33);"
+        )?,
         ExposureClass::WeaklyExposed
     );
     assert_eq!(
-        class_for("[Row { total: 0 }, Row { total: a + b }]")?,
+        class_for(
+            "[Row { total: 0 }, Row { total: a + b }]",
+            "let rows = rows(30, 3);\n    assert_eq!(rows[1].total, 33);"
+        )?,
         ExposureClass::Exposed
     );
+    for body in [
+        "let rows = rows(30, 3);\n    assert_eq!(rows[0].total, 0);",
+        "let mut rows = rows(30, 3);\n    rows[1].total = 33;\n    assert_eq!(rows[1].total, 33);",
+        "let _ = rows(30, 3);\n    let rows = [Row { total: 0 }, Row { total: 33 }];\n    assert_eq!(rows[1].total, 33);",
+    ] {
+        assert_eq!(
+            class_for("[Row { total: 0 }, Row { total: a + b }]", body)?,
+            ExposureClass::WeaklyExposed
+        );
+    }
     Ok(())
 }
 
@@ -1512,6 +1547,118 @@ fn gather_retains_selected_call_identity_without_completing_ledger_path() -> Res
         !forged.digest_matches(),
         "callee identity must be bound to semantic digest"
     );
+    Ok(())
+}
+
+// #1429 paired control: a predicate over direct parameters with a
+// genuinely missing equality row keeps the satisfiable bounded
+// repair and carries no static limitation.
+#[test]
+fn parameter_boundary_keeps_repair_prescription() -> Result<(), String> {
+    use crate::analysis::facts::CallFact;
+    use crate::domain::ExposureClass;
+
+    let probe = Probe {
+        before_condition: None,
+        id: ProbeId("probe:fixture:parameter-boundary".to_string()),
+        location: SourceLocation::new("src/lib.rs", 2, 1),
+        owner: Some(SymbolId("src/lib.rs::discounted_total".to_string())),
+        family: ProbeFamily::Predicate,
+        delta: DeltaKind::Control,
+        before: None,
+        after: Some("if amount >= discount_threshold {".to_string()),
+        expression: "if amount >= discount_threshold {".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    };
+    let owner = FunctionSummary {
+        id: SymbolId("src/lib.rs::discounted_total".to_string()),
+        name: "discounted_total".to_string(),
+        file: PathBuf::from("src/lib.rs"),
+        start_line: 1,
+        end_line: 7,
+        body: "pub fn discounted_total(amount: i32, discount_threshold: i32) -> i32 {\n    if amount >= discount_threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}"
+            .into(),
+        calls: Default::default(),
+        returns: Vec::new(),
+        literals: Default::default(),
+        source_role: FunctionSourceRole::Production,
+        attrs: Default::default(),
+        impl_attrs: Vec::new(),
+        nested_fn_names: Default::default(),
+        let_bindings: Default::default(),
+        item: Default::default(),
+        impl_context: Default::default(),
+    };
+    let threshold_test =
+        |name: &str, start: usize, line: usize, call: &str, body: &str| TestSummary {
+            name: name.to_string(),
+            file: PathBuf::from("tests/d.rs"),
+            start_line: start,
+            end_line: start + 2,
+            body: body.into(),
+            calls: vec![CallFact {
+                name: "discounted_total".to_string(),
+                line,
+                text: call.to_string().into(),
+            }]
+            .into(),
+            assertions: Vec::new(),
+            literals: Default::default(),
+            attrs: Default::default(),
+            nested_fn_names: Default::default(),
+            let_bindings: Default::default(),
+            generated: None,
+        };
+    let above = threshold_test(
+        "above_threshold",
+        4,
+        5,
+        "discounted_total(150, 100)",
+        "assert_eq!(discounted_total(150, 100), 140);",
+    );
+    let below = threshold_test(
+        "below_threshold",
+        8,
+        9,
+        "discounted_total(50, 100)",
+        "assert_eq!(discounted_total(50, 100), 50);",
+    );
+    let index = RustIndex::default();
+    let context = ProbeContext::new(
+        &probe,
+        Some(&owner),
+        vec![
+            (&above, RelationReason::DirectOwnerCall),
+            (&below, RelationReason::DirectOwnerCall),
+        ],
+        false,
+        &index,
+        true,
+    );
+    let evidence = ClassifiedProbeEvidence::gather(
+        &context,
+        "amount >= discount_threshold",
+        &crate::analysis::classify::TransitiveReachIndex::new(context.index),
+    );
+    let finding = build_finding(&context, ExposureClass::WeaklyExposed, evidence);
+
+    if finding.recommended_next_step.as_deref()
+        != Some(
+            "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+        )
+    {
+        return Err(format!(
+            "the genuine gap must keep its bounded repair, got {:?}",
+            finding.recommended_next_step
+        ));
+    }
+    if finding.static_limit_kind.is_some() {
+        return Err(format!(
+            "no static limitation applies to observed parameters, got {:?}",
+            finding.static_limit_kind
+        ));
+    }
     Ok(())
 }
 

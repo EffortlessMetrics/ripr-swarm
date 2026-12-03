@@ -31,22 +31,16 @@ fn write_fixture_file(path: &std::path::Path, content: &str) -> Result<(), Strin
     std::fs::write(path, content).map_err(|err| format!("write {}: {err}", path.display()))
 }
 
-fn list_compact_family_entries(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let dir = root
-        .join("target")
-        .join("ripr")
-        .join("cache")
-        .join("repo-compact-classified-seams")
-        .join(crate::analysis::seam_cache::COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|err| format!("read {}: {err}", dir.display()))? {
-        out.push(entry.map_err(|err| format!("read entry: {err}"))?.path());
-    }
-    out.sort();
-    Ok(out)
+/// Count the compact-family entries the production reader counts. A
+/// completed compact generation may be monolithic (one file in the plain
+/// layer) or windowed (one manifest per key in the sharded layer), so the
+/// count comes from the production counter rather than a second, narrower
+/// directory listing that cannot see a windowed publication.
+fn list_compact_family_entries(
+    root: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    crate::analysis::seam_cache::RepoSeamFactCache::at_compact_classified(root)
+        .stored_entry_paths()
 }
 
 /// #12506: a classified cold walk must publish the compact-classified

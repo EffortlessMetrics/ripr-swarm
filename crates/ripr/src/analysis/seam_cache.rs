@@ -698,11 +698,19 @@ pub(crate) struct CachedSeamLimitInfo {
 /// statement through the same owner-pin decision as `ripr check` (#12394).
 /// `1.158`: a bounded `.map(owner)` chain is credited at the first input where
 /// the change is visible (#12841).
+/// `1.159`: repo boundary evidence requires the boundary input and admitted
+/// discriminating oracle in the same test (#7490).
+/// `1.159`: proximity-only and unchanged-return-token oracles cannot discriminate (#12010).
+/// `1.160`: compose #7490 boundary pairing with #12010 assertion-local sink identity
+/// and return-delta confirmation; neither independent `1.159` is reusable.
+/// `1.161`: external imported observers cannot inherit collection sink identity.
 /// `1.159`: a cloned call-making callback cannot borrow an unrelated plain
 /// helper assertion (#13219). Raw file facts are unchanged; helper credit is
 /// recomputed after loading them.
 /// `1.160`: same-named receiver and free calls no longer lend one another an
 /// assertion oracle; real opposite-kind wrappers retain reach uncertainty (#12234).
+/// `1.162`: compose successor 1.161 with main callback/call-kind semantics.
+/// `1.163`: collection observers require importer-bound crate identities.
 /// `1.161`: owner-bound field snapshots carry the shared framework limit
 /// through full and compact evidence before recommendation admission (#13278).
 /// Panic markers also use the producer-owned discrimination prefix (#13291).
@@ -835,11 +843,16 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.217`: a rootless grouped drop-in import is verified by its own
 /// root, and body-scoped macro names join the scan only when invoked bare (#16388).
 /// `1.218`: an owner's receiver kind is read from its parameter list after
-/// the generics, including typed `self: &Self` receivers (#16352).
+/// the generics, including typed `self: &Self` receivers (#16352); the
+/// history-sync branch independently used `1.218` for composing its import
+/// (1.205) with protected swarm main (1.217) and public 352f9d796f (#16016).
 /// `1.219`: the transparent rebinding scan reads every transparent
 /// name as its standard macro unless an indexed file binds it (#16462).
 /// `1.220`: a match arm whose selecting input no visible test passes reads
 /// activation unknown instead of strongly gripped (#15359).
+/// `1.222`: join both `1.218` meanings — the history-sync import composition
+/// and receiver-kind reading after generics — with swarm main through
+/// eb93827b32 (#16016); 1.220–1.221 are claimed by concurrent lanes.
 /// `1.224`: expect-test fallback comparisons require their macro receiver (#7878).
 /// `1.225`: repo-seam reach stages carry the producer-owned typed
 /// `unresolved_reach_limit` through classified-seam cache round trips (#5492).
@@ -849,12 +862,20 @@ pub(crate) struct CachedSeamLimitInfo {
 /// pin beside legacy token matching (#7894).
 /// `1.229`:
 /// a target a manifest names with `path` is a crate root for macro
-/// visibility (#10298).
+/// visibility (#10298); 1.227 is claimed in flight (#16466).
+/// `1.229` (history-sync join): join the history-sync import composition
+/// with protected swarm main through 21c9a79e6 (#16016); the import's own
+/// `1.222` composition record and main's `1.220`/`1.224`/`1.225`/`1.226`/
+/// `1.228` meanings are all retained.
+/// `1.230` (history-sync join): the joined tree carried both `1.229` claims,
+/// so it took a fresh number (#16016).
 /// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
 /// payload is compared (#16400).
 /// `1.231`: a bare owner parameter or `let`-bound local returned as the changed
 /// tail reaches the return-value sink, and the matching owner-scoped name alone
 /// no longer confirms observation (#13037).
+/// `1.232` (history-sync join): the joined tree carried both `1.231` claims --
+/// the import's fresh number and #13037's bare-name return tail (#16016).
 /// `1.233`: import-path affinity for an owner inside an impl needs the test
 /// line to name its type or trait (#16523); 1.232 is claimed in flight
 /// (#16466).
@@ -1058,8 +1079,14 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `0.158`: same different-arm error-pin rule as full `1.156` (#12733, #12734).
 /// `0.159`: same audit claims-payload crediting as full `1.157` (#12394).
 /// `0.160`: same all-input `.map(owner)` visibility rule as full `1.158` (#12841).
+/// `0.161`: same boundary-oracle pairing as full `1.159` (#7490).
+/// `0.161`: same sink-identity and return-delta refusal as full `1.159` (#12010).
+/// `0.162`: same combined #7490/#12010 semantics as full `1.160`.
+/// `0.163`: same external-observer refusal as full `1.161`.
 /// `0.161`: same cloned-callback withholding as full `1.159` (#13219).
 /// `0.162`: same assertion call-kind refusal as full `1.160` (#12234).
+/// `0.164`: composed successor and main semantics, matching full 1.162.
+/// `0.165`: same importer-bound observer semantics as full 1.163.
 /// `0.163`: same field-snapshot and panic marker authority as full `1.161`.
 /// `0.164`: same computed-local boundary rule as full `1.162` (#12981).
 /// `0.165`: same sibling-variant error-pin grade as full `1.163` (#12836).
@@ -1112,18 +1139,25 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `0.217`: same json item-macro refusal as full `1.215` (#16388).
 /// `0.218`: same provider-failure limitation as full `1.216` (#10864).
 /// `0.219`: same rootless-group and body-scope reading as full `1.217` (#16388).
-/// `0.220`: same receiver kind reading after generics as full `1.218` (#16352).
+/// `0.220`: same receiver kind reading after generics as full `1.218`
+/// (#16352); the history-sync branch independently used `0.220` to match
+/// its composed-import full `1.218` (#16016).
 /// `0.221`: same transparent-context scan as full `1.219` (#16462).
 /// `0.222`: same unselected match-arm activation reading as full `1.220`
 /// (#15359).
+/// `0.224`: match joined full `1.222` (#16016).
 /// `0.226`: same expect-test fallback classification as full `1.224` (#7878).
 /// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
+/// `0.231` (history-sync join): match joined full `1.229` (#16016).
+/// `0.232` (history-sync join): the joined tree carried both `0.231` claims,
+/// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
+/// `0.234` (history-sync join): same joined-tree rule as full `1.232` (#16016).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
 const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 
@@ -1327,8 +1361,14 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 /// `0.158`: same different-arm error-pin rule as full `1.156` (#12733, #12734).
 /// `0.159`: same audit claims-payload crediting as full `1.157` (#12394).
 /// `0.160`: same all-input `.map(owner)` visibility rule as full `1.158` (#12841).
+/// `0.161`: same boundary-oracle pairing as full `1.159` (#7490).
+/// `0.161`: same sink-identity and return-delta refusal as full `1.159` (#12010).
+/// `0.162`: same combined #7490/#12010 semantics as full `1.160`.
+/// `0.163`: same external-observer refusal as full `1.161`.
 /// `0.161`: same cloned-callback withholding as full `1.159` (#13219).
 /// `0.162`: same assertion call-kind refusal as full `1.160` (#12234).
+/// `0.164`: composed successor and main semantics, matching full 1.162.
+/// `0.165`: same importer-bound observer semantics as full 1.163.
 /// `0.163`: same field-snapshot and panic marker authority as full `1.161`.
 /// `0.164`: same computed-local boundary rule as full `1.162` (#12981).
 /// `0.165`: same sibling-variant error-pin grade as full `1.163` (#12836).
@@ -1381,18 +1421,25 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 /// `0.217`: same json item-macro refusal as full `1.215` (#16388).
 /// `0.218`: same provider-failure limitation as full `1.216` (#10864).
 /// `0.219`: same rootless-group and body-scope reading as full `1.217` (#16388).
-/// `0.220`: same receiver kind reading after generics as full `1.218` (#16352).
+/// `0.220`: same receiver kind reading after generics as full `1.218`
+/// (#16352); the history-sync branch independently used `0.220` to match
+/// its composed-import full `1.218` (#16016).
 /// `0.221`: same transparent-context scan as full `1.219` (#16462).
 /// `0.222`: same unselected match-arm activation reading as full `1.220`
 /// (#15359).
+/// `0.224`: match joined full `1.222` (#16016).
 /// `0.226`: same expect-test fallback classification as full `1.224` (#7878).
 /// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
+/// `0.231` (history-sync join): match joined full `1.229` (#16016).
+/// `0.232` (history-sync join): the joined tree carried both `0.231` claims,
+/// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
+/// `0.234` (history-sync join): same joined-tree rule as full `1.232` (#16016).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 
@@ -1681,6 +1728,8 @@ mod semantic_identity_tests;
 mod store;
 pub(crate) use export::export_current;
 #[cfg(test)]
+pub(crate) use export::verify_current_export_for_test;
+#[cfg(test)]
 pub(crate) use scoped_inventory::SCOPED_INVENTORY_CACHE_SCHEMA_VERSION;
 pub(crate) use scoped_inventory::{
     PersistedScopedInventory, PersistedSeamLimit, RepoScopedInventoryCache,
@@ -1966,6 +2015,36 @@ pub(crate) struct RepoSeamCacheKey {
     /// Different limits produce different filenames, so a capped cache
     /// entry is never served for an unbounded run and vice-versa.
     pub(crate) seam_limit_key: String,
+}
+
+impl RepoSeamCacheKey {
+    /// Whether two keys describe the same workspace inputs. The effective
+    /// seam limit is a run parameter, not a workspace input: a widened
+    /// (repair) run publishes under a distinct limit identity for the very
+    /// same workspace, so the limit identity is compared separately.
+    pub(crate) fn same_workspace_inputs(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.analyzer_version == other.analyzer_version
+            && self.workspace_root_hash == other.workspace_root_hash
+            && self.files_content_hash == other.files_content_hash
+            && self.cfg_features_hash == other.cfg_features_hash
+            && self.config_hash == other.config_hash
+            && self.test_intent_hash == other.test_intent_hash
+            && self.suppressions_hash == other.suppressions_hash
+            && self.workspace_manifests_hash == other.workspace_manifests_hash
+            && self.lockfile_hash == other.lockfile_hash
+            && self.toolchain_hash == other.toolchain_hash
+    }
+
+    /// Whether `published` is this key's own limit identity or the widened
+    /// repair identity derived from it. A different base limit means the
+    /// effective limit changed after the key was minted.
+    pub(crate) fn limit_identity_matches(&self, published: &Self) -> bool {
+        published.seam_limit_key == self.seam_limit_key
+            || published
+                .seam_limit_key
+                .starts_with(&format!("{}_repair_", self.seam_limit_key))
+    }
 }
 
 const CARGO_INPUT_IDENTITY_UNAVAILABLE: &str = "cargo_configuration_identity_unavailable";
@@ -2842,27 +2921,6 @@ impl RepoModuleTreeScanCache {
     }
 }
 
-/// A published entry: a single-entry `*.json` file, or a per-key sharded
-/// directory holding `manifest.json`. Publication `.lock` files, temporary
-/// files and empty key directories left by a skipped or failed store are not
-/// entries, so they never earn a warm-rerun promise. This is a presence probe
-/// for the layer, not a hit check for the current workspace key.
-fn cache_entry_layer_has_any_entry(dir: &Path, sharded: bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        if sharded {
-            path.join("manifest.json").is_file()
-        } else {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-                && path.is_file()
-        }
-    })
-}
-
 /// Crate-private cache I/O surface. Holds the directory the cache lives
 /// in but not in-memory state; safe to construct cheaply per call.
 pub(crate) struct RepoSeamFactCache {
@@ -2959,11 +3017,46 @@ impl RepoSeamFactCache {
         [(self.dir.clone(), false), (self.sharded_dir.clone(), true)]
     }
 
+    /// The authoritative entries this cache holds. A published entry is a
+    /// single-entry `*.json` file, or a per-key sharded directory holding
+    /// `manifest.json`; publication `.lock` files, temporary files and empty
+    /// key directories left by a skipped or failed store are not entries, so
+    /// they never earn a warm-rerun promise. A completed publication may be
+    /// monolithic (one file in the plain layer) or windowed (one manifest per
+    /// key in the sharded layer), so both layers are counted the way the
+    /// reader counts them. One authority, so a caller cannot read a
+    /// publication as empty by looking at only one layer.
+    pub(crate) fn stored_entry_paths(&self) -> Result<Vec<PathBuf>, String> {
+        let mut entries = Vec::new();
+        for (dir, sharded) in self.entry_dirs() {
+            let Ok(read) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in read.flatten() {
+                let path = entry.path();
+                if sharded {
+                    let manifest = path.join("manifest.json");
+                    if manifest.is_file() {
+                        entries.push(manifest);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                    && path.is_file()
+                {
+                    entries.push(path);
+                }
+            }
+        }
+        entries.sort();
+        Ok(entries)
+    }
+
     /// True when either cache layer directory contains at least one entry.
     pub(crate) fn has_stored_entries(&self) -> bool {
-        self.entry_dirs()
-            .iter()
-            .any(|(dir, sharded)| cache_entry_layer_has_any_entry(dir, *sharded))
+        self.stored_entry_paths()
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false)
     }
 
     pub(crate) fn rooted_at(dir: PathBuf, sharded_dir: PathBuf, base: PathBuf) -> Self {
@@ -3081,6 +3174,26 @@ impl RepoSeamFactCache {
             None,
             lexical_fallback_files,
             store_limit,
+        )
+    }
+
+    /// Publish complete compact evidence while retaining one producer window at a time.
+    pub(crate) fn store_compact_classified_windows(
+        &self,
+        key: &RepoSeamCacheKey,
+        total_seams: usize,
+        lexical_fallback_files: &[PathBuf],
+        window_limit: usize,
+        producer: impl FnMut(usize) -> Result<Option<Vec<ClassifiedSeam>>, String>,
+    ) -> Result<CacheStoreStatus, String> {
+        store::publish_compact_windows(
+            self,
+            key,
+            total_seams,
+            lexical_fallback_files,
+            window_limit,
+            classified_seam_cache_encoded_shard_ceiling_bytes()?,
+            producer,
         )
     }
 

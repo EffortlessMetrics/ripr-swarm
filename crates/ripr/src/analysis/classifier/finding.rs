@@ -5,8 +5,16 @@ use crate::analysis::classify::{
     exact_error_variant, exact_oracle_gap_next_step, is_partial_eq_method, missing_evidence,
     oracle_crediting_relations, recommended_next_step, recommended_next_step_with_boundary,
     self_comparison_next_step, shared_owner_call_identity, stop_reasons,
-    wrapper_error_seam_expression,
+    unresolved_guard_error_edge, wrapper_error_seam_expression,
 };
+
+/// #1579: repair assignment for a changed error return behind a
+/// boolean guard the analyzer cannot carry the producing expression
+/// through. It must not prescribe a boundary or error-assertion test
+/// the suite already contains; the typed limitation names the guard
+/// edge static analysis cannot establish, deferring the
+/// discrimination verdict to real mutation testing.
+pub(in crate::analysis) const ERROR_RETURN_GUARD_UNRESOLVED_NEXT_STEP: &str = "Typed static limitation (rust_value_propagation_unresolved): ripr cannot statically resolve the changed error return's producing expression through the boolean guard, so it does not prescribe a boundary or error-assertion test the suite may already contain. Verify via real mutation testing whether the exact observer discriminates the producing expression.";
 use crate::analysis::rust_index::TestSummary;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -76,14 +84,52 @@ pub(in crate::analysis) fn build_finding_with_origins(
     mut evidence: ClassifiedProbeEvidence,
     origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
 ) -> Finding {
-    let missing = missing_evidence(
-        context.probe,
-        &class,
-        &evidence.infect,
-        &evidence.observe,
-        &evidence.discriminate,
-        &evidence.activation,
-    );
+    let arithmetic_transfer_unresolved = evidence.propagate.state == StageState::Unknown
+        && evidence
+            .propagate
+            .summary
+            .starts_with(crate::analysis::classify::ARITHMETIC_FIELD_LIMIT_PREFIX);
+    if arithmetic_transfer_unresolved {
+        // The arithmetic producer has established this field's exact observer.
+        // It has not established distinction preservation. Do not export the
+        // activation fallback's contrary claim that no field assertion exists.
+        let absent_field_assertion = format!(
+            "No field-value assertion observes the constructed field: {}",
+            context.probe.expression
+        );
+        evidence.activation.missing_discriminators.retain(|fact| {
+            !(fact.value == context.probe.expression
+                && fact.reason == absent_field_assertion
+                && fact.flow_sink.as_ref().is_some_and(|sink| {
+                    sink.kind == FlowSinkKind::StructField
+                        && sink.line == context.probe.location.line
+                        && sink.text == context.probe.expression
+                }))
+        });
+    }
+    let missing = if arithmetic_transfer_unresolved {
+        let mut missing = vec!["Preservation of distinct owner-field values through the verified arithmetic observer is unestablished under the actual overflow configuration".to_string()];
+        // Retain any different producer-established missing facts.
+        missing.extend(
+            evidence
+                .activation
+                .missing_discriminators
+                .iter()
+                .map(|fact| format!("{MISSING_DISCRIMINATOR_VALUE_PREFIX}{}", fact.value)),
+        );
+        missing.sort();
+        missing.dedup();
+        missing
+    } else {
+        missing_evidence(
+            context.probe,
+            &class,
+            &evidence.infect,
+            &evidence.observe,
+            &evidence.discriminate,
+            &evidence.activation,
+        )
+    };
     // #8999: for a user `PartialEq::eq`/`ne` owner only, a fixture/builder
     // word in a test that merely shares a file or a name token with the owner
     // says nothing about the inputs that reach it. When some related test
@@ -231,7 +277,25 @@ pub(in crate::analysis) fn build_finding_with_origins(
         .flatten()
         .filter(|fact| fact.reason.starts_with(ARM_UNSELECTED_REASON_PREFIX))
         .map(|fact| format!("{} =>", fact.value));
-    let recommended_next_step = if let Some(guard) = unentered_guard {
+    // #1579: a bare-guard predicate over a changed error return an
+    // exact observer already covers is unconfirmed, not
+    // established-missing. Prescribing a boundary or error-assertion
+    // test would instruct the user to add a test the suite already
+    // contains, so the typed static limitation replaces the
+    // prescription. The class stays `InfectionUnknown`: the gap is
+    // still visible, only the impossible repair assignment is withheld.
+    let error_guard_unresolved: Option<String> = if class == ExposureClass::InfectionUnknown {
+        bounded_error_guard_limitation(
+            context,
+            &evidence.flow_sinks,
+            context.owner_pin_syntax.unwrap_or(&fallback_pin_syntax),
+        )
+    } else {
+        None
+    };
+    let recommended_next_step = if arithmetic_transfer_unresolved {
+        Some("Typed static limitation (rust_value_propagation_unresolved): the existing exact field assertion observes an arithmetic wrapper, but ripr has not proved that distinct owner-field values remain distinct under the actual overflow configuration. Inspect that transfer and verify it with native mutation controls; no assertion repair is prescribed.".to_string())
+    } else if let Some(guard) = unentered_guard {
         Some(format!(
             "Add a related test input that enters `{guard}`; no related test call runs the changed line, so no assertion can observe it yet."
         ))
@@ -247,6 +311,8 @@ pub(in crate::analysis) fn build_finding_with_origins(
         Some("Inspect existing tests for activation of the changed `?` exit and whether their oracle constrains that path; static activation is unestablished.".to_string())
     } else if class == ExposureClass::WeaklyExposed && exact_oracle_covers_direct_sink {
         None
+    } else if error_guard_unresolved.is_some() {
+        Some(ERROR_RETURN_GUARD_UNRESOLVED_NEXT_STEP.to_string())
     } else if matches!(
         class,
         ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
@@ -391,6 +457,11 @@ pub(in crate::analysis) fn build_finding_with_origins(
                 .to_string(),
         );
     }
+    if let Some(reason) = &error_guard_unresolved {
+        evidence_lines.push(format!(
+            "Typed static limitation (rust_value_propagation_unresolved): {reason}, so the missing discriminator is unconfirmed and no boundary or error-assertion test is prescribed"
+        ));
+    }
     // RIPR-SPEC-0240: hand the refusal scope to the gap-admission post-pass,
     // which runs after every producer-named limit and consumes the marker.
     if class == ExposureClass::ReachableUnrevealed
@@ -436,7 +507,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
     }
 
     let (activation, files) = evidence.activation.into_public();
-    let finding = Finding {
+    let mut finding = Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
         id: context.probe.id.0.clone(),
@@ -459,7 +530,12 @@ pub(in crate::analysis) fn build_finding_with_origins(
         language: None,
         language_status: None,
         owner_kind: None,
-        static_limit_kind: None,
+        // #1579: carry the #3271 named limitation so CLI, ledger, gate,
+        // LSP, and packet projections consume the same limitation fact.
+        // The language adapter only assigns a limit when none is set,
+        // so this producer-assigned kind is never overwritten.
+        static_limit_kind: (error_guard_unresolved.is_some() || arithmetic_transfer_unresolved)
+            .then_some(StaticLimitKind::RustValuePropagationUnresolved),
         changed_sink: None,
         observed_sink: None,
         oracle_alignment: None,
@@ -470,6 +546,11 @@ pub(in crate::analysis) fn build_finding_with_origins(
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
         base_line: None,
     };
+    crate::analysis::classify::withhold_configured_error_projection_gap(&mut finding, context);
+    crate::analysis::classify::RefCellCounter::withhold_observer_dispatch_gap(
+        &mut finding,
+        &evidence.observer_dispatch_refusals,
+    );
     let receipt =
         origins.and_then(|_| crate::value_origins::ValueOrigins::prepare(&finding, files));
     if let (Some(origins), Some(receipt)) = (origins, receipt)
@@ -814,6 +895,71 @@ fn exact_oracle_aligns_with_sink(
             owner_name,
             test.body.as_str(),
         )
+    })
+}
+
+/// #1726 review: the guard producer accepts a strong assertion in any
+/// owner-calling test, so a strong assertion on an unrelated value
+/// could take the limitation. The consumer additionally requires the
+/// strong assertion to mention an identifier bound from an owner call
+/// (the same owner-bound authority `oracle_binds_sink_identity`
+/// applies to value sinks), so only an observer of the owner result
+/// withholds the prescription. A directly asserted owner call with no
+/// `let` binding stays fail-closed and keeps its repair.
+pub(super) fn bounded_error_guard_limitation(
+    context: &ProbeContext<'_>,
+    sinks: &[FlowSinkFact],
+    syntax: &OwnerPinSyntax,
+) -> Option<String> {
+    let owner = context.owner_fn?;
+    let observes = if context.probe.family == ProbeFamily::Predicate {
+        strong_assertion_observes_owner_result(&context.related_tests, Some(&owner.name))
+    } else {
+        context.related_tests.iter().any(|(test, relation)| {
+            relation.establishes_reach(true)
+                && bound_identifiers_from_owner_calls(&test.body, &owner.name)
+                    .iter()
+                    .any(|binding| {
+                        test.assertions.iter().any(|assertion| {
+                            assertion.strength == OracleStrength::Strong
+                                && contains_identifier(&assertion.text, binding)
+                        }) && crate::analysis::classify::current_unwrapped_error_binding(
+                            test,
+                            binding,
+                            owner,
+                            context.index,
+                            syntax,
+                        )
+                    })
+        })
+    };
+    observes.then(|| {
+        unresolved_guard_error_edge(
+            context.probe,
+            Some(owner),
+            &context.related_test_summaries(),
+            sinks,
+            context.helper_chain.as_ref(),
+            context.index,
+        )
+    })?
+}
+
+fn strong_assertion_observes_owner_result(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_name: Option<&str>,
+) -> bool {
+    let Some(owner_name) = owner_name else {
+        return false;
+    };
+    related_tests.iter().any(|(test, _)| {
+        let bound = bound_identifiers_from_owner_calls(&test.body, owner_name);
+        test.assertions.iter().any(|assertion| {
+            assertion.strength == OracleStrength::Strong
+                && bound
+                    .iter()
+                    .any(|name| contains_identifier(&assertion.text, name))
+        })
     })
 }
 

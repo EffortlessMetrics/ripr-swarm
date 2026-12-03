@@ -278,6 +278,17 @@ Updated:
 ## Pending — boundary_pairing_sibling_owner (22)
 
 Reason:
+RIPR-SPEC-0108: merge swarm main 4badffabd0 (#16460 Terms wording and 1.217 composed tree) on Linux 1.95.0
+
+Command:
+`cargo xtask goldens bless boundary_pairing_sibling_owner --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — boundary_pairing_sibling_owner (23)
+
+Reason:
 RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
 
 Command:

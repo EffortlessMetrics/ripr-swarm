@@ -167,15 +167,143 @@ pub(in crate::analysis) fn constant_tail_change(
     })
 }
 
-/// #14936: a deleted early-return guard whose returned constant is the
-/// value the candidate owner returns on every input.
+/// #14936: the base early return and candidate whole-body tail authenticated
+/// for a removed-line return probe.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::analysis) struct DeletedGuardAgreement {
+pub(in crate::analysis) struct DeletedGuardReturn {
     /// Raw text of the candidate owner's whole-body constant tail.
     pub(in crate::analysis) tail: String,
+    before_value: Const,
+    after_value: Const,
+    taken_argument: Option<i128>,
+    return_type: String,
+    trusted_source: bool,
 }
 
-impl DeletedGuardAgreement {
+impl DeletedGuardReturn {
+    pub(in crate::analysis) fn values_agree(&self) -> bool {
+        self.before_value == self.after_value
+    }
+
+    pub(in crate::analysis) fn established_agreement(&self) -> bool {
+        self.trusted_source && self.values_agree()
+    }
+
+    pub(in crate::analysis) fn supports_pin(
+        &self,
+        index: &RustIndex,
+        syntax: &super::OwnerPinSyntax,
+    ) -> bool {
+        if !self.trusted_source {
+            return false;
+        }
+        if let Some(element) = self
+            .return_type
+            .strip_prefix("Vec<")
+            .and_then(|ty| ty.strip_suffix('>'))
+        {
+            return INTEGER_SUFFIXES.contains(&element)
+                && super::owner_pin::builtin_type_unshadowed("Vec", index, syntax)
+                && super::owner_pin::builtin_type_unshadowed(element, index, syntax);
+        }
+        self.return_type == "bool"
+            && super::owner_pin::builtin_type_unshadowed("bool", index, syntax)
+    }
+
+    /// Every statement of a test used for positive credit must be one of its
+    /// indexed top-level comparisons. Nested, skipped and unmodeled statements
+    /// cannot lend a syntactic assertion a runtime path through the test.
+    pub(in crate::analysis) fn straight_comparisons(
+        &self,
+        owner: &str,
+        body: &str,
+        count: usize,
+        old_matches: bool,
+    ) -> bool {
+        let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(body) else {
+            return false;
+        };
+        let Some(function) = parsed.tree().syntax().children().find_map(ast::Fn::cast) else {
+            return false;
+        };
+        let Some(list) = function.body().and_then(|block| block.stmt_list()) else {
+            return false;
+        };
+        let mut assertions = 0;
+        for node in list.syntax().children() {
+            let Some(call) = node.descendants().find_map(ast::MacroCall::cast) else {
+                return false;
+            };
+            // The comparison itself must occupy this top-level statement.
+            // A nested match, conditional or extension method is outside this proof.
+            let same_statement = node.text().to_string();
+            let call_text = call.syntax().text().to_string();
+            if same_statement.trim().trim_end_matches(';').trim()
+                != call_text.trim().trim_end_matches(';').trim()
+                || self
+                    .compared_call(owner, &call_text)
+                    .is_none_or(|(_, baseline)| baseline != old_matches)
+            {
+                return false;
+            }
+            assertions += 1;
+        }
+        assertions == count && assertions > 0
+    }
+
+    /// A direct equality can separate distinct returns only for an argument
+    /// known to enter the old guard and an expected value one side returns.
+    pub(in crate::analysis) fn compared_call<'a>(
+        &self,
+        owner: &str,
+        assertion: &'a str,
+    ) -> Option<(&'a str, bool)> {
+        let assertion = assertion.trim();
+        if !assertion.starts_with("assert_eq!") {
+            return None;
+        }
+        let operands = super::assertion_comparison_operands(assertion)?;
+        for (call, expected) in [(operands[0], operands[1]), (operands[1], operands[0])] {
+            if !super::owner_pin::is_whole_free_owner_call(call, owner) {
+                continue;
+            }
+            let argument = call
+                .trim()
+                .strip_prefix(owner)?
+                .trim()
+                .strip_prefix('(')?
+                .strip_suffix(')')?
+                .trim();
+            if !self.values_agree()
+                && self
+                    .taken_argument
+                    .zip(argument.parse::<i128>().ok())
+                    .is_none_or(|(guard, input)| guard != input)
+            {
+                continue;
+            }
+            let expected_value = if self
+                .return_type
+                .strip_prefix("Vec<")
+                .and_then(|s| s.strip_suffix('>'))
+                .is_some_and(|ty| INTEGER_SUFFIXES.contains(&ty))
+                && compact(expected)
+                    == format!("{}::new()", self.return_type.replacen("Vec<", "Vec::<", 1))
+            {
+                Const::List {
+                    vec: true,
+                    elements: Vec::new(),
+                }
+            } else {
+                whole_body_constant_tail(&format!("fn expected() {{ {expected} }}"))?.value
+            };
+            if expected_value == self.before_value || expected_value == self.after_value {
+                return Some((call, expected_value == self.before_value));
+            }
+        }
+        None
+    }
+
     /// The discriminate-stage summary that replaces a credited oracle.
     pub(in crate::analysis) fn summary(&self) -> String {
         format!(
@@ -186,8 +314,8 @@ impl DeletedGuardAgreement {
 }
 
 /// #14936: whether the removed-only `return_value` probe `probe` is a
-/// deleted `if <cond> { return <constant>; }` guard whose constant equals
-/// what the candidate owner now returns for every input.
+/// deleted `if <cond> { return <constant>; }` guard and the new owner returns
+/// a single constant. Distinct values also require a known guard input.
 ///
 /// On the base side an input that takes the guard returns the guard's
 /// constant; on the candidate side every input returns the owner's
@@ -195,10 +323,10 @@ impl DeletedGuardAgreement {
 /// assertion on the owner's return can tell the guard's deletion apart on the
 /// inputs it handled, so an exact pin is no discriminator for it.
 ///
-/// This only ever withholds credit, so it reads more loosely than the
-/// admission in [`constant_tail_change`]: `Vec::new()` and `String::new()`
-/// read as empty values, and a possibly rebound `vec!` is not refused. It
-/// fails closed (keeps today's reading) on everything else:
+/// Equal folded values may withhold credit. A positive discriminator also
+/// requires trusted constructor, type and macro identities in both revisions,
+/// an input that takes the old guard and consistent exact comparisons on the
+/// resolved owner. The source shape refuses:
 ///
 /// - a probe that is not removed-only, or whose owner or file differ;
 /// - a candidate body that is not one constant tail (any statement, early
@@ -209,14 +337,15 @@ impl DeletedGuardAgreement {
 /// - a deleted line that is not the base body's first statement, not a
 ///   guard with no `else` whose block is exactly one `return <constant>`,
 ///   or not the removed line the probe stands on;
-/// - constants that do not fold to the same value.
-pub(in crate::analysis) fn deleted_guard_agreement(
+/// - differing constants without a provable guard input and distinct values.
+pub(in crate::analysis) fn deleted_guard_return(
     probe: &Probe,
     owner: &FunctionSummary,
     changed: &ChangedFile,
     index: &RustIndex,
     modules: &ModuleDeclarations,
-) -> Option<DeletedGuardAgreement> {
+    base_may_rebind: bool,
+) -> Option<DeletedGuardReturn> {
     if probe.family != ProbeFamily::ReturnValue
         || probe.after.is_some()
         || probe.owner.as_ref() != Some(&owner.id)
@@ -245,7 +374,8 @@ pub(in crate::analysis) fn deleted_guard_agreement(
         return None;
     }
     let (tail_value, tail_text) = whole_body_agreement_tail(&base.new_text)?;
-    let (guard_value, guard_text, guard_offset) = first_statement_return_guard(&base.old_text)?;
+    let (guard_value, guard_text, guard_offset, taken_argument, return_type) =
+        first_statement_return_guard(&base.old_text)?;
     let guard_line = base.old_first_line + base.old_text.get(..guard_offset)?.matches('\n').count();
     // The guard is exactly the removed line this probe stands on.
     // Compare trimmed text, not whitespace-collapsed text: a collapse would
@@ -260,7 +390,89 @@ pub(in crate::analysis) fn deleted_guard_agreement(
     {
         return None;
     }
-    (guard_value == tail_value).then_some(DeletedGuardAgreement { tail: tail_text })
+    if guard_value != tail_value
+        && (taken_argument.is_none() || !distinct(&guard_value, &tail_value))
+    {
+        return None;
+    }
+    let trusted_source = !base_may_rebind
+        && !super::activation::macro_names_rebound(index, &TRUSTED_MACROS)
+        && base.old_text.split_once('{')?.0.trim() == base.new_text.split_once('{')?.0.trim()
+        && (owner.file.ends_with("src/lib.rs") || owner.file.ends_with("src/main.rs"))
+        && guard_prelude_identity(new_source, base.new_first_line, &owner.name)
+        && crate::analysis::diff::reconstruct_old_source(new_source, changed)
+            .is_some_and(|old| guard_prelude_identity(&old, base.old_first_line, &owner.name));
+    Some(DeletedGuardReturn {
+        tail: tail_text,
+        before_value: guard_value,
+        after_value: tail_value,
+        taken_argument,
+        return_type,
+        trusted_source,
+    })
+}
+
+/// The returned type and its constructor are resolved in each full source
+/// revision. A matching function signature alone does not give the old
+/// `Vec::new()` the candidate's prelude binding. External module bodies can
+/// export a macro into the root, even without `#[macro_use]`. A removed
+/// module body need not have a ChangedFile, so this proof stops at that edge.
+fn guard_prelude_identity(source: &str, line: usize, owner: &str) -> bool {
+    let Some(scopes) = crate::analysis::syntax::name_scopes_for_fn(source, line, owner) else {
+        return false;
+    };
+    let names = ["std", "Vec", "String", "vec", "bool"];
+    if scopes.scopes.iter().any(|scope| {
+        !scope.globs.is_empty()
+            || scope.block_globs
+            || names.iter().chain(INTEGER_SUFFIXES.iter()).any(|name| {
+                scope.defines.contains(*name)
+                    || scope.child_modules.contains(*name)
+                    || scope.block_binds(name)
+                    || scope.imports_of(name).any(|binding| {
+                        !matches!(binding, crate::analysis::syntax::UseBinding::Path(path)
+                            if (*name == "Vec" && path == &["std", "vec", "Vec"])
+                                || (*name == "String" && path == &["std", "string", "String"]))
+                    })
+            })
+    }) {
+        return false;
+    }
+    let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    !parsed.tree().syntax().descendants().any(|node| {
+        ast::Module::cast(node.clone()).is_some_and(|module| module.item_list().is_none())
+            || ast::Attr::cast(node.clone()).is_some_and(|attr| {
+                let target = attr.syntax().parent();
+                let text = attr.syntax().text().to_string();
+                match compact(&text).as_str() {
+                    _ if crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+                        &text,
+                    ) =>
+                    {
+                        !target.is_some_and(|item| {
+                            ast::Module::can_cast(item.kind())
+                                && crate::analysis::syntax::source_item_builtin_name_holds(
+                                    "cfg", &item,
+                                )
+                        })
+                    }
+                    "#[test]" => !target.is_some_and(|item| {
+                        ast::Fn::can_cast(item.kind())
+                            && crate::analysis::syntax::source_item_builtin_name_holds(
+                                "test", &item,
+                            )
+                    }),
+                    _ => true,
+                }
+            })
+            || ast::MacroCall::cast(node).is_some_and(|call| {
+                call.path().is_none_or(|path| {
+                    !TRUSTED_MACROS.contains(&path.syntax().text().to_string().as_str())
+                })
+            })
+    })
 }
 
 /// The folded value and raw text of the tail of the one function in `text`
@@ -291,7 +503,9 @@ fn whole_body_agreement_tail(text: &str) -> Option<(Const, String)> {
 /// The folded returned constant, raw text and byte offset of the first
 /// statement of the one function in `text` when that statement is
 /// `if <cond> { return <constant>; }` with no `else`.
-fn first_statement_return_guard(text: &str) -> Option<(Const, String, usize)> {
+fn first_statement_return_guard(
+    text: &str,
+) -> Option<(Const, String, usize, Option<i128>, String)> {
     let parse = crate::analysis::syntax::parse_clean_source_file(text)?;
     let mut items = parse.tree().syntax().children();
     let function = ast::Fn::cast(items.next()?)?;
@@ -320,16 +534,36 @@ fn first_statement_return_guard(text: &str) -> Option<(Const, String, usize)> {
         return None;
     };
     let value = fold_agreement_value(&returned.expr()?)?;
+    let return_type = compact(&function.ret_type()?.ty()?.syntax().text().to_string());
+    let taken_argument = (|| {
+        let params = function.param_list()?;
+        let mut params = params.params();
+        let param = params.next()?;
+        if params.next().is_some()
+            || !INTEGER_SUFFIXES.contains(&param.ty()?.syntax().text().to_string().as_str())
+        {
+            return None;
+        }
+        let name = param.pat()?.syntax().text().to_string();
+        let condition = guard.condition()?.syntax().text().to_string();
+        let (lhs, rhs) = condition.split_once("==")?;
+        (lhs.trim() == name)
+            .then(|| rhs.trim().parse::<i128>().ok())
+            .flatten()
+    })();
     let range = statement.syntax().text_range();
     Some((
         value,
         statement.syntax().text().to_string(),
         usize::from(range.start()),
+        taken_argument,
+        return_type,
     ))
 }
 
 /// [`fold`], plus a bare `Vec::new()` or `String::new()` read as the empty
-/// value. Used only where a match withholds credit.
+/// value. A positive comparison separately verifies the prelude bindings in
+/// both revisions before trusting these syntactic spellings.
 fn fold_agreement_value(expr: &ast::Expr) -> Option<Const> {
     if let ast::Expr::CallExpr(call) = expr
         && call.arg_list()?.args().next().is_none()
