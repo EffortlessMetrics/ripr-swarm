@@ -1034,3 +1034,78 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
     assert!(!invisible(CAP, "n.min(5)", "n.max(6)", low)?);
     Ok(())
 }
+
+/// #16968: the reached-tail pin's operands, with the own-crate path spelled
+/// bare and a `let` the assertion names resolved, are the bare owner call
+/// and the other compared operand. A path the caller did not establish, a
+/// second owner call or a non-equality assertion yields none.
+#[test]
+fn reached_tail_pin_operands_spell_the_established_path_bare() -> Result<(), String> {
+    let source = r#"pub fn oneline(n: u32) -> u32 {
+    if n > 9 { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn qualified() {
+        assert_eq!(pkg::oneline(50), 2);
+        assert_eq!(1, pkg::oneline(5));
+        let got = pkg::oneline(50);
+        assert_eq!(got, 2);
+        assert_eq!(pkg::oneline(50), pkg::oneline(51));
+        assert!(pkg::oneline(50) > 1);
+    }
+}
+"#;
+    let adapter = RaRustSyntaxAdapter;
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "oneline")
+        .ok_or("owner function is indexed")?;
+    let test = facts
+        .tests
+        .iter()
+        .find(|test| test.name == "qualified")
+        .ok_or("test is indexed")?;
+    let operands =
+        |oracle: &str, path: Option<&str>| reached_tail_pin_operands(owner, oracle, path, test);
+    let pair = |call: &str, expected: &str| Some((call.to_string(), expected.to_string()));
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2")
+    );
+    assert_eq!(
+        operands("assert_eq!(1, pkg::oneline(5));", Some("pkg::oneline")),
+        pair("oneline(5)", "1"),
+        "the expected side may come first"
+    );
+    assert_eq!(
+        operands("assert_eq!(got, 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2"),
+        "a `let` the assertion names is read through its initializer"
+    );
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", None),
+        None,
+        "an unestablished qualified path is not read as the owner call"
+    );
+    assert_eq!(
+        operands(
+            "assert_eq!(pkg::oneline(50), pkg::oneline(51));",
+            Some("pkg::oneline")
+        ),
+        None,
+        "two owner calls leave no fixed expected operand"
+    );
+    assert_eq!(
+        operands("assert!(pkg::oneline(50) > 1);", Some("pkg::oneline")),
+        None,
+        "an ordering assertion has no equality operands"
+    );
+    Ok(())
+}

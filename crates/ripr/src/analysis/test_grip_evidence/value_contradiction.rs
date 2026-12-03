@@ -3579,20 +3579,7 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     test: &TestSummary,
     constant: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> bool {
-    // `qualified_owner_path` is the one path the caller established as the
-    // owner's own-crate spelling (`pkg::owner`). The assertion and the test
-    // body are read with that path spelled bare, together, so a `let` the
-    // assertion names is still found by the assertion's own position.
-    let spelled = qualified_owner_path.and_then(|path| {
-        let oracle = spell_path_bare(oracle_text, path, &owner.name);
-        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
-        (oracle.is_some() || body.is_some()).then(|| {
-            (
-                oracle.unwrap_or_else(|| oracle_text.to_string()),
-                body.unwrap_or_else(|| test.body.as_str().to_string()),
-            )
-        })
-    });
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
     let (oracle_text, test_body) = match &spelled {
         Some((oracle, body)) => (oracle.as_str(), body.as_str()),
         None => (oracle_text, test.body.as_str()),
@@ -3606,6 +3593,64 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
+}
+
+/// `qualified_owner_path` is the one path the caller established as the
+/// owner's own-crate spelling (`pkg::owner`). The assertion and the test
+/// body are read with that path spelled bare, together, so a `let` the
+/// assertion names is still found by the assertion's own position. `None`
+/// when there is no such path or neither text spells it.
+fn spell_owner_bare(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    qualified_owner_path.and_then(|path| {
+        let oracle = spell_path_bare(oracle_text, path, &owner.name);
+        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
+        (oracle.is_some() || body.is_some()).then(|| {
+            (
+                oracle.unwrap_or_else(|| oracle_text.to_string()),
+                body.unwrap_or_else(|| test.body.as_str().to_string()),
+            )
+        })
+    })
+}
+
+/// #16968: the bare owner call and the expected operand of the equality
+/// [`return_seam_tail_reached_by_call`] reads, with the own-crate
+/// `qualified_owner_path` spelled bare and each compared operand resolved
+/// through the `let` it names. `None` unless the assertion compares exactly
+/// one bare owner call with one other operand. This only reports the
+/// operands; it decides nothing, so a caller pairs it with the reached-tail
+/// pin and asks the owner pin's closed reader whether the pin names one of
+/// the two versions' values.
+pub(in crate::analysis) fn reached_tail_pin_operands(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
+    let (oracle_text, test_body) = match &spelled {
+        Some((oracle, body)) => (oracle.as_str(), body.as_str()),
+        None => (oracle_text, test.body.as_str()),
+    };
+    let operands = assertion_operands(oracle_text, test_body);
+    let [first, second] = <[ResolvedOperand; 2]>::try_from(operands).ok()?;
+    let (first, second) = (
+        first.text.trim().to_string(),
+        second.text.trim().to_string(),
+    );
+    match (
+        owner_call_arguments(&first, &owner.name).is_some(),
+        owner_call_arguments(&second, &owner.name).is_some(),
+    ) {
+        (true, false) => Some((first, second)),
+        (false, true) => Some((second, first)),
+        _ => None,
+    }
 }
 
 /// `text` with every occurrence of `path` that is a whole path (not the tail

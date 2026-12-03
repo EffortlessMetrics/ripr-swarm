@@ -1,0 +1,15 @@
+# Registers the own-crate qualified pin of a one-line tail `if` arm (#16968)
+# under RIPR-SPEC-0443.
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::reached_tail_pin_operands_spell_the_established_path_bare",
+  "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_crate_qualified_pin_on_the_changed_arm_is_exposed",
+  "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::the_bare_imported_spelling_keeps_its_credit",
+  "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed",
+]
+fixtures = [
+  "fixtures/rust_return_value_inline_tail_if_arm_crate_qualified",
+  "fixtures/rust_return_value_inline_tail_if_arm_crate_qualified_other_branch",
+  "fixtures/rust_return_value_inline_tail_if_arm_crate_qualified_neither_version",
+]

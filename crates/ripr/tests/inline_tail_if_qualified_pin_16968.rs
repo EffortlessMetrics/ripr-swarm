@@ -1,0 +1,150 @@
+//! #16968: a changed value arm of a one-line tail `if`
+//! (`if n > 9 { 2 } else { 1 }` -> `if n > 9 { 3 } else { 1 }`) read
+//! `weakly_exposed` when an integration test pinned the owner through the
+//! package's own library path (`assert_eq!(pkg::oneline(50), 2)`), while the
+//! same arm on a line of its own was `exposed`. Only the owner-return pin may
+//! confirm a one-line arm (#15274), and it reads a bare owner call only.
+//!
+//! The reached-tail pin now establishes the own-crate spelling and runs the
+//! owner into the changed arm, and the owner pin's closed reader must still
+//! show that the pinned value is one of the two versions' results there.
+//! A pin on the other arm, or on a value neither version returns there,
+//! stays below `exposed`.
+
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const LIB: &str = "pub fn oneline(n: u32) -> u32 {
+    if n > 9 { 3 } else { 1 }
+}
+";
+
+const PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn oneline(n: u32) -> u32 {
+-    if n > 9 { 2 } else { 1 }
++    if n > 9 { 3 } else { 1 }
+ }
+";
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl TempRepo {
+    fn create(tests: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-inline-arm-qualified-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let repo = Self { root };
+        repo.write(
+            "Cargo.toml",
+            "[package]\nname = \"pkg\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )?;
+        repo.write("src/lib.rs", LIB)?;
+        repo.write("tests/oneline.rs", tests)?;
+        repo.write("diff.patch", PATCH)?;
+        Ok(repo)
+    }
+
+    fn write(&self, relative: &str, content: &str) -> Result<(), String> {
+        let path = self.root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create {} failed: {error}", parent.display()))?;
+        }
+        std::fs::write(&path, content)
+            .map_err(|error| format!("write {} failed: {error}", path.display()))
+    }
+
+    fn arm_finding(&self) -> Result<Finding, String> {
+        let output = check_workspace(CheckInput {
+            root: self.root.clone(),
+            base: None,
+            diff_file: Some(self.root.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let mut arm = output.findings.into_iter().filter(|finding| {
+            finding.probe.family == ProbeFamily::ReturnValue
+                && finding.probe.location.line == 2
+                && finding.probe.expression == "3"
+        });
+        match (arm.next(), arm.next()) {
+            (Some(finding), None) => Ok(finding),
+            other => Err(format!(
+                "premise: exactly one return_value finding for `3` on line 2, got {other:?}"
+            )),
+        }
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn class_of(prelude: &str, body: &str) -> Result<ExposureClass, String> {
+    let tests = format!("{prelude}#[test]\nfn pins() {{\n    {body}\n}}\n");
+    Ok(TempRepo::create(&tests)?.arm_finding()?.class)
+}
+
+#[test]
+fn premise_the_patch_changes_only_the_inline_arm() {
+    assert_eq!(LIB.lines().nth(1), Some("    if n > 9 { 3 } else { 1 }"));
+    assert!(PATCH.contains("-    if n > 9 { 2 } else { 1 }\n+    if n > 9 { 3 } else { 1 }\n"));
+}
+
+#[test]
+fn a_crate_qualified_pin_on_the_changed_arm_is_exposed() -> Result<(), String> {
+    for body in [
+        // The old value: the test fails on the new code.
+        "assert_eq!(pkg::oneline(50), 2);",
+        // The new value: the test fails on the old code.
+        "assert_eq!(pkg::oneline(50), 3);",
+        // The issue's test: one assertion per arm.
+        "assert_eq!(pkg::oneline(50), 2);\n    assert_eq!(pkg::oneline(5), 1);",
+        "let got = pkg::oneline(50);\n    assert_eq!(got, 2);",
+    ] {
+        assert_eq!(class_of("", body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_bare_imported_spelling_keeps_its_credit() -> Result<(), String> {
+    assert_eq!(
+        class_of("use pkg::oneline;\n", "assert_eq!(oneline(50), 2);")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed()
+-> Result<(), String> {
+    for body in [
+        // The input takes the other arm, which both versions return.
+        "assert_eq!(pkg::oneline(5), 1);",
+        // The pinned value is neither version's result on the changed arm.
+        "assert_eq!(pkg::oneline(50), 7);",
+        // The argument is not a literal the closed reader folds.
+        "let n = 50;\n    assert_eq!(pkg::oneline(n), 2);",
+        // Not an exact pin.
+        "assert!(pkg::oneline(50) > 1);",
+        "assert_ne!(pkg::oneline(50), 1);",
+    ] {
+        assert_ne!(class_of("", body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
