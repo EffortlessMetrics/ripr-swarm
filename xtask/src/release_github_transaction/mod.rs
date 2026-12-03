@@ -10,22 +10,54 @@
 //! The exact annotated tag is reserved by ripr#1652 before this transaction;
 //! no decision or rehearsal step creates or replaces it.
 
+mod custody;
 mod driver;
 #[cfg(test)]
 mod driver_tests;
+mod http;
 mod inventory;
 pub(crate) mod model;
 mod observe;
 #[cfg(test)]
 mod observe_tests;
+mod origin;
+mod origin_archive;
+mod origin_http;
 mod plan;
 mod simulate;
 #[cfg(test)]
 mod tests;
+mod workflow_input_bundle;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+pub(crate) use custody::inspect_retained_github_payload;
+pub(crate) use origin::CapturedRetained;
+pub(crate) use workflow_input_bundle::capture_workflow_input_bundle;
+
+/// Capture the complete retained catalog through fixed-host GETs. The
+/// authorizer's sealed input value is required; a diagnostic receipt or
+/// caller-shaped catalog cannot construct this production capture.
+pub(crate) fn capture_retained_inputs(
+    ship: &crate::release_authority::publication_inputs::VerifiedShipInputs,
+) -> Result<CapturedRetained<'_>, String> {
+    CapturedRetained::capture(&mut origin_http::OriginRead, ship)
+}
+
+#[cfg(test)]
+pub(crate) use observe::{GitHubRead as RetainedOriginReader, Response as RetainedOriginResponse};
+
+/// Substitute only the byte-read I/O in the joined authority control. The
+/// real sealed input constructor and complete capture still run unchanged.
+#[cfg(test)]
+pub(crate) fn capture_retained_inputs_with_reader<'a>(
+    ship: &'a crate::release_authority::publication_inputs::VerifiedShipInputs,
+    reader: &mut dyn RetainedOriginReader,
+) -> Result<CapturedRetained<'a>, String> {
+    CapturedRetained::capture(reader, ship)
+}
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str, what: &str) -> Result<T, String> {
     let bytes =

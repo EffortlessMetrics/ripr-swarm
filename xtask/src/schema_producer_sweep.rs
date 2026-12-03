@@ -602,12 +602,12 @@ pub(crate) fn precommit_schema_sweep(changed: &[String]) -> Result<(), String> {
     let changed = changed.as_slice();
     let Some(trigger) = sweep_trigger(changed) else {
         println!(
-            "schema-producer-sweep: skipped, no schema or JSON document changed vs origin/main"
+            "schema-producer-sweep: skipped, no schema or JSON document in the selected change set"
         );
         return Ok(());
     };
     println!(
-        "schema-producer-sweep: running on the working tree because `{trigger}` changed vs origin/main"
+        "schema-producer-sweep: running on the working tree because `{trigger}` is in the selected change set"
     );
     schema_producer_sweep(&["--worktree".to_string()])
 }
