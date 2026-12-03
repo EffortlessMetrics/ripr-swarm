@@ -92,6 +92,22 @@ fn workflow_verifier_refuses_caller_substituted_event_facts() {
             verify_ship_inputs(&args).is_err_and(|error| error.contains("unknown argument")),
             "ship input verifier: {forbidden}"
         );
+        assert!(
+            verify_retained_inputs(&args).is_err_and(|error| {
+                error.starts_with(&format!("unknown argument `{forbidden}`\n"))
+            }),
+            "retained input verifier: {forbidden}"
+        );
+        assert!(
+            record_publication_start(&args).is_err_and(|error| error.contains("unknown argument")),
+            "publication start accepted {forbidden}"
+        );
+        assert!(
+            verify_publication_route(&args).is_err_and(|error| {
+                error.starts_with(&format!("unknown argument `{forbidden}`\n"))
+            }),
+            "publication route verifier: {forbidden}"
+        );
     }
 }
 

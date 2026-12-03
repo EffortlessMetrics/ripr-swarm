@@ -3102,14 +3102,96 @@ mod tests {
             let source = std::fs::read_to_string(root.join(control.source))
                 .map_err(|err| format!("read {}: {err}", control.source))?;
             let leaf = control.test.rsplit("::").next().unwrap_or(control.test);
+            let needle = format!("fn {leaf}(");
+            // A `tests` module moved out of line keeps the owner as its source
+            // and its body in the owner-local `tests.rs` (#15193).
+            let in_owner_tests = || {
+                owner_tests_file(control.source, control.test)
+                    .and_then(|path| std::fs::read_to_string(root.join(path)).ok())
+                    .is_some_and(|tests| tests.contains(&needle))
+            };
             assert!(
-                source.contains(&format!("fn {leaf}(")),
+                source.contains(&needle) || in_owner_tests(),
                 "{} does not define `{leaf}` for control {}",
                 control.source,
                 control.test
             );
         }
         Ok(())
+    }
+
+    /// `a/b.rs` or `a/b/mod.rs` with a `tests::` control keeps the moved
+    /// body in `a/b/tests.rs`; crate roots keep it in `a/tests.rs`.
+    fn owner_tests_file(owner: &str, test: &str) -> Option<String> {
+        // Only a control directly in the owner's own `tests` module
+        // (`<owner module>::tests::<name>`): another module's `tests`, or a
+        // module nested under `tests`, names no function of that file.
+        let (module, _) = test.rsplit_once("::")?;
+        let (_, src_relative) = owner.split_once("/src/")?;
+        let dir = ["mod.rs", "lib.rs", "main.rs"]
+            .iter()
+            .find_map(|root| {
+                (src_relative == *root)
+                    .then_some("")
+                    .or_else(|| src_relative.strip_suffix(&format!("/{root}")))
+            })
+            .or_else(|| src_relative.strip_suffix(".rs"))?;
+        let owner_module = dir.replace('/', "::");
+        let expected = if owner_module.is_empty() {
+            "tests".to_string()
+        } else {
+            format!("{owner_module}::tests")
+        };
+        if module != expected {
+            return None;
+        }
+        let (crate_src, _) = owner.split_at(owner.len() - src_relative.len());
+        Some(if dir.is_empty() {
+            format!("{crate_src}tests.rs")
+        } else {
+            format!("{crate_src}{dir}/tests.rs")
+        })
+    }
+
+    #[test]
+    fn owner_tests_file_follows_out_of_line_tests_modules() {
+        assert_eq!(
+            owner_tests_file(
+                "crates/ripr/src/analysis/seam_cache.rs",
+                "analysis::seam_cache::tests::x"
+            )
+            .as_deref(),
+            Some("crates/ripr/src/analysis/seam_cache/tests.rs")
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/src/lsp/mod.rs", "lsp::tests::x").as_deref(),
+            Some("crates/ripr/src/lsp/tests.rs")
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/tests/native_path_roots.rs", "spaced_root_case"),
+            None
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/src/lsp/mod.rs", "lsp::tests::nested::x"),
+            None
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/src/lib.rs", "tests::x").as_deref(),
+            Some("crates/ripr/src/tests.rs")
+        );
+        // Another module's `tests`, or a `tests` nested deeper under the owner,
+        // must not borrow the owner's tests.rs.
+        for test in [
+            "analysis::unrelated::tests::x",
+            "analysis::seam_cache::tests::nested::tests::x",
+            "tests::x",
+        ] {
+            assert_eq!(
+                owner_tests_file("crates/ripr/src/analysis/seam_cache.rs", test),
+                None,
+                "{test}"
+            );
+        }
     }
 
     #[test]
