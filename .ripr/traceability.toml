@@ -8365,6 +8365,7 @@ tests = [
   "crates/ripr/src/app/receipt/tests.rs::bounded_receipt_file_stem_preserves_short_and_percent_boundaries",
   "crates/ripr/src/app/receipt/tests.rs::bounded_receipt_file_stem_handles_multibyte_prefix_boundaries",
   "crates/ripr/tests/cli_smoke.rs::receipt_write_then_check_exits_zero",
+  "crates/ripr/tests/cli_smoke.rs::receipt_check_requires_a_nonblank_verify_command",
   "crates/ripr/tests/cli_smoke.rs::receipt_write_with_packet_id_smoke",
   "crates/ripr/tests/cli_smoke.rs::receipt_write_missing_gap_exits_nonzero_smoke",
   "crates/ripr/tests/cli_smoke.rs::receipt_write_invalid_status_exits_nonzero_smoke",
