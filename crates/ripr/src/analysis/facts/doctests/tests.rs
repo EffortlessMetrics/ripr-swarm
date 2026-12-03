@@ -928,7 +928,10 @@ fn unchanged_doctest_manifest_is_read_under_the_metadata_limit() -> Result<(), B
     );
     manifest.push(b' ');
     fs::write(root.join(path), &manifest)?;
-    assert!(read_cargo_manifest(root, path).is_err());
+    let error = read_cargo_manifest(root, path)
+        .err()
+        .ok_or("expected an oversized manifest read to fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     Ok(())
 }
 
