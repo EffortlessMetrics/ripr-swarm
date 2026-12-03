@@ -67,6 +67,13 @@ pub(crate) fn execute_pr_evidence(
     mut options: PrEvidenceOptions,
     pilot: impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    if options.canonical_delta
+        && let Some(name) = crate::git::inherited_repository_selector()
+    {
+        return Err(format!(
+            "canonical delta needs the Git history of each selected workspace; unset {name} and rerun `ripr pr-evidence --canonical-delta` from the affected workspace"
+        ));
+    }
     let repo = invocation_repo_root()?;
     ensure_root_inside_invocation_repo(&repo, &options.root)?;
     if !options.base_explicit {

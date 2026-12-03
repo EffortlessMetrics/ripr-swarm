@@ -4273,6 +4273,15 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
         .collect();
     assert_success(&cli(&["pr-evidence"])?);
     assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let redirected = run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[("GIT_DIR", "unrelated.git")],
+    )?;
+    assert!(!redirected.status.success());
+    assert!(String::from_utf8(redirected.stderr)?.contains("unset GIT_DIR"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
     let refused = cli(&[
         "pr-evidence",
         "--canonical-delta",
