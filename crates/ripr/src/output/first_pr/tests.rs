@@ -5672,7 +5672,7 @@ fn javascript_gap_record_is_selected_with_javascript_wording() -> Result<(), Str
         let selected =
             top_gap_from_record(record, &ledger, &repo, &FirstPrOptions::default()).to_json();
         assert_eq!(selected["language"], language, "{selected}");
-        assert_eq!(top_gap_language_label(&selected), label);
+        assert_eq!(rendering::top_gap_language_label(&selected), label);
         let why = selected["why"].as_str().unwrap_or_default();
         let strength = selected["current_evidence_strength"]
             .as_str()

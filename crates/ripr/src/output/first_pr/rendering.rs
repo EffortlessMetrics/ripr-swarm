@@ -699,7 +699,7 @@ fn push_compound_powershell_variant(out: &mut String, label: &str, command: &str
     out.push_str(&format!("{label} (PowerShell 2/2): `{second}`\n"));
 }
 
-fn top_gap_language_label(selected: &Value) -> &'static str {
+pub(super) fn top_gap_language_label(selected: &Value) -> &'static str {
     match (
         string_path(selected, &["language"]).as_deref(),
         string_path(selected, &["language_status"]).as_deref(),
