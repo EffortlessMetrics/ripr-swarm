@@ -133,6 +133,7 @@ fn evidence_health_markdown_names_calibration_and_limitations() -> Result<(), St
         EvidenceHealthCalibration::from_json(
             "target/ripr/reports/mutation-calibration.json".to_string(),
             r#"{
+                  "schema_version": "0.2",
                   "summary": {
                     "matched_total": 2,
                     "static_without_runtime_total": 1,
@@ -206,11 +207,85 @@ fn calibration_totals_come_from_the_producer_metrics_section() -> Result<(), Str
 fn calibration_totals_prefer_metrics_over_legacy_summary() -> Result<(), String> {
     let calibration = EvidenceHealthCalibration::from_json(
         "inline".to_string(),
-        r#"{"metrics": {"matched_total": 4}, "summary": {"matched_total": 9, "unmatched_mutants_total": 2}}"#,
+        r#"{"schema_version": "0.3", "metrics": {"matched_total": 4}, "summary": {"matched_total": 9, "unmatched_mutants_total": 2}}"#,
     )?;
 
     assert_eq!(calibration.matched_total, 4);
     assert_eq!(calibration.unmatched_runtime_total, 2);
+    Ok(())
+}
+
+#[test]
+fn calibration_context_reads_every_schema_ripr_calibrate_wrote() -> Result<(), String> {
+    for version in ["0.1", "0.2", "0.3"] {
+        let calibration = EvidenceHealthCalibration::from_json(
+            "inline".to_string(),
+            &format!(r#"{{"schema_version": "{version}", "metrics": {{"matched_total": 5}}}}"#),
+        )?;
+        assert_eq!(calibration.status, "loaded", "{version}");
+        assert_eq!(calibration.matched_total, 5, "{version}");
+    }
+    // The committed 0.1 producer fixture still loads.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/boundary_gap/calibration/mutation-calibration.json");
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let calibration = EvidenceHealthCalibration::from_json("fixture".to_string(), &contents)?;
+    assert_eq!(calibration.status, "loaded");
+    Ok(())
+}
+
+#[test]
+fn calibration_context_refuses_json_that_ripr_calibrate_did_not_write() -> Result<(), String> {
+    // #16527: each of these used to report `status: "loaded"`.
+    let cases = [
+        (
+            r#"{"schema_version": "0.9", "tool": "not-ripr", "metrics": {"matched_total": 3}}"#,
+            "has schema_version \"0.9\"",
+        ),
+        (
+            r#"{"schema_version": 0.3, "metrics": {"matched_total": 3}}"#,
+            "has schema_version 0.3;",
+        ),
+        (
+            r#"{"metrics": {"matched_total": 3}}"#,
+            "has no schema_version",
+        ),
+        (
+            r#"{"schema_version": "0.3", "matched_total": 3}"#,
+            "has no metrics object",
+        ),
+        (
+            r#"{"schema_version": "0.3", "metrics": [3]}"#,
+            "has no metrics object",
+        ),
+        (r#"[]"#, "has no schema_version"),
+    ];
+    let long = format!(
+        r#"{{"schema_version": "{}", "metrics": {{}}}}"#,
+        "9".repeat(500)
+    );
+    let error = match EvidenceHealthCalibration::from_json("cal.json".to_string(), &long) {
+        Ok(calibration) => return Err(format!("a 500-digit version loaded as {calibration:?}")),
+        Err(error) => error,
+    };
+    assert!(error.contains("...; evidence-health reads"), "{error}");
+    assert!(error.len() < 400, "{error}");
+    for (contents, expected) in cases {
+        let error = match EvidenceHealthCalibration::from_json("cal.json".to_string(), contents) {
+            Ok(calibration) => return Err(format!("{contents} loaded as {calibration:?}")),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("mutation calibration context cal.json"),
+            "{error}"
+        );
+        assert!(error.contains(expected), "{contents}: {error}");
+        assert!(
+            error.contains("regenerate it with `ripr calibrate cargo-mutants"),
+            "{error}"
+        );
+    }
     Ok(())
 }
 
