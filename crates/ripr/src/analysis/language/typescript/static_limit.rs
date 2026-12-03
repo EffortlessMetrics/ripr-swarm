@@ -228,6 +228,7 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
     all_tests: &[TypeScriptTest],
     owner_was_credited: impl Fn(&TypeScriptTest) -> bool,
     workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     for test in all_tests {
@@ -251,20 +252,42 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
             if !name_matches {
                 continue;
             }
-            if relative_import_resolves_to_workspace_file(
-                workspace_root,
-                &test.file,
-                &import.source,
-            ) {
-                continue;
-            }
+            // An escaping join cannot name an in-workspace package. It
+            // still needs the unresolved-import disclosure.
+            let base = relative_import_base(&test.file, &import.source);
+            let entry = base.as_deref().and_then(|path| {
+                let module = normalized_path(path);
+                alias_map
+                    .and_then(|map| map.own_build_entry(&test.file, &module))
+                    .filter(|_| !file_module_exists(workspace_root, &module))
+            });
+            let why_not_actionable = if let Some(entry) = entry {
+                match entry.source.as_deref() {
+                    Some(source) if normalized_path_eq(&owner.file, source) => format!(
+                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. RIPR found the tracked source `{}`, but could not attribute this test to it",
+                        test.name, import.source, entry.main, source
+                    ),
+                    Some(_) => continue,
+                    None => format!(
+                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. No unique tracked source entry could be attributed to this import",
+                        test.name, import.source, entry.main
+                    ),
+                }
+            } else {
+                if base.as_deref().is_some_and(|path| {
+                    relative_import_resolves_to_workspace_file(workspace_root, path)
+                }) {
+                    continue;
+                }
+                format!(
+                    "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
+                    test.name, owner.name, import.source
+                )
+            };
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_relative_import_unresolved",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
-                why_not_actionable: format!(
-                    "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
-                    test.name, owner.name, import.source
-                ),
+                why_not_actionable,
                 repair_route: "analysis/typescript-relative-import-resolution",
             });
             break;
@@ -273,41 +296,13 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
     limitations
 }
 
-/// `true` when the relative specifier `source`, resolved against the test
-/// file's directory, hits an existing workspace source file — mirroring the
-/// module-extension conventions of the relation layer (explicit extension,
-/// extensionless, or `/index` variants).
-fn relative_import_resolves_to_workspace_file(
-    workspace_root: &Path,
-    test_file: &Path,
-    source: &str,
-) -> bool {
-    // Lexically normalize the joined path so `..` segments collapse before
-    // probing; the test file and specifier are workspace-relative strings.
-    // PathBuf accepts forward slashes in components on every platform.
-    let test_dir = test_file.parent().unwrap_or(Path::new(""));
-    let joined = test_dir.join(source);
-    let mut components: Vec<std::ffi::OsString> = Vec::new();
-    for component in joined.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                components.pop();
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(part) => components.push(part.to_os_string()),
-            // Rooted/prefix components cannot occur for workspace-relative
-            // test files; treat the candidate as unresolved (fail-closed).
-            _ => return true,
-        }
-    }
-    let base = components
-        .iter()
-        .fold(PathBuf::new(), |acc, part| acc.join(part));
+/// Whether the relative import hits an indexed-language extension or index file.
+fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path) -> bool {
     // Forward-slash spelling: PathBuf accepts it on every platform and it
     // keeps the candidate list separator-stable.
     let base_str = base.to_string_lossy().replace('\\', "/");
     let extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
-    let mut candidates: Vec<PathBuf> = vec![base.clone()];
+    let mut candidates: Vec<PathBuf> = vec![base.to_path_buf()];
     for ext in extensions {
         if base_str.is_empty() {
             // `require('..')` from `test/`: the workspace root directory
@@ -553,8 +548,8 @@ pub(crate) fn alias_gap_for_unresolved_import(
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
-                    "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (no baseUrl, a references or cross-directory/package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
-                    "give that package config a compilerOptions.baseUrl and inline any inherited compilerOptions.paths for credit".to_string(),
+                    "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (a references or package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
+                    "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
                 ),
                 _ if package_dir.is_some() => {
                     let manifest = package_dir
@@ -687,6 +682,25 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
             });
             break;
         }
+        // #15939: the same limitation for a replacement the
+        // spy guard does not read (a stub, a member assignment, a spy
+        // fabricated in a hook).
+        if !matches!(
+            owner.owner_kind,
+            OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
+        ) && super::function_replacement::owner_function_replaced_in_file(test, owner)
+        {
+            limitations.push(TypeScriptNamedLimitation {
+                name: "typescript_spy_fabricated_observer",
+                sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
+                why_not_actionable: format!(
+                    "the file of test `{}` replaces `{}` on its module object (a stub, a member assignment or a spy fabricated outside the test body); the observed value does not flow from the changed sink",
+                    test.name, owner.name
+                ),
+                repair_route: "analysis/typescript-spy-oracle-resolution",
+            });
+            break;
+        }
     }
     limitations
 }
@@ -724,71 +738,7 @@ fn import_source_matches_owner_text(
 }
 
 #[cfg(test)]
-mod module_identity_tests {
-    use super::*;
-
-    fn owner(file: &str) -> TypeScriptOwner {
-        TypeScriptOwner {
-            name: "cart".into(),
-            file: file.into(),
-            start_line: 1,
-            end_line: 2,
-            owner_kind: OwnerKind::Function,
-            class_name: None,
-            decorated: false,
-            exported_as_default: false,
-            imports: Default::default(),
-            method_kind: TypeScriptMethodKind::Ordinary,
-            class_default_export: false,
-            default_object_member: false,
-            default_object_unsafe_siblings: Vec::new(),
-            commonjs_default_export: false,
-            commonjs_whole_function: false,
-            constructor_callback: false,
-            module_entries: Vec::new(),
-            arity: None,
-            params: Vec::new(),
-            source_text: None,
-        }
-    }
-
-    /// The static-limit cross-package reference gate must use the same
-    /// module identity as related-test credit. Before delegation, this gate
-    /// compared normalized_relative_import_module with normalized_module_path;
-    /// that was equivalent to the shared owner with both optional authorities
-    /// absent. These positive and negative rows retain its observable behavior.
-    #[test]
-    fn unresolved_ownership_reference_matches_routed_module_identity() {
-        for (source, owner_file, expected) in [
-            ("../src/cart.mjs", "src/cart.mts", true),
-            ("../src/cart.cjs", "src/cart.cts", true),
-            ("../src/cart.jsx", "src/cart.tsx", true),
-            ("../src/cart.js", "src/cart.ts", true),
-            ("../src/cart.v2", "src/cart.v2.ts", true),
-            ("../src/./cart.mjs", "src/cart.mts", true),
-            ("../src\\cart.cjs", "src/cart.cts", true),
-            ("../src/basket.mjs", "src/cart.mts", false),
-            ("../src/cart.mtsx", "src/cart.mts", false),
-            ("@app/cart", "src/cart.ts", false),
-        ] {
-            let import = TypeScriptImport {
-                source: source.into(),
-                imported: Some("cart".into()),
-                local: "cart".into(),
-                namespace: false,
-            };
-            assert_eq!(
-                import_source_matches_owner_text(
-                    &import,
-                    Path::new("tests/cart.test.ts"),
-                    &owner(owner_file),
-                ),
-                expected,
-                "{source} must have the expected relationship to {owner_file}"
-            );
-        }
-    }
-}
+mod module_identity_tests;
 
 fn import_references_owner_by_name(
     import: &TypeScriptImport,
@@ -1643,53 +1593,4 @@ pub(crate) fn derived_boundary_operand_limitation(
 }
 
 #[cfg(test)]
-mod dynamic_why_tests {
-    use super::{container_holds_identifier, dynamic_assertion_why};
-
-    #[test]
-    fn expected_value_shapes_get_distinct_reasons() {
-        let undefined = dynamic_assertion_why("is", Some("undefined"));
-        assert!(undefined.contains("expects `undefined`"), "{undefined}");
-        let members = dynamic_assertion_why("toEqual", Some("{ items: [item1, item2] }"));
-        assert!(members.contains("contains variables"), "{members}");
-        let variable = dynamic_assertion_why("toBe", Some("expectedTotal"));
-        assert!(
-            variable.contains("non-literal dynamic argument"),
-            "{variable}"
-        );
-        let missing = dynamic_assertion_why("toBe", None);
-        assert!(
-            missing.contains("non-literal dynamic argument"),
-            "{missing}"
-        );
-    }
-
-    #[test]
-    fn container_scan_ignores_keys_strings_and_keyword_literals() {
-        assert!(!container_holds_identifier(
-            "{ a: 'x y', b: [1, 2.5e3], c: null }"
-        ));
-        assert!(!container_holds_identifier(
-            "[true, false, undefined, 'item1']"
-        ));
-        assert!(container_holds_identifier("{ items: [item1, item2] }"));
-        assert!(container_holds_identifier("[1, item]"));
-        assert!(container_holds_identifier("{ item }"));
-        assert!(container_holds_identifier("{ ...base, n: 1 }"));
-        assert!(!container_holds_identifier("foo"));
-        // Not variables: calls, member reads, `new`, asymmetric matchers and
-        // the non-finite number globals keep the generic wording.
-        assert!(!container_holds_identifier("[1, f(2)]"));
-        assert!(!container_holds_identifier("{ id: expect.any(String) }"));
-        assert!(!container_holds_identifier("{ n: NaN, m: [Infinity] }"));
-        assert!(!container_holds_identifier("{ d: new Date(0) }"));
-        assert!(!container_holds_identifier("[Number.MAX_VALUE]"));
-        // Computed keys, member reads by index and call arguments are not
-        // member values either.
-        assert!(!container_holds_identifier("{ [key]: 1 }"));
-        assert!(!container_holds_identifier("[obj[key]]"));
-        assert!(!container_holds_identifier("[f(1, value, 3)]"));
-        assert!(container_holds_identifier("{ a: [1, { b: item }] }"));
-        assert!(container_holds_identifier("[[item]]"));
-    }
-}
+mod dynamic_why_tests;

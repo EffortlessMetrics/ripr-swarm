@@ -623,6 +623,11 @@ pub(crate) fn parse_policy_preview_promotion_options(
             "policy preview-promote requires --class <class>; add `--class <class>` to the command",
         )
     })?;
+    if !output::policy_preview_promotion::is_valid_class_name(&candidate_class) {
+        return Err(format!(
+            "policy preview-promote --class must be letters, digits, `_` or `-` only, for example `boundary_gap`; pass --class naming such a class instead of {candidate_class:?}"
+        ));
+    }
     let out = out.unwrap_or_else(|| {
         PathBuf::from(
             output::policy_preview_promotion::default_preview_promotion_out(
@@ -734,6 +739,7 @@ pub(crate) fn parse_policy_suppression_health_options(
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut manifest = PathBuf::from(output::suppressions::SUPPRESSIONS_PATH);
+    let mut manifest_explicit = false;
     let mut out = PathBuf::from(output::suppression_health::DEFAULT_SUPPRESSION_HEALTH_OUT);
     let mut out_md = PathBuf::from(output::suppression_health::DEFAULT_SUPPRESSION_HEALTH_MD_OUT);
 
@@ -751,6 +757,7 @@ pub(crate) fn parse_policy_suppression_health_options(
             "--manifest" => {
                 i += 1;
                 manifest = non_empty_path_arg(args, i, "--manifest", "policy suppression-health")?;
+                manifest_explicit = true;
             }
             "--out" => {
                 i += 1;
@@ -781,6 +788,7 @@ pub(crate) fn parse_policy_suppression_health_options(
     Ok(PolicySuppressionHealthOptions {
         root,
         manifest,
+        manifest_explicit,
         out,
         out_md,
     })

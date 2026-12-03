@@ -182,7 +182,7 @@ pub(super) fn measure_corpus_entry(
     timeout: Duration,
     samples: &mut Vec<Sample>,
 ) -> Value {
-    let repo = Some(entry.id.clone());
+    let repo = Some(super::SampleRepo::named(entry.id.clone()));
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
         repo: repo.clone(),
@@ -1062,6 +1062,13 @@ fn isolated_checkout(
         &[
             "clone",
             "--quiet",
+            // The pin is verified byte-for-byte; a host `core.autocrlf=true`
+            // would materialize CRLF working files, and so would a corpus
+            // `text=auto` attribute under the native `core.eol` on Windows.
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
             "--no-checkout",
             "--dissociate",
             "--",

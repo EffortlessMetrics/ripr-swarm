@@ -10,7 +10,7 @@
 //! `evidence_promotion`, and `tests.rs`) compile unchanged.
 
 use crate::no_panic::contains_word;
-use crate::run::{run_output_bytes, run_output_optional, run_output_owned_with_envs};
+use crate::run::{run_output_bytes, run_output_optional};
 use crate::{
     collect_pr_changes, forbidden_static_terms, has_markdown_heading, json_escape, markdown_cell,
     normalize_path, read_text_lossy, ripr_debug_binary, ripr_debug_binary_in,
@@ -40,6 +40,17 @@ pub(crate) fn fixtures_impl(name: Option<&String>) -> Result<(), String> {
         Some(value) => vec![fixture_dir_for_name(value)?],
         None => fixture_dirs,
     };
+    if let Err(refusal) = refuse_empty_fixture_selection(&selected) {
+        // Replace any earlier passing report before refusing.
+        let body = fixture_report_body(
+            name.map(String::as_str),
+            &[],
+            &[],
+            std::slice::from_ref(&refusal),
+        );
+        write_report("fixtures.md", &body)?;
+        return Err(refusal);
+    }
     let run_set = collect_fixture_runs(selected, evaluate_fixture);
     write_fixture_report(name.map(String::as_str), &run_set)?;
     if run_set.violations.is_empty() {
@@ -50,6 +61,18 @@ pub(crate) fn fixtures_impl(name: Option<&String>) -> Result<(), String> {
             run_set.violations.join("\n")
         ))
     }
+}
+
+/// A run over no fixture compared nothing, so it is not a pass (#15925). An
+/// absent or emptied `fixtures/` used to exit 0 here.
+fn refuse_empty_fixture_selection(selected: &[PathBuf]) -> Result<(), String> {
+    if selected.is_empty() {
+        return Err(
+            "fixture command selected zero fixtures; nothing was compared, so this is not a pass. Run from the repository root with `fixtures/` present."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn evaluate_fixture(path: &Path) -> FixtureResult {
@@ -1131,6 +1154,16 @@ pub(crate) struct GoldenDriftSemantics {
     pub(crate) changed_recommendations: Vec<String>,
     pub(crate) static_language_terms: Vec<String>,
     pub(crate) changed_line_count: usize,
+    pub(crate) human_evidence: Option<HumanEvidenceDrift>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum HumanEvidenceDrift {
+    Unavailable,
+    Compared {
+        changed_stages: Vec<String>,
+        detail_window_changed: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1173,13 +1206,19 @@ pub(crate) fn run_fixture(path: &Path) -> Result<FixtureRun, String> {
     Ok(FixtureRun { comparisons, ..run })
 }
 
+/// The optional goldens compared only while their `expected/` file exists.
+/// `fixture_contracts::denominator_floor` names each present one, so deleting
+/// a golden cannot silently drop its comparison (#15925).
+pub(crate) const HUMAN_GOLDEN_SURFACES: [&str; 2] = ["human.txt", "human-full.txt"];
+pub(crate) const ANNOTATION_GOLDEN_SURFACES: [&str; 2] = ["sarif.json", "github.txt"];
+
 fn annotation_golden_comparisons(
     fixture: &str,
     expected: &Path,
     actual: &Path,
 ) -> Result<Vec<GoldenComparison>, String> {
     let mut comparisons = Vec::new();
-    for surface in ["sarif.json", "github.txt"] {
+    for surface in ANNOTATION_GOLDEN_SURFACES {
         let expected_surface = expected.join(surface);
         if expected_surface.exists() {
             comparisons.push(compare_golden(
@@ -1346,6 +1385,25 @@ fn clear_fixture_cache_with(
 }
 
 pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
+    // #16130: the checkout's root `ripr.toml` would become the policy of every
+    // corpus fixture without a configuration boundary of its own. Corpus
+    // fixtures are named by a normal relative path; run them from an owned
+    // copy under a `.git` boundary so `--root` and `--diff` keep their exact
+    // text. A caller's own scratch directory (absolute) runs where it is.
+    if !super::fixture_workspace::is_owned_copy_path(path) {
+        return run_fixture_outputs_in(path, None);
+    }
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(path)?;
+    let result = run_fixture_outputs_in(path, Some(workspace.root()));
+    let cleanup = workspace.cleanup();
+    match (result, cleanup) {
+        (Ok(run), Ok(())) => Ok(run),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+    }
+}
+
+fn run_fixture_outputs_in(path: &Path, cwd: Option<&Path>) -> Result<FixtureRun, String> {
     let name = fixture_name(path)?;
     if name == observation_tail_return::FIXTURE {
         observation_tail_return::validate(path)?;
@@ -1386,7 +1444,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
     let cache_dir = fixture_cache_dir(&name)?;
     clear_fixture_cache(&cache_dir)?;
 
-    let json = normalize_fixture_json_output(&run_fixture_check(
+    let json = normalize_fixture_json_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Json,
@@ -1399,7 +1458,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         )
     })?;
 
-    let human = normalize_fixture_human_output(&run_fixture_check(
+    let human = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Human,
@@ -1412,7 +1472,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         )
     })?;
 
-    let human_full = normalize_fixture_human_output(&run_fixture_check(
+    let human_full = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::HumanFull,
@@ -1432,7 +1493,7 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         ("github.txt", FixtureCheckFormat::Github),
     ] {
         if path.join("expected").join(surface).exists() {
-            let text = run_fixture_check(&root, &diff_file, format, Some(&cache_dir))?;
+            let text = run_fixture_check_in(cwd, &root, &diff_file, format, Some(&cache_dir))?;
             let text = if surface == "sarif.json" {
                 normalize_fixture_json_output(&text)
             } else {
@@ -1495,8 +1556,23 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
+    // Without CARGO_TARGET_DIR, Cargo builds into the workspace root's
+    // `target/` whatever the working directory, but Cargo runs xtask unit
+    // tests from `xtask/`; anchor that default before either branch makes it
+    // absolute (#16130 review). A set CARGO_TARGET_DIR, even a relative one,
+    // resolves against the working directory for the nested build too, so it
+    // is left as is.
+    let debug = ripr_debug_binary();
+    let debug = if std::env::var_os("CARGO_TARGET_DIR").is_none() && debug.is_relative() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("missing workspace root above the xtask manifest")?
+            .join(debug)
+    } else {
+        debug
+    };
     if isolate_fixture_binary() {
-        let target = isolated_default_target_dir(&ripr_debug_binary())?;
+        let target = isolated_default_target_dir(&debug)?;
         let binary = ripr_debug_binary_in(Some(target.clone()));
         return ripr_fixture_binary_built_by(binary, &RIPR_ISOLATED_BINARY_BUILD, &|| {
             preparation::build_default_isolated(&target)
@@ -1504,7 +1580,7 @@ pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
     }
     // ripr_debug_binary() honors CARGO_TARGET_DIR (#2176 review): the
     // routed CI jobs set it, so `cargo build` writes there.
-    ripr_fixture_binary_at(ripr_debug_binary())
+    ripr_fixture_binary_at(debug)
 }
 
 /// Set by a lane whose test run is itself built with a different feature set
@@ -1720,6 +1796,35 @@ pub(crate) fn run_fixture_check(
     format: FixtureCheckFormat,
     cache_dir: Option<&Path>,
 ) -> Result<String, String> {
+    // #16130: a corpus fixture named as `<fixture>/input` beside
+    // `<fixture>/diff.patch` runs from an owned copy, as
+    // [`run_fixture_outputs`] does, so the checkout's root `ripr.toml` does
+    // not become its policy. Any other shape runs where it is.
+    let Some(fixture) = Path::new(diff_file).parent().filter(|fixture| {
+        super::fixture_workspace::is_owned_copy_path(fixture)
+            && Path::new(root).starts_with(fixture)
+    }) else {
+        return run_fixture_check_in(None, root, diff_file, format, cache_dir);
+    };
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(fixture)?;
+    let result = run_fixture_check_in(Some(workspace.root()), root, diff_file, format, cache_dir);
+    let cleanup = workspace.cleanup();
+    match (result, cleanup) {
+        (Ok(text), Ok(())) => Ok(text),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+    }
+}
+
+/// [`run_fixture_check`] with the child's working directory, so an owned
+/// fixture copy resolves the same relative `--root` and `--diff` text.
+fn run_fixture_check_in(
+    cwd: Option<&Path>,
+    root: &str,
+    diff_file: &str,
+    format: FixtureCheckFormat,
+    cache_dir: Option<&Path>,
+) -> Result<String, String> {
     let binary = ripr_fixture_binary()?;
     let mut args = vec![
         "check".to_string(),
@@ -1769,15 +1874,61 @@ pub(crate) fn run_fixture_check(
         .iter()
         .map(|(key, value)| (*key, value.as_str()))
         .collect::<Vec<_>>();
-    match cache_dir {
-        Some(dir) => {
-            let value = dir.to_string_lossy().into_owned();
-            envs.push((FIXTURE_CACHE_DIR_ENV, &value));
-            envs.push(("RAYON_NUM_THREADS", "1"));
-            run_output_owned_with_envs(&binary, &args, &envs)
-        }
-        None => run_output_owned_with_envs(&binary, &args, &envs),
+    let cache_value = cache_dir.map(|dir| dir.to_string_lossy().into_owned());
+    if let Some(value) = cache_value.as_deref() {
+        envs.push((FIXTURE_CACHE_DIR_ENV, value));
+        envs.push(("RAYON_NUM_THREADS", "1"));
     }
+    // In an owned copy the analysis must see the copy's repository, not one
+    // an inherited selector names.
+    let removed: &[&str] = if cwd.is_some() {
+        &super::fixture_workspace::GIT_REPOSITORY_SELECTORS
+    } else {
+        &[]
+    };
+    let output = crate::run::capture_process_output_in(&binary, &args, cwd, &[], removed, &envs)
+        .map_err(|error| error.message)?;
+    let text = String::from_utf8_lossy(&output).into_owned();
+    match cwd {
+        Some(workspace) => project_workspace_to_checkout(&text, workspace),
+        None => Ok(text),
+    }
+}
+
+/// Output rendered inside an owned fixture copy names the copy's absolute
+/// path where the in-place run named the checkout's (#16130). The copy keeps
+/// each fixture at its checkout-relative path, so swapping the one prefix
+/// for the other restores exactly what the checkout run rendered, before the
+/// golden projection turns the checkout prefix into `<cwd>/`. Each host
+/// spelling is swapped: plain, `/`-separated, and JSON-escaped.
+fn project_workspace_to_checkout(text: &str, workspace: &Path) -> Result<String, String> {
+    let checkout = std::env::current_dir()
+        .map_err(|error| format!("resolve fixture checkout directory: {error}"))?;
+    let mut spellings = vec![(workspace.to_path_buf(), checkout.clone())];
+    if let (Ok(workspace), Ok(checkout)) = (
+        std::fs::canonicalize(workspace),
+        std::fs::canonicalize(&checkout),
+    ) {
+        spellings.push((workspace, checkout));
+    }
+    let mut out = text.to_string();
+    for (workspace, checkout) in spellings {
+        let (workspace, checkout) = (
+            workspace.display().to_string(),
+            checkout.display().to_string(),
+        );
+        for (from, to) in [
+            (
+                workspace.replace('\\', "\\\\"),
+                checkout.replace('\\', "\\\\"),
+            ),
+            (workspace.clone(), checkout.clone()),
+            (workspace.replace('\\', "/"), checkout.replace('\\', "/")),
+        ] {
+            out = out.replace(&from, &to);
+        }
+    }
+    Ok(out)
 }
 
 fn fixture_golden_comparisons(
@@ -1795,23 +1946,14 @@ fn fixture_golden_comparisons(
         check_json,
     )?);
 
-    let expected_human = expected.join("human.txt");
-    if expected_human.exists() {
-        comparisons.push(compare_golden(
-            fixture,
-            "human.txt",
-            &expected_human,
-            human_txt,
-        )?);
-    }
-    let expected_human_full = expected.join("human-full.txt");
-    if expected_human_full.exists() {
-        comparisons.push(compare_golden(
-            fixture,
-            "human-full.txt",
-            &expected_human_full,
-            human_full_txt,
-        )?);
+    for (surface, actual) in HUMAN_GOLDEN_SURFACES
+        .into_iter()
+        .zip([human_txt, human_full_txt])
+    {
+        let expected_surface = expected.join(surface);
+        if expected_surface.exists() {
+            comparisons.push(compare_golden(fixture, surface, &expected_surface, actual)?);
+        }
     }
     Ok(comparisons)
 }
@@ -2687,6 +2829,24 @@ pub(crate) fn golden_drift_type(semantics: &GoldenDriftSemantics) -> String {
             semantics.static_language_terms.join(", ")
         ));
     }
+    match &semantics.human_evidence {
+        Some(HumanEvidenceDrift::Unavailable) => parts.push("stage_states_unavailable".into()),
+        Some(HumanEvidenceDrift::Compared {
+            changed_stages,
+            detail_window_changed,
+        }) => {
+            if !changed_stages.is_empty() {
+                parts.push(format!(
+                    "stage_states_changed [{}]",
+                    changed_stages.join("; ")
+                ));
+            }
+            if *detail_window_changed {
+                parts.push("detail_window_changed".into());
+            }
+        }
+        None => {}
+    }
     if parts.is_empty() {
         parts.push(format!(
             "formatting_only ({} line(s))",
@@ -2771,6 +2931,7 @@ pub(crate) fn golden_drift_semantics(
             ),
             static_language_terms,
             changed_line_count,
+            ..Default::default()
         }
     } else {
         let expected_recommendations = human_recommended_next_steps(expected);
@@ -2778,6 +2939,8 @@ pub(crate) fn golden_drift_semantics(
         let expected_stop_reasons = human_stop_reason_lines(expected);
         let actual_stop_reasons = human_stop_reason_lines(actual);
         GoldenDriftSemantics {
+            human_evidence: (surface == "human.txt")
+                .then(|| classify_human_evidence(expected, actual)),
             changed_stop_reasons: set_change_summary(&expected_stop_reasons, &actual_stop_reasons),
             changed_recommendations: set_change_summary(
                 &expected_recommendations,
@@ -2787,6 +2950,61 @@ pub(crate) fn golden_drift_semantics(
             changed_line_count,
             ..GoldenDriftSemantics::default()
         }
+    }
+}
+
+const HUMAN_STAGES: [&str; 5] = [
+    "reach",
+    "infection",
+    "propagation",
+    "observation",
+    "assertion",
+];
+
+fn human_evidence(text: &str) -> Option<([&str; 5], Vec<&str>)> {
+    let mut lines = text.lines();
+    let vector = lines
+        .find(|line| line.starts_with("  Evidence:"))?
+        .strip_prefix("  Evidence: ")?;
+    let mut fields = vector.split('·').map(str::trim);
+    let mut states = [""; 5];
+    for (index, stage) in HUMAN_STAGES.iter().enumerate() {
+        let (name, state) = fields.next()?.split_once(' ')?;
+        let valid = matches!(
+            state,
+            "yes" | "no" | "weak" | "unknown" | "opaque" | "not_applicable"
+        ) || (name == "assertion" && matches!(state, "missing" | "not established"));
+        if name != *stage || !valid {
+            return None;
+        }
+        states[index] = state;
+    }
+    if fields.next().is_some() || lines.clone().any(|line| line.starts_with("  Evidence:")) {
+        return None;
+    }
+    let details = lines
+        .take_while(|line| line.starts_with("    "))
+        .filter_map(|line| line.strip_prefix("    - "))
+        .filter(|detail| detail.contains(": "))
+        .collect();
+    Some((states, details))
+}
+
+fn classify_human_evidence(expected: &str, actual: &str) -> HumanEvidenceDrift {
+    let (Some((old, old_details)), Some((new, new_details))) =
+        (human_evidence(expected), human_evidence(actual))
+    else {
+        return HumanEvidenceDrift::Unavailable;
+    };
+    let mut changed_stages = Vec::new();
+    for ((stage, before), after) in HUMAN_STAGES.into_iter().zip(old).zip(new) {
+        if before != after {
+            changed_stages.push(format!("{stage}: {before} -> {after}"));
+        }
+    }
+    HumanEvidenceDrift::Compared {
+        changed_stages,
+        detail_window_changed: old == new && old_details != new_details,
     }
 }
 
@@ -2829,6 +3047,18 @@ fn golden_drift_markdown(
                 "- changed lines: {}\n",
                 entry.semantics.changed_line_count
             ));
+            if entry.surface == "human.txt" {
+                body.push_str(&format!(
+                    "- drift type: {}\n",
+                    golden_drift_type(&entry.semantics)
+                ));
+                if let Some(HumanEvidenceDrift::Compared { changed_stages, .. }) =
+                    &entry.semantics.human_evidence
+                {
+                    let unchanged = changed_stages.is_empty();
+                    body.push_str(&format!("- stage_states_unchanged: {unchanged}\n"));
+                }
+            }
             write_optional_list(
                 &mut body,
                 "added finding IDs",
@@ -2980,6 +3210,25 @@ fn golden_drift_json(
             "      \"blessing_reason_present\": {},\n",
             entry.blessing_reason_present
         ));
+        match &entry.semantics.human_evidence {
+            Some(HumanEvidenceDrift::Compared {
+                changed_stages,
+                detail_window_changed,
+            }) => {
+                body.push_str(&format!(
+                    "      \"stage_states_unchanged\": {},\n",
+                    changed_stages.is_empty()
+                ));
+                body.push_str(&format!(
+                    "      \"detail_window_changed\": {detail_window_changed},\n"
+                ));
+                write_json_field_array(&mut body, "changed_stages", changed_stages, true);
+            }
+            Some(HumanEvidenceDrift::Unavailable) => {
+                body.push_str("      \"stage_states_unchanged\": null,\n")
+            }
+            None => {}
+        }
         write_json_field_array(
             &mut body,
             "added_finding_ids",
@@ -3656,6 +3905,20 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// #15925: `cargo xtask fixtures` over an absent `fixtures/` exited 0.
+    #[test]
+    fn an_empty_fixture_selection_is_refused() {
+        let refused = refuse_empty_fixture_selection(&[]);
+        assert!(
+            refused.is_err_and(|error| error.contains("selected zero fixtures")),
+            "a run over no fixture must not pass"
+        );
+        assert_eq!(
+            refuse_empty_fixture_selection(&[PathBuf::from("fixtures/boundary_gap")]),
+            Ok(())
+        );
+    }
+
     #[test]
     fn goldens_clean_verdict_writes_only_for_the_joint_command() {
         let mut out = Vec::new();
@@ -4013,6 +4276,48 @@ mod tests {
             "ripr 0.11.0 (abc123)"
         );
         assert_eq!(value["entries"][0]["provenance"]["revision"], "abc123");
+        Ok(())
+    }
+
+    #[test]
+    fn golden_drift_human_evidence_reports_preserve_unknown_and_multiword_states()
+    -> Result<(), serde_json::Error> {
+        let before = "  Evidence: reach weak · infection yes · propagation opaque · observation not_applicable · assertion not established";
+        let after = before
+            .replace("reach weak", "reach no")
+            .replace("not established", "missing");
+        let provenance = GoldenDriftProvenance {
+            binary: "ripr".into(),
+            ripr_version: "test".into(),
+            revision: "test".into(),
+        };
+        let entries = [&after[..], before, "missing vector"].map(|actual| GoldenDriftEntry {
+            fixture: "human-evidence".into(),
+            surface: "human.txt".into(),
+            expected: "expected".into(),
+            actual: "actual".into(),
+            blessing_reason_required: true,
+            blessing_reason_present: false,
+            semantics: golden_drift_semantics("human.txt", before, actual),
+        });
+        let json: serde_json::Value =
+            serde_json::from_str(&golden_drift_json(&entries, &[], &provenance))?;
+        let rows = &json["entries"];
+        assert_eq!(rows[0]["stage_states_unchanged"], false);
+        assert_eq!(
+            rows[0]["changed_stages"],
+            serde_json::json!(["reach: weak -> no", "assertion: not established -> missing"])
+        );
+        assert_eq!(rows[1]["stage_states_unchanged"], true);
+        assert_eq!(rows[1]["detail_window_changed"], false);
+        assert_eq!(
+            rows[2].get("stage_states_unchanged"),
+            Some(&serde_json::Value::Null)
+        );
+        let markdown = golden_drift_markdown(&entries, &[], &provenance);
+        assert!(markdown.contains("assertion: not established -> missing"));
+        assert!(markdown.contains("stage_states_unchanged: true"));
+        assert!(markdown.contains("stage_states_unavailable"));
         Ok(())
     }
 

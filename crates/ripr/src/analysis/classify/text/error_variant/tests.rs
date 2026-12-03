@@ -1,0 +1,195 @@
+use super::*;
+
+#[test]
+fn changed_error_variant_is_opaque_when_the_two_readers_disagree() {
+    assert_eq!(
+        changed_error_variant("let v = x.map(|_| Err(E::V)).ok_or(E::W)?;"),
+        None
+    );
+    assert_eq!(
+        changed_error_variant("let v = x.map(|_| Err(E::V)).ok_or(E::V)?;").as_deref(),
+        Some("E::V")
+    );
+    assert_eq!(
+        changed_error_variant("return Err(E::V);").as_deref(),
+        Some("E::V")
+    );
+    assert_eq!(
+        changed_error_variant("let v = x.ok_or(E::W)?;").as_deref(),
+        Some("E::W")
+    );
+    // `.ok_or` beside an `Err(..)` with a different variant, where the
+    // ok_or reader itself refuses the shape.
+    assert_eq!(
+        changed_error_variant("let v = Err(E::V).or_else(|_| x.ok_or(E::W))?;"),
+        None
+    );
+    assert_eq!(
+        changed_error_variant("let v = x.ok_or(E::W).and(Err(E::V))?;"),
+        None
+    );
+    assert_eq!(
+        changed_error_variant("let v = Err(E::V).or_else(|_| x.ok_or(E::V))?;").as_deref(),
+        Some("E::V")
+    );
+}
+
+#[test]
+fn err_constructor_must_be_a_whole_code_segment() {
+    for text in [
+        "return Err(E::V);",
+        "return Result::Err(E::V);",
+        "return Err::<i64, E>(E::V);",
+        "return std::result::Result::Err::<i64, E>(E::V);",
+    ] {
+        assert!(spells_result_err(text), "{text}");
+        assert_eq!(exact_error_variant(text).as_deref(), Some("E::V"), "{text}");
+    }
+    for text in [
+        "return MyErr::<E>(E::V);",
+        "return MyErr(E::V);",
+        "return My\u{301}Err::<E>(E::V);",
+        "return Ok(0); // was Err(E::V)",
+        "return Ok(\"Err::<(), E>(E::V)\");",
+        "return Ok(0); /* Err(E::V) */",
+        // #7130 review: a quote inside a comment is no string
+        // delimiter, so it must not trip the unbalanced-fragment
+        // fallback and let the comment's spelling bind the identity.
+        "return Ok(0); // diagnostic \" Err(E::V)",
+        "/* \"note */ return Ok(0); /* Err(E::V) */",
+    ] {
+        assert!(!spells_result_err(text), "{text}");
+        assert_eq!(exact_error_variant(text), None, "{text}");
+    }
+    // Rust whitespace before `Err` is no identifier.
+    assert!(spells_result_err("return\u{2028}Err(E::V);"));
+    // A fragment closing a string begun on an earlier line is read as
+    // written rather than with an inverted mask.
+    assert_eq!(
+        exact_error_variant("second\", Err(E::V))").as_deref(),
+        Some("E::V")
+    );
+    // The first code occurrence wins even after a commented one.
+    assert_eq!(
+        exact_error_variant("/* Err(E::W) */ return Err(E::V);").as_deref(),
+        Some("E::V")
+    );
+}
+
+#[test]
+fn question_mark_error_variant_reads_ok_or_and_ok_or_else() {
+    for text in [
+        "let d = digit(c).ok_or(CodeError::NotDigit)?;",
+        "let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;",
+        "digit(c).ok_or( CodeError::NotDigit )?",
+        "let x = s.chars().find(|c| c.is_ascii()).ok_or(CodeError::NotDigit)?;",
+    ] {
+        assert_eq!(
+            question_mark_error_variant(text).as_deref(),
+            Some("CodeError::NotDigit"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        question_mark_error_variant("let n = v.first().ok_or(E::Wrap(1))?;").as_deref(),
+        Some("E::Wrap")
+    );
+}
+
+#[test]
+fn question_mark_error_variant_refuses_every_other_shape() {
+    for text in [
+        // No `?`: the error is a value, not a return.
+        "let d = digit(c).ok_or(CodeError::NotDigit);",
+        // `?` not on the ok_or call, or the statement continues.
+        "let d = digit(c).ok_or(CodeError::NotDigit).map(f)?;",
+        "let d = digit(c).ok_or(CodeError::NotDigit)?.value;",
+        // Inside a call argument or a closure.
+        "let v = Ok(digit(c).ok_or(CodeError::NotDigit)?);",
+        "let f = |c| digit(c).ok_or(CodeError::NotDigit)?;",
+        // Argument is not one qualified variant path.
+        "let d = digit(c).ok_or(make_error())?;",
+        "let d = digit(c).ok_or(NotDigit)?;",
+        "let d = digit(c).ok_or(CodeError::NotDigit.into())?;",
+        "let d = digit(c).ok_or_else(|c| CodeError::NotDigit)?;",
+        "let d = digit(c).ok_or_else(make_error)?;",
+        // Two conversions on one line.
+        "let d = a.ok_or(E::A)?.b().ok_or(E::B)?;",
+    ] {
+        assert_eq!(question_mark_error_variant(text), None, "{text}");
+    }
+}
+
+#[test]
+fn exact_error_variant_reads_first_variant_inside_result_error() {
+    assert_eq!(
+        exact_error_variant("return Err(AuthError::RevokedToken);").as_deref(),
+        Some("AuthError::RevokedToken")
+    );
+}
+
+#[test]
+fn exact_error_variant_reads_turbofish_and_qualified_constructors() {
+    assert_eq!(
+        exact_error_variant("return Err::<i64, PayError>(PayError::Insufficient);").as_deref(),
+        Some("PayError::Insufficient")
+    );
+    assert_eq!(
+        exact_error_variant("return Result::Err(PayError::Insufficient);").as_deref(),
+        Some("PayError::Insufficient")
+    );
+    assert_eq!(
+        exact_error_variant("return Err::<Vec<u8>, E>(E::Bad);").as_deref(),
+        Some("E::Bad")
+    );
+    assert_eq!(exact_error_variant("let x = Err::<u8, E>;"), None);
+}
+
+#[test]
+fn exact_error_variant_reads_through_a_box_new_wrapper() {
+    for text in [
+        "return Err(Box::new(ParseError::InvalidData));",
+        "return Err(std::boxed::Box::new(ParseError::InvalidData));",
+        "return Err(Box::new(Box::new(ParseError::InvalidData)));",
+        "return Err(Box::new(ParseError::InvalidData { reason }));",
+    ] {
+        assert_eq!(
+            exact_error_variant(text).as_deref(),
+            Some("ParseError::InvalidData"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn exact_error_variant_keeps_other_wrappers_opaque() {
+    // `.into()` and `From` may map the variant to another type's, and a
+    // box that does not span the whole payload is not a plain box.
+    for text in [
+        "return Err(ParseError::InvalidData.into());",
+        "return Err(Box::new(ParseError::InvalidData).into());",
+        "return Err(Box::new(ParseError::InvalidData) as Box<dyn Error>);",
+        "return Err(Wrapper::new(ParseError::InvalidData));",
+    ] {
+        let variant = exact_error_variant(text);
+        assert_ne!(variant.as_deref(), Some("Wrapper::new"), "{text}");
+    }
+    assert_eq!(
+        unboxed_error_expression("Box::new(a).into()"),
+        "Box::new(a).into()"
+    );
+    assert_eq!(unboxed_error_expression("Box::new(a)"), "a");
+}
+
+#[test]
+fn exact_error_variant_returns_none_without_result_error() {
+    assert_eq!(exact_error_variant("return Ok(value);"), None);
+}
+
+#[test]
+fn exact_error_variant_preserves_outer_nested_constructor() {
+    assert_eq!(
+        exact_error_variant("return Err(SomeError::Wrap(Inner::Value));").as_deref(),
+        Some("SomeError::Wrap")
+    );
+}
