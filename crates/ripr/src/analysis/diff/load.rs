@@ -970,9 +970,12 @@ pub(crate) fn resolve_effective_base_core_with_commit(
     git_timeout: Option<Duration>,
 ) -> Result<(String, Option<String>), CoreError> {
     let Some(explicit) = base else {
-        return resolve_default_base(root, git_timeout)
+        return resolve_default_base_typed(root, git_timeout)
             .map(|resolved| (resolved, None))
             .map_err(|err| {
+                if err.is_git_invocation_timeout() {
+                    return err;
+                }
                 let probe = probe_git_root(root, git_timeout);
                 // An unreadable ref store answers the root probe "inside a
                 // work tree", so only the HEAD probe sees the damage; type it
@@ -983,7 +986,7 @@ pub(crate) fn resolve_effective_base_core_with_commit(
                 {
                     return CoreError::repository_root_unusable(message);
                 }
-                core_error_for_git_root_probe(probe, root, err)
+                core_error_for_git_root_probe(probe, root, err.to_string())
             });
     };
 
@@ -1069,10 +1072,9 @@ fn core_error_for_git_root_probe(
 
 /// What `rev-parse --is-inside-work-tree` established on a failed base path.
 ///
-/// Default-base probes treat any git spawn failure as "ref absent". This
-/// classification is the single place that puts missing git, a non-repository
-/// root, Git's dubious-ownership refusal, and an unanswered probe back into
-/// distinct messages.
+/// Default-base probes preserve timeouts but treat other invocation failures
+/// as "ref absent". This classification distinguishes missing Git, a
+/// non-repository root, dubious ownership, and an unanswered root probe.
 #[derive(Debug, PartialEq, Eq)]
 enum GitRootProbe {
     GitNotFoundOnPath,
@@ -1454,22 +1456,31 @@ fn not_a_work_tree(root: &Path, git_timeout: Option<Duration>) -> Option<String>
 /// branches). The message does NOT claim an empty analysis result — it
 /// explicitly says "could not resolve a base (the analysis did not run)".
 fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<String, String> {
-    // Step 1: ask the remote itself what its default branch is.
-    if let Some(remote_head) = git_symbolic_ref_quiet(root, "refs/remotes/origin/HEAD", git_timeout)
-    {
-        // symbolic-ref returns e.g. "refs/remotes/origin/master"; convert to
-        // the tracking ref form "origin/master".
-        if let Some(stripped) = remote_head.strip_prefix("refs/remotes/") {
-            let candidate = stripped.to_string();
-            if git_ref_exists(root, &candidate, git_timeout) {
-                return Ok(candidate);
-            }
+    resolve_default_base_typed(root, git_timeout).map_err(|err| err.to_string())
+}
+
+fn resolve_default_base_typed(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<String, CoreError> {
+    // Only advance past a higher-priority ref after its probe answers. A
+    // deadline cannot establish that a different comparison base is correct.
+    if let Some(output) = default_base_probe(
+        root,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        git_timeout,
+    )? {
+        let head = String::from_utf8_lossy(&output.stdout);
+        if let Some(candidate) = head.trim().strip_prefix("refs/remotes/")
+            && default_base_ref_exists(root, candidate, git_timeout)?
+        {
+            return Ok(candidate.to_string());
         }
     }
 
     // Steps 2-5: explicit fallbacks verified with rev-parse.
     for candidate in &["origin/main", "origin/master", "main", "master"] {
-        if git_ref_exists(root, candidate, git_timeout) {
+        if default_base_ref_exists(root, candidate, git_timeout)? {
             return Ok((*candidate).to_string());
         }
     }
@@ -1477,13 +1488,13 @@ fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<St
     // Fail closed: nothing resolves — emit a named, actionable message.
     // This is distinct from "analyzed and found nothing": the analysis did
     // not run because there was no base to diff against.
-    Err(format!(
+    Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
          found).{} Pass `--base <ref>` to diff against a specific ref, or run \
          `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
-    ))
+    )))
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a
@@ -1493,9 +1504,8 @@ fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<St
 /// The message is the one `ripr check` prints, from the same candidate
 /// search, so doctor can never name a different base than the loader uses.
 ///
-/// Callers establish first that `HEAD` resolves: a probe Git never answered
-/// reads here as "no candidate", which is only evidence once Git is known to
-/// answer for this root.
+/// Callers establish first that `HEAD` resolves. An unanswered candidate
+/// probe still names its timeout; it cannot certify a different base.
 pub(crate) fn default_base_unresolved_message(
     root: &Path,
     git_timeout: Option<Duration>,
@@ -1839,32 +1849,32 @@ pub fn resolve_default_base_commit(
     Ok((base, commit))
 }
 
-/// Run `git symbolic-ref --quiet <refname>` and return the target on success.
-/// Returns `None` when the ref does not exist or is not symbolic (exit ≠ 0),
-/// and — fail-closed (#2303) — when the invocation cannot complete within
-/// `git_timeout` (a timed-out probe is never mistaken for a resolved ref).
-fn git_symbolic_ref_quiet(
+/// Propagate the original deadline evidence. Genuine absent refs still
+/// fall through, and non-timeout launch errors retain the root diagnostics
+/// produced by the caller (e.g. Git missing from PATH).
+fn default_base_probe(
     root: &Path,
-    refname: &str,
+    args: &[&str],
     git_timeout: Option<Duration>,
-) -> Option<String> {
-    let output = crate::git::run_git_output_with_deadline(
-        root,
-        &["symbolic-ref", "--quiet", refname],
-        git_timeout,
-    )
-    .ok()?;
-    if output.status.success() {
-        Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        None
+) -> Result<Option<std::process::Output>, CoreError> {
+    match crate::git::run_git_output_with_deadline(root, args, git_timeout) {
+        Ok(output) if output.status.success() => Ok(Some(output)),
+        Err(err) if err.is_git_invocation_timeout() => Err(err),
+        _ => Ok(None),
     }
 }
 
-/// Return `true` when `git rev-parse --verify --quiet <refname>` succeeds,
-/// meaning the ref genuinely exists in the repository.
-fn git_ref_exists(root: &Path, refname: &str, git_timeout: Option<Duration>) -> bool {
-    git_ref_output(root, refname, git_timeout).is_some_and(|out| out.status.success())
+fn default_base_ref_exists(
+    root: &Path,
+    refname: &str,
+    git_timeout: Option<Duration>,
+) -> Result<bool, CoreError> {
+    Ok(default_base_probe(
+        root,
+        &["rev-parse", "--verify", "--quiet", refname],
+        git_timeout,
+    )?
+    .is_some())
 }
 
 fn git_ref_output(
