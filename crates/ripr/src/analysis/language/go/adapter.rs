@@ -1,0 +1,207 @@
+use super::{
+    GoAdapter,
+    parser::Limit,
+    role::{self, FileDisposition, FileRoleFact, GoFileRole, RoleLimit, SourceInput},
+    workspace,
+};
+use crate::analysis::{
+    AnalysisOptions, cancellation,
+    diff::ChangedFile,
+    language::{
+        LanguageAdapter, LanguageDiffResult, LanguageRepoResult, adapter::RepoFileAccounting,
+    },
+};
+use crate::analysis_outcome::{
+    AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+    AnalysisStage,
+};
+use crate::config::OraclePolicy;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+const SYNTAX_ONLY: &str = "Go syntax was inspected. Behavioral analysis is unavailable.";
+
+fn limitation(kind: AnalysisLimitationKind, detail: &str) -> Result<AnalysisLimitation, String> {
+    AnalysisLimitation::new(
+        kind,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            "Review the Go source and any reported input limitations.",
+        )?,
+    )
+    .with_detail(detail)
+}
+
+fn file_limitation(path: &Path, fact: &FileRoleFact) -> Result<AnalysisLimitation, String> {
+    use AnalysisLimitationKind::{
+        LanguageAdapterUnavailable, LanguageScopeUnsupported, ProducerFailure,
+    };
+    let (kind, detail) = match &fact.limitation {
+        Some(RoleLimit::InvalidSyntax) => (
+            LanguageScopeUnsupported,
+            "Go source has incomplete or invalid syntax.".to_owned(),
+        ),
+        Some(RoleLimit::SourceUnavailable) => (
+            ProducerFailure,
+            "Go source was unavailable as complete UTF-8 workspace input.".to_owned(),
+        ),
+        Some(RoleLimit::SourceTruncated) => (
+            LanguageScopeUnsupported,
+            format!(
+                "Go source exceeded the {} byte parser limit.",
+                super::parser::MAX_BYTES
+            ),
+        ),
+        Some(RoleLimit::Parser(Limit::ParserUnavailable)) => (
+            LanguageAdapterUnavailable,
+            "The Go parser was unavailable.".to_owned(),
+        ),
+        Some(limit) => (
+            LanguageScopeUnsupported,
+            format!("Go source could not be selected ({limit:?})."),
+        ),
+        None => (
+            LanguageScopeUnsupported,
+            format!("Go file role {:?} was excluded from analysis.", fact.role),
+        ),
+    };
+    let mut row = limitation(kind, &detail)?.with_affected_items(1)?;
+    // Preserve the count even when the path cannot appear in a portable receipt.
+    row.path = path
+        .to_str()
+        .filter(|p| !p.contains('\\') || cfg!(windows))
+        .and_then(|p| crate::analysis_outcome::normalize_portable_analysis_path(p).ok());
+    Ok(row)
+}
+
+enum Snapshot {
+    Roles(BTreeMap<PathBuf, FileRoleFact>),
+    Limited(AnalysisLimitation),
+}
+
+fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
+    cancellation::checkpoint()?;
+    if options.git_candidate.is_some() {
+        return Ok(Snapshot::Limited(limitation(
+            AnalysisLimitationKind::LanguageScopeUnsupported,
+            "Go worktree syntax cannot establish the requested immutable Git subject.",
+        )?));
+    }
+    let observed = workspace::roles(&options.root);
+    cancellation::checkpoint()?;
+    Ok(match observed {
+        Ok(roles) => Snapshot::Roles(roles),
+        Err(error) => Snapshot::Limited(limitation(
+            AnalysisLimitationKind::ProducerFailure,
+            &format!("Go workspace inputs could not be read or resolved: {error:?}."),
+        )?),
+    })
+}
+
+impl LanguageAdapter for GoAdapter {
+    fn accepts_path(&self, path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().ends_with(b".go"))
+    }
+
+    fn analyze_diff(
+        &self,
+        options: &AnalysisOptions,
+        _: &OraclePolicy,
+        changed_files: &[ChangedFile],
+    ) -> Result<LanguageDiffResult, String> {
+        cancellation::checkpoint()?;
+        let paths: BTreeSet<_> = changed_files
+            .iter()
+            .map(|file| file.path.as_path())
+            .filter(|p| self.accepts_path(p))
+            .collect();
+        let mut result = LanguageDiffResult {
+            changed_files: paths.len(),
+            ..Default::default()
+        };
+        if paths.is_empty() {
+            return Ok(result);
+        }
+        let roles = match snapshot(options)? {
+            Snapshot::Roles(roles) => roles,
+            Snapshot::Limited(row) => {
+                result.skipped_files = paths.len();
+                result
+                    .limitations
+                    .push(row.with_affected_items(paths.len() as u64)?);
+                return Ok(result);
+            }
+        };
+        for path in paths {
+            cancellation::checkpoint()?;
+            let unavailable;
+            let fact = match roles.get(path) {
+                Some(fact) => fact,
+                None => {
+                    unavailable = role::classify(path, SourceInput::Unavailable, None, || false);
+                    &unavailable
+                }
+            };
+            if fact.disposition() != FileDisposition::Selected {
+                result.skipped_files += 1;
+                result.limitations.push(file_limitation(path, fact)?);
+            }
+        }
+        let selected = result.changed_files - result.skipped_files;
+        if selected > 0 {
+            result.limitations.push(
+                limitation(
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    SYNTAX_ONLY,
+                )?
+                .with_affected_items(selected as u64)?,
+            );
+        }
+        Ok(result)
+    }
+
+    fn analyze_repo(
+        &self,
+        options: &AnalysisOptions,
+        _: &OraclePolicy,
+    ) -> Result<LanguageRepoResult, String> {
+        let mut result = LanguageRepoResult::default();
+        match snapshot(options)? {
+            Snapshot::Limited(row) => result.limitations.push(row),
+            Snapshot::Roles(roles) => {
+                let discovered = roles.len();
+                for (path, fact) in roles {
+                    cancellation::checkpoint()?;
+                    if fact.disposition() != FileDisposition::Selected {
+                        result.skipped_files += 1;
+                        result.limitations.push(file_limitation(&path, &fact)?);
+                    } else if fact.role == GoFileRole::Production {
+                        result.production_files += 1;
+                    }
+                }
+                let selected = discovered - result.skipped_files;
+                result.file_accounting = RepoFileAccounting {
+                    discovered: Some(discovered),
+                    selected: Some(selected),
+                    skipped: Some(result.skipped_files),
+                    omitted: Some(0),
+                    first_cap_fired: None,
+                };
+                if selected > 0 {
+                    result.limitations.push(
+                        limitation(
+                            AnalysisLimitationKind::LanguageScopeUnsupported,
+                            SYNTAX_ONLY,
+                        )?
+                        .with_affected_items(selected as u64)?,
+                    );
+                }
+            }
+        }
+        Ok(result)
+    }
+}

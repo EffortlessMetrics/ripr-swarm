@@ -205,6 +205,7 @@ pub(super) fn analyze_repo_with_limit(
         typescript_config,
     )?;
     Ok(LanguageRepoResult {
+        limitations: Vec::new(),
         value_origins: Default::default(),
         findings: selection.findings,
         harness_projections: Vec::new(),

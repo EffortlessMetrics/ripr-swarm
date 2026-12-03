@@ -369,6 +369,7 @@ impl LanguageAdapter for PerlAdapter {
         };
 
         Ok(LanguageRepoResult {
+            limitations: Vec::new(),
             value_origins: Default::default(),
             findings,
             production_files,

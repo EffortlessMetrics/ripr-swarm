@@ -23,6 +23,31 @@
 pub(crate) mod adapter;
 #[cfg(feature = "lang-go")]
 mod go;
+/// Construct an explicitly selected preview adapter when this binary includes it.
+#[cfg(feature = "go-identity-preview")]
+pub(crate) fn preview_adapter(
+    id: crate::domain::PreviewLanguageId,
+) -> Option<&'static dyn LanguageAdapter> {
+    match id {
+        crate::domain::PreviewLanguageId::Go => {
+            #[cfg(feature = "lang-go")]
+            {
+                Some(&go::GoAdapter)
+            }
+            #[cfg(not(feature = "lang-go"))]
+            {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+// Keep the dormant constructor compile-checked before public activation (#6358).
+#[cfg(feature = "go-identity-preview")]
+const _: fn(crate::domain::PreviewLanguageId) -> Option<&'static dyn LanguageAdapter> =
+    preview_adapter;
+
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;

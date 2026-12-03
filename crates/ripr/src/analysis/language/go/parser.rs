@@ -115,6 +115,7 @@ fn syntax_outcome(root: Node<'_>, cancelled: &impl Fn() -> bool) -> Outcome {
 /// the bounded source bytes. The projection borrows slices of those bytes.
 pub(super) struct FileHeader<'a> {
     pub(super) package: &'a str,
+    pub(super) package_span: Range<usize>,
     pub(super) before_package: &'a str,
     pub(super) bad_syntax: bool,
 }
@@ -134,10 +135,12 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
         return None;
     }
     let mut package_cursor = clause.walk();
-    let package = clause
+    let package_span = clause
         .named_children(&mut package_cursor)
         .find(|n| n.kind() == "package_identifier" && !n.is_missing())
-        .and_then(|n| source.get(n.byte_range()))
+        .map(|n| n.byte_range())?;
+    let package = source
+        .get(package_span.clone())
         .filter(|s| !s.is_empty() && *s != "_")?;
     // The grammar accepts top-level statements for snippets. Whole Go files
     // permit imports followed by declarations. Comments can occur throughout.
@@ -158,6 +161,7 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
         });
     Some(FileHeader {
         package,
+        package_span,
         before_package: &source[..clause.start_byte()],
         bad_syntax,
     })

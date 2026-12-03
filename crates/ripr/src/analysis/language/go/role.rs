@@ -66,13 +66,6 @@ pub(super) enum FileDisposition {
 }
 
 impl FileRoleFact {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The Go adapter consumes the file accounting bucket when dispatch lands (#6355)."
-        )
-    )]
     pub(super) fn disposition(&self) -> FileDisposition {
         match self.role {
             GoFileRole::Production | GoFileRole::SamePackageTest | GoFileRole::ExternalTest
@@ -94,7 +87,7 @@ impl FileRoleFact {
         }
     }
 
-    fn unknown(limit: RoleLimit) -> Self {
+    pub(super) fn unknown(limit: RoleLimit) -> Self {
         Self {
             role: GoFileRole::Unknown,
             limitation: Some(limit),
@@ -104,96 +97,105 @@ impl FileRoleFact {
 
 /// A bounded reader must positively establish EOF before supplying complete
 /// bytes. A valid package clause can also be a prefix of a damaged file.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The bounded Go reader supplies these states when dispatch lands (#6355)."
-    )
-)]
 pub(super) enum SourceInput<'a> {
     Complete(&'a str),
     Unavailable,
     Truncated,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Go diff and repository dispatch consume the role producer after #6355 and #6378."
-    )
-)]
 pub(super) fn classify(
     path: &Path,
     source: SourceInput<'_>,
     ordinary_package: Option<&str>,
     cancelled: impl Fn() -> bool,
 ) -> FileRoleFact {
+    match observe(path, source, cancelled) {
+        Ok(header) => package_role(path, header.package, ordinary_package),
+        Err(fact) => fact,
+    }
+}
+
+/// Inspect syntax once. Only admitted declarations enter the package resolver.
+pub(super) fn observe<'a>(
+    path: &Path,
+    source: SourceInput<'a>,
+    cancelled: impl Fn() -> bool,
+) -> Result<parser::FileHeader<'a>, FileRoleFact> {
     use GoFileRole as Role;
 
     let mut parts = path.iter();
     let Some(name) = parts.next_back().and_then(|s| s.to_str()) else {
-        return FileRoleFact::unknown(RoleLimit::InvalidPath);
+        return Err(FileRoleFact::unknown(RoleLimit::InvalidPath));
     };
     // Validate the entire input before returning a path-only classification.
     if path
         .components()
         .any(|c| !matches!(c, Component::Normal(_)))
     {
-        return FileRoleFact::unknown(RoleLimit::InvalidPath);
+        return Err(FileRoleFact::unknown(RoleLimit::InvalidPath));
     }
     for ancestor in parts {
         if ancestor == "vendor" {
-            return FileRoleFact::known(Role::Vendor);
+            return Err(FileRoleFact::known(Role::Vendor));
         }
         if ancestor == "testdata" {
-            return FileRoleFact::known(Role::Testdata);
+            return Err(FileRoleFact::known(Role::Testdata));
         }
         if ancestor.as_encoded_bytes().starts_with(b".")
             || ancestor.as_encoded_bytes().starts_with(b"_")
         {
-            return FileRoleFact::known(Role::Ignored);
+            return Err(FileRoleFact::known(Role::Ignored));
         }
     }
     if name.starts_with(['.', '_']) {
-        return FileRoleFact::known(Role::Ignored);
+        return Err(FileRoleFact::known(Role::Ignored));
     }
     if matches!(name, "go.mod" | "go.work") {
-        return FileRoleFact::known(Role::Config);
+        return Err(FileRoleFact::known(Role::Config));
     }
     if !name.ends_with(".go") {
-        return FileRoleFact::unknown(RoleLimit::UnsupportedFile);
+        return Err(FileRoleFact::unknown(RoleLimit::UnsupportedFile));
     }
     let source = match source {
         SourceInput::Complete(bytes) => bytes,
-        SourceInput::Unavailable => return FileRoleFact::unknown(RoleLimit::SourceUnavailable),
-        SourceInput::Truncated => return FileRoleFact::unknown(RoleLimit::SourceTruncated),
+        SourceInput::Unavailable => {
+            return Err(FileRoleFact::unknown(RoleLimit::SourceUnavailable));
+        }
+        SourceInput::Truncated => return Err(FileRoleFact::unknown(RoleLimit::SourceTruncated)),
     };
     let header = match parser::file_header(source, &cancelled) {
         Ok(Some(header)) => header,
-        Ok(None) => return FileRoleFact::unknown(RoleLimit::InvalidSyntax),
-        Err(limit) => return FileRoleFact::unknown(RoleLimit::Parser(limit)),
+        Ok(None) => return Err(FileRoleFact::unknown(RoleLimit::InvalidSyntax)),
+        Err(limit) => return Err(FileRoleFact::unknown(RoleLimit::Parser(limit))),
     };
-    let parser::FileHeader {
-        package,
-        before_package: header,
-        bad_syntax,
-    } = header;
-    let header = header.strip_prefix('\u{feff}').unwrap_or(header);
-    if header.lines().any(|line| {
+    let before = header
+        .before_package
+        .strip_prefix('\u{feff}')
+        .unwrap_or(header.before_package);
+    if before.lines().any(|line| {
         line.strip_prefix("// Code generated ")
             .is_some_and(|rest| rest.ends_with(" DO NOT EDIT."))
     }) {
-        return FileRoleFact {
+        return Err(FileRoleFact {
             role: GoFileRole::Generated,
-            limitation: bad_syntax.then_some(RoleLimit::InvalidSyntax),
-        };
+            limitation: header.bad_syntax.then_some(RoleLimit::InvalidSyntax),
+        });
     }
-    if bad_syntax {
-        return FileRoleFact::unknown(RoleLimit::InvalidSyntax);
+    if header.bad_syntax {
+        return Err(FileRoleFact::unknown(RoleLimit::InvalidSyntax));
     }
-    if !name.ends_with("_test.go") {
+    Ok(header)
+}
+
+pub(super) fn package_role(
+    path: &Path,
+    package: &str,
+    ordinary_package: Option<&str>,
+) -> FileRoleFact {
+    if !path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b"_test.go"))
+    {
         return if ordinary_package.is_none_or(|name| name == package) {
             FileRoleFact::known(GoFileRole::Production)
         } else {

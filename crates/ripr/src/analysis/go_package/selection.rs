@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-mod inventory;
+pub(crate) mod inventory;
 mod workspace;
 
 /// The source producer supplies a parser-derived package identifier span or
@@ -136,7 +136,7 @@ pub fn select_worktree(
     let root = root
         .canonicalize()
         .map_err(|error| SelectionError::Io(error.kind()))?;
-    let files = inventory::read(&root, limits, policy.generation().len())?;
+    let files = inventory::read(&root, limits, policy.generation().len(), || Ok(()))?;
     select_snapshot(&root, &files, manifest_path, workspace, limits, policy)
 }
 

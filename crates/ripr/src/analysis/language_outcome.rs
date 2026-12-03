@@ -40,7 +40,13 @@ impl<'a> From<&'a LanguageRepoResult> for RepoOutcomeInput<'a> {
             findings: &result.findings,
             production_files: result.production_files,
             skipped_files: result.skipped_files,
-            partial_reason: result.partial_reason.as_deref(),
+            partial_reason: result.partial_reason.as_deref().or_else(|| {
+                result.limitations.first().map(|row| {
+                    row.bounded_detail
+                        .as_deref()
+                        .unwrap_or("The adapter reported a limitation.")
+                })
+            }),
             file_accounting: result.file_accounting,
         }
     }
