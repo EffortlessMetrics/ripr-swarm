@@ -12387,7 +12387,7 @@ struct TsDefaultCalls<'a> {
 }
 
 fn ts_related_default_calls<'a>(
-    context: &'a TsPostLadderContext<'a>,
+    context: &'a TsPostLadderContext<'_>,
 ) -> Option<TsDefaultCalls<'a>> {
     use super::unused_default_guard::changed_default_parameter;
     let owner = context.owner;

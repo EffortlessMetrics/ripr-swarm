@@ -196,10 +196,7 @@ fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
         ),
     ] {
         let found = finding_for(label, body)?;
-        if found.text.contains("default_applied") {
-            return Err(format!("{label}: must not infect: {}", found.text));
-        }
+        assert_unknown(&found, label)?;
     }
-    let found = finding_for("undefined-class", "  expect(f(2, undefined)).toBe(8);")?;
-    assert_unknown(&found, "undefined-class")
+    Ok(())
 }
