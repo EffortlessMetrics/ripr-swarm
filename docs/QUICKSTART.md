@@ -32,9 +32,10 @@ v=0.10.0; case "$(uname -s)-$(uname -m)" in
   *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
-curl -fsSLO $b/$f && curl -fsSLO $b/$f.sha256
-echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && tar xzf $f && export PATH="$PWD:$PATH"   # ./ripr is now first on PATH for this shell
+curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
+  echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
+  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
 Windows (PowerShell):
@@ -180,6 +181,9 @@ When a finding is selected, copy its printed `ripr explain` command to inspect
 the evidence, or its `ripr context` command for an agent handoff. Those commands
 retain the root, diff selection, mode, and finding ID. Do not substitute an ID
 from a documentation example.
+If you installed the scoped npm launcher in your project, follow the
+[launcher README](../packaging/npm/launcher/README.md) to run the printed
+`ripr explain` command from another directory.
 
 To expand the output:
 
@@ -429,7 +433,14 @@ To enable, add to ripr.toml:
 enabled = ["python"]
 ```
 
-Enable it exactly as printed. Repair routes and evidence limits are in
+When `ripr.toml` already has an `enabled` list, the hint names the adapters to append:
+
+```text
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
+```
+
+Apply it as printed.
+Repair routes and evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
 The repair route is the [shared preview repair route](#python-and-typescript-repair-route)
 below.
@@ -438,10 +449,11 @@ below.
 
 TypeScript analysis is `preview`: its evidence is advisory, not Rust-grade. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
-has a `tsconfig.json` or `jsconfig.json` (or TypeScript source under `src/` or
+has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`
 or `libraries/*` has one. JavaScript-led repositories can also qualify through a
-root `package.json` with eligible JavaScript or TypeScript source; see
+`package.json` with eligible JavaScript or TypeScript source, at the root or in
+one of those workspace packages; see
 [language configuration](CONFIGURATION.md#languages) for the full detection
 rules, including mixed Rust repositories and compiled-adapter requirements.
 Work from a TypeScript repository on a branch with a change to inspect.
@@ -514,24 +526,26 @@ extension on the workspace's host. Browser-only VS Code is not supported.
 
 ## CI First Hour
 
-Generate the advisory GitHub workflow:
+For a new GitHub workflow, preview the template with
+`ripr init --ci github --dry-run`. If it pins ripr 0.10.0 and calls
+`ripr reports ci-packet`, stop here. Install a compatible release when
+available and preview again. For an existing workflow, follow the
+[upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
+
+With a compatible pin, generate the advisory workflow:
 
 ```bash
 ripr init --ci github
 ```
 
-Review the generated files before committing them: `init` writes a `ripr.toml`
+Review the generated files before committing them. `init` writes a `ripr.toml`
 beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
 adds `python` or `typescript` when `init` detects that project (for example
 `enabled = ["rust", "python"]`). Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies only
 when no `ripr.toml` exists: a file without an `enabled` list analyzes Rust
-alone. The workflow
-installs the ripr version that generated it. An unreleased development build
-instead pins the latest release and says so in a note; after
-upgrading ripr, refresh with `ripr init --ci github --force`. Preview the
-files first with `--dry-run`. On a PR, read the summary comment it posts on the
+alone. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
 The generated workflow is non-blocking by default; a policy gate is a separate,

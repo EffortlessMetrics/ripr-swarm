@@ -15,14 +15,22 @@ pub const FEEDBACK_NOTE_MAX_BYTES: usize = 1024;
 /// no-action remain distinguishable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackJudgment {
+    /// `useful`: the result helped.
     Useful,
+    /// `incorrect`: the result was wrong.
     Incorrect,
+    /// `unclear`: the result was hard to act on.
     Unclear,
+    /// `expensive`: the result cost too much to use.
     Expensive,
+    /// `intentional_no_action`: no action was taken on purpose, such as for
+    /// intentional defensive code or a preference for manual review. It does
+    /// not say whether the result was right.
     IntentionalNoAction,
 }
 
 impl FeedbackJudgment {
+    /// The snake_case wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Useful => "useful",
@@ -33,6 +41,7 @@ impl FeedbackJudgment {
         }
     }
 
+    /// Parse a wire name, or return an error naming the accepted values.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "useful" => Ok(Self::Useful),
@@ -50,34 +59,60 @@ impl FeedbackJudgment {
 /// Closed reason taxonomy. `other` is the escape hatch and requires a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackReason {
+    /// `useful_actionable`: led to a useful action.
     UsefulActionable,
+    /// `useful_limitation`: usefully named a limitation.
     UsefulLimitation,
+    /// `correct_target`: named the right target.
     CorrectTarget,
+    /// `correct_discriminator`: named the right missing discriminator.
     CorrectDiscriminator,
+    /// `clear_explanation`: explained the result clearly.
     ClearExplanation,
+    /// `wrong_target`: named the wrong target.
     WrongTarget,
+    /// `wrong_discriminator`: named the wrong discriminator.
     WrongDiscriminator,
+    /// `false_actionable`: was marked actionable but was not.
     FalseActionable,
+    /// `duplicate_item`: repeated another item.
     DuplicateItem,
+    /// `already_covered`: the result was already addressed.
     AlreadyCovered,
+    /// `incorrect_causal_attribution`: tied the result to the wrong cause.
     IncorrectCausalAttribution,
+    /// `stale_result`: no longer matched the code.
     StaleResult,
+    /// `missing_context`: lacked context needed to act.
     MissingContext,
+    /// `ambiguous_target`: the target could be read more than one way.
     AmbiguousTarget,
+    /// `unclear_explanation`: the explanation was hard to follow.
     UnclearExplanation,
+    /// `verify_command_failed`: the suggested verify command failed.
     VerifyCommandFailed,
+    /// `receipt_command_failed`: the suggested receipt command failed.
     ReceiptCommandFailed,
+    /// `route_too_broad`: the suggested route did more than needed.
     RouteTooBroad,
+    /// `too_slow`.
     TooSlow,
+    /// `too_noisy`.
     TooNoisy,
+    /// `unsupported_workflow`: did not fit the user's workflow.
     UnsupportedWorkflow,
+    /// `intentional_defensive_code`: the code is defensive on purpose.
     IntentionalDefensiveCode,
+    /// `intentional_low_grip`: low test grip is accepted on purpose.
     IntentionalLowGrip,
+    /// `manual_review_preferred`: a person reviews this instead.
     ManualReviewPreferred,
+    /// `other`: none of the above; needs a note and an explicit judgment.
     Other,
 }
 
 impl FeedbackReason {
+    /// The snake_case wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UsefulActionable => "useful_actionable",
@@ -108,17 +143,26 @@ impl FeedbackReason {
         }
     }
 
+    /// Parse a wire name, or return an error that points at `ripr feedback
+    /// --help`.
     pub fn parse(value: &str) -> Result<Self, String> {
         for reason in Self::all() {
             if reason.as_str() == value {
                 return Ok(reason);
             }
         }
+        let accepted = Self::all()
+            .iter()
+            .map(|reason| reason.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         Err(format!(
-            "unknown feedback reason {value:?}; run `ripr feedback --help` for the closed taxonomy"
+            "unknown feedback reason {value:?}; expected one of: {accepted}"
         ))
     }
 
+    /// The judgment this reason implies. `other` returns `unclear` here, but a
+    /// payload with `other` must carry its own judgment.
     pub const fn judgment(self) -> FeedbackJudgment {
         match self {
             Self::UsefulActionable
@@ -152,10 +196,12 @@ impl FeedbackReason {
         }
     }
 
+    /// Whether the reason needs a note: only `other` does.
     pub const fn requires_note(self) -> bool {
         matches!(self, Self::Other)
     }
 
+    /// Every reason, in declaration order.
     pub const fn all() -> [Self; 25] {
         [
             Self::UsefulActionable,
@@ -190,12 +236,16 @@ impl FeedbackReason {
 /// Who recorded the receipt. Distinct from review status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActorKind {
+    /// `human`.
     Human,
+    /// `agent`.
     Agent,
+    /// `unknown`.
     Unknown,
 }
 
 impl ActorKind {
+    /// The snake_case wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Human => "human",
@@ -204,6 +254,7 @@ impl ActorKind {
         }
     }
 
+    /// Parse a wire name, or return an error naming the accepted values.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "human" => Ok(Self::Human),
@@ -219,12 +270,16 @@ impl ActorKind {
 /// Review disposition, independent of [`ActorKind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewStatus {
+    /// `unreviewed`.
     Unreviewed,
+    /// `reviewed_accepted`: a reviewer accepted the feedback.
     ReviewedAccepted,
+    /// `reviewed_rejected`: a reviewer rejected the feedback.
     ReviewedRejected,
 }
 
 impl ReviewStatus {
+    /// The snake_case wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unreviewed => "unreviewed",
@@ -233,6 +288,7 @@ impl ReviewStatus {
         }
     }
 
+    /// Parse a wire name, or return an error naming the accepted values.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "unreviewed" => Ok(Self::Unreviewed),
@@ -244,6 +300,7 @@ impl ReviewStatus {
         }
     }
 
+    /// Whether the feedback has been reviewed, accepted or rejected.
     pub const fn is_reviewed(self) -> bool {
         !matches!(self, Self::Unreviewed)
     }
@@ -252,12 +309,18 @@ impl ReviewStatus {
 /// Whether a stored identity still names the live result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReferenceState {
+    /// `current`: names the live result, or there is no live result to compare.
     Current,
+    /// `historical`: the same snapshot, item and route, with a different
+    /// attempt or receipt id. The ids are not ordered, so this does not check
+    /// which one came later.
     Historical,
+    /// `mismatched`: a different snapshot, item or route.
     Mismatched,
 }
 
 impl ReferenceState {
+    /// The snake_case wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Current => "current",
@@ -270,14 +333,21 @@ impl ReferenceState {
 /// Immutable analysis/result identity. File/line is not part of this type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResultIdentity {
+    /// The analysis snapshot id; required.
     pub snapshot_id: String,
+    /// The canonical item id, when known.
     pub canonical_item: Option<String>,
+    /// The route digest, when known.
     pub route_digest: Option<String>,
+    /// The repair attempt id, when known.
     pub attempt_id: Option<String>,
+    /// The receipt id, when known.
     pub receipt_id: Option<String>,
 }
 
 impl ResultIdentity {
+    /// Check that the snapshot id is present and every given id is non-blank
+    /// with no control characters.
     pub fn validate(&self) -> Result<(), String> {
         if self.snapshot_id.trim().is_empty() {
             return Err(
@@ -308,21 +378,35 @@ impl ResultIdentity {
 /// In-memory usefulness-feedback receipt. Timestamp is outside payload identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedbackReceipt {
+    /// The receipt id.
     pub feedback_id: String,
+    /// The key that makes repeat recording of the same payload idempotent.
     pub idempotency_key: String,
+    /// The result the feedback is about.
     pub identity: ResultIdentity,
+    /// Who recorded the feedback.
     pub actor_kind: ActorKind,
+    /// Whether the feedback was reviewed.
     pub review_status: ReviewStatus,
+    /// Who reviewed it; present exactly when `review_status` is reviewed.
     pub review_actor_kind: Option<ActorKind>,
+    /// Why the feedback was given.
     pub reason: FeedbackReason,
     /// Required when `reason` is `other`; otherwise derived from the reason.
     pub judgment_override: Option<FeedbackJudgment>,
+    /// An optional note of at most [`FEEDBACK_NOTE_MAX_BYTES`] bytes; required
+    /// for `other`.
     pub note: Option<String>,
+    /// How `identity` compared with the live result when the feedback was
+    /// recorded. It is stored, not rechecked, and is `current` when no live
+    /// identity was supplied.
     pub reference_state: ReferenceState,
+    /// When the feedback was recorded; not part of the payload identity.
     pub recorded_at: String,
 }
 
 impl FeedbackReceipt {
+    /// The judgment: the override when set, else the one the reason implies.
     pub fn judgment(&self) -> FeedbackJudgment {
         self.judgment_override
             .unwrap_or_else(|| self.reason.judgment())
@@ -332,16 +416,26 @@ impl FeedbackReceipt {
 /// Semantic payload used for idempotency comparison. Timestamp is excluded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedbackPayload {
+    /// The result the feedback is about.
     pub identity: ResultIdentity,
+    /// Who recorded the feedback.
     pub actor_kind: ActorKind,
+    /// Whether the feedback was reviewed.
     pub review_status: ReviewStatus,
+    /// Who reviewed it; present exactly when `review_status` is reviewed.
     pub review_actor_kind: Option<ActorKind>,
+    /// Why the feedback was given.
     pub reason: FeedbackReason,
+    /// An explicit judgment; required for `other` and otherwise must match the
+    /// reason's.
     pub judgment_override: Option<FeedbackJudgment>,
+    /// An optional note; required for `other`.
     pub note: Option<String>,
 }
 
 impl FeedbackPayload {
+    /// The payload of a receipt, without its id, key, reference state or
+    /// timestamp.
     pub fn from_receipt(receipt: &FeedbackReceipt) -> Self {
         Self {
             identity: receipt.identity.clone(),
@@ -354,6 +448,7 @@ impl FeedbackPayload {
         }
     }
 
+    /// The judgment: the override when set, else the one the reason implies.
     pub fn judgment(&self) -> FeedbackJudgment {
         self.judgment_override
             .unwrap_or_else(|| self.reason.judgment())
@@ -370,6 +465,9 @@ impl FeedbackPayload {
         self
     }
 
+    /// Check the identity, the note and judgment rules for `other`, the note
+    /// limits, and that a review actor is present exactly when the feedback is
+    /// reviewed.
     pub fn validate(&self) -> Result<(), String> {
         self.identity.validate()?;
         if self.reason.requires_note()
@@ -420,6 +518,10 @@ impl FeedbackPayload {
         Ok(())
     }
 
+    /// The canonical text form of the payload, which feeds the automatic
+    /// idempotency key and the feedback id.
+    /// Recording compares normalized payloads, not this text, so an absent
+    /// note and an empty note give the same text but are not equal payloads.
     pub fn canonical_bytes(&self) -> String {
         format!(
             "v1\nsnapshot={}\nitem={}\nroute={}\nattempt={}\nreceipt={}\nactor={}\nreview={}\nreview_actor={}\nreason={}\njudgment={}\nnote={}\n",
@@ -469,292 +571,4 @@ pub fn classify_reference(
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn identity(snapshot: &str, item: Option<&str>) -> ResultIdentity {
-        ResultIdentity {
-            snapshot_id: snapshot.to_string(),
-            canonical_item: item.map(str::to_string),
-            route_digest: Some("add_missing_test".to_string()),
-            attempt_id: None,
-            receipt_id: None,
-        }
-    }
-
-    #[test]
-    fn every_reason_maps_onto_one_of_the_five_judgments() {
-        for reason in FeedbackReason::all() {
-            let _ = reason.judgment();
-            assert_eq!(FeedbackReason::parse(reason.as_str()).ok(), Some(reason));
-        }
-        assert_eq!(
-            FeedbackReason::UsefulLimitation.judgment(),
-            FeedbackJudgment::Useful
-        );
-        assert_eq!(
-            FeedbackReason::WrongDiscriminator.judgment(),
-            FeedbackJudgment::Incorrect
-        );
-        assert_eq!(
-            FeedbackReason::UnclearExplanation.judgment(),
-            FeedbackJudgment::Unclear
-        );
-        assert_eq!(
-            FeedbackReason::TooSlow.judgment(),
-            FeedbackJudgment::Expensive
-        );
-        assert_eq!(
-            FeedbackReason::ManualReviewPreferred.judgment(),
-            FeedbackJudgment::IntentionalNoAction
-        );
-        assert!(FeedbackReason::Other.requires_note());
-        assert!(!FeedbackReason::UsefulLimitation.requires_note());
-    }
-
-    #[test]
-    fn actor_kind_is_not_review_status() {
-        assert_ne!(
-            ActorKind::Agent.as_str(),
-            ReviewStatus::ReviewedAccepted.as_str()
-        );
-        assert!(!ReviewStatus::Unreviewed.is_reviewed());
-        assert!(ReviewStatus::ReviewedAccepted.is_reviewed());
-    }
-
-    #[test]
-    fn snapshot_is_required_and_file_line_is_not_identity() -> Result<(), String> {
-        let missing = ResultIdentity {
-            snapshot_id: String::new(),
-            canonical_item: None,
-            route_digest: None,
-            attempt_id: None,
-            receipt_id: None,
-        };
-        let error = missing
-            .validate()
-            .err()
-            .ok_or_else(|| "empty snapshot must fail".to_string())?;
-        assert!(error.contains("--snapshot"));
-        assert!(error.contains("file and line"));
-        Ok(())
-    }
-
-    #[test]
-    fn useful_limitation_may_omit_canonical_item() -> Result<(), String> {
-        identity("snap-1", None)
-            .validate()
-            .map_err(|error| format!("limitation without a gap id is a valid identity: {error}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn other_requires_a_note_and_explicit_judgment() -> Result<(), String> {
-        let mut payload = FeedbackPayload {
-            identity: identity("snap-1", None),
-            actor_kind: ActorKind::Human,
-            review_status: ReviewStatus::Unreviewed,
-            review_actor_kind: None,
-            reason: FeedbackReason::Other,
-            judgment_override: None,
-            note: None,
-        };
-        let error = payload
-            .validate()
-            .err()
-            .ok_or_else(|| "other without note".to_string())?;
-        assert!(error.contains("other"));
-        assert!(error.contains("--note"));
-        payload.note = Some("custom operator judgment".to_string());
-        let error = payload
-            .validate()
-            .err()
-            .ok_or_else(|| "other without judgment".to_string())?;
-        assert!(error.contains("--judgment"));
-        payload.judgment_override = Some(FeedbackJudgment::Expensive);
-        payload
-            .validate()
-            .map_err(|error| format!("other with note and judgment: {error}"))?;
-        assert_eq!(payload.judgment(), FeedbackJudgment::Expensive);
-        Ok(())
-    }
-
-    #[test]
-    fn closed_reason_rejects_a_mismatched_judgment() -> Result<(), String> {
-        let payload = FeedbackPayload {
-            identity: identity("snap-1", None),
-            actor_kind: ActorKind::Human,
-            review_status: ReviewStatus::Unreviewed,
-            review_actor_kind: None,
-            reason: FeedbackReason::UsefulLimitation,
-            judgment_override: Some(FeedbackJudgment::Incorrect),
-            note: None,
-        };
-        let error = payload
-            .validate()
-            .err()
-            .ok_or_else(|| "mismatched judgment".to_string())?;
-        assert!(error.contains("--judgment"));
-        assert!(error.contains("other"));
-        Ok(())
-    }
-
-    #[test]
-    fn absent_live_identity_is_current_not_staleness() {
-        assert_eq!(
-            classify_reference(&identity("snap-1", None), None),
-            ReferenceState::Current
-        );
-    }
-
-    #[test]
-    fn reviewed_feedback_requires_a_review_actor() -> Result<(), String> {
-        let payload = FeedbackPayload {
-            identity: identity("snap-1", Some("gap:example")),
-            actor_kind: ActorKind::Agent,
-            review_status: ReviewStatus::ReviewedAccepted,
-            review_actor_kind: None,
-            reason: FeedbackReason::UsefulActionable,
-            judgment_override: None,
-            note: None,
-        };
-        let error = payload
-            .validate()
-            .err()
-            .ok_or_else(|| "reviewed without actor".to_string())?;
-        assert!(error.contains("--review-actor"));
-        Ok(())
-    }
-
-    #[test]
-    fn same_file_line_different_item_is_a_different_identity() {
-        let left = identity("snap-1", Some("gap:alpha"));
-        let right = identity("snap-1", Some("gap:beta"));
-        assert_ne!(left, right);
-        assert_eq!(
-            classify_reference(&left, Some(&right)),
-            ReferenceState::Mismatched
-        );
-    }
-
-    #[test]
-    fn a_later_attempt_keeps_the_historical_reference() {
-        let mut stored = identity("snap-1", Some("gap:alpha"));
-        stored.attempt_id = Some("attempt-a".to_string());
-        let mut live = stored.clone();
-        live.attempt_id = Some("attempt-b".to_string());
-        assert_eq!(
-            classify_reference(&stored, Some(&live)),
-            ReferenceState::Historical
-        );
-    }
-
-    #[test]
-    fn payload_excludes_timestamp_from_identity() {
-        let payload = FeedbackPayload {
-            identity: identity("snap-1", Some("gap:alpha")),
-            actor_kind: ActorKind::Human,
-            review_status: ReviewStatus::Unreviewed,
-            review_actor_kind: None,
-            reason: FeedbackReason::UsefulLimitation,
-            judgment_override: None,
-            note: None,
-        };
-        let first = payload.canonical_bytes();
-        let second = payload.canonical_bytes();
-        assert_eq!(first, second);
-        assert!(!first.contains("recorded_at"));
-        assert!(!first.contains("unix_ms"));
-    }
-
-    fn closed_reason_payload() -> FeedbackPayload {
-        FeedbackPayload {
-            identity: identity("snap-1", Some("item-1")),
-            actor_kind: ActorKind::Agent,
-            review_status: ReviewStatus::Unreviewed,
-            review_actor_kind: None,
-            reason: FeedbackReason::TooSlow,
-            judgment_override: None,
-            note: None,
-        }
-    }
-
-    #[test]
-    fn one_control_character_in_an_identity_is_refused_by_flag() -> Result<(), String> {
-        let refusal = |edit: fn(&mut ResultIdentity)| {
-            let mut subject = identity("snap-1", Some("item-1"));
-            edit(&mut subject);
-            subject
-                .validate()
-                .err()
-                .ok_or_else(|| "a control character was accepted".to_string())
-        };
-        assert!(
-            refusal(|subject| subject.snapshot_id = "snap\u{7}1".to_string())?
-                .contains("--snapshot must not contain control")
-        );
-        assert!(
-            refusal(|subject| subject.canonical_item = Some("item\n1".to_string()))?
-                .contains("feedback --item must be")
-        );
-        assert!(
-            refusal(|subject| subject.attempt_id = Some(" ".to_string()))?
-                .contains("feedback --attempt must be")
-        );
-        assert!(
-            refusal(|subject| subject.receipt_id = Some("r\t1".to_string()))?
-                .contains("feedback --receipt must be")
-        );
-        assert_eq!(identity("snap-1", Some("item-1")).validate(), Ok(()));
-        Ok(())
-    }
-
-    #[test]
-    fn normalized_drops_only_a_matching_override_on_a_closed_reason() {
-        let mut matching = closed_reason_payload();
-        matching.judgment_override = Some(FeedbackJudgment::Expensive);
-        assert_eq!(matching.normalized().judgment_override, None);
-
-        let mut mismatched = closed_reason_payload();
-        mismatched.judgment_override = Some(FeedbackJudgment::Useful);
-        assert_eq!(
-            mismatched.normalized().judgment_override,
-            Some(FeedbackJudgment::Useful)
-        );
-
-        let mut other = closed_reason_payload();
-        other.reason = FeedbackReason::Other;
-        other.judgment_override = Some(FeedbackReason::Other.judgment());
-        assert_eq!(
-            other.normalized().judgment_override,
-            Some(FeedbackReason::Other.judgment())
-        );
-    }
-
-    #[test]
-    fn note_limit_admits_exactly_the_maximum_and_one_nul_is_refused() -> Result<(), String> {
-        let mut at_limit = closed_reason_payload();
-        at_limit.note = Some("n".repeat(FEEDBACK_NOTE_MAX_BYTES));
-        assert_eq!(at_limit.validate(), Ok(()));
-
-        let mut over_limit = closed_reason_payload();
-        over_limit.note = Some("n".repeat(FEEDBACK_NOTE_MAX_BYTES + 1));
-        assert!(
-            over_limit
-                .validate()
-                .err()
-                .ok_or_else(|| "an oversized note was accepted".to_string())?
-                .contains("--note exceeds")
-        );
-
-        let mut nul = closed_reason_payload();
-        nul.note = Some("a\0b".to_string());
-        assert!(
-            nul.validate()
-                .err()
-                .ok_or_else(|| "a NUL in the note was accepted".to_string())?
-                .contains("must not contain NUL")
-        );
-        Ok(())
-    }
-}
+mod tests;
