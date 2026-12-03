@@ -66,6 +66,13 @@ pub(super) enum FileDisposition {
 }
 
 impl FileRoleFact {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The Go adapter consumes the file accounting bucket when dispatch lands (#6355)."
+        )
+    )]
     pub(super) fn disposition(&self) -> FileDisposition {
         match self.role {
             GoFileRole::Production | GoFileRole::SamePackageTest | GoFileRole::ExternalTest
@@ -97,12 +104,26 @@ impl FileRoleFact {
 
 /// A bounded reader must positively establish EOF before supplying complete
 /// bytes. A valid package clause can also be a prefix of a damaged file.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The bounded Go reader supplies these states when dispatch lands (#6355)."
+    )
+)]
 pub(super) enum SourceInput<'a> {
     Complete(&'a str),
     Unavailable,
     Truncated,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Go diff and repository dispatch consume the role producer after #6355 and #6378."
+    )
+)]
 pub(super) fn classify(
     path: &Path,
     source: SourceInput<'_>,
