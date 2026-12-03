@@ -8,7 +8,7 @@
 //! test and owner whose every run of the owner is visible may answer
 //! `Some(false)`; anything else is `None` and keeps today's reading.
 
-use super::{branch_index, declared_integer_range, integer_literal_in_type};
+use super::{branch_index, declared_integer_range, integer_literal_in_type, whole_integer_literal};
 use crate::analysis::classify::{callee_is_unique, macro_names_rebound};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::{NameScopes, parse_clean_source_file_memoized};
@@ -16,6 +16,8 @@ use crate::domain::{Probe, ProbeFamily, RelationReason};
 use ra_ap_syntax::{
     AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericParams, ast::HasName,
 };
+
+use std::collections::BTreeMap;
 
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
 const STANDARD_DERIVES: [&str; 9] = [
@@ -387,43 +389,67 @@ fn test_owner_calls(
     if function.param_list()?.params().next().is_some() {
         return None;
     }
-    let mut texts = Vec::new();
+    let mut calls = Vec::new();
+    let mut literals = BTreeMap::new();
     for statement in body.statements() {
-        match statement {
+        let assertion = match statement {
             ast::Stmt::LetStmt(binding) => {
                 let ast::Pat::IdentPat(pat) = binding.pat()? else {
                     return None;
                 };
                 let name = pat.name()?.text().to_string();
                 if pat.syntax().text().to_string() != name
-                    || name == owner
+                    || name.trim_start_matches("r#") == owner
                     || binding.let_else().is_some()
                 {
                     return None;
                 }
-                texts.push(binding.initializer()?.syntax().text().to_string());
+                let value = binding.initializer()?.syntax().text().to_string();
+                // Initializers see the preceding binding, even when this let
+                // shadows its name. Only a complete immutable literal carries.
+                calls.extend(owner_calls_in(&value, owner, scopes, &literals)?);
+                let name = name.trim_start_matches("r#");
+                if !name.is_ascii() {
+                    // A visually different Unicode spelling can bind the same
+                    // normalized identifier. Forget previous literal names.
+                    literals.clear();
+                    continue;
+                }
+                literals.remove(name);
+                if binding.attrs().next().is_none()
+                    && binding.ty().is_none()
+                    && whole_integer_literal(&value).is_some()
+                {
+                    literals.insert(name.to_owned(), value);
+                }
+                continue;
             }
             ast::Stmt::ExprStmt(expression) => {
                 let ast::Expr::MacroExpr(call) = expression.expr()? else {
                     return None;
                 };
-                texts.push(assertion_arguments(&call.macro_call()?)?);
+                call.macro_call()?
             }
-            ast::Stmt::Item(ast::Item::MacroCall(call)) => {
-                texts.push(assertion_arguments(&call)?);
-            }
+            ast::Stmt::Item(ast::Item::MacroCall(call)) => call,
             ast::Stmt::Item(_) => return None,
-        }
+        };
+        calls.extend(owner_calls_in(
+            &assertion_arguments(&assertion)?,
+            owner,
+            scopes,
+            &literals,
+        )?);
     }
     if let Some(tail) = body.tail_expr() {
         let ast::Expr::MacroExpr(call) = tail else {
             return None;
         };
-        texts.push(assertion_arguments(&call.macro_call()?)?);
-    }
-    let mut calls = Vec::new();
-    for text in texts {
-        calls.extend(owner_calls_in(&text, owner, scopes)?);
+        calls.extend(owner_calls_in(
+            &assertion_arguments(&call.macro_call()?)?,
+            owner,
+            scopes,
+            &literals,
+        )?);
     }
     Some(calls)
 }
@@ -459,10 +485,27 @@ fn prelude_constructor(name: &str, scopes: &NameScopes) -> bool {
 /// Read each actual call expression in an initializer or assertion's
 /// arguments. A callback, a method, or a nested macro can run the owner
 /// with arguments other than the ones this reader folds.
-fn owner_calls_in(text: &str, owner: &str, scopes: &NameScopes) -> Option<Vec<Vec<String>>> {
+fn owner_calls_in(
+    text: &str,
+    owner: &str,
+    scopes: &NameScopes,
+    literals: &BTreeMap<String, String>,
+) -> Option<Vec<Vec<String>>> {
     let parse = parse_clean_source_file_memoized(&format!("fn ripr_args() {{ let _ = {text}; }}"))?;
     let mut calls = Vec::new();
-    for node in parse.tree().syntax().descendants() {
+    let expression = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    // A block, closure or match arm may rebind an outer name. Only use
+    // the statement-level binding when this expression declares no names.
+    let no_inner_bindings = !expression
+        .syntax()
+        .descendants()
+        .any(|node| ast::Pat::can_cast(node.kind()) || ast::Item::can_cast(node.kind()));
+    for node in expression.syntax().descendants() {
         if ast::MacroCall::can_cast(node.kind()) || ast::MethodCallExpr::can_cast(node.kind()) {
             return None;
         }
@@ -479,7 +522,15 @@ fn owner_calls_in(text: &str, owner: &str, scopes: &NameScopes) -> Option<Vec<Ve
             calls.push(
                 call.arg_list()?
                     .args()
-                    .map(|arg| arg.syntax().text().to_string())
+                    .map(|arg| {
+                        let text = arg.syntax().text().to_string();
+                        if no_inner_bindings
+                            && let Some(literal) = literals.get(text.trim_start_matches("r#"))
+                        {
+                            return literal.clone();
+                        }
+                        text
+                    })
                     .collect(),
             );
         } else if !prelude_constructor(name, scopes) {

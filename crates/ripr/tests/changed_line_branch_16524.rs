@@ -242,12 +242,61 @@ pub fn origin_shift(dx: i32) -> Point {
 }
 
 #[test]
+fn immutable_literal_arguments_follow_the_binding_at_the_call() -> Result<(), String> {
+    for (body, expected) in [
+        (
+            "let n = -1;\n        assert_eq!(origin_shift(n).y, 9);",
+            WEAK,
+        ),
+        (
+            "let n = 2;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = -1;\n        let n = 2;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = 2;\n        let n = -1;\n        assert_eq!(origin_shift(n).y, 9);",
+            WEAK,
+        ),
+        (
+            "let n = -1;\n        let n = 1 + 1;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = -1;\n        assert_eq!({ let n = 2; origin_shift(n).y }, 1);",
+            EXPOSED,
+        ),
+        (
+            "let mut n = -1;\n        n = 2;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = 2;\n        #[cfg(any())] let n = -1;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = -1;\n        let r#n = 2;\n        assert_eq!(origin_shift(n).y, 1);",
+            EXPOSED,
+        ),
+        (
+            "let n = -1;\n        assert_eq!(origin_shift(r#n).y, 9);",
+            WEAK,
+        ),
+    ] {
+        assert_eq!(classes(OWNER, "", &[body])?, expected, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_argument_the_reader_cannot_fold_keeps_todays_credit() -> Result<(), String> {
     assert_eq!(
         classes(
             OWNER,
             "",
-            &["let n = -1;\n        assert_eq!(origin_shift(n).y, 9);"]
+            &["let n = -1 + 0;\n        assert_eq!(origin_shift(n).y, 9);"]
         )?,
         EXPOSED
     );

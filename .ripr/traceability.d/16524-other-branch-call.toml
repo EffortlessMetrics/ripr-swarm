@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0443"
 tests = [
+  "crates/ripr/tests/changed_line_branch_16524.rs::immutable_literal_arguments_follow_the_binding_at_the_call",
   "crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal",
   "crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_changed_branch_stays_exposed",
   "crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path",
