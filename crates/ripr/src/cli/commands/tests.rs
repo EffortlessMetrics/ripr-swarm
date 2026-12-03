@@ -2538,7 +2538,7 @@ fn typescript_preview_receipt_command_parses_as_receipt_write() -> Result<(), St
     assert_eq!(
         options.out,
         Some(PathBuf::from(
-            "target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json"
+            "target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A2396aec1.json"
         ))
     );
     Ok(())

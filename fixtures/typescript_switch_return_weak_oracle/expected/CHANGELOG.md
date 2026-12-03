@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_switch_return_weak_oracle (4)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_switch_return_weak_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
