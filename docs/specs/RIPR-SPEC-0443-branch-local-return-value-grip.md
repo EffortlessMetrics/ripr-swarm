@@ -471,6 +471,13 @@ unshadowed. A callback from a local item, an imported alias or a function
 pointer can call the owner with a different input. Such calls keep existing
 credit, including when their names start with an uppercase letter.
 
+The branch fold can also read a bare argument from an earlier, immutable
+`let` in the test's own statement list, when the entire initializer is a
+signed or unsigned integer literal in the parameter's range. A later binding
+shadows the prior value. A mutable, attributed, explicitly typed or computed
+binding and an expression with an inner binding keep the existing fallback.
+This rule does not evaluate expressions, helpers or aliases.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::branch_local_return_value_seam_is_not_strongly_gripped_by_an_else_branch_test`
@@ -539,6 +546,7 @@ credit, including when their names start with an uppercase letter.
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal`
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_changed_branch_stays_exposed`
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path`
+- `crates/ripr/tests/changed_line_branch_16524.rs::immutable_literal_arguments_follow_the_binding_at_the_call`
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit`
 - `crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit`
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_one_line_field_initializer_is_confirmed_only_by_a_reaching_literal_call`
