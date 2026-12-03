@@ -52,7 +52,9 @@ fn publication_route_binds_the_complete_profile_channel_and_environment() -> Res
         assert_eq!(diagnostic["live_write_authority"], false);
     }
     for kind in [Kind::Probe, Kind::VsMarketplace, Kind::OpenVsx] {
-        for_packet(&packet(kind)?).unwrap_err();
+        let Err(_error) = for_packet(&packet(kind)?) else {
+            return Err("expected unsupported publication route refusal".into());
+        };
     }
     Ok(())
 }
@@ -159,7 +161,9 @@ fn publication_concurrency_binds_release_identity_without_splitting_new_grants()
         .collect::<Result<std::collections::BTreeSet<_>, String>>()?;
     assert_eq!(keys.len(), 3);
     for kind in [Kind::Probe, Kind::VsMarketplace, Kind::OpenVsx] {
-        concurrency_key(&packet(kind)?).unwrap_err();
+        let Err(_error) = concurrency_key(&packet(kind)?) else {
+            return Err("expected unsupported publication concurrency key refusal".into());
+        };
     }
     another_grant.environments[0].name = "caller-selected".into();
     assert_eq!(

@@ -63,16 +63,24 @@ mod tests {
                 Some(payload.as_slice())
             );
         }
-        read_bundle(&archive(&entries[..3])?).unwrap_err();
+        let Err(_error) = read_bundle(&archive(&entries[..3])?) else {
+            return Err("expected incomplete workflow bundle refusal".into());
+        };
         entries[0].0 = "execute.sh";
-        read_bundle(&archive(&entries)?).unwrap_err();
+        let Err(_error) = read_bundle(&archive(&entries)?) else {
+            return Err("expected unexpected member name refusal".into());
+        };
         entries[0].0 = "bindings.json";
         entries.push(("extra.json", payload));
-        read_bundle(&archive(&entries)?).unwrap_err();
+        let Err(_error) = read_bundle(&archive(&entries)?) else {
+            return Err("expected extra workflow bundle member refusal".into());
+        };
         entries.pop();
         let oversized = vec![b' '; MIB + 1];
         entries[0].1 = &oversized;
-        read_bundle(&archive(&entries)?).unwrap_err();
+        let Err(_error) = read_bundle(&archive(&entries)?) else {
+            return Err("expected oversized workflow bundle member refusal".into());
+        };
         assert_eq!(read_bundle(&healthy)?, captured);
         Ok(())
     }

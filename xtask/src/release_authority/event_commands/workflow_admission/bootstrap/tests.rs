@@ -308,7 +308,9 @@ fn workflow_bootstrap_locator_is_closed_canonical_data_context() -> Result<(), S
         ),
     ] {
         assert_ne!(body, block);
-        bundle_locator(&body).unwrap_err();
+        let Err(_error) = bundle_locator(&body) else {
+            return Err(format!("expected noncanonical locator refusal for {body}"));
+        };
     }
     assert_eq!(bundle_locator(&block)?, case.locator);
     Ok(())
