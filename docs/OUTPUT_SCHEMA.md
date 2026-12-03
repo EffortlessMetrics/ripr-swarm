@@ -20109,6 +20109,14 @@ rerun analysis, edit source, generate tests, call a provider, run mutation
 testing, or parse the diagnostic message. Stale, missing, disabled, or
 unvalidated gap artifacts fail closed to refresh-only actions.
 
+A `ripr.collectContext` call that names no `gap_ledger` also accepts the
+canonical gap id a finding diagnostic publishes as `data.diagnostic_id` (and
+`data.canonical_gap_id`) when the ledger does not hold it: the id resolves
+through the current snapshot to the one finding carrying it, and the result is
+that finding's context packet, the same one `{"finding_id": ...}` returns. An
+id that two findings share, or that no finding carries, is a `-32602` error
+that names `finding_id` as the route to retry with (#16984).
+
 The `command_specs` objects in the diagnostic example are abbreviated to show
 the projection shape; real emitted objects carry the complete `CommandSpec`
 fields described above. When present, `data.command_specs.verify` and `.receipt` are producer-owned
