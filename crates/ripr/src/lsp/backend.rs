@@ -7621,7 +7621,7 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
         return LspError::invalid_params(format!(
             "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
 target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
-finding in the current analysis snapshot; retry with the diagnostic data's `finding_id` as \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
 {{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
 available yet"
         ));
