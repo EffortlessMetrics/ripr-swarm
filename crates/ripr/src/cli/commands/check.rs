@@ -2207,6 +2207,26 @@ fn check_inner(
             }
         }
     }
+    // #16956: an empty diff at a nested root hides edits made elsewhere in the
+    // same repository. Computed once here; the human render formats it in its
+    // next action, other formats get the same fact as one stderr note.
+    if output.findings.is_empty()
+        && !analyzed_changed_files
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+    {
+        output.outside_root_changes = crate::git::outside_root_changes(
+            &limited_check_input.root,
+            output.base.as_deref(),
+            limited_check_input.git_timeout,
+        );
+        if !matches!(format, OutputFormat::Human)
+            && let Some(changes) = output.outside_root_changes.as_ref()
+        {
+            eprintln!("{}", terminal_safe(changes.note()));
+        }
+    }
     // #2425: when --diff was explicitly provided but produced zero findings
     // on a diff-scoped format, disclose on stderr why the result is empty.
     // This does NOT change the exit code or the JSON contract — stderr

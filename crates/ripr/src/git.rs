@@ -735,6 +735,129 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
+/// #16956: repository changes that lie outside an analysis root nested below
+/// the work-tree top level, so the root's own diff cannot see them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutsideRootChanges {
+    root: PathBuf,
+    top: PathBuf,
+    paths: Vec<String>,
+}
+
+impl OutsideRootChanges {
+    /// The root-bound command that analyzes the repository top level.
+    pub(crate) fn command(&self) -> String {
+        format!(
+            "ripr check --root {}",
+            crate::output::path::human_path(&self.top)
+        )
+    }
+
+    /// Count and up to three names of the changed files, for one sentence.
+    pub(crate) fn summary(&self) -> String {
+        let shown = self
+            .paths
+            .iter()
+            .take(3)
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = self.paths.len().saturating_sub(3);
+        let names = if more > 0 {
+            format!("{shown} and {more} more")
+        } else {
+            shown
+        };
+        format!(
+            "{} file(s) changed elsewhere in this repository ({names})",
+            self.paths.len()
+        )
+    }
+
+    pub(crate) fn note(&self) -> String {
+        format!(
+            "ripr: the analysis root `{}` has no changes, but {}. Run `{}` to analyze them.",
+            crate::output::path::human_path(&self.root),
+            self.summary(),
+            self.command()
+        )
+    }
+}
+
+/// Files changed outside `root` when `root` is nested below the work-tree top
+/// level: tracked worktree edits (`git status`) plus, with a `base`, committed
+/// changes against it (`git diff --name-only base...HEAD`). Two Git calls and
+/// the top-level probe; no tree walk. `None` when `root` is the top level,
+/// nothing changed outside it, or Git cannot answer (advisory only).
+pub(crate) fn outside_root_changes(
+    root: &Path,
+    base: Option<&str>,
+    timeout: Option<Duration>,
+) -> Option<OutsideRootChanges> {
+    let timeout = timeout.unwrap_or(Duration::from_secs(30));
+    let top = discovered_work_tree_toplevel(root, timeout)?;
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    let prefix = canonical_root.strip_prefix(&top).ok()?;
+    if prefix.as_os_str().is_empty() {
+        return None;
+    }
+    let prefix = prefix
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let run = |args: &[&str]| -> Option<String> {
+        let output = run_git_output_with_deadline(root, args, Some(timeout))
+            .ok()
+            .filter(|output| output.status.success())?;
+        String::from_utf8(output.stdout).ok()
+    };
+    let status = run(&["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
+    let mut paths = paths_outside_prefix(&status, &prefix);
+    if let Some(base) = base.filter(|base| !base.starts_with('-')) {
+        let range = format!("{base}...HEAD");
+        if let Some(diff) = run(&["diff", "--name-only", "-z", &range]) {
+            let under = format!("{prefix}/");
+            for path in diff.split('\0').filter(|path| !path.is_empty()) {
+                if !path.starts_with(&under) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        return None;
+    }
+    Some(OutsideRootChanges {
+        root: canonical_root,
+        top,
+        paths,
+    })
+}
+
+/// Paths in `git status --porcelain=v1 -z` output (top-level-relative) that are
+/// not under `prefix`. A rename or copy entry carries its source path as the
+/// next NUL field, which is skipped.
+fn paths_outside_prefix(status: &str, prefix: &str) -> Vec<String> {
+    let under = format!("{prefix}/");
+    let mut fields = status.split('\0');
+    let mut outside = Vec::new();
+    while let Some(entry) = fields.next() {
+        let Some((code, path)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        if code.starts_with(['R', 'C']) || code[1..].starts_with(['R', 'C']) {
+            let _ = fields.next();
+        }
+        if !path.starts_with(&under) {
+            outside.push(path.to_string());
+        }
+    }
+    outside
+}
+
 /// Whether Git ignores `path` (relative to the work tree `top`), as
 /// `git check-ignore` answers for an untracked directory such as a build
 /// output tree. `Some(true)` only on Git's positive answer (exit 0) and
