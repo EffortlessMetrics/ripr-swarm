@@ -32,6 +32,33 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// #16130: ripr's own `ripr.toml` enables the TypeScript and Python preview
+/// adapters. A build without either refuses that file at the checkout root by
+/// design (RIPR-SPEC-0026; an inherited file below the root degrades instead),
+/// so a test that analyzes the checkout itself asserts that refusal there in
+/// place of its full-build expectations. Returns whether it did.
+fn checkout_root_is_refused_by_reduced_build() -> Result<bool, String> {
+    if cfg!(all(feature = "lang-typescript", feature = "lang-python")) {
+        return Ok(false);
+    }
+    let output = ripr_default()
+        .current_dir(workspace_root())
+        .args(["config", "validate", "--root", "."])
+        .output()
+        .map_err(|error| format!("run ripr config validate: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success()
+        || !stderr.contains("ripr.toml: languages.enabled lists `")
+        || !stderr.contains("but this ripr binary was built without Cargo feature `lang-")
+    {
+        return Err(format!(
+            "a reduced build must refuse the checkout's own ripr.toml, naming the missing feature: status={:?} stderr={stderr}",
+            output.status.code()
+        ));
+    }
+    Ok(true)
+}
+
 fn sample_root() -> String {
     workspace_root().display().to_string()
 }
@@ -245,6 +272,9 @@ fn check_sarif_stdout_is_unchanged_by_progress() -> Result<(), String> {
 
 #[test]
 fn check_progress_failure_emits_failed_not_completed() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let root = sample_root();
     let missing = workspace_root().join("target/ripr/absent-progress.diff");
     let missing_arg = missing.display().to_string();
@@ -1501,17 +1531,47 @@ fn machine_format_on_a_pipe_is_silent_by_default() -> Result<(), String> {
     Ok(())
 }
 
-/// #11598 negative: the default flips only for machine formats. A human
-/// format on the same piped stderr keeps its progress.
+/// The progress sink's fake-clock tests cover the two-second success hold.
+/// An artifact failure exercises the default human-format pipe wiring at
+/// any speed because failure discloses the held stage and terminal line.
 #[test]
-fn human_format_on_a_pipe_keeps_progress_by_default() -> Result<(), String> {
+fn human_format_on_a_pipe_discloses_failure_and_respects_overrides() -> Result<(), String> {
     let fixture = DiffFixture::new()?;
-    let human = run_check_as(ripr_default(), &fixture, &[])?;
-    assert!(human.status.success(), "{}", stderr_text(&human));
+    let dir = fixture.0.join("artifact-dir");
+    std::fs::create_dir(&dir).map_err(|error| format!("create artifact dir: {error}"))?;
+    let dir_arg = dir.display().to_string();
+    let failed = run_check_as(ripr_default(), &fixture, &["--write-artifact", &dir_arg])?;
+    let stderr = stderr_text(&failed);
     assert!(
-        stderr_text(&human).contains("ripr progress: completed [diff]"),
-        "the human format keeps progress on a pipe: {}",
-        stderr_text(&human)
+        !failed.status.success(),
+        "writing onto a directory must fail"
+    );
+    let mut stages = stderr
+        .lines()
+        .filter(|line| line.starts_with("ripr progress:"));
+    assert!(
+        stages.any(|line| line == "ripr progress: building_output [diff]")
+            && stages.any(|line| line == "ripr progress: failed [diff]"),
+        "the default human stream reports the stage before the failure: {stderr}"
+    );
+    assert!(!stderr.contains("ripr progress: completed"), "{stderr}");
+
+    let forced = run_check_as(ripr(), &fixture, &[])?;
+    let stderr = stderr_text(&forced);
+    assert!(forced.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("ripr progress: loading_input [diff]")
+            && stderr.contains("ripr progress: completed [diff]"),
+        "RIPR_PROGRESS=1 forces the stream from its first stage: {stderr}"
+    );
+    let mut quiet = ripr();
+    quiet.env("RIPR_QUIET", "1");
+    let quiet = run_check_as(quiet, &fixture, &[])?;
+    assert!(quiet.status.success(), "{}", stderr_text(&quiet));
+    assert!(
+        !stderr_text(&quiet).contains("ripr progress:"),
+        "RIPR_QUIET beats RIPR_PROGRESS: {}",
+        stderr_text(&quiet)
     );
     Ok(())
 }
@@ -1567,8 +1627,7 @@ fn context_on_a_pipe_is_silent_by_default() -> Result<(), String> {
 /// `ripr explain --format agent` is the compact report a coding agent reads,
 /// and the agent loop follows `ripr check`'s printed `next=ripr explain ...`
 /// line, which carries no `--quiet`. On a piped stderr it is silent by default
-/// like `check --format agent`; the human explain keeps its progress (negative
-/// control) and `RIPR_PROGRESS=1` restores the stream.
+/// like `check --format agent`, and `RIPR_PROGRESS=1` restores the stream.
 #[test]
 fn explain_agent_format_on_a_pipe_is_silent_by_default() -> Result<(), String> {
     let fixture = DiffFixture::new()?;
@@ -1583,18 +1642,18 @@ fn explain_agent_format_on_a_pipe_is_silent_by_default() -> Result<(), String> {
         .to_string();
     let root = fixture.0.display().to_string();
     let diff = fixture.0.join("change.diff").display().to_string();
-    let human = [
+    let agent = [
         "explain",
         "--root",
         root.as_str(),
         "--diff",
         diff.as_str(),
         finding_id.as_str(),
+        "--format",
+        "agent",
     ];
-    let mut agent = human.to_vec();
-    agent.extend_from_slice(&["--format", "agent"]);
     let default = ripr_default()
-        .args(&agent)
+        .args(agent)
         .output()
         .map_err(|error| format!("run ripr explain --format agent: {error}"))?;
     assert!(default.status.success(), "{}", stderr_text(&default));
@@ -1609,7 +1668,7 @@ fn explain_agent_format_on_a_pipe_is_silent_by_default() -> Result<(), String> {
         stderr_text(&default)
     );
     let forced = ripr()
-        .args(&agent)
+        .args(agent)
         .output()
         .map_err(|error| format!("run ripr explain --format agent: {error}"))?;
     assert!(
@@ -1618,15 +1677,6 @@ fn explain_agent_format_on_a_pipe_is_silent_by_default() -> Result<(), String> {
         stderr_text(&forced)
     );
     assert_eq!(default.stdout, forced.stdout);
-    let human_default = ripr_default()
-        .args(human)
-        .output()
-        .map_err(|error| format!("run ripr explain: {error}"))?;
-    assert!(
-        stderr_text(&human_default).contains("ripr progress: loading_input [diff]"),
-        "the human explain keeps progress on a pipe: {}",
-        stderr_text(&human_default)
-    );
     Ok(())
 }
 
@@ -1796,6 +1846,51 @@ fn strip_narration(stderr: &str) -> String {
     stderr
         .lines()
         .filter(|line| !is_narration_line(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Where a command's narration and refusal prose land. `reports ci-packet`
+/// replays each child's stderr on its own stdout, inside a
+/// `::stop-commands::` window, so both are read from the two streams together.
+/// A window's token differs on every run and is spelled `TOKEN` here.
+fn narration_log(path: &str, output: &Output) -> String {
+    let stderr = stderr_text(output);
+    if path != "reports ci-packet" {
+        return stderr;
+    }
+    let mut log = String::new();
+    let mut open: Option<String> = None;
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        match (&open, line.strip_prefix("::stop-commands::")) {
+            (None, Some(token)) => {
+                open = Some(format!("::{token}::"));
+                log.push_str("::stop-commands::TOKEN\n");
+            }
+            (Some(resume), _) if line == resume => {
+                open = None;
+                log.push_str("::TOKEN::\n");
+            }
+            _ => {
+                log.push_str(line);
+                log.push('\n');
+            }
+        }
+    }
+    log + &stderr
+}
+
+/// Everything in a command's log that is not narration. For `reports
+/// ci-packet` the log holds its children's reports too, and quiet changes one
+/// later `Next:` line there, which is not narration (#11955).
+fn refusal_prose(path: &str, log: &str) -> String {
+    let prose = strip_narration(log);
+    if path != "reports ci-packet" {
+        return prose;
+    }
+    prose
+        .lines()
+        .filter(|line| !line.starts_with("Next: "))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -2065,23 +2160,24 @@ fn catalog_commands_with_narration_paths_stay_quiet_under_ripr_quiet() -> Result
             continue;
         }
         let quiet_err = stderr_text(&quiet);
-        let loud_err = stderr_text(&loud);
-        let leaked = narration_lines(&quiet_err);
+        let leaked = narration_lines(&narration_log(&path, &quiet));
         if !leaked.is_empty() {
             failures.push(format!(
                 "{path}: RIPR_QUIET=1 still printed narration: {leaked:?}\nstderr={quiet_err}"
             ));
             continue;
         }
-        if MUST_EMIT_NARRATION.contains(&path.as_str()) && narration_lines(&loud_err).is_empty() {
+        let loud_log = narration_log(&path, &loud);
+        if MUST_EMIT_NARRATION.contains(&path.as_str()) && narration_lines(&loud_log).is_empty() {
             failures.push(format!(
-                "{path} loud run emitted no progress, so RIPR_QUIET has nothing to drop: {loud_err}"
+                "{path} loud run emitted no progress, so RIPR_QUIET has nothing to drop: {loud_log}"
             ));
             continue;
         }
-        if strip_narration(&loud_err) != strip_narration(&quiet_err) {
+        let quiet_log = narration_log(&path, &quiet);
+        if refusal_prose(&path, &loud_log) != refusal_prose(&path, &quiet_log) {
             failures.push(format!(
-                "{path}: RIPR_QUIET changed refusal prose\nloud={loud_err}\nquiet={quiet_err}"
+                "{path}: RIPR_QUIET changed refusal prose\nloud={loud_log}\nquiet={quiet_log}"
             ));
             continue;
         }
@@ -2104,7 +2200,7 @@ fn catalog_commands_with_narration_paths_stay_quiet_under_ripr_quiet() -> Result
             ));
             continue;
         }
-        let leaked = narration_lines(&flag_err);
+        let leaked = narration_lines(&narration_log(&path, &flag));
         if !leaked.is_empty() {
             failures.push(format!(
                 "{path}: --quiet still printed narration: {leaked:?}\nstderr={flag_err}"

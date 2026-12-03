@@ -7,7 +7,7 @@
 //! token and the `gh api` loop. Nothing here reads a token or the network.
 //!
 //! Each function mirrors the retired program's output; the tests below and
-//! `tests/generated_review_workflow.rs` hold it to that program's results.
+//! `tests/generated_review_workflow/main.rs` hold it to that program's results.
 
 use serde_json::{Map, Value, json};
 
@@ -301,6 +301,9 @@ fn compact_body(operation: &Value) -> String {
         .find_map(|(at, heading)| non_empty_line(&full[at + heading.len()..]))
         .unwrap_or("Follow the bounded repair route in the RIPR artifact.");
     let next = match code_span_line(full, "Start the repair") {
+        _ if full.ends_with(super::pr_inline_comment_publish_plan::VERIFY_IN_ARTIFACT) => {
+            super::pr_inline_comment_publish_plan::VERIFY_IN_ARTIFACT.to_string()
+        }
         Some(start) => format!("Start the repair: {start}"),
         None => format!(
             "Verify: {}",

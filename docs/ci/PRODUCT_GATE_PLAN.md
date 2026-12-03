@@ -2,9 +2,15 @@
 
 Issue #3330 establishes the typed authority for ordinary product gates before
 any workflow migration. The implementation lives in
-`xtask/src/product_gate_plan.rs` and is intentionally pure: it describes gate
+`tools/repo-policy/src/product_gate_plan.rs` and is intentionally pure: it describes gate
 meaning and applicability without selecting a runner, invoking a provider, or
 changing required-check routing.
+
+The shared authority can be compiled independently of the RIPR product.
+`xtask/src/product_gate_plan.rs` re-exports it for the existing parity and
+workflow consumers. Pure plan tests live in `repo-policy`; workflow, nextest,
+and documentation checks remain in xtask. This extraction is a prefix of
+#13514 under #8197 and does not activate a workflow or change the gate inventory.
 
 ## Current producer inventory
 
@@ -42,7 +48,7 @@ step only repeated the compile of the workspace crates (about 2.2 minutes of a
 hosted run) and was removed in #10341. A type error fails Clippy.
 
 The Rust test contract is `canonical_nextest_plus_cargo_doc` (#3825,
-`TEST_RUNNER_CONTRACT` in `xtask/src/product_gate_plan.rs`). It is
+`TEST_RUNNER_CONTRACT` in `tools/repo-policy/src/product_gate_plan.rs`). It is
 intentionally dual:
 
 | Subject | Required owner | Features | Evidence retained |
@@ -74,7 +80,7 @@ two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
 `rust-test-shards.yml`, started by `routed-rust.yml` in parallel with the hosted
 `rust-gates.yml` job (every other gate, doctests and PR evidence). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
-single `if: inputs.test-shards == 1` condition `product_gate_plan.rs` allows on
+single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
 that row. The self-hosted routes keep the unpartitioned step in their gates job.
 A partitioned run selects exactly the tests of the unpartitioned command because
 `rust-test-shards-verify` runs `xtask verify-test-shards` (the binary shard 1 built), which fails the
@@ -100,7 +106,7 @@ nextest row (it rehearses the unpartitioned form) and refuses any other. The
 required Result waits for both the gates and the verified shards; neither
 parallel producer can substitute for the other.
 
-Focused tests in `product_gate_plan.rs` read the real workflow, nextest
+Focused tests in `xtask/src/product_gate_plan.rs` read the real workflow, nextest
 config, and this table. Each of these fails `cargo nextest run`:
 
 - removing, filtering, or respelling a required runner row, or adding any
