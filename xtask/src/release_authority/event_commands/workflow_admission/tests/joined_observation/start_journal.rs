@@ -54,7 +54,11 @@ fn publication_start_recovers_exact_post_and_refuses_duplicate_or_missing_histor
             assert_eq!(result["comment_id"], expected.id);
             assert_eq!(result["live_write_authority"], false);
             assert_eq!(
-                std::fs::read_to_string(&marker).map_err(|e| e.to_string())?,
+                std::fs::read_to_string(&marker)
+                    .map_err(|e| e.to_string())?
+                    .lines()
+                    .next()
+                    .ok_or("missing intent")?,
                 result["consumption_id"]
             );
             for attempt in [1, 2] {
@@ -254,7 +258,7 @@ fn publication_start_resumes_only_the_retained_local_intent() -> Result<(), Stri
         || snapshot(&case, true, 2),
         |_, _, _| Err("unexpected post".into()),
     );
-    assert!(result.is_err_and(|error| error.contains("intent differs from the durable record")));
+    assert!(result.is_err_and(|error| error.contains("differs from the durable record")));
     std::fs::remove_file(&marker).map_err(|error| error.to_string())?;
     let recovered = record_with(
         &mut admitted,
@@ -316,5 +320,73 @@ fn publication_start_resume_refuses_the_same_noncanonical_post_readback() -> Res
         |_, _, _| Err("unexpected POST".into()),
     );
     assert!(second.is_err_and(|error| error.contains("canonical whole comment")));
+    Ok(())
+}
+
+#[test]
+fn publication_start_resume_retains_a_contradictory_post_identity() -> Result<(), String> {
+    let case = case(Kind::StableGithub)?;
+    let marker = intent_path();
+    let posted = Cell::new(false);
+    let observe = || snapshot(&case, posted.get(), 1);
+    let mut before = observe()?;
+    let first = record_with(
+        &mut before,
+        (ISSUER_ID, ISSUER_LOGIN),
+        CREATED,
+        &marker,
+        observe,
+        |_, _, _| {
+            posted.set(true);
+            let mut reply = observe()?.start.ok_or("fixture start missing")?.comment;
+            reply.id += 1;
+            Ok(reply)
+        },
+    );
+    assert!(first.is_err_and(|error| error.contains("start readback disagrees")));
+    let mut resumed = observe()?;
+    let second = record_with(
+        &mut resumed,
+        (ISSUER_ID, ISSUER_LOGIN),
+        CREATED,
+        &marker,
+        observe,
+        |_, _, _| Err("unexpected POST".into()),
+    );
+    assert!(
+        second.is_err_and(|error| error.contains("POST response differs from the durable record"))
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_start_refuses_concurrent_resume_while_sender_owns_intent() -> Result<(), String> {
+    let case = case(Kind::StableGithub)?;
+    let marker = intent_path();
+    let posted = Cell::new(false);
+    let observe = || snapshot(&case, posted.get(), 1);
+    let mut first = observe()?;
+    let receipt = record_with(
+        &mut first,
+        (ISSUER_ID, ISSUER_LOGIN),
+        CREATED,
+        &marker,
+        observe,
+        |_, _, _| {
+            posted.set(true);
+            let mut other = observe()?;
+            let result = record_with(
+                &mut other,
+                (ISSUER_ID, ISSUER_LOGIN),
+                CREATED,
+                &marker,
+                observe,
+                |_, _, _| Err("unexpected second POST".into()),
+            );
+            assert!(result.is_err_and(|error| error.contains("another sender still owns")));
+            Ok(other.start.ok_or("fixture start absent")?.comment)
+        },
+    )?;
+    assert_eq!(receipt["outcome"], "new_start_verified");
     Ok(())
 }

@@ -8,6 +8,8 @@ tests = [
   "xtask/src/release_authority/event_commands/workflow_admission/journal/control/tests.rs::control_account_and_journal_post_use_exact_host_method_path_and_stdin",
   "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resumes_only_the_retained_local_intent",
   "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resume_refuses_the_same_noncanonical_post_readback",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resume_retains_a_contradictory_post_identity",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_refuses_concurrent_resume_while_sender_owns_intent",
 ]
 code = [
   "xtask/src/release_authority/event_commands/workflow_admission.rs::record_publication_start",

@@ -123,7 +123,10 @@ readback, multiple starts, an edited record or a start from another run stops
 the operation. Inspect the journal after an uncertain outcome. A workflow rerun
 can verify its existing start. Its whole comment must agree with the canonical
 writer rendering, including on resume. On a runner retaining an earlier send
-intent, the consumption ID must match that intent. A rerun with no visible
+intent, the consumption ID and any acknowledged POST response must match the
+visible record. On a fresh runner, this checkpoint identifies the currently
+visible start only; it cannot establish previously observed or deleted comment
+IDs. A rerun with no visible
 start is refused. When
 successful, `publication-start-receipt.json` identifies the durable comment.
 

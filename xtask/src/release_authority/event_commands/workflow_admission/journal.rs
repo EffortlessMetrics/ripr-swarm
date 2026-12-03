@@ -103,8 +103,13 @@ pub(super) fn record_with(
         let (expected_id, body) = render_consumption(draft.to_string().as_bytes())?;
         // Issue comment POST has no compare-and-create or idempotency key. Never
         // repeat it after a process failure or a lost response; only read again.
-        reserve_local_send(marker, &expected_id)?;
+        let mut intent = reserve_local_send(marker, &expected_id)?;
         let result = post(&packet.repository_name, packet.record_issue, &body);
+        if let Ok(reply) = &result {
+            writeln!(intent, "\n{}", comment_fingerprint(reply))
+                .and_then(|()| intent.sync_all())
+                .map_err(|error| format!("cannot retain the start POST response: {error}"))?;
+        }
         let fresh =
             observe().map_err(|error| format!("start outcome unconfirmed; readback: {error}"))?;
         let start = fresh
@@ -128,7 +133,7 @@ pub(super) fn record_with(
         .ok_or("execution start is unavailable")?;
     start.record.check_journal_body(&start.comment.body)?;
     if resumed {
-        check_local_intent(marker, &start.record.consumption_id)?;
+        check_local_intent(marker, &start.record.consumption_id, &start.comment)?;
     }
     if start.comment.id == 0 {
         return Err("the durable start has no positive comment identity".into());
@@ -161,7 +166,7 @@ pub(super) fn record_with(
 
 /// This runner-local send fence only suppresses another POST. An interrupted
 /// or uncertain send is reconciled from the remote journal, never from here.
-fn reserve_local_send(path: &Path, id: &str) -> Result<(), String> {
+fn reserve_local_send(path: &Path, id: &str) -> Result<std::fs::File, String> {
     let mut file = std::fs::File::create_new(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             "a start POST was already reserved on this runner; reconcile the authorization issue"
@@ -170,30 +175,51 @@ fn reserve_local_send(path: &Path, id: &str) -> Result<(), String> {
             format!("cannot reserve the start POST on this runner: {error}")
         }
     })?;
+    file.try_lock()
+        .map_err(|error| format!("cannot lock the start POST intent: {error}"))?;
     file.write_all(id.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("cannot retain the start POST intent: {error}"))
+        .map_err(|error| format!("cannot retain the start POST intent: {error}"))?;
+    Ok(file)
 }
 
 /// A fresh runner can recover a remote record. A runner retaining its own
 /// uncertain intent must reconcile that exact intent before reporting success.
-fn check_local_intent(path: &Path, id: &str) -> Result<(), String> {
+fn check_local_intent(path: &Path, id: &str, comment: &CommentObservation) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("cannot read the local start intent: {error}")),
     };
-    if !metadata.is_file() || metadata.len() != id.len() as u64 {
-        return Err("the runner's retained start intent differs from the durable record".into());
+    let acknowledged = format!("{id}\n{}\n", comment_fingerprint(comment));
+    let mismatch =
+        "the runner's retained start intent or POST response differs from the durable record";
+    if !metadata.is_file() || metadata.len() > acknowledged.len() as u64 {
+        return Err(mismatch.into());
     }
     let file = std::fs::File::open(path)
         .map_err(|error| format!("cannot read the local start intent: {error}"))?;
+    file.try_lock_shared()
+        .map_err(|_error| "another sender still owns the runner's local start intent")?;
     let mut retained = Vec::new();
-    file.take(id.len() as u64 + 1)
+    file.take(acknowledged.len() as u64 + 1)
         .read_to_end(&mut retained)
         .map_err(|error| format!("cannot read the local start intent: {error}"))?;
-    if retained != id.as_bytes() {
-        return Err("the runner's retained start intent differs from the durable record".into());
+    if retained != id.as_bytes() && retained != acknowledged.as_bytes() {
+        return Err(mismatch.into());
     }
     Ok(())
+}
+
+fn comment_fingerprint(comment: &CommentObservation) -> String {
+    let identity = json!([
+        comment.id,
+        comment.issue,
+        comment.author_id,
+        comment.author_login,
+        comment.created_at,
+        comment.updated_at,
+        comment.body,
+    ]);
+    crate::release_authority::sha256_hex(identity.to_string().as_bytes())
 }
