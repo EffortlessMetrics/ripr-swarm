@@ -6825,7 +6825,11 @@ Field contract:
   not a gate decision.
 - `inputs.root` - the analyzed workspace root as supplied to the command.
 - `inputs.mutation_calibration` - optional imported calibration report path;
-  `null` when not provided.
+  `null` when not provided. The file must be `ripr calibrate cargo-mutants`
+  JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
+  (or legacy `summary`) object. Any other file is refused with the
+  regenerate command instead of reporting `calibration.status: "loaded"`
+  (#16527).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),
@@ -19776,9 +19780,11 @@ Field contract:
 - `language_routes` — additive; `null` only when not collected. `state` is
   `not_detected` (no TypeScript, JavaScript, Python or Perl files outside the
   default-ignored directories), `supplementary` (Rust seams exist; the ranking
-  stands and the terminal and Markdown are unchanged), or `required` (pilot's
-  Rust scan produced no seams, so an empty `top_actionable_seams` is not a clean
-  result for these languages). Each `routes[]` entry carries `language`,
+  and Rust repair route stand, while terminal and Markdown disclose the unrouted
+  languages as scope evidence rather than claiming whole-repository coverage),
+  or `required` (pilot's Rust scan produced no seams, so an empty
+  `top_actionable_seams` is not a clean result for these languages). Each
+  `routes[]` entry carries `language`,
   `file_count`, `language_status` (`preview` when this binary includes the
   adapter, otherwise `unavailable`), `enabled` (listed in the effective
   `[languages] enabled`; JavaScript follows `typescript`), `route`
@@ -19796,7 +19802,16 @@ Field contract:
   ripr adapter reads (Go, Java, C, shell and others); the empty ranking is then
   a non-claim, and no follow-up command applies. `unanalyzed_languages` —
   additive, present only when such source exists — lists `{language,
-  file_count}` per language name. `rust_excluded_from_scope` — additive,
+  file_count}` per language name. Those unsupported-language counts also bound
+  human scope when Rust seams exist; no new analysis route is implied.
+  `supplementary` describes the nonempty Rust inventory, even when all its
+  seams are strongly gripped and `top_actionable_seams` is empty. In that case
+  the human next step uses the existing language route after any actual
+  Rust/Python repair or Rust limitation recovery. The terminal identifies
+  `pilot-summary.json` as the scope/count artifact and the seam packet as the
+  ranked handoff. Markdown names absent or disabled Rust as a scan that did
+  not run, rather than converting it into a measured zero.
+  `rust_excluded_from_scope` — additive,
   present only when Rust files exist but Rust is not in the effective
   `[languages] enabled` set (#5205) — carries `{language: "rust",
   file_count, enabled: false, guidance}`; pilot bypasses the Rust inventory
@@ -21402,7 +21417,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.231",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.233",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22206,7 +22221,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.231",
+      "schema_version": "1.233",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
