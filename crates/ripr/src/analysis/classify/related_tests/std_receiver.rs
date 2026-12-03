@@ -21,6 +21,8 @@
 //! unprovable shadow or impl keeps credit, because a missed shadow demotes a
 //! genuine relation and a wrong demotion hides a real call.
 
+mod macro_impl;
+
 use super::{
     RustIndex, TestSummary, assertion_arguments_resolve, base_type_name, is_ident_byte,
     mask_comments_and_strings, node_executes_in,
@@ -465,7 +467,10 @@ fn last_segment_name(self_ty: &str) -> &str {
 
 /// Scan every indexed file for an impl of `trait_name` (including empty ones)
 /// whose self type is std-headed or cannot be ruled out, or a macro that
-/// spells such an impl. A file that does not parse is treated as a match.
+/// spells such an impl (`macro_impl` rules out only a `macro_rules!`
+/// definition whose every `impl ... for` header names a user type it or an
+/// indexed file declares; a macro call keeps the text gate). A file that does
+/// not parse is treated as a match.
 fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str) -> bool {
     // This runs per resolved receiver of every related test, so keep it off
     // the whole-workspace AST: only a file that spells the trait name can hold
@@ -531,12 +536,16 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
                     || !is_declared(base);
             }
             // Tokens a macro expands into an impl are not parsed as an item.
-            let macro_text = (ast::MacroRules::can_cast(node.kind())
-                || ast::MacroCall::can_cast(node.kind()))
-            .then(|| node.text().to_string());
-            macro_text.is_some_and(|text| {
-                text.contains("impl") && text.contains(trait_name) && text.contains("for")
-            })
+            // A call's tokens are arguments, so only a definition is narrowed.
+            let definition = ast::MacroRules::can_cast(node.kind());
+            (definition || ast::MacroCall::can_cast(node.kind()))
+                && macro_impl::macro_may_implement_for_std(
+                    &node,
+                    definition,
+                    trait_name,
+                    head,
+                    &is_declared,
+                )
         })
 }
 
@@ -599,61 +608,4 @@ fn use_rename_imports_trait(index: &RustIndex, file: &Path, alias: &str, trait_n
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn given_annotations_when_reading_head_then_std_name_is_unqualified_only() {
-        assert_eq!(
-            annotation_head("Vec<(&'static str, TestFlags)>").as_deref(),
-            Some("Vec")
-        );
-        assert_eq!(
-            annotation_head("&mut HashSet<u8>").as_deref(),
-            Some("HashSet")
-        );
-        assert_eq!(annotation_head("&'a String").as_deref(), Some("String"));
-        assert_eq!(annotation_head("std::vec::Vec<u8>"), None);
-        assert_eq!(annotation_head("impl Iterator<Item = u8>"), None);
-        assert_eq!(annotation_head("(Vec<u8>, u8)"), None);
-    }
-
-    #[test]
-    fn given_masked_body_when_scanning_spellings_then_dotted_and_path_forms_differ() {
-        assert_eq!(
-            method_spellings("a.contains(x); b . contains (y);", "contains"),
-            vec![true, true]
-        );
-        assert_eq!(
-            method_spellings("case(T::contains); v.contains(x);", "contains"),
-            vec![false, true]
-        );
-        assert!(method_spellings("not_contains(x); contains_all(y);", "contains").is_empty());
-    }
-
-    #[test]
-    fn given_reference_self_types_when_stripping_then_only_prefix_goes() {
-        assert_eq!(strip_reference_prefix("&Vec<u32>"), "Vec<u32>");
-        assert_eq!(strip_reference_prefix("& mut Vec<u32>"), "Vec<u32>");
-        assert_eq!(strip_reference_prefix("&mut Vec<u32>"), "Vec<u32>");
-        assert_eq!(strip_reference_prefix("other::Vec<u32>"), "other::Vec<u32>");
-    }
-
-    #[test]
-    fn given_impl_self_types_when_checking_reach_then_deref_and_blanket_block() {
-        for reaches in [
-            "[u8]",
-            "&[T]",
-            "&mut [u8; 4]",
-            "str",
-            "&str",
-            "dyn Any",
-            "T",
-        ] {
-            assert!(impl_self_reaches_std(reaches), "{reaches}");
-        }
-        for named in ["Unit", "Vec<u8>", "Wrapper<T>", "Tx"] {
-            assert!(!impl_self_reaches_std(named), "{named}");
-        }
-    }
-}
+mod tests;

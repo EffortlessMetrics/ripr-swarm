@@ -392,6 +392,60 @@ fn missing_config_detects_python_source_under_src_or_tests() -> Result<(), Strin
 }
 
 #[test]
+fn flat_python_detection_respects_explicit_configuration() -> Result<(), String> {
+    let root = temp_root("flat-python-config")?;
+    write_file(&root.join("shop.py"), "def price():\n    return 1\n")?;
+    write_file(&root.join("test_shop.py"), "from shop import price\n")?;
+    assert!(detect_python_project(&root));
+    let detected = load_for_root(&root);
+    if cfg!(feature = "lang-python") {
+        assert_eq!(
+            detected?.languages().enabled_owned(),
+            vec![LanguageId::Rust, LanguageId::Python]
+        );
+    } else {
+        assert!(detected.is_err_and(|err| err.contains("lang-python")));
+    }
+    write_file(
+        &root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    assert_eq!(
+        load_for_root(&root)?.languages().enabled_owned(),
+        vec![LanguageId::Rust]
+    );
+    fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn flat_python_detection_ignores_non_source_entries() -> Result<(), String> {
+    let root = temp_root("flat-python-nonsource")?;
+    for name in [
+        "generated_client.py",
+        "service_pb2.py",
+        "README.md",
+        "app.PY",
+    ] {
+        write_file(&root.join(name), "")?;
+    }
+    fs::create_dir_all(root.join("directory.py")).map_err(|err| format!("mkdir: {err}"))?;
+    write_file(&root.join("scripts/tool.py"), "")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("README.md"), root.join("linked.py"))
+        .map_err(|err| format!("symlink: {err}"))?;
+    assert!(!detect_python_project(&root));
+    assert_eq!(
+        load_for_root(&root)?.languages().enabled_owned(),
+        vec![LanguageId::Rust]
+    );
+    assert!(!detect_python_project(&root.join("missing")));
+    assert!(!detect_python_project(&root.join("README.md")));
+    fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+#[test]
 fn missing_config_does_not_treat_empty_src_or_tests_as_python() -> Result<(), String> {
     let root = temp_root("empty-python-marker-dirs")?;
     fs::create_dir_all(root.join("src")).map_err(|err| format!("create src failed: {err}"))?;
@@ -1358,7 +1412,12 @@ cache_dir = "target/\u0000perl-facts"
         ),
     ] {
         let error = parse_config(source).expect_err("NUL cannot name a filesystem path");
-        assert_eq!(error, format!("{field} must not contain NUL characters"));
+        assert_eq!(
+            error,
+            format!(
+                "{field} must not contain NUL characters; remove the escaped NUL from the path"
+            )
+        );
         assert!(!error.contains('\0'), "diagnostics must not echo the NUL");
     }
 }
@@ -1817,7 +1876,8 @@ fn parse_config_reads_production_like_targets() -> Result<(), String> {
     let config_text =
         "[analysis]\nproduction_like_targets = [\"tests/api_contract.rs\", \"benches/perf.rs\"]\n";
     let raw = toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?;
-    let config = RiprConfig::from_raw(raw, config_text).map_err(|diagnostic| diagnostic.message)?;
+    let config = RiprConfig::from_raw(raw, config_text, UncompiledLanguagePolicy::Refuse)
+        .map_err(|diagnostic| diagnostic.message)?;
     let targets = config.analysis().production_like_targets();
     assert_eq!(targets.len(), 2);
     assert!(
@@ -1849,7 +1909,7 @@ fn parse_config_rejects_absolute_production_like_target() -> Result<(), String> 
     };
     let text = format!("[analysis]\nproduction_like_targets = ['{outside}']\n");
     let raw = toml::from_str::<RawConfig>(&text).map_err(|error| error.to_string())?;
-    match RiprConfig::from_raw(raw, &text) {
+    match RiprConfig::from_raw(raw, &text, UncompiledLanguagePolicy::Refuse) {
         Err(error) => assert!(
             error.message.contains("production_like_targets"),
             "error must name the field: {}",
@@ -1884,7 +1944,7 @@ marker = 'libtest_mimic'
 
 fn parse_test_harnesses(toml_text: &str) -> Result<Vec<TestHarnessRegistration>, String> {
     let raw = toml::from_str::<RawConfig>(toml_text).map_err(|error| error.to_string())?;
-    RiprConfig::from_raw(raw, toml_text)
+    RiprConfig::from_raw(raw, toml_text, UncompiledLanguagePolicy::Refuse)
         .map(|config| config.analysis.test_harnesses)
         .map_err(|diagnostic| diagnostic.message)
 }
@@ -1933,6 +1993,7 @@ marker = "myco::contract_test"
     let identity = RiprConfig::from_raw(
         toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?,
         config_text,
+        UncompiledLanguagePolicy::Refuse,
     )
     .map_err(|diagnostic| diagnostic.message)?
     .check_artifact_identity_fields();
@@ -3372,5 +3433,80 @@ fn config_link_without_a_repository_marker_is_bounded_by_its_own_directory() -> 
     let loaded = load_for_root(&tree);
     let _ = fs::remove_dir_all(&base);
     assert!(loaded?.analysis().mode().is_some());
+    Ok(())
+}
+
+#[test]
+fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), String> {
+    // #16130: the ancestor-config policy drops a language this build lacks and
+    // keeps every other refusal; the in-root policy still names the feature.
+    let values = ["rust", "python", "typescript"].map(str::to_string);
+    let available: Vec<_> = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| language.is_available())
+        .collect();
+    let unavailable: Vec<_> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| !language.is_available())
+        .collect();
+    assert_eq!(
+        parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?,
+        (available.clone(), unavailable)
+    );
+    let refused = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse);
+    if available.len() == values.len() {
+        assert_eq!(refused?, (available, Vec::new()));
+    } else {
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("built without Cargo feature")),
+            "{refused:?}"
+        );
+    }
+    let duplicate = ["python", "python"].map(str::to_string);
+    let duplicate = parse_languages_enabled(&duplicate, UncompiledLanguagePolicy::Omit);
+    assert!(
+        duplicate
+            .as_ref()
+            .is_err_and(|error| error.contains("more than once")),
+        "{duplicate:?}"
+    );
+    let unknown = ["pyhton".to_string()];
+    let unknown = parse_languages_enabled(&unknown, UncompiledLanguagePolicy::Omit);
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|error| error.contains("unknown language `pyhton`")),
+        "{unknown:?}"
+    );
+    Ok(())
+}
+
+/// The temp dir bounds discovery in unit tests (#16130). This test is only
+/// discriminating when a `ripr.toml` sits above the temp dir, as the checkout
+/// root's does under the repository's `.cargo/config.toml`; elsewhere it
+/// still checks that a temp-rooted fixture sees no config.
+#[test]
+fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
+    let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    let root = temp.join(format!(
+        "ripr-config-temp-bound-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("member")).map_err(|error| error.to_string())?;
+    let found = discover_config_entry(&root.join("member"));
+    fs::write(root.join(CONFIG_FILE_NAME), "").map_err(|error| error.to_string())?;
+    let inner = discover_config_entry(&root.join("member"));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, None);
+    // Discovery inside the temp dir still walks to an ancestor file.
+    assert_eq!(inner, Some((root.join(CONFIG_FILE_NAME), false)));
+    assert!(!is_unit_test_temp_root(&root));
+    assert!(is_unit_test_temp_root(&temp));
     Ok(())
 }

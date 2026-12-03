@@ -12,7 +12,8 @@ first and expensive checks are only paid for when needed.
 cargo xtask precommit
 ```
 
-Runs: `cargo fmt --check`, `check-static-language`, `check-no-panic-family`,
+Checks formatting in bounded rustfmt batches, including on native Windows, then runs
+`check-static-language`, `check-no-panic-family`,
 `check-allow-attributes`, `check-local-context`, `check-file-policy`,
 `check-covered-by`,
 `check-executable-files`, `check-workflows`, `check-spec-format`,
