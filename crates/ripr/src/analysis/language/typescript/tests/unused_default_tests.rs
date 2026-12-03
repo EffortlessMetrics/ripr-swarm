@@ -545,3 +545,65 @@ fn code_after_an_import_and_a_namespace_import_keep_the_verdict() -> Result<(), 
     }
     Ok(())
 }
+
+const COUNTER: &str =
+    "export class Counter {\n  n = 0;\n  inc(by: number = 1) { this.n += by; return this.n; }\n}\n";
+const COUNTER_OLD: &str = "  inc(by: number = 1) { this.n += by; return this.n; }";
+const COUNTER_NEW: &str = "  inc(by: number = 2) { this.n += by; return this.n; }";
+
+fn counter_test(call: &str, expected: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ Counter }} from '../src/def';\n\nit('counts', () => {{\n  const c = new Counter();\n  expect({call}).toBe({expected});\n}});\n"
+    )
+}
+
+/// #16970: a class method's changed default reads like a function's. When
+/// every receiver call passes the defaulted argument, the default never
+/// applies and the method is not `exposed`; a call that omits it keeps the
+/// verdict.
+#[test]
+fn a_method_default_every_call_fills_is_not_exposed() -> Result<(), String> {
+    let finding = finding_at(
+        "method-default-filled",
+        COUNTER,
+        3,
+        COUNTER_OLD,
+        COUNTER_NEW,
+        &[("tests/def.test.ts", &counter_test("c.inc(1)", "1"))],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("only moves the default value of `by`")
+                && line.contains("`(1)`")),
+        "{:?}",
+        finding.missing
+    );
+    for (label, call) in [
+        ("method-default-omitted", "c.inc()"),
+        ("method-default-undefined", "c.inc(undefined)"),
+    ] {
+        let finding = finding_at(
+            label,
+            COUNTER,
+            3,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &[("tests/def.test.ts", &counter_test(call, "2"))],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

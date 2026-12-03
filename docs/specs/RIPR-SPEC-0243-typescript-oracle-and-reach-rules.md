@@ -3611,6 +3611,17 @@ keys); do not take the next number.
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
   promotion independently.
+  #16970: an ordinary class method reads the same way. Its calls go through
+  a receiver (`c.inc(1)`, `this.inc()`), so every member call of the method's
+  name, on any receiver, in the related tests, the related test files and
+  the owner's module counts as a call whose arguments must fill the
+  position; a reference that is not a call (`arr.map(c.inc)`,
+  `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
+  workspace file naming the method. Getters, setters, constructors and
+  replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
+  pins the production path with its omitted and `undefined` controls; the
+  honesty corpus case `typescript_vitest_unused_method_default` rejects
+  promotion independently.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with
