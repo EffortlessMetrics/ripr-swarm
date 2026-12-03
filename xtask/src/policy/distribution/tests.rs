@@ -303,6 +303,35 @@ fn python_adapter_rejects_feature_backend_and_target_drift() -> Result<(), Strin
 }
 
 #[test]
+fn python_adapter_requires_explicit_feature_selection() -> Result<(), String> {
+    let contract = parsed_contract(CONTRACT_TEXT)?;
+    for (replacement, field) in [
+        ("", "tool.maturin.no-default-features"),
+        (
+            "no-default-features = false",
+            "tool.maturin.no-default-features",
+        ),
+        (
+            "no-default-features = true\nall-features = true",
+            "tool.maturin.all-features",
+        ),
+    ] {
+        let mutated = PYTHON_MANIFEST_TEXT.replace("no-default-features = true", replacement);
+        let violations = python::validate_python_adapter(
+            &contract,
+            python_sources(
+                &mutated,
+                PYTHON_README_TEXT,
+                PYTHON_LICENSE_MIT_TEXT,
+                PYTHON_LICENSE_APACHE_TEXT,
+            ),
+        );
+        assert!(has_violation(&violations, field), "{field}: {violations:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn python_adapter_rejects_unsafe_guidance_and_license_drift() -> Result<(), String> {
     let contract = parsed_contract(CONTRACT_TEXT)?;
     let mutated_readme = format!("{PYTHON_README_TEXT}\n```console\npip install ripr\n```\n");

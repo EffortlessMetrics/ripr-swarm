@@ -1,14 +1,10 @@
 # Golden Output Changes
 
-## Pending — corpus cache generation 1.235 for enclosing-arm activation (#15401)
+## Pending — corpus cache generation 1.236 for guarded closed comparisons (#15807)
 
-A seam inside a match arm that no related test input is read as selecting
-now reads activation unknown, which bumps the analyzer cache schema to 1.235
-(1.234 is claimed in flight). Move the portable unchanged-attempt snapshots
-to 1.235, recompute the `raw_json_placeholder_v1` artifact content
-commitment, then the dependent verify commitments and receipt byte hashes.
-Weak grip, unchanged movement, historical currentness, incomplete receipt
-status and fail-closed first-action routing remain the same.
+The portable unchanged-attempt snapshots now carry generation 1.236. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
 
 ## Pending — corpus cache generation 1.233 for type-qualified import-path affinity (#16523)
 

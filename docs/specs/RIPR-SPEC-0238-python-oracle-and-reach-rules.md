@@ -383,6 +383,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    the builtin `len`: a module or local binding, a parameter named `len`,
    or opaque module bindings such as a wildcard import keep the existing
    verdict when a test calls the reader. Unread-container gaps are unchanged.
+   For a private container, a reader or container mentioned only in the
+   failure message of a direct bare assertion in an undecorated synchronous
+   test does not observe the edit. Python evaluates the message only on failure.
+   A standalone string literal after the docstring position in the same test
+   also discards its value. Spelling a reader or container there supplies no
+   observation. Formatted strings can execute expressions and retain the usual
+   reader scan.
+   Existing guards for fixtures, setup receivers and attached value helpers
+   still apply.
    Readers are the functions and methods of the
    same file whose body names the container as a whole word, closed over
    same-file functions that name a reader. The existing verdict is kept

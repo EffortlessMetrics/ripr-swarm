@@ -453,9 +453,23 @@ when all of these do:
   the other arm shares, and each call's literals fold a condition on that
   path away from the line.
 
+For a `field_construction` finding, the line may also hold the complete
+`if` and both arms. When replacing the probed record field's decimal
+integer initializer with its old decimal integer accounts for the entire
+edit, the classifier asks the branch index to locate the returned record.
+When that record belongs to one arm, a literal call selecting only the other
+arm withholds infection. A second
+edit to the guard or the sibling arm prevents this assignment.
+
 Any shape outside these keeps today's reading. A call whose literals take the
 changed branch, a second call or test that does, or an argument the reader
 cannot fold leaves the finding `exposed`.
+
+A test assertion or initializer may wrap an owner call with a bare prelude
+`Some`, `Ok` or `Err` constructor when its lexical scopes leave that name
+unshadowed. A callback from a local item, an imported alias or a function
+pointer can call the owner with a different input. Such calls keep existing
+credit, including when their names start with an uppercase letter.
 
 ## Test Mapping
 
@@ -527,6 +541,7 @@ cannot fold leaves the finding `exposed`.
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path`
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit`
 - `crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_one_line_field_initializer_is_confirmed_only_by_a_reaching_literal_call`
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit`
 
 ## Implementation Mapping

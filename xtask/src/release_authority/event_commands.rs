@@ -68,6 +68,10 @@ pub(super) fn verify_publication_route(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_publication_route(args)
 }
 
+pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
+    workflow_admission::record_publication_start(args)
+}
+
 #[derive(Clone)]
 struct RecordInputs {
     locator: Locator,

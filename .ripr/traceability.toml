@@ -20490,6 +20490,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::typeof_and_array_is_array_read_literal_argument_shapes",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::array_is_array_and_typeof_guards_withdraw_exposed_for_other_inputs",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::entry_typeof_member_credits_only_possible_calls",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::first_guard_reads_its_input_before_later_writes",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_defaulted_parameter_is_not_assumed_undefined",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::loose_coercion_and_unreadable_syntax_never_exclude",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::spread_undefined_default_precedence_and_crlf_never_exclude",

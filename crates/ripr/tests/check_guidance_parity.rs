@@ -272,7 +272,7 @@ mod tests {
         (
             "guarded",
             source.replacen(assertion, "if seen { assert_eq!(super::quoted(9), 9); }", 1),
-            Some("exact_value"),
+            None,
         ),
         (
             "unproven-purity",
@@ -281,6 +281,17 @@ mod tests {
         ),
     ] {
         let fixture = build_repo_from_source(label, &input, "n > 4", "n >= 5")?;
+        let finding = check_finding(&fixture.0, 2)?;
+        let smoke = finding["related_tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["name"] == "smoke" && row["relation_reason"] == "direct_owner_call")
+            .ok_or_else(|| format!("missing direct smoke row for {label}: {finding}"))?;
+        let (kind, strength) = expected_oracle.map_or(("unknown", "none"), |kind| (kind, "strong"));
+        if smoke["oracle_kind"] != kind || smoke["oracle_strength"] != strength {
+            return Err(format!("unexpected canonical {label} oracle: {smoke}"));
+        }
         let review = review_comments(&fixture.0)?;
         let predicate = "e49f8011f2288c94";
         let rows = |field: &str| review[field].as_array().into_iter().flatten();
@@ -308,7 +319,7 @@ mod tests {
                 }
             }
         }
-        if matches!(label, "discarded" | "owner-operand") {
+        if matches!(label, "discarded" | "owner-operand" | "guarded") {
             verify_predicate_mutant(&fixture.0, label == "owner-operand")?;
         }
     }
