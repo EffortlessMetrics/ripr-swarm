@@ -1286,3 +1286,83 @@ fn retain_unambiguous_item_bindings_drops_shared_items() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A snapshot whose single item carries `finding_id` and whose complete
+/// card producers bind no seam at all, so the card read reaches the shared
+/// unknown-item resolver.
+fn unbound_session_for_finding_id(finding_id: &str) -> Result<WorkspaceSession, String> {
+    let mut finding = super::super::gaps::test_finding()?;
+    finding.id = finding_id.to_string();
+    let output = output(std::slice::from_ref(&finding))?;
+    let mut snapshot =
+        Snapshot::from_output(&output, Some("root:sha256:a")).map_err(|failure| failure.detail)?;
+    snapshot.card_producers = Some(SnapshotCardProducers {
+        config: RiprConfig::default(),
+        consumed_sources: Default::default(),
+        repository_head: "abc123".to_string(),
+        bindings: Vec::new(),
+        candidate_seams: Vec::new(),
+        completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+    });
+    Ok(WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        ..WorkspaceSession::default()
+    })
+}
+
+/// A non-Rust item's `seam_not_found` is a terminal state the shared reason
+/// sentence names, so its recovery and derived remedy must not send an agent
+/// back to `ripr_list_gaps` to retry (an endless loop); they route to the
+/// same manual route `ripr_prepare_repair` gives. A stale Rust-shaped id
+/// (control) keeps the re-list-then-retry route.
+#[test]
+fn terminal_seam_not_found_never_routes_back_to_relist_and_retry() -> Result<(), String> {
+    let read = |finding_id: &str| -> Result<AttemptFailure, String> {
+        match unbound_session_for_finding_id(finding_id)?.repair_card_document(
+            "gap:test:1",
+            None,
+            Some(Path::new(".")),
+        ) {
+            Ok(value) => Err(format!("unbound item must fail closed: {value}")),
+            Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => Ok(failure),
+            Err(failure) => Err(format!("unexpected code: {}", failure.code)),
+        }
+    };
+    for terminal_id in [
+        "probe:calc.py:python_preview:a25bff80",
+        "probe:src/a.ts:typescript_preview:0123abcd",
+    ] {
+        let failure = read(terminal_id)?;
+        if !failure.detail.contains("terminal state") {
+            return Err(format!(
+                "{terminal_id}: the shared terminal reason must survive: {}",
+                failure.detail
+            ));
+        }
+        if failure.recovery.contains("ripr_list_gaps") {
+            return Err(format!(
+                "{terminal_id}: a terminal refusal must not route to re-listing: {}",
+                failure.recovery
+            ));
+        }
+        let remedy = &failure.value()["remedy"];
+        if remedy["tool"] != "ripr_get_gap" || remedy["retry_stated"] != false {
+            return Err(format!(
+                "{terminal_id}: remedy must route to ripr_get_gap without a retry: {remedy}"
+            ));
+        }
+    }
+    // Control: an id the shared reason calls stale keeps the re-list route.
+    let stale = read("probe:src/lib.rs:predicate:deadbeef")?;
+    let remedy = &stale.value()["remedy"];
+    if !stale.recovery.contains("ripr_list_gaps")
+        || remedy["tool"] != "ripr_list_gaps"
+        || remedy["retry_stated"] != true
+    {
+        return Err(format!(
+            "a stale id must keep the re-list-then-retry route: {} / {remedy}",
+            stale.recovery
+        ));
+    }
+    Ok(())
+}

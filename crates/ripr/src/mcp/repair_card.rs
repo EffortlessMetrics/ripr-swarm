@@ -37,7 +37,8 @@ use crate::app::repair_card_handoff::{
     finding_for_seam, latest_attempt_for_seam, witness_from_findings, workspace_identity_for,
 };
 use crate::app::task_first::{
-    RepairSubjectOutcome, resolve_repair_subject_in, unknown_repair_item_reason,
+    RepairSubjectOutcome, resolve_repair_subject_in, unknown_repair_item_is_terminal,
+    unknown_repair_item_reason,
 };
 use crate::config::RiprConfig;
 use crate::domain::{AgentCardRefusalKind, Finding, RepairCardSnapshotCurrentness};
@@ -513,17 +514,41 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                     policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
                 })
         }
-        RepairSubjectOutcome::Unknown => agent_card_failure(AgentCardError::refusal(
-            AgentCardRefusalKind::SeamNotFound,
-            format!(
+        RepairSubjectOutcome::Unknown => {
+            let detail = format!(
                 "agent card cannot name a seam for canonical item {}: {}",
                 item.canonical_id,
                 unknown_repair_item_reason(None, &item.finding_id)
-            ),
-        )),
+            );
+            // A non-Rust or `static_unknown` item is a terminal state the
+            // shared reason sentence already names: re-listing ids cannot
+            // bind a seam, so the generic re-list-then-retry recovery would
+            // loop an agent (#16978). The route is the one
+            // `ripr_prepare_repair` gives the same item (`write_test_by_hand`).
+            // A stale id keeps the re-list route below.
+            if unknown_repair_item_is_terminal(&item.finding_id) {
+                AttemptFailure::new(
+                    AgentCardRefusalKind::SeamNotFound.as_str(),
+                    detail,
+                    TERMINAL_SEAM_NOT_FOUND_RECOVERY,
+                )
+            } else {
+                agent_card_failure(AgentCardError::refusal(
+                    AgentCardRefusalKind::SeamNotFound,
+                    detail,
+                ))
+            }
+        }
         RepairSubjectOutcome::Ambiguous { .. } => unbound(),
     }
 }
+
+/// The recovery for a `seam_not_found` refusal of an item that can never
+/// bind a seam (`unknown_repair_item_is_terminal`): the manual route
+/// `ripr_prepare_repair`'s `write_test_by_hand` names for the same item. It
+/// states that repeating the call changes nothing, so the derived remedy
+/// never reports a retry.
+const TERMINAL_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
 
 /// Map one card-assembly failure onto the typed wire vocabulary. Refusal
 /// kinds travel under their pinned spellings so a loop driver branches on
