@@ -18,6 +18,7 @@ fn context_assignments_are_singletons_even_when_values_agree() -> Result<(), Str
         shards: 4,
         out: PathBuf::new(),
         all_features: false,
+        require_native_list_supervision: false,
     };
     let valid = format!(
         "repository=o/r\ncheckout_sha={}\nrun_id=7\nrun_attempt=1\nprofile=ci\nshard=2/4\ncommand=cargo nextest run --workspace --profile ci --partition hash:2/4\nnextest_exit=0\n",
@@ -273,6 +274,7 @@ fn attempt_options(root: &Path, attempt: u32) -> Options {
         shards: 2,
         out: root.join("out"),
         all_features: false,
+        require_native_list_supervision: false,
     }
 }
 
@@ -503,6 +505,44 @@ fn attempt_selection_preserves_xml_hashes_and_honest_disclosure() -> Result<(), 
         fs::remove_dir_all(root).map_err(|err| err.to_string())?;
     }
     Ok(())
+}
+
+#[test]
+fn rejected_summary_retains_selected_status_and_verifying_attempt() -> Result<(), String> {
+    let root = crate::tests::temp_dir("rejected-shard-summary");
+    put_attempt(&root, 1, 1)?;
+    put_attempt(&root, 2, 1)?;
+    let status = put_attempt(&root, 2, 2)?.join("shard-2.status");
+    let options = attempt_options(&root, 3);
+    let green = verify(&options, Ok(attempt_blobs()));
+    assert!(green.problems.is_empty());
+    assert!(!green.summary.contains("rejected"));
+    for (value, expected) in [
+        (Some("100"), "recorded nextest exit 100"),
+        (Some("143"), "recorded nextest exit 143"),
+        (Some("143\n::error::shutdown"), "invalid nextest status"),
+        (None, "nextest status unavailable"),
+    ] {
+        match value {
+            Some(value) => fs::write(&status, value),
+            None => fs::remove_file(&status),
+        }
+        .map_err(|err| err.to_string())?;
+        let refused = verify(&options, Ok(attempt_blobs()));
+        assert_eq!(refused.problems.len(), 1);
+        assert!(
+            refused
+                .summary
+                .contains("Shard verification rejected at attempt 3. Problems: 1.")
+        );
+        assert!(
+            refused
+                .summary
+                .contains(&format!("shard 2 (attempt 2): {expected}"))
+        );
+        assert!(!refused.summary.contains("shutdown"));
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
 }
 
 #[test]

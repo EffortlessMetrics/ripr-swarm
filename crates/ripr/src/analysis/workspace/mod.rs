@@ -27,6 +27,7 @@ pub(crate) use assertion_dependency::{
     verified_json_identity, verified_proptest_identity_result,
 };
 pub(crate) use cargo_input_identity::cargo_input_identity;
+pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{
     CargoHarnessVerdict, ManifestInventory, context_for_files,
     declared_crate_root_paths_from_manifest, declared_crate_roots_for_files,
