@@ -510,7 +510,16 @@ fn mention_is_value(
     let after = code[at + name.len()..].trim_start();
     let defined = before.ends_with("fn") && ends_at_boundary(&before[..before.len() - 2]);
     let method = before.ends_with('.');
-    let called = after.starts_with(['(', '!']) || after.starts_with("::<");
+    // #14941: whitespace may separate `::` from `<` (`thr :: <u8>(50)`); the
+    // code is comment-masked, so a comment between reads as whitespace too.
+    // A turbofish is a call only when its argument list opens one: a bare
+    // `thr::<u8>` (`let g = thr:: <u8>;`, `.map(thr::<u8>)`) is a value.
+    let turbofish = after
+        .strip_prefix("::")
+        .and_then(|rest| rest.trim_start().strip_prefix('<'))
+        .and_then(after_generic_arguments)
+        .is_some_and(|rest| rest.trim_start().starts_with('('));
+    let called = after.starts_with(['(', '!']) || turbofish;
     // #10604: a mention that continues a path (`thr::internal::thr(50)`, where
     // the crate or module is spelled like the owner) is a qualifier segment,
     // not the owner passed as a value: a value use is never followed by `::`
@@ -526,6 +535,34 @@ fn mention_is_value(
         || field_label
         || typed_fn_pointer_initializer(code, reference_at)
         || !qualifier_may_name_owner(before, name, owner_names))
+}
+
+/// #14941: the text after the `>` that closes a generic argument list whose
+/// opening `<` was already consumed, or None when the list does not close.
+/// A `->` inside a function type (`fn() -> u8`) does not close it, and an
+/// array type or const block (`[u8; 4]`, `{ N + 1 }`) is skipped whole.
+fn after_generic_arguments(text: &str) -> Option<&str> {
+    let mut depth = 1usize;
+    let mut nest = 0usize;
+    let mut previous = '<';
+    for (offset, character) in text.char_indices() {
+        match character {
+            '(' | '[' | '{' => nest += 1,
+            ')' | ']' | '}' => nest = nest.checked_sub(1)?,
+            _ if nest > 0 => {}
+            '<' => depth += 1,
+            '>' if previous != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return text.get(offset + 1..);
+                }
+            }
+            ';' => return None,
+            _ => {}
+        }
+        previous = character;
+    }
+    None
 }
 
 /// Path segments that identify where the owner lives: `self`, `super` and
@@ -1116,351 +1153,4 @@ fn call_end(code: &str, open: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn item_syntax_is_shared_per_run_while_each_caller_resolves_imports() {
-        let source = "fn t() {\n    use other::inc;\n    let y = inc(1);\n    {\n        fn inc() {}\n        inc();\n    }\n}\n";
-        let import_at = source.find("inc(1)").unwrap_or(0);
-        let fn_scope_at = source.find("inc();").unwrap_or(0);
-        // Fixture construction: both mentions exist and are distinct.
-        assert!(import_at > 0 && fn_scope_at > import_at, "{source}");
-
-        let scope = crate::analysis::syntax::run_memo::enter();
-        let first = ItemSyntax::memoized(source, "inc");
-        let second = ItemSyntax::memoized(source, "inc");
-        assert!(
-            std::rc::Rc::ptr_eq(&first, &second),
-            "one walk per (source, name)"
-        );
-        assert!(!std::rc::Rc::ptr_eq(
-            &first,
-            &ItemSyntax::memoized(source, "dec")
-        ));
-        assert!(!first.unreadable);
-
-        // The same memoized walk answers differently per resolver: the import
-        // shadows only where the caller reads `other::inc` as another item.
-        let other = ItemBindings::read(source, "inc", |_| true);
-        let owner = ItemBindings::read(source, "inc", |_| false);
-        assert!(other.shadows_at(import_at));
-        assert!(!owner.shadows_at(import_at));
-        // A same-name, attribute-free fn shadows in its own block either way.
-        assert!(other.shadows_at(fn_scope_at));
-        assert!(owner.shadows_at(fn_scope_at));
-        // Declarations are tree facts and do not depend on the resolver.
-        assert_eq!(other.declarations, owner.declarations);
-        assert_eq!(other.declarations.len(), 2);
-
-        // Outside a scope the walk still gives the same answer.
-        drop(scope);
-        let unscoped = ItemBindings::read(source, "inc", |_| true);
-        assert!(unscoped.shadows_at(import_at));
-        assert_eq!(unscoped.declarations, other.declarations);
-    }
-
-    #[test]
-    fn owner_item_syntax_is_detected_conservatively() {
-        assert!(body_has_no_owner_item_syntax(
-            "let x = inc(1); assert_eq!(x, 2);",
-            "inc"
-        ));
-        // A same-name fn item, a raw-identifier fn and any use item all read the tree.
-        assert!(!body_has_no_owner_item_syntax("fn inc() {} inc();", "inc"));
-        assert!(!body_has_no_owner_item_syntax(
-            "fn r#inc() {} inc();",
-            "inc"
-        ));
-        assert!(!body_has_no_owner_item_syntax(
-            "use other::inc; inc();",
-            "inc"
-        ));
-        // `fn` inside a longer identifier is not a declaration.
-        assert!(body_has_no_owner_item_syntax(
-            "let gfn = 1; gfn_inc(inc());",
-            "inc"
-        ));
-        // A comment between `fn` and the name still declares the item.
-        for spelled in [
-            "fn /* c */ inc() {} inc();",
-            "fn // c\n inc() {} inc();",
-            "fn/**/inc() {} inc();",
-            "fn /** d */ inc() {} inc();",
-            "fn\u{200E}inc() {} inc();",
-        ] {
-            assert!(!body_has_no_owner_item_syntax(spelled, "inc"), "{spelled}");
-        }
-        // A different fn name does not shadow the owner.
-        assert!(body_has_no_owner_item_syntax(
-            "fn helper() {} inc();",
-            "inc"
-        ));
-    }
-
-    use super::*;
-
-    fn owner_names() -> Vec<String> {
-        ["self", "super", "crate", "Self", "src", "lib"]
-            .into_iter()
-            .map(String::from)
-            .collect()
-    }
-
-    fn value(code: &str, name: &str) -> bool {
-        let source = format!("fn test_body() {{ {code} }}");
-        names_value(
-            &source,
-            &mask_comments_and_strings(&source),
-            name,
-            &owner_names(),
-            |_| false,
-        )
-    }
-
-    fn value_raw(source: &str, name: &str) -> bool {
-        names_value(
-            source,
-            &mask_comments_and_strings(source),
-            name,
-            &owner_names(),
-            |_| false,
-        )
-    }
-
-    /// A body the shared parser refuses cannot prove a declaration range, so
-    /// a mention on a `use` line keeps the lexical exclusion instead of
-    /// counting the import as the owner passed as a value, while a real value
-    /// mention in the same refused body still counts (RIPR-SPEC-0240).
-    #[test]
-    fn a_use_line_keeps_its_exclusion_in_an_unparseable_body() {
-        let broken = "fn test_body() {\n    use super::inc;\n    let x = ;\n}\n";
-        assert!(
-            crate::analysis::syntax::parse_clean_source_file(broken).is_none(),
-            "premise: the body is parse-refused"
-        );
-        assert!(!value_raw(broken, "inc"));
-        // The lexical fallback excludes only import lines: a real value
-        // mention in the same refused body still counts.
-        let broken_value =
-            "fn test_body() {\n    let w: Vec<_> = rows.map(inc).collect();\n    let x = ;\n}\n";
-        assert!(
-            crate::analysis::syntax::parse_clean_source_file(broken_value).is_none(),
-            "premise: the value body is parse-refused"
-        );
-        assert!(value_raw(broken_value, "inc"));
-        // A readable body keeps the parse-backed path: the import does not
-        // shadow, so the bare value mention beside it still counts.
-        let readable = "fn test_body() {\n    use super::inc;\n    let w: Vec<_> = rows.map(inc).collect();\n}\n";
-        assert!(value_raw(readable, "inc"));
-    }
-
-    /// The pre-#12947 order: read the item bindings, then scan the mentions.
-    fn value_eager(source: &str, name: &str) -> bool {
-        let code = mask_comments_and_strings(source);
-        !is_bound_locally(&code, name) && {
-            let items = ItemBindings::read(source, name, |_| false);
-            identifier_offsets(&code, name)
-                .any(|at| mention_is_value(&code, name, &owner_names(), &items, at))
-        }
-    }
-
-    /// #12947: `names_value` tests for a masked mention before it reads the
-    /// item bindings. Every body gets the answer the eager order gives, and a
-    /// body with no mention of the name never parses.
-    #[test]
-    fn mention_first_order_matches_eager_bindings_and_skips_unmentioned_parses() {
-        let bodies = [
-            "fn t() { assert_eq!([1].map(inc).len(), 1); }",
-            "fn t() { assert_eq!(inc(1), 2); }",
-            "fn t() { let inc = 3; use_it(inc); }",
-            "fn t() { fn inc(x: u8) -> u8 { x } assert_eq!([1].map(inc).len(), 1); }",
-            "fn t() { use other::inc; f(inc); }",
-            "fn t() { use super::inc; f(inc); }",
-            "fn t() {\n    let w: Vec<_> = rows.map(inc).collect();\n    let x = ;\n}\n",
-            "fn t() {\n    use super::inc;\n    let x = ;\n}\n",
-            "fn t() { assert_eq!(dec(1), 0); /* inc */ let s = \"inc\"; }",
-            "fn t() { assert_eq!(increment(1), 2); }",
-            "fn t() { let x = ; }",
-        ];
-        let answers: Vec<bool> = bodies.iter().map(|body| value_eager(body, "inc")).collect();
-        assert!(
-            answers.contains(&true) && answers.contains(&false),
-            "premise: the eager reading tells these bodies apart: {answers:?}"
-        );
-        for (body, eager) in bodies.iter().zip(&answers) {
-            assert_eq!(value_raw(body, "inc"), *eager, "{body}");
-            // The name is part of the answer, not only the body.
-            assert_eq!(value_raw(body, "dec"), value_eager(body, "dec"), "{body}");
-        }
-
-        let reads = || BINDINGS_READ_CALLS.with(std::cell::Cell::get);
-        for body in [
-            "fn t() { assert_eq!(dec(1), 0); /* inc */ let s = \"inc\"; }",
-            "fn t() { assert_eq!(increment(1), 2); }",
-            "fn t() { let x = ; }",
-        ] {
-            let before = reads();
-            assert!(!value_raw(body, "inc"), "{body}");
-            assert_eq!(reads(), before, "no mention, no binding read: {body}");
-            let before = reads();
-            assert!(!value_eager(body, "inc"), "{body}");
-            assert_eq!(
-                reads(),
-                before + 1,
-                "premise: the eager order reads it: {body}"
-            );
-        }
-        let before = reads();
-        assert!(value_raw(bodies[0], "inc"));
-        assert_eq!(reads(), before + 1, "a mention still reads the bindings");
-    }
-
-    #[test]
-    fn a_path_value_is_named_and_a_call_is_not() {
-        let code = "assert_eq!(v.into_iter().map(inc).collect::<Vec<_>>(), w);";
-        assert!(value(code, "inc"));
-        assert!(!value("assert_eq!(inc(1), 2);", "inc"));
-        assert!(!value("assert_eq!(inc (1), 2);", "inc"));
-        assert!(!value("inc!(1);", "inc"));
-        assert!(!value("x.inc;", "inc"));
-        assert!(!value("let inc = 3; use_it(inc);", "inc"));
-        assert!(!value("use super::inc;\n", "inc"));
-        assert!(!value("S { inc: 1 };", "inc"));
-        assert!(!value("let increment = 3;", "inc"));
-    }
-
-    /// #10604: a path qualifier spelled like the owner is not the owner passed
-    /// as a value. In `thr::internal::thr(50)` the first `thr` names the crate
-    /// and the second is the call; only a mention that ends the path can be a
-    /// value.
-    #[test]
-    fn a_path_qualifier_spelled_like_the_owner_is_not_a_value() {
-        assert!(!value("assert!(!thr::internal::thr(50));", "thr"));
-        assert!(!value("f(thr::internal::thr(500));", "thr"));
-        // A single-segment qualifier is the same shape: a module or crate
-        // spelled like the owner, then a path into it.
-        assert!(!value("assert_eq!(thr::LIMIT, 1);", "thr"));
-        assert!(!value("f(thr::helper());", "thr"));
-        // Control 1: a genuine value keeps the limit.
-        assert!(value("let g = thr; g(50);", "thr"));
-        assert!(value(
-            "assert_eq!(rows.into_iter().map(thr).count(), 1);",
-            "thr"
-        ));
-        // Control 2: real calls and the turbofish are unchanged.
-        assert!(!value("assert!(thr(50));", "thr"));
-        assert!(!value("assert!(thr::<u8>(50));", "thr"));
-    }
-
-    /// Review round 1 (Devin): excluding the qualifier must not eat the value
-    /// behind it. In `let f = thr::thr;` the first `thr` is a module or crate
-    /// whose segment is spelled like the owner, and the terminal `thr` is the
-    /// re-exported owner itself, so the pair is a function value and keeps the
-    /// indirect-owner limit. Only the mention that ends the path can be the
-    /// value, and a qualifier spelled like the owner can still name the owner.
-    #[test]
-    fn a_function_value_behind_a_same_name_qualifier_still_keeps_the_limit() {
-        assert!(value("let f = thr::thr; assert!(!f(50));", "thr"));
-        assert!(value("let f = thr::internal::thr; f(50);", "thr"));
-        // A qualifier that names neither the owner nor the owner's own spelling
-        // stays a different entity, as before.
-        assert!(!value("let f = other::thr; f(50);", "thr"));
-    }
-
-    #[test]
-    fn a_qualified_path_names_the_owner_only_when_it_locates_the_owner() {
-        // A same-leaf function in another module is a different entity.
-        assert!(!value("assert_eq!([1, 2].map(other::inc), w);", "inc"));
-        assert!(!value("f(a::b::inc);", "inc"));
-        assert!(!value("f(<T as Tr>::inc);", "inc"));
-        assert!(!value("f(::inc);", "inc"));
-        // The owner's own module, `super`, `self`, `crate` and the owner's file stem.
-        assert!(value("assert_eq!([1, 2].map(super::inc), w);", "inc"));
-        assert!(value("assert_eq!([1, 2].map(self::inc), w);", "inc"));
-        assert!(value("assert_eq!([1, 2].map(crate::lib::inc), w);", "inc"));
-        assert!(value("assert_eq!([1, 2].map(lib::inc), w);", "inc"));
-        // One qualified other-module mention does not hide a bare value mention.
-        assert!(value("f(other::inc); g(inc);", "inc"));
-    }
-
-    #[test]
-    fn an_untyped_function_pointer_binding_is_a_value() {
-        let code = "let f = call_through_pointer; assert_eq!(f(2), 6);";
-        assert!(value(code, "call_through_pointer"));
-    }
-
-    #[test]
-    fn a_typed_function_pointer_binding_is_left_to_the_typed_reading() {
-        for code in [
-            "let f: fn(u32) -> u32 = call_through_pointer; assert_eq!(f(2), 6);",
-            "let f: fn(u32) -> u32 = crate::call_through_pointer; assert_eq!(f(2), 6);",
-        ] {
-            assert!(!value(code, "call_through_pointer"), "{code}");
-        }
-    }
-
-    #[test]
-    fn a_local_with_the_owner_name_is_not_the_owner() {
-        assert!(!value("let mut inc = 1; inc += 1; keep(inc);", "inc"));
-        assert!(!value("let go = |inc: u32| inc + 1; go(1);", "inc"));
-    }
-
-    #[test]
-    fn pattern_bindings_of_the_owner_name_are_locals() {
-        for code in [
-            "if let Some(total) = r { keep(total); }",
-            "for (total, _) in rows { keep(total); }",
-            "let (total, n) = pair; keep(total);",
-            "let go = |total| total + 1; go(1);",
-            "match r { Ok(total) => keep(total), Err(_) => {} }",
-        ] {
-            assert!(!value(code, "total"), "{code}");
-        }
-        assert!(value("rows.map(total).count();", "total"));
-    }
-
-    #[test]
-    fn call_end_matches_nested_delimiters() {
-        let code = "add(f(1, 2), [3]) + 1";
-        assert_eq!(call_end(code, 3), Some(17));
-        assert_eq!(call_end("add(1", 3), None);
-    }
-
-    #[test]
-    fn item_macros_need_a_path_and_a_delimiter() {
-        assert!(is_path("def_add"));
-        assert!(is_path("crate::def_add"));
-        assert!(!is_path("2 + 3"));
-        assert!(!is_path(""));
-    }
-
-    /// #14089: a char-predicate scan found a multibyte char and the next
-    /// slice started one byte later, inside it.
-    #[test]
-    fn a_qualifier_ending_in_a_multibyte_non_identifier_char_is_not_read() {
-        // `क्` ends in U+094D, a virama: it continues an identifier but is not
-        // alphanumeric, and is three bytes wide.
-        assert!(!super::qualifier_may_name_owner(
-            "क्::",
-            "inc",
-            &["Owner".to_string()]
-        ));
-        // A non-ASCII identifier char continues the qualifier, so `क्Owner`
-        // is not read as `Owner`.
-        assert!(!super::qualifier_may_name_owner(
-            "क्Owner::",
-            "Owner",
-            &["Owner".to_string()]
-        ));
-        // `क्::` is a path prefix like `helpers::`.
-        let code = "let f: fn(u32) -> u32 = क्::";
-        assert!(super::typed_fn_pointer_initializer(code, code.len()));
-        // The ASCII spelling still reads as before.
-        let code = "let f: fn(u32) -> u32 = helpers::";
-        assert!(super::typed_fn_pointer_initializer(code, code.len()));
-        assert!(super::qualifier_may_name_owner(
-            "Owner::",
-            "inc",
-            &["Owner".to_string()]
-        ));
-    }
-}
+mod tests;

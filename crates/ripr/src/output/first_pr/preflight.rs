@@ -165,6 +165,7 @@ impl PreflightCheck {
 }
 
 pub(super) fn first_pr_preflight(root: &Path, options: &FirstPrOptions) -> FirstPrPreflight {
+    let command = options.command;
     let mut checks = Vec::new();
     // #5252 item 4: every renderer-owned preflight spelling renders through
     // the shared human-path rule (#4378) so one document never mixes the
@@ -193,7 +194,7 @@ pub(super) fn first_pr_preflight(root: &Path, options: &FirstPrOptions) -> First
             "Git head",
             &options.head,
             Some(format!(
-                "Check --head `{}` or fetch the branch, then rerun `ripr first-pr --root {} --base {} --head {}`.",
+                "Check --head `{}` or fetch the branch, then rerun `ripr {command} --root {} --base {} --head {}`.",
                 options.head,
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base),
@@ -206,7 +207,7 @@ pub(super) fn first_pr_preflight(root: &Path, options: &FirstPrOptions) -> First
         preflight_diff_check(root, options, &mut checks);
     }
     checks.push(preflight_project_check(root));
-    checks.push(preflight_config_check(root));
+    checks.push(preflight_config_check(root, command));
     checks.push(preflight_output_check(root, options));
     checks.push(PreflightCheck::ok(
         "mode",
@@ -252,8 +253,9 @@ pub(super) fn first_pr_preflight(root: &Path, options: &FirstPrOptions) -> First
 /// Executable display commands are carried separately from recovery prose.
 /// Renderers can pair their shell forms without extracting code from a sentence.
 fn rerun_command(options: &FirstPrOptions) -> String {
+    let command = options.command;
     format!(
-        "ripr first-pr --root {} --base {} --head {}",
+        "ripr {command} --root {} --base {} --head {}",
         shell_arg(&options.command_root()),
         shell_arg(&options.base),
         shell_arg(&options.head)
@@ -416,6 +418,7 @@ fn preflight_git_ref_check(
 }
 
 fn preflight_diff_check(root: &Path, options: &FirstPrOptions, checks: &mut Vec<PreflightCheck>) {
+    let command = options.command;
     let range = format!("{}..{}", options.base, options.head);
     match run_git(
         root,
@@ -437,7 +440,7 @@ fn preflight_diff_check(root: &Path, options: &FirstPrOptions, checks: &mut Vec<
                 "Git diff",
                 format!("No file diff was found for `{range}`."),
                 Some(format!(
-                    "Pass the real PR base and rerun: `ripr first-pr --root {} --base {} --head {}` (replace `{}~1` with the commit before the work).",
+                    "Pass the real PR base and rerun: `ripr {command} --root {} --base {} --head {}` (replace `{}~1` with the commit before the work).",
                     shell_arg(&options.command_root()),
                     shell_arg(&format!("{}~1", options.head)),
                     shell_arg(&options.head),
@@ -460,10 +463,10 @@ fn preflight_diff_check(root: &Path, options: &FirstPrOptions, checks: &mut Vec<
                 command_problem(
                     &format!("Could not inspect diff range `{range}`."),
                     &output,
-                    "Check --base and --head, then rerun first-pr.",
+                    &format!("Check --base and --head, then rerun {command}."),
                 ),
                 Some(format!(
-                    "Check --base and --head, then rerun `ripr first-pr --root {} --base {} --head {}`.",
+                    "Check --base and --head, then rerun `ripr {command} --root {} --base {} --head {}`.",
                     shell_arg(&options.command_root()),
                     shell_arg(&options.base),
                     shell_arg(&options.head)
@@ -521,7 +524,7 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
     }
 }
 
-fn preflight_config_check(root: &Path) -> PreflightCheck {
+fn preflight_config_check(root: &Path, command: &str) -> PreflightCheck {
     let config = root.join(CONFIG_FILE_NAME);
     match std::fs::metadata(&config) {
         Ok(meta) if meta.is_file() => match crate::bounded_input::read_to_string(&config) {
@@ -531,9 +534,9 @@ fn preflight_config_check(root: &Path) -> PreflightCheck {
                 format!("{CONFIG_FILE_NAME} was found."),
             )
             .with_path(human_path(&config)),
-            Err(_) => unreadable_ripr_config(&config),
+            Err(_) => unreadable_ripr_config(&config, command),
         },
-        Ok(_) => unreadable_ripr_config(&config),
+        Ok(_) => unreadable_ripr_config(&config, command),
         Err(err)
             if err.kind() == std::io::ErrorKind::NotFound
                 && !crate::config::config_present_at_root(root) =>
@@ -545,17 +548,17 @@ fn preflight_config_check(root: &Path) -> PreflightCheck {
             )
             .with_path(human_path(&config))
         }
-        Err(_) => unreadable_ripr_config(&config),
+        Err(_) => unreadable_ripr_config(&config, command),
     }
 }
 
-fn unreadable_ripr_config(config: &Path) -> PreflightCheck {
+fn unreadable_ripr_config(config: &Path, command: &str) -> PreflightCheck {
     PreflightCheck::needs_attention(
         "ripr_config",
         "RIPR config",
         format!("{CONFIG_FILE_NAME} is present but unreadable."),
         Some(format!(
-            "Replace the unreadable {CONFIG_FILE_NAME} with a readable file, then rerun first-pr."
+            "Replace the unreadable {CONFIG_FILE_NAME} with a readable file, then rerun {command}."
         )),
     )
     .with_path(human_path(config))
@@ -571,7 +574,7 @@ fn preflight_output_check(root: &Path, options: &FirstPrOptions) -> PreflightChe
                 "Output path `{}` exists but is not a directory.",
                 options.out_dir
             ),
-            Some("Choose a directory for --out-dir, then rerun first-pr.".to_string()),
+            Some("Choose a directory for --output-dir, then rerun first-pr.".to_string()),
         )
         .with_path(human_path(&out_dir));
     }
@@ -604,217 +607,4 @@ fn preflight_output_check(root: &Path, options: &FirstPrOptions) -> PreflightChe
 // `-D warnings`. Gate the module itself; Linux compilation is unchanged.
 // Inherited Windows-only clippy repair, reproduced on the untouched base.
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    /// A dangling `ripr.toml` is present but unreadable: first-pr preflight
-    /// must not claim built-in defaults, matching `load_for_root`.
-    #[cfg(unix)]
-    #[test]
-    fn dangling_ripr_toml_symlink_is_present_not_built_in_defaults() -> Result<(), String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| format!("clock: {error}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-first-pr-preflight-dangling-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-
-        let absent = preflight_config_check(&root);
-        if absent.status != "defaulted" || !absent.message.contains("built-in advisory defaults") {
-            return Err(format!(
-                "an absent ripr.toml must stay defaulted built-in defaults: {} / {}; regenerate the input with the command that wrote it, then rerun",
-                absent.status, absent.message
-            ));
-        }
-
-        std::os::unix::fs::symlink("no-such-target.toml", root.join("ripr.toml"))
-            .map_err(|error| error.to_string())?;
-        let load_error = match crate::config::load_for_root(&root) {
-            Ok(_) => {
-                return Err("load_for_root must refuse a dangling ripr.toml; regenerate the input with the command that wrote it, then rerun".to_string());
-            }
-            Err(error) => error,
-        };
-        let check = preflight_config_check(&root);
-        if !load_error.contains("ripr.toml") {
-            return Err(format!(
-                "load_for_root must name ripr.toml for a dangling link: {load_error}; regenerate the input with the command that wrote it, then rerun"
-            ));
-        }
-        if check.status != "needs_attention" {
-            return Err(format!(
-                "a dangling ripr.toml must need attention, not {}: {}; regenerate the input with the command that wrote it, then rerun",
-                check.status, check.message
-            ));
-        }
-        if check.message.contains("built-in advisory defaults") {
-            return Err(format!(
-                "a dangling ripr.toml must not be described as built-in defaults: {}; regenerate the input with the command that wrote it, then rerun",
-                check.message
-            ));
-        }
-        if !check.message.contains("ripr.toml") || !check.message.contains("unreadable") {
-            return Err(format!(
-                "preflight must name ripr.toml as present but unreadable: {}; regenerate the input with the command that wrote it, then rerun",
-                check.message
-            ));
-        }
-        let path = check.path.as_deref().unwrap_or("");
-        if !path.contains("ripr.toml") {
-            return Err(format!(
-                "preflight must attach the ripr.toml path, not {path:?}; regenerate the input with the command that wrote it, then rerun"
-            ));
-        }
-        Ok(())
-    }
-
-    /// A chmod-000 regular `ripr.toml` is still a file, so `Path::is_file()`
-    /// is not a readability probe. Preflight must not mark it `ok` while
-    /// `load_for_root` cannot read it.
-    #[cfg(unix)]
-    #[test]
-    fn unreadable_regular_ripr_toml_is_present_not_ok() -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| format!("clock: {error}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-first-pr-preflight-unreadable-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        struct Cleanup {
-            root: std::path::PathBuf,
-            file: std::path::PathBuf,
-        }
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ =
-                    std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o644));
-                let _ = std::fs::remove_dir_all(&self.root);
-            }
-        }
-        let config = root.join("ripr.toml");
-        std::fs::write(&config, "mode = \"advisory\"\n").map_err(|error| error.to_string())?;
-        let _cleanup = Cleanup {
-            root: root.clone(),
-            file: config.clone(),
-        };
-
-        let readable = preflight_config_check(&root);
-        if readable.status != "ok" {
-            return Err(format!(
-                "a readable ripr.toml must stay ok, not {}: {}; regenerate the input with the command that wrote it, then rerun",
-                readable.status, readable.message
-            ));
-        }
-
-        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000))
-            .map_err(|error| format!("chmod ripr.toml 000: {error}"))?;
-        // A privileged process can still read mode 000, so the denial this
-        // test pins cannot occur. Skip visibly rather than fail production
-        // behavior that stays correct for unprivileged users.
-        if crate::testing::access_denial::skip_unless_denied(
-            "unreadable_regular_ripr_toml_is_present_not_ok",
-            crate::testing::access_denial::file_read_denied(&config)?,
-        ) {
-            return Ok(());
-        }
-        let load_error = match crate::config::load_for_root(&root) {
-            Ok(_) => return Err("load_for_root read a file this process cannot read; regenerate the input with the command that wrote it, then rerun".to_string()),
-            Err(error) => error,
-        };
-        if !load_error.contains("ripr.toml") {
-            return Err(format!(
-                "load_for_root must name ripr.toml for a chmod-000 file: {load_error}; check that the config loader error includes the file path"
-            ));
-        }
-        let check = preflight_config_check(&root);
-        if check.status != "needs_attention" {
-            return Err(format!(
-                "an unreadable regular ripr.toml must need attention, not {}: {}; regenerate the input with the command that wrote it, then rerun",
-                check.status, check.message
-            ));
-        }
-        if check.message.contains("built-in advisory defaults") {
-            return Err(format!(
-                "an unreadable regular ripr.toml must not be described as built-in defaults: {}; check that `preflight_config_check` reports the unreadable file instead",
-                check.message
-            ));
-        }
-        if !check.message.contains("ripr.toml") || !check.message.contains("unreadable") {
-            return Err(format!(
-                "preflight must name ripr.toml as present but unreadable: {}; check that `preflight_config_check` reports the unreadable file instead",
-                check.message
-            ));
-        }
-        Ok(())
-    }
-
-    /// A FIFO named `ripr.toml` is present but not a regular file. Preflight
-    /// must not open it: `bounded_input::read_to_string` waits for a writer.
-    #[cfg(unix)]
-    #[test]
-    fn fifo_ripr_toml_is_present_not_ok_and_does_not_block() -> Result<(), String> {
-        use std::os::unix::fs::FileTypeExt as _;
-
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| format!("clock: {error}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-first-pr-preflight-fifo-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-        let config = root.join("ripr.toml");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&config)
-            .status()
-            .map_err(|error| format!("mkfifo: {error}"))?;
-        if !status.success() {
-            return Err(format!(
-                "mkfifo failed: {status}; regenerate the input with the command that wrote it, then rerun"
-            ));
-        }
-        let file_type = std::fs::symlink_metadata(&config)
-            .map_err(|error| format!("inspect FIFO fixture: {error}"))?
-            .file_type();
-        if !file_type.is_fifo() {
-            return Err("fixture must be a FIFO named ripr.toml; regenerate the input with the command that wrote it, then rerun".to_string());
-        }
-        let check = preflight_config_check(&root);
-        if check.status != "needs_attention" {
-            return Err(format!(
-                "a FIFO ripr.toml must need attention, not {}: {}; regenerate the input with the command that wrote it, then rerun",
-                check.status, check.message
-            ));
-        }
-        if check.message.contains("built-in advisory defaults") {
-            return Err(format!(
-                "a FIFO ripr.toml must not be described as built-in defaults: {}; regenerate the input with the command that wrote it, then rerun",
-                check.message
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;
