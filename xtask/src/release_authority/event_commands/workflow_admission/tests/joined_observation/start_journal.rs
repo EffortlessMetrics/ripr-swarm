@@ -390,3 +390,65 @@ fn publication_start_refuses_concurrent_resume_while_sender_owns_intent() -> Res
     assert_eq!(receipt["outcome"], "new_start_verified");
     Ok(())
 }
+
+#[test]
+fn publication_start_pins_the_first_verified_comment_after_response_loss_or_remote_only_resume()
+-> Result<(), String> {
+    let case = case(Kind::StableGithub)?;
+    for origin in ["lost response", "delayed readback", "fresh runner"] {
+        let marker = intent_path();
+        let visible = Cell::new(origin == "fresh runner");
+        let replacement = Cell::new(false);
+        let observe = || {
+            let (inputs, mut observed) = observations(&case, visible.get())?;
+            observed.runner.run_attempt = 1;
+            if replacement.get() {
+                observed
+                    .durable
+                    .consumption_index
+                    .as_mut()
+                    .map_err(|e| e.detail.clone())?
+                    .last_mut()
+                    .ok_or("missing start")?
+                    .id += 1;
+            }
+            construct(inputs, observed)
+        };
+        let mut initial = observe()?;
+        let first = record_with(
+            &mut initial,
+            (ISSUER_ID, ISSUER_LOGIN),
+            CREATED,
+            &marker,
+            observe,
+            |_, _, _| {
+                visible.set(origin == "lost response");
+                Err("response lost".into())
+            },
+        );
+        if origin == "delayed readback" {
+            assert!(first.is_err_and(|e| e.contains("no durable start")));
+            visible.set(true);
+        } else {
+            assert_eq!(first?["comment_id"], 9001, "{origin}");
+        }
+        let verify = || -> Result<serde_json::Value, String> {
+            let mut seen = observe()?;
+            record_with(
+                &mut seen,
+                (ISSUER_ID, ISSUER_LOGIN),
+                CREATED,
+                &marker,
+                observe,
+                |_, _, _| Err("unexpected second POST".into()),
+            )
+        };
+        assert_eq!(verify()?["comment_id"], 9001, "{origin}");
+        replacement.set(true);
+        assert!(
+            verify().is_err_and(|e| e.contains("differs from the durable record")),
+            "{origin}"
+        );
+    }
+    Ok(())
+}

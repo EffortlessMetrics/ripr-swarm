@@ -126,7 +126,8 @@ writer rendering, including on resume. On a runner retaining an earlier send
 intent, the consumption ID and any acknowledged POST response must match the
 visible record. On a fresh runner, this checkpoint identifies the currently
 visible start only; it cannot establish previously observed or deleted comment
-IDs. A rerun with no visible
+IDs. The command pins that first verified comment identity before reporting
+success. Further invocations on that runner must agree. A rerun with no visible
 start is refused. When
 successful, `publication-start-receipt.json` identifies the durable comment.
 

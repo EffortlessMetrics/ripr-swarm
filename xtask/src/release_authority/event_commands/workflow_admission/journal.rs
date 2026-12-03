@@ -1,7 +1,7 @@
 //! Record the start on the packet's authorization issue before a channel is used.
 //! The readback is a checkpoint. It does not authorize a channel operation.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -106,9 +106,7 @@ pub(super) fn record_with(
         let mut intent = reserve_local_send(marker, &expected_id)?;
         let result = post(&packet.repository_name, packet.record_issue, &body);
         if let Ok(reply) = &result {
-            writeln!(intent, "\n{}", comment_fingerprint(reply))
-                .and_then(|()| intent.sync_all())
-                .map_err(|error| format!("cannot retain the start POST response: {error}"))?;
+            retain_comment(&mut intent, reply)?;
         }
         let fresh =
             observe().map_err(|error| format!("start outcome unconfirmed; readback: {error}"))?;
@@ -117,6 +115,7 @@ pub(super) fn record_with(
             .as_ref()
             .ok_or("start outcome unconfirmed; no durable start is visible")?;
         if !admitted.same_admission(&fresh)
+            || start.comment.id == 0
             || start.record.consumption_id != expected_id
             || start.comment.body != body
             || result.as_ref().is_ok_and(|reply| reply != &start.comment)
@@ -125,6 +124,9 @@ pub(super) fn record_with(
                 "start readback disagrees with the exact attempted record or workflow".into(),
             );
         }
+        if result.is_err() {
+            retain_comment(&mut intent, &start.comment)?;
+        }
         *admitted = fresh;
     }
     let start = admitted
@@ -132,9 +134,6 @@ pub(super) fn record_with(
         .as_ref()
         .ok_or("execution start is unavailable")?;
     start.record.check_journal_body(&start.comment.body)?;
-    if resumed {
-        check_local_intent(marker, &start.record.consumption_id, &start.comment)?;
-    }
     if start.comment.id == 0 {
         return Err("the durable start has no positive comment identity".into());
     }
@@ -142,6 +141,9 @@ pub(super) fn record_with(
         return Err(
             "the start already reports channel activity; reconcile its execution separately".into(),
         );
+    }
+    if resumed {
+        reconcile_local_intent(marker, &start.record.consumption_id, &start.comment)?;
     }
     Ok(with_receipt_id(json!({
         "schema": "ripr.release.publication_start.receipt.v1",
@@ -185,10 +187,19 @@ fn reserve_local_send(path: &Path, id: &str) -> Result<std::fs::File, String> {
 
 /// A fresh runner can recover a remote record. A runner retaining its own
 /// uncertain intent must reconcile that exact intent before reporting success.
-fn check_local_intent(path: &Path, id: &str, comment: &CommentObservation) -> Result<(), String> {
+fn reconcile_local_intent(
+    path: &Path,
+    id: &str,
+    comment: &CommentObservation,
+) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // The first authenticated read on this runner becomes its witness.
+            // Exclusive creation refuses two observers racing to pin different IDs.
+            let mut intent = reserve_local_send(path, id)?;
+            return retain_comment(&mut intent, comment);
+        }
         Err(error) => return Err(format!("cannot read the local start intent: {error}")),
     };
     let acknowledged = format!("{id}\n{}\n", comment_fingerprint(comment));
@@ -197,18 +208,35 @@ fn check_local_intent(path: &Path, id: &str, comment: &CommentObservation) -> Re
     if !metadata.is_file() || metadata.len() > acknowledged.len() as u64 {
         return Err(mismatch.into());
     }
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("cannot read the local start intent: {error}"))?;
-    file.try_lock_shared()
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(path)
+        .map_err(|error| format!("cannot open the local start intent: {error}"))?;
+    file.try_lock()
         .map_err(|_error| "another sender still owns the runner's local start intent")?;
+    file.rewind()
+        .map_err(|error| format!("cannot seek the local start intent: {error}"))?;
     let mut retained = Vec::new();
-    file.take(acknowledged.len() as u64 + 1)
+    (&file)
+        .take(acknowledged.len() as u64 + 1)
         .read_to_end(&mut retained)
         .map_err(|error| format!("cannot read the local start intent: {error}"))?;
-    if retained != id.as_bytes() && retained != acknowledged.as_bytes() {
+    if retained == id.as_bytes() {
+        // An earlier POST was uncertain. Pin the first exact remote readback
+        // before reporting success, so a replacement comment is detectable.
+        return retain_comment(&mut file, comment);
+    }
+    if retained != acknowledged.as_bytes() {
         return Err(mismatch.into());
     }
     Ok(())
+}
+
+fn retain_comment(file: &mut std::fs::File, comment: &CommentObservation) -> Result<(), String> {
+    writeln!(file, "\n{}", comment_fingerprint(comment))
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("cannot retain the observed start comment: {error}"))
 }
 
 fn comment_fingerprint(comment: &CommentObservation) -> String {

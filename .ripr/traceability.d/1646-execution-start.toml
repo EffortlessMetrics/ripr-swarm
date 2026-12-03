@@ -10,6 +10,7 @@ tests = [
   "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resume_refuses_the_same_noncanonical_post_readback",
   "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resume_retains_a_contradictory_post_identity",
   "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_refuses_concurrent_resume_while_sender_owns_intent",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_pins_the_first_verified_comment_after_response_loss_or_remote_only_resume",
 ]
 code = [
   "xtask/src/release_authority/event_commands/workflow_admission.rs::record_publication_start",
