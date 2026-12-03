@@ -742,11 +742,30 @@ fn inline_tag_value(arg: &str) -> Option<&str> {
     None
 }
 
+/// Final effective `--dry-run` setting. npm options are last-wins, so a later
+/// `--dry-run=false`, `--no-dry-run` or `--dry-run false` overrides an earlier
+/// `--dry-run`. Only a bare flag or an explicit `true` value enables it; any
+/// other value is treated conservatively as a real publish.
+fn effective_dry_run(args: &[&str]) -> bool {
+    let mut dry_run = false;
+    for (position, arg) in args.iter().enumerate() {
+        match *arg {
+            "--dry-run" => {
+                dry_run = !matches!(args.get(position + 1), Some(&"false"));
+            }
+            "--no-dry-run" => dry_run = false,
+            other => {
+                if let Some(value) = other.strip_prefix("--dry-run=") {
+                    dry_run = value == "true";
+                }
+            }
+        }
+    }
+    dry_run
+}
+
 fn check_publish_args(path: &str, number: usize, args: &[&str], violations: &mut Vec<String>) {
-    if args
-        .iter()
-        .any(|a| *a == "--dry-run" || *a == "--dry-run=true")
-    {
+    if effective_dry_run(args) {
         return;
     }
     let mut tags = Vec::new();

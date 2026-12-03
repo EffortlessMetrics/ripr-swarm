@@ -867,6 +867,22 @@ fn workflow_tokenizer_residual_bypasses_fail_closed() {
             "      - run: npm publish --dry-run=0\n",
             "explicit non-`latest`",
         ),
+        (
+            "      - run: npm publish --dry-run --dry-run=false\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run --no-dry-run\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run --dry-run=0\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run false\n",
+            "explicit non-`latest`",
+        ),
         ("      - run: npm publish --ta latest\n", "forbidden"),
         ("      - run: npm publish --ta=latest\n", "forbidden"),
         ("      - run: npm publish 2>&1 --tag latest\n", "forbidden"),
@@ -974,6 +990,9 @@ fn workflow_global_flags_dry_run_comments_and_glued_separators() {
     }
     for text in [
         "      - run: npm publish --dry-run\n",
+        "      - run: npm publish --dry-run=true\n",
+        "      - run: npm publish --no-dry-run --dry-run\n",
+        "      - run: npm publish --dry-run=false --dry-run=true\n",
         "# npm publish\n",
         "      - run: echo done # npm publish\n",
         "      - run: npm --otp 123 publish --tag next;\n",
