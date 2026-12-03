@@ -9903,7 +9903,6 @@ tests = [
   "crates/ripr/src/lsp/tests.rs::spec_0105_seams_deferred_run_status_value_is_not_full",
   "crates/ripr/src/lsp/tests.rs::explicit_refresh_waits_for_an_unresolved_settings_pull",
   "crates/ripr/src/lsp/tests.rs::explicit_refresh_does_not_wait_out_an_unanswered_settings_pull",
-  "crates/ripr/tests/lsp_lifecycle/configuration_permutation.rs::refresh_publishes_the_pulled_diagnostic_profile_over_stdio",
 ]
 fixtures = []
 code = [
