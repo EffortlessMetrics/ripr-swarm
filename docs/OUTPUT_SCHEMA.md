@@ -11485,6 +11485,10 @@ Field contract:
   `gate evaluate` reads such records as non-blocking. Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
+  On the gap-ledger route, `unavailable_typescript_package_root` withholds
+  Verify when the recorded nested package cannot be resolved safely under
+  the selected root. The row retains its gap identity and directs the user
+  to restore the package directory under that root and regenerate the ledger.
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
@@ -19779,9 +19783,11 @@ Field contract:
 - `language_routes` — additive; `null` only when not collected. `state` is
   `not_detected` (no TypeScript, JavaScript, Python or Perl files outside the
   default-ignored directories), `supplementary` (Rust seams exist; the ranking
-  stands and the terminal and Markdown are unchanged), or `required` (pilot's
-  Rust scan produced no seams, so an empty `top_actionable_seams` is not a clean
-  result for these languages). Each `routes[]` entry carries `language`,
+  and Rust repair route stand, while terminal and Markdown disclose the unrouted
+  languages as scope evidence rather than claiming whole-repository coverage),
+  or `required` (pilot's Rust scan produced no seams, so an empty
+  `top_actionable_seams` is not a clean result for these languages). Each
+  `routes[]` entry carries `language`,
   `file_count`, `language_status` (`preview` when this binary includes the
   adapter, otherwise `unavailable`), `enabled` (listed in the effective
   `[languages] enabled`; JavaScript follows `typescript`), `route`
@@ -19799,7 +19805,16 @@ Field contract:
   ripr adapter reads (Go, Java, C, shell and others); the empty ranking is then
   a non-claim, and no follow-up command applies. `unanalyzed_languages` —
   additive, present only when such source exists — lists `{language,
-  file_count}` per language name. `rust_excluded_from_scope` — additive,
+  file_count}` per language name. Those unsupported-language counts also bound
+  human scope when Rust seams exist; no new analysis route is implied.
+  `supplementary` describes the nonempty Rust inventory, even when all its
+  seams are strongly gripped and `top_actionable_seams` is empty. In that case
+  the human next step uses the existing language route after any actual
+  Rust/Python repair or Rust limitation recovery. The terminal identifies
+  `pilot-summary.json` as the scope/count artifact and the seam packet as the
+  ranked handoff. Markdown names absent or disabled Rust as a scan that did
+  not run, rather than converting it into a measured zero.
+  `rust_excluded_from_scope` — additive,
   present only when Rust files exist but Rust is not in the effective
   `[languages] enabled` set (#5205) — carries `{language: "rust",
   file_count, enabled: false, guidance}`; pilot bypasses the Rust inventory
@@ -21405,7 +21420,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.231",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.233",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22209,7 +22224,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.231",
+      "schema_version": "1.233",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

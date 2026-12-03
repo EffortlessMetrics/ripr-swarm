@@ -1880,6 +1880,14 @@ impl ClassifiedProbeEvidence {
                     .iter()
                     .any(|call| expected_reaches_owner(None, call.name.as_str()))
             },
+            &|test, assertion| {
+                crate::analysis::classify::compares_fresh_field_projection(
+                    context.probe,
+                    test,
+                    assertion,
+                    context.index,
+                )
+            },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
         let (observe, discriminate, mut related_tests, matched_total) = (
