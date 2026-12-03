@@ -11364,13 +11364,13 @@ fn run_repair_phase_redirected(
 /// stderr after the baseline is captured, so the cage cannot tell either
 /// file from an authored edit and the attempt stays `Violated`. The before
 /// phase must say so up front, and the refusal must name the redirect files
-/// with how to avoid them. Redirecting under target/ripr/, as the guidance
-/// says, keeps the attempt compliant, and a real out-of-surface source edit
+/// with how to avoid them. Redirecting only the before phase under
+/// target/ripr/ keeps the attempt compliant, and a real out-of-surface source edit
 /// made alongside that redirect is still refused without the redirect hint.
 #[test]
 fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dyn std::error::Error>>
 {
-    const GUIDANCE: &str = "write this command's output outside the repo";
+    const GUIDANCE: &str = "For `ripr continue`, keep stdout and stderr outside the repo.";
     const UNTRACKED_HINT: &str = "not tracked by Git when the repair started.";
     const REDIRECT_HINT: &str = "a file you redirected ripr output into";
 
@@ -11422,7 +11422,7 @@ fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dy
     );
     std::fs::remove_dir_all(root)?;
 
-    // The guided shape, alone and with a real production edit alongside.
+    // The supported before-only redirect, alone and with a production edit alongside.
     for edit_source in [false, true] {
         let root = built_repair_fixture("agent-repair-redirect-guided")?;
         std::fs::create_dir_all(root.join("target/ripr"))?;
@@ -11473,6 +11473,49 @@ fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dy
         }
         std::fs::remove_dir_all(root)?;
     }
+    Ok(())
+}
+
+/// #16319: follow the before phase's redirect example for the public
+/// continuation and check that both files land beside the repository.
+#[test]
+fn repair_continue_redirect_example_completes_the_attempt() -> Result<(), Box<dyn std::error::Error>>
+{
+    let parent = unique_temp_workspace("repair redirect example");
+    let root = parent.join("repo");
+    init_producer_fixture_repo(&root)?;
+    let _cleanup = RemoveDirsOnDrop(vec![parent.clone()]);
+
+    let binary = env!("CARGO_BIN_EXE_ripr");
+    let before = run_command(binary, Some(&root), &["repair"])?;
+    assert_success(&before);
+    let warning = String::from_utf8(before.stderr)?;
+    let stdout = "../ripr-continue.out";
+    let stderr = "../ripr-continue.err";
+    assert!(
+        warning.contains("from the repository root")
+            && warning.contains(&format!("`> {stdout} 2> {stderr}`")),
+        "expected redirects relative to the repository root: {warning}"
+    );
+    let (attempt, _) = sole_repair_attempt(&root)?;
+    add_boundary_test(&root)?;
+    let after = spawn_command(
+        binary,
+        Some(&root),
+        &["continue", "--attempt", &attempt],
+        &[],
+        Some((&root.join(stdout), &root.join(stderr))),
+        None,
+    )?;
+    let progress = std::fs::read_to_string(parent.join("ripr-continue.err"))?;
+    assert!(after.status.success(), "{progress}");
+    assert!(progress.contains("Compliant"), "{progress}");
+    let summary = std::fs::read_to_string(parent.join("ripr-continue.out"))?;
+    assert!(summary.contains("weak -> exposed"), "{summary}");
+    assert_eq!(
+        repair_receipt(&root)?["repair_attempt"]["attempt_id"],
+        attempt
+    );
     Ok(())
 }
 
@@ -11610,7 +11653,8 @@ fn after_phase_redirect_scenario(
         &in_repo_err,
     )?;
     let refusal = std::fs::read_to_string(&in_repo_err)?;
-    assert_failure(&after);
+    assert_eq!(after.status.code(), Some(2), "{refusal}");
+    assert!(!root.join("target/ripr/reports/agent-receipt.json").exists());
     assert!(
         refusal.contains("repair attempt after verdict binding is tampered or stale")
             && refusal.contains("the verdict is already recorded")
@@ -21409,6 +21453,10 @@ fn pilot_prints_a_module_confined_repair_for_one_inline_test_module() -> Result<
         "{stdout}"
     );
     assert!(!stdout.contains("not available for this seam"), "{stdout}");
+    assert!(
+        stdout.contains("Only step 1 supports redirecting under target/ripr/"),
+        "{stdout}"
+    );
     Ok(())
 }
 
@@ -21495,6 +21543,11 @@ fn pilot_inline_only_stdout(label: &str, extra_source: &str) -> Result<String, S
         ),
     )
     .map_err(|e| format!("write lib: {e}"))?;
+    // Pilot offers the repair sequence only from a clean Git top-level.
+    git_init_root(&root)?;
+    std::fs::write(root.join(".gitignore"), "/target/\n").map_err(|e| e.to_string())?;
+    run_git(&root, &["add", "."])?;
+    commit_repair_fixture(&root, &["-qm", "inline test fixture"]).map_err(|e| e.to_string())?;
     let out_dir = unique_temp_workspace(&format!("{label}-out"));
     let output = run_ripr(&[
         "pilot",
@@ -28129,6 +28182,80 @@ fn receipt_check_orphan_exits_nonzero() -> Result<(), Box<dyn std::error::Error>
     );
 
     ignore_remove_dir_all(&out_dir);
+    Ok(())
+}
+
+#[test]
+fn receipt_check_requires_a_nonblank_verify_command() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Map, Value, json};
+
+    let scratch = tempfile::tempdir()?;
+    let receipt_path = scratch.path().join("receipt.json");
+    let path = receipt_path.to_str().ok_or("receipt path is not UTF-8")?;
+    let ledger = workspace_root()
+        .join("fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json");
+    let check = [
+        "receipt",
+        "check",
+        "--path",
+        path,
+        "--json",
+        "--ledger",
+        ledger.to_str().ok_or("ledger path is not UTF-8")?,
+    ];
+    let write = run_ripr(&[
+        "receipt",
+        "write",
+        "--gap",
+        "gap:rust:pricing:discount:threshold-boundary",
+        "--verify-command",
+        "  cargo test  ",
+        "--status",
+        "not_run",
+        "--out",
+        path,
+        "--json",
+    ]);
+    assert_success(&write);
+    let valid: Map<String, Value> = serde_json::from_slice(&write.stdout)?;
+    assert_eq!(valid["verify_command"], "  cargo test  ");
+    let accepted = run_ripr(&check);
+    assert_success(&accepted);
+    let verdict: Value = serde_json::from_slice(&accepted.stdout)?;
+    assert_eq!(verdict["ok"], true);
+    assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+
+    for command in [
+        Some(Value::Null),
+        Some(json!("")),
+        Some(json!(" \t\n")),
+        Some(json!(7)),
+        None,
+    ] {
+        let mut receipt = valid.clone();
+        match &command {
+            Some(value) => {
+                receipt.insert("verify_command".into(), value.clone());
+            }
+            None => {
+                receipt.remove("verify_command");
+            }
+        }
+        std::fs::write(&receipt_path, serde_json::to_vec(&receipt)?)?;
+        let rejected = run_ripr(&check);
+        assert_eq!(
+            rejected.status.code(),
+            Some(2),
+            "verify_command = {command:?}"
+        );
+        let refusal: Value = serde_json::from_slice(&rejected.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("verify_command"))
+        );
+    }
     Ok(())
 }
 
