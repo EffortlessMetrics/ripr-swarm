@@ -6487,8 +6487,15 @@ fn a_declared_partial_contradiction_sample_is_out_of_scope_not_incomplete() -> R
         matches!(outcome, SampleOutcome::Incomplete(_)),
         "{outcome:?}"
     );
-    // An undeclared row with nothing to scan keeps its earlier reading.
+    // An attempted pilot whose repo-exposure document is missing was not
+    // scanned: it is incomplete, not out of scope (#15489).
     let (outcome, _) = contradiction_outcome(None, &["pilot repo-exposure.json"]);
+    assert!(
+        matches!(outcome, SampleOutcome::Incomplete(_)),
+        "{outcome:?}"
+    );
+    // With no source missing there is nothing to scan and nothing lost.
+    let (outcome, _) = contradiction_outcome(None, &[]);
     assert!(matches!(outcome, SampleOutcome::NotMeasured), "{outcome:?}");
 
     // The gate: a new repository whose sample is out of scope passes, while
