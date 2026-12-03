@@ -370,7 +370,7 @@
       "language": "python",
       "tier": "pure",
       "source_fixture": "fixtures/python_recorded_container_assert_message",
-      "vector": "assert_failure_message_does_not_observe_the_recorded_value",
+      "vector": "assert_failure_message_and_discarded_string_do_not_observe_the_recorded_value",
       "assertions": [
         {
           "type": "must_not_report_clean"
