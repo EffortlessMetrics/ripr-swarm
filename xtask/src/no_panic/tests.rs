@@ -99,7 +99,7 @@ fn semantic_panic_entry(
         classification: Some("test_only".to_string()),
         owner: Some("test-infra".to_string()),
         explanation: "Test helper".to_string(),
-        expires: Some("2026-12-31".to_string()),
+        expires: Some("2099-12-31".to_string()),
         selector: Some(PanicFamilySelector {
             kind: "method_call".to_string(),
             container: Some(container.to_string()),
