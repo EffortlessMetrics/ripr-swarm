@@ -2459,6 +2459,7 @@ fn unknown_activation_with_a_direct_call_is_worded_as_unconfirmed() -> Result<()
     let policy = AgentBriefPolicy::from_config(&config);
     let root = Path::new("/repo");
     let direct = crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: "it_works".to_string(),
         file: std::path::PathBuf::from("src/lib.rs"),
         line: 14,
