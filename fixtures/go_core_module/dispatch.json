@@ -30,7 +30,8 @@
           "files": 2,
           "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
         }
-      ]
+      ],
+      "partial": true
     }
   },
   "disabled": {
@@ -49,7 +50,7 @@
         {
           "kind": "producer_failure",
           "stage": "language_adapter",
-          "path": "value.go",
+          "path": "value_test.go",
           "files": 1,
           "detail": "Go source was unavailable as complete UTF-8 workspace input."
         },
@@ -65,7 +66,7 @@
     "repo": {
       "discovered": 1,
       "selected": 1,
-      "production": 0,
+      "production": 1,
       "skipped": 0,
       "omitted": 0,
       "findings": 0,
@@ -77,7 +78,8 @@
           "files": 1,
           "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
         }
-      ]
+      ],
+      "partial": true
     }
   }
 }

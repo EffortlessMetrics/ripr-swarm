@@ -30,7 +30,8 @@
           "files": 1,
           "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
         }
-      ]
+      ],
+      "partial": true
     }
   }
 }

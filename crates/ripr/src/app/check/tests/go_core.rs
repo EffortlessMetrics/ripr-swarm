@@ -39,7 +39,7 @@ fn observe(policy: &str, root: &Path, patch: &str) -> Result<Value> {
         return Ok(json!({"dispatch": "feature_unavailable"}));
     };
     use super::{CheckInput, RiprConfig, options_builder};
-    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::parse_unified_diff;
     use crate::analysis_outcome::AnalysisLimitation;
     let config = RiprConfig::default();
     let input = CheckInput {
@@ -50,6 +50,7 @@ fn observe(policy: &str, root: &Path, patch: &str) -> Result<Value> {
     let changed = parse_unified_diff(patch);
     let diff = adapter.analyze_diff(&options, config.oracles(), &changed)?;
     let repo = adapter.analyze_repo(&options, config.oracles())?;
+    let projection = ripr_contract::analysis::language_outcome::RepoOutcomeInput::from(&repo);
     let limits = |rows: &[AnalysisLimitation]| -> Vec<Value> {
         rows.iter()
             .map(|row| {
@@ -70,7 +71,7 @@ fn observe(policy: &str, root: &Path, patch: &str) -> Result<Value> {
             "discovered": repo.file_accounting.discovered, "selected": repo.file_accounting.selected,
             "production": repo.production_files, "skipped": repo.skipped_files,
             "omitted": repo.file_accounting.omitted, "findings": repo.findings.len(),
-            "limits": limits(&repo.limitations),
+            "limits": limits(&repo.limitations), "partial": projection.partial_reason.is_some(),
         }
     }))
 }
@@ -127,7 +128,7 @@ fn missing_go_source_is_a_read_failure_in_diff_and_absent_from_discovery() -> Re
     let fixture = fixtures().join("go_core_module");
     let tmp = tempfile::tempdir()?;
     copy_inputs(&fixture.join("input"), tmp.path())?;
-    fs::remove_file(tmp.path().join("value.go"))?;
+    fs::remove_file(tmp.path().join("value_test.go"))?;
     let patch = fs::read_to_string(fixture.join("diff.patch"))?;
     let key: Value = serde_json::from_slice(&fs::read(fixture.join("dispatch.json"))?)?;
     let policy = fs::read_to_string(fixture.join("policies/enabled.toml"))?;

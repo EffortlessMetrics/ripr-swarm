@@ -30,7 +30,8 @@
           "files": 1,
           "detail": "Go source has incomplete or invalid syntax."
         }
-      ]
+      ],
+      "partial": true
     }
   }
 }
