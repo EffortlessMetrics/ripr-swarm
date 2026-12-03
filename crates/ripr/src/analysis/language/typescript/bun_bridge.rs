@@ -1252,6 +1252,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         1,
     );
     let probe = Probe {
+        before_condition: None,
         id: bun_probe_id,
         location: SourceLocation::new(file.to_string_lossy().as_ref(), line, 1),
         owner: Some(SymbolId(bun_owner_id)),
@@ -1368,6 +1369,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness,
+        base_line: None,
     })
 }
 
@@ -1952,26 +1954,4 @@ pub(crate) fn bun_cross_language_unlock_condition(
 }
 
 #[cfg(test)]
-mod bridge_basis_tests {
-    use super::*;
-    use crate::domain::ConfidenceCap;
-
-    #[test]
-    fn a_discriminated_bridge_is_not_capped_on_the_oracle() {
-        let discriminated = bridge_confidence_basis(TypeScriptBunBridgeVerdict::TsDiscriminated);
-        assert_eq!(
-            discriminated,
-            vec![
-                ConfidenceCap::PreviewStagesNotModeled,
-                ConfidenceCap::SyntaxFirstNoTypeResolution
-            ],
-            "an Exposed (ts_discriminated) bridge must not be capped on the oracle"
-        );
-        let missing = bridge_confidence_basis(TypeScriptBunBridgeVerdict::TsMissingResizable);
-        assert_eq!(
-            missing.last(),
-            Some(&ConfidenceCap::DiscriminatorNotEstablished)
-        );
-        assert_ne!(discriminated, missing);
-    }
-}
+mod bridge_basis_tests;

@@ -15,6 +15,7 @@ mod eval_sweep_check;
 mod eval_sweep_refresh;
 mod eval_sweep_report;
 mod first_pr;
+mod fixture_workspace;
 mod fixtures;
 mod fv_scoreboard;
 mod index;
@@ -33,6 +34,7 @@ mod orchestration;
 mod perl_migration;
 mod pilot_ranking;
 mod pr;
+mod pr_causal_delta;
 mod pr_evidence;
 mod pr_evidence_summary;
 mod proof_preflight;
@@ -125,6 +127,7 @@ pub(crate) use dogfood::dogfood;
 pub(crate) use dx_scoreboard::dx_scoreboard;
 pub(crate) use eval_sweep::eval_sweep;
 pub(crate) use first_pr::first_pr;
+pub(crate) use fixtures::{ANNOTATION_GOLDEN_SURFACES, HUMAN_GOLDEN_SURFACES};
 #[cfg(test)]
 pub(crate) use fixtures::{
     FIXTURE_BINARY_ISOLATE_ENV, GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics,

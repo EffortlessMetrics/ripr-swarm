@@ -3,8 +3,10 @@
 This package is the npm distribution adapter for the native **ripr** CLI.
 It is not the VS Code extension and does not implement a JavaScript analyzer.
 
-> Status: source package under development. No npm release is claimed by this
-> repository state.
+> Status: the launcher needs the native package for your platform at the same
+> exact version. Check that `@effortlessmetrics/ripr-<platform>` exists on npm
+> for the version you install; where it does not, the launcher fails closed and
+> the GitHub release archive is the prebuilt route.
 
 The intended installed command is:
 
@@ -24,8 +26,8 @@ enabled. This also covers corrupt metadata, missing manifests, and broken export
 targets: a missing module alone does not establish that the package directory is
 absent. Resolution errors go to stderr and exit with status 1.
 
-If the matching native package resolves but its executable is missing, the
-launcher names that package, version, and executable path. Restore the missing
+If the matching native package resolves but its executable is missing or empty, the
+launcher names that package, version, and executable path. Restore the
 file from that native package's matching tarball, or reinstall the same exact
 launcher version in its owning npm environment with optional dependencies enabled.
 An unsupported platform or Linux libc still fails closed; reinstalling the same

@@ -1,3 +1,4 @@
+use super::pr_causal_delta::write_canonical_delta;
 use super::write_parented_file;
 use crate::run::{
     capture_output_with_timeout, capture_process_output, run_output_owned,
@@ -18,7 +19,6 @@ const DEFAULT_HEAD: &str = "HEAD";
 const PR_EVIDENCE_JSON: &str = "target/ripr/pr/repo-exposure.json";
 const PR_EVIDENCE_MD: &str = "target/ripr/pr/repo-exposure.md";
 const PR_CHECK_JSON: &str = "target/ripr/pr/check.json";
-const RETIRED_CANONICAL_DELTA_JSON: &str = "target/ripr/pr/canonical-delta.json";
 const PR_DIFF: &str = "target/ripr/pr/pr.diff";
 const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 const PR_EVIDENCE_TIMEOUT_ENV: &str = "RIPR_PR_EVIDENCE_TIMEOUT_SECS";
@@ -217,7 +217,7 @@ fn write_pr_evidence_with_preparer(
         &[(&str, &str)],
     ) -> Result<String, String>,
 ) -> Result<(), String> {
-    remove_stale_analysis_artifacts(repo)?;
+    remove_stale_check_artifact(repo)?;
     verify_revision(repo, &options.base)?;
     verify_revision(repo, &options.head)?;
     let changed_files = changed_files(repo, options)?;
@@ -237,6 +237,18 @@ fn write_pr_evidence_with_preparer(
         json!({"pr_evidence_subject": {"base": options.base, "head": options.head},
         "binary": binary.as_ref().ok(), "binary_source": if env::var("RIPR_BIN").is_ok() { "RIPR_BIN" } else { "cargo_build" }})
     );
+    write_canonical_delta(
+        repo,
+        &options.base,
+        &options.head,
+        &changed_files,
+        &options.root,
+        binary.as_deref().map_err(String::as_str),
+        &child_env,
+    )?;
+    // Share successful preparation, but preserve the scoped stage's independent
+    // opportunity after a failed canonical preparation. Its snapshots stay unavailable.
+    let binary = binary.or_else(|_| timed_phase("scoped_binary_build_or_select", || prepare(repo)));
     let result = match timed_phase("scoped_check", || {
         run_check(
             repo,
@@ -329,15 +341,12 @@ fn write_pr_evidence_packet(
     Ok(())
 }
 
-fn remove_stale_analysis_artifacts(repo: &Path) -> Result<(), String> {
-    for path in [PR_CHECK_JSON, RETIRED_CANONICAL_DELTA_JSON] {
-        match fs::remove_file(repo.join(path)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("remove stale {path} failed: {error}")),
-        }
+fn remove_stale_check_artifact(repo: &Path) -> Result<(), String> {
+    match fs::remove_file(repo.join(PR_CHECK_JSON)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("remove stale {PR_CHECK_JSON} failed: {error}")),
     }
-    Ok(())
 }
 
 fn write_pr_evidence_error_packet(
@@ -479,19 +488,14 @@ fn run_ripr_check(
     let diff_arg = diff_path.display().to_string();
     let root_arg = command_root_arg(repo, &options.root);
     let timeout = Duration::from_secs(pr_evidence_timeout_secs()?);
-    let ripr_args = ripr_check_command_args(root_arg, options.base.clone(), diff_arg, timeout);
+    let ripr_args = ripr_check_command_args(root_arg, options.base.clone(), diff_arg);
     // The caller's preparer owns binary resolution: a failed resolution must
     // reach the evidence packet, not a silent env rebuild.
     let binary = binary.map_err(str::to_string)?;
     run_ripr_check_binary_with_env(binary, ripr_args, options, timeout, child_env)
 }
 
-fn ripr_check_command_args(
-    root: String,
-    base: String,
-    diff: String,
-    timeout: Duration,
-) -> Vec<String> {
+fn ripr_check_command_args(root: String, base: String, diff: String) -> Vec<String> {
     vec![
         "check".to_string(),
         "--root".to_string(),
@@ -502,11 +506,9 @@ fn ripr_check_command_args(
         diff,
         "--format".to_string(),
         "json".to_string(),
-        // `ripr check` has its own 600s default (`RIPR_CHECK_TIMEOUT`). Without
-        // this, CI's 3600s producer wrapper still loses to that inner budget
-        // and reports only truncated progress lines.
-        "--timeout".to_string(),
-        timeout.as_secs().to_string(),
+        // Do not pass the wrapper's timeout to `ripr check`: an explicit CLI
+        // timeout suppresses RIPR_CHECK_TIMEOUT, whose earlier deadline must
+        // emit its typed refusal before the wrapper kills the process (#14564).
     ]
 }
 
@@ -799,7 +801,7 @@ fn target_dir_from_value(repo: &Path, cwd: &Path, value: &Path) -> PathBuf {
 
 // Match the analyzer's effective override semantics. Preserve any nonempty operator
 // value in the inherited environment, including relative paths interpreted at cwd.
-// The default child shares the invoking analysis root so its cache persists across runs.
+// Default children share the invoking analysis root, outside disposable snapshots.
 fn default_pr_cache_dir(repo: &Path, root: &str, configured: Option<&str>) -> Option<String> {
     if configured.is_some_and(|value| !value.trim().is_empty()) {
         return None;
@@ -2033,21 +2035,15 @@ mod tests {
     }
 
     #[test]
-    fn ripr_pr_forwards_the_producer_timeout_to_check() {
+    fn ripr_check_lets_inner_deadline_precede_producer_wrapper() {
         let args = ripr_check_command_args(
             ".".to_string(),
             "origin/main".to_string(),
             "target/ripr/pr/pr.diff".to_string(),
-            Duration::from_hours(1),
         );
-        let timeout = args
-            .windows(2)
-            .find(|pair| pair[0] == "--timeout")
-            .map(|pair| pair[1].as_str());
-        assert_eq!(
-            timeout,
-            Some("3600"),
-            "producer budget must reach ripr check: {args:?}"
+        assert!(
+            !args.iter().any(|arg| arg == "--timeout"),
+            "an explicit outer wall-clock timeout must not mask the workflow's earlier inner deadline: {args:?}"
         );
         assert!(args.windows(2).any(|pair| pair == ["--format", "json"]));
     }
@@ -2791,11 +2787,13 @@ mod tests {
     }"#;
 
     #[test]
-    fn stale_analysis_artifacts_are_removed_before_revision_setup_failure() -> Result<(), String> {
+    fn stale_check_artifact_is_removed_before_revision_setup_failure() -> Result<(), String> {
         let repo = temp_repo("ripr-pr-stale-before-setup-failure")?;
-        for path in [PR_CHECK_JSON, RETIRED_CANONICAL_DELTA_JSON] {
-            write_parented_file(&repo.join(path), path, "{\"stale\":true}\n")?;
-        }
+        write_parented_file(
+            &repo.join(PR_CHECK_JSON),
+            PR_CHECK_JSON,
+            "{\"stale\":true}\n",
+        )?;
         let options = PrEvidenceOptions {
             base: "missing-base".to_string(),
             ..options()
@@ -2815,40 +2813,50 @@ mod tests {
 
         assert!(!runner_called);
         assert!(!repo.join(PR_CHECK_JSON).exists());
-        assert!(!repo.join(RETIRED_CANONICAL_DELTA_JSON).exists());
         fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
         Ok(())
     }
 
     #[test]
-    fn preparation_failure_is_not_retried_for_snapshots() -> Result<(), String> {
-        let (repo, options) = two_commit_repo("ripr-pr-prepare-no-retry")?;
+    fn scoped_preparation_recovers_after_canonical_preparation_failure() -> Result<(), String> {
+        let (repo, options) = two_commit_repo("ripr-pr-prepare-recovery")?;
         write_repo_file(&repo, PR_CHECK_JSON, "stale")?;
+        let fake = fake_ripr_binary(&repo, "recovered-ripr", MINIMAL_CHECK_JSON, "", 0, None)?
+            .display()
+            .to_string();
         let mut preparations = 0;
-        let error = write_pr_evidence_with_preparer(
+        write_pr_evidence_with_preparer(
             &repo,
             &options,
             |_| {
                 preparations += 1;
-                Err("preparation unavailable".to_string())
+                if preparations == 1 {
+                    Err("first preparation unavailable".to_string())
+                } else {
+                    Ok(fake.clone())
+                }
             },
-            |_, _, binary, _| {
-                binary
-                    .map(|_| MINIMAL_CHECK_JSON.to_string())
-                    .map_err(str::to_string)
+            |repo, options, binary, child_env| {
+                assert_eq!(binary, Ok(fake.as_str()));
+                run_ripr_check(repo, options, binary, child_env)
             },
+        )?;
+        assert_eq!(preparations, 2);
+        check_pr_evidence(&repo, &options)?;
+        let canonical: Value = serde_json::from_str(
+            &fs::read_to_string(repo.join(super::super::pr_causal_delta::CANONICAL_DELTA_JSON))
+                .map_err(|err| err.to_string())?,
         )
-        .err()
-        .ok_or("failed preparation unexpectedly passed")?;
-        assert_eq!(preparations, 1);
-        assert!(error.contains("preparation unavailable"));
-        assert!(!repo.join(PR_CHECK_JSON).exists());
-        assert!(!repo.join(RETIRED_CANONICAL_DELTA_JSON).exists());
+        .map_err(|err| err.to_string())?;
+        assert_eq!(canonical["base"]["available"], false);
+        assert_eq!(canonical["head"]["available"], false);
+        assert_eq!(canonical["coverage"]["complete"], false);
+        assert_eq!(canonical["coverage"]["low_coverage_disclosed"], true);
         fs::remove_dir_all(repo).map_err(|err| err.to_string())
     }
 
     #[test]
-    fn preparation_failure_stays_fail_closed() -> Result<(), String> {
+    fn independent_scoped_preparation_failure_stays_fail_closed() -> Result<(), String> {
         let (repo, options) = two_commit_repo("ripr-pr-build-failure")?;
         write_repo_file(&repo, PR_CHECK_JSON, "stale")?;
         let mut preparations = 0;
@@ -2863,10 +2871,19 @@ mod tests {
         )
         .err()
         .ok_or("failed build unexpectedly passed")?;
-        assert_eq!(preparations, 1);
-        assert!(error.contains("sentinel build failure 1"));
+        assert_eq!(preparations, 2);
+        assert!(error.contains("sentinel build failure 2"));
+        assert!(!error.contains("sentinel build failure 1"));
         assert!(!repo.join(PR_CHECK_JSON).exists());
-        assert!(!repo.join(RETIRED_CANONICAL_DELTA_JSON).exists());
+        let canonical: Value = serde_json::from_str(
+            &fs::read_to_string(repo.join(super::super::pr_causal_delta::CANONICAL_DELTA_JSON))
+                .map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+        assert_eq!(canonical["base"]["available"], false);
+        assert_eq!(canonical["head"]["available"], false);
+        assert_eq!(canonical["coverage"]["complete"], false);
+        assert_eq!(canonical["coverage"]["low_coverage_disclosed"], true);
         let packet: Value = serde_json::from_str(
             &fs::read_to_string(repo.join(PR_EVIDENCE_JSON)).map_err(|err| err.to_string())?,
         )
@@ -2876,11 +2893,12 @@ mod tests {
     }
 
     #[test]
-    fn prepared_binary_runs_only_scoped_check_without_canonical_artifacts() -> Result<(), String> {
+    fn prepared_binary_is_shared_with_scoped_check_and_snapshot_unknown_stays_visible()
+    -> Result<(), String> {
         let (repo, options) = two_commit_repo("ripr-pr-shared-binary")?;
-        let fake = fake_ripr_binary(&repo, "shared-ripr", MINIMAL_CHECK_JSON, "", 0, None)?;
-        let invocation_log = fake.with_extension("invocations.txt");
-        let fake = fake.display().to_string();
+        let fake = fake_ripr_binary(&repo, "shared-ripr", MINIMAL_CHECK_JSON, "", 0, None)?
+            .display()
+            .to_string();
         let mut preparations = 0;
         write_pr_evidence_with_preparer(
             &repo,
@@ -2896,11 +2914,17 @@ mod tests {
         )?;
         assert_eq!(preparations, 1);
         check_pr_evidence(&repo, &options)?;
-        let invocations = fs::read_to_string(invocation_log).map_err(|err| err.to_string())?;
-        let calls = invocations.lines().collect::<Vec<_>>();
-        assert_eq!(calls, ["invoked"], "unexpected analyzer calls: {invocations}");
-        assert!(!repo.join(RETIRED_CANONICAL_DELTA_JSON).exists());
-        assert!(!repo.join("target/ripr/pr/canonical-snapshots").exists());
+        let canonical: Value = serde_json::from_str(
+            &fs::read_to_string(repo.join(super::super::pr_causal_delta::CANONICAL_DELTA_JSON))
+                .map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+        // The fake succeeds but does not write pilot snapshots. This must not become complete evidence.
+        assert_eq!(canonical["base"]["available"], false);
+        assert_eq!(canonical["head"]["available"], false);
+        assert_eq!(canonical["coverage"]["complete"], false);
+        assert_eq!(canonical["base"]["revision"], "HEAD~1");
+        assert_eq!(canonical["head"]["revision"], "HEAD");
         fs::remove_dir_all(repo).map_err(|err| err.to_string())
     }
 
@@ -3093,7 +3117,6 @@ mod tests {
         #[cfg(windows)]
         {
             let mut script = String::from("@echo off\r\n");
-            script.push_str(">> \"%~dpn0.invocations.txt\" echo invoked\r\n");
             if let Some(seconds) = sleep_seconds {
                 script.push_str(&format!(
                     "powershell -NoProfile -Command Start-Sleep -Seconds {seconds}\r\n"
@@ -3118,7 +3141,6 @@ mod tests {
         {
             let temp_path = path.with_extension("tmp");
             let mut script = String::from("#!/bin/sh\n");
-            script.push_str("printf 'invoked\\n' >> \"${0}.invocations.txt\"\n");
             if let Some(seconds) = sleep_seconds {
                 script.push_str(&format!("sleep {seconds}\n"));
             }
@@ -3163,6 +3185,168 @@ mod tests {
     #[cfg(not(windows))]
     fn sh_single_quote(value: &str) -> String {
         value.replace('\'', "'\\''")
+    }
+
+    /// The repository's own `ripr.toml` is the policy ripr applies to its
+    /// own PR evidence (#16130, public #1693/#1791). Drive the production
+    /// producer over a real mixed-language change: the committed policy must
+    /// analyze Rust plus preview TypeScript and Python to a complete outcome,
+    /// and each narrower policy must leave the omitted adapters as named
+    /// `language_adapter_unavailable` limitations.
+    #[test]
+    fn repository_language_policy_admits_real_mixed_language_change() -> Result<(), String> {
+        let _cwd_guard = crate::acquire_test_cwd_read_guard();
+        let policy = fs::read_to_string(repo_root()?.join("ripr.toml"))
+            .map_err(|error| format!("read repository language policy ripr.toml: {error}"))?;
+        // Use the binary the fixture owner built, which is the private
+        // default-feature build when RIPR_FIXTURE_BINARY_ISOLATE is set; the
+        // producer anchors its default path to the workspace root.
+        let binary = crate::reports::fixtures::ripr_fixture_binary()?;
+        let repo = temp_repo("ripr-pr-repository-language-policy")?;
+        let result = (|| {
+            run_git(&repo, &["init", "-q"])?;
+            run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
+            run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
+            write_repo_file(&repo, ".gitignore", "target/\n")?;
+            write_repo_file(
+                &repo,
+                "Cargo.toml",
+                "[package]\nname = \"mixed-policy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            for (path, text) in [
+                (
+                    "src/lib.rs",
+                    "pub fn eligible(value: i32) -> bool { value > 0 }\n",
+                ),
+                (
+                    "src/eligible.ts",
+                    "export function eligible(value: number): boolean { return value > 0; }\n",
+                ),
+                (
+                    "src/eligible.py",
+                    "def eligible(value):\n    return value > 0\n",
+                ),
+                (
+                    "tests/eligible.test.ts",
+                    "import { eligible } from '../src/eligible';\ntest('positive value is eligible', () => { expect(eligible(2)).toBe(true); });\n",
+                ),
+                (
+                    "tests/test_eligible.py",
+                    "from eligible import eligible\ndef test_positive_value():\n    assert eligible(2)\n",
+                ),
+            ] {
+                write_repo_file(&repo, path, text)?;
+            }
+            run_git(&repo, &["add", "."])?;
+            run_git(&repo, &["commit", "-q", "--no-gpg-sign", "-m", "initial"])?;
+            let base = run_git_output(&repo, &["rev-parse", "HEAD"])?
+                .trim()
+                .to_string();
+            for (path, text) in [
+                (
+                    "src/lib.rs",
+                    "pub fn eligible(value: i32) -> bool { value > 1 }\n",
+                ),
+                (
+                    "src/eligible.ts",
+                    "export function eligible(value: number): boolean { return value > 1; }\n",
+                ),
+                (
+                    "src/eligible.py",
+                    "def eligible(value):\n    return value > 1\n",
+                ),
+            ] {
+                write_repo_file(&repo, path, text)?;
+            }
+            for (config, omitted) in [
+                (policy.as_str(), &[][..]),
+                (
+                    "[languages]\nenabled = [\"rust\"]\n",
+                    &["python", "typescript"][..],
+                ),
+                (
+                    "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+                    &["python"][..],
+                ),
+            ] {
+                write_repo_file(&repo, "ripr.toml", config)?;
+                run_git(&repo, &["add", "."])?;
+                run_git(
+                    &repo,
+                    &["commit", "-q", "--no-gpg-sign", "-m", "policy case"],
+                )?;
+                let options = PrEvidenceOptions {
+                    root: ".".to_string(),
+                    base: base.clone(),
+                    head: run_git_output(&repo, &["rev-parse", "HEAD"])?
+                        .trim()
+                        .to_string(),
+                    check: false,
+                };
+                write_pr_evidence_with_preparer(
+                    &repo,
+                    &options,
+                    |_| Ok(binary.clone()),
+                    run_ripr_check,
+                )?;
+                let check: Value = serde_json::from_str(
+                    &fs::read_to_string(repo.join(PR_CHECK_JSON))
+                        .map_err(|error| format!("read {PR_CHECK_JSON}: {error}"))?,
+                )
+                .map_err(|error| format!("parse {PR_CHECK_JSON}: {error}"))?;
+                let outcome = &check["analysis_outcome"];
+                let complete = omitted.is_empty();
+                let languages = check["findings"]
+                    .as_array()
+                    .ok_or("check output has no findings array")?
+                    .iter()
+                    .map(|finding| {
+                        (
+                            finding["language"].as_str().unwrap_or("").to_string(),
+                            finding["language_status"].as_str().map(str::to_string),
+                        )
+                    })
+                    .collect::<BTreeSet<_>>();
+                if !languages.iter().any(|(language, _)| language == "rust") {
+                    return Err(format!(
+                        "{config:?}: real Rust finding missing: {languages:?}"
+                    ));
+                }
+                for language in ["typescript", "python"] {
+                    let analyzed = !omitted.contains(&language);
+                    let preview_finding =
+                        languages.contains(&(language.to_string(), Some("preview".to_string())));
+                    if preview_finding != analyzed {
+                        return Err(format!(
+                            "{config:?}: {language} preview finding present={preview_finding}, expected {analyzed}: {languages:?}"
+                        ));
+                    }
+                }
+                let unavailable = outcome["outcome"]["limitations"]
+                    .as_array()
+                    .ok_or("analysis outcome has no limitations array")?
+                    .iter()
+                    .filter(|limitation| limitation["kind"] == "language_adapter_unavailable")
+                    .filter_map(|limitation| limitation["bounded_detail"].as_str())
+                    .collect::<Vec<_>>();
+                if outcome["analysis_complete"].as_bool() != Some(complete)
+                    || unavailable.len() != omitted.len()
+                    || !omitted.iter().all(|language| {
+                        unavailable
+                            .iter()
+                            .any(|detail| detail.starts_with(&format!("{language} changed")))
+                    })
+                {
+                    return Err(format!(
+                        "{config:?}: expected complete={complete} with unavailable adapters {omitted:?}, got {outcome}"
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        let cleanup = fs::remove_dir_all(&repo)
+            .map_err(|error| format!("cleanup {}: {error}", repo.display()));
+        result.and(cleanup)
     }
 
     #[test]

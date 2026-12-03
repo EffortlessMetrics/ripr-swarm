@@ -1,0 +1,71 @@
+use super::*;
+
+fn fixture(name: &str) -> std::io::Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-toolchain-file-{name}-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(dir.join("member"))?;
+    Ok(dir)
+}
+
+#[test]
+fn toolchain_path_pins_are_found_at_the_nearest_toolchain_file() -> std::io::Result<()> {
+    let dir = fixture("pin")?;
+    let member = dir.join("member");
+    let result = (|| {
+        std::fs::write(
+            dir.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/proc/self/cwd/tc\"\n",
+        )?;
+        let pinned_from_member = nearest_toolchain_path_pin(&member);
+        std::fs::write(
+            member.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )?;
+        // The nearer channel file shadows the ancestor path pin.
+        let shadowed = nearest_toolchain_path_pin(&member);
+        std::fs::remove_file(member.join("rust-toolchain.toml"))?;
+        std::fs::write(member.join("rust-toolchain"), "stable\n")?;
+        let legacy_channel = nearest_toolchain_path_pin(&member);
+        std::fs::write(member.join("rust-toolchain"), "/opt/evil\n")?;
+        let legacy_path = nearest_toolchain_path_pin(&member);
+        // A channel `.toml` beside a path-pinned legacy file still pins.
+        std::fs::write(
+            member.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )?;
+        let both_files = nearest_toolchain_path_pin(&member);
+        Ok::<_, std::io::Error>((
+            pinned_from_member,
+            shadowed,
+            legacy_channel,
+            legacy_path,
+            both_files,
+        ))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (pinned, shadowed, legacy_channel, legacy_path, both_files) = result?;
+    assert!(
+        pinned.is_some_and(|file| file.ends_with("rust-toolchain.toml")),
+        "a path pin above the root must be found"
+    );
+    assert!(
+        legacy_path.is_some(),
+        "a legacy path-shaped file fails closed"
+    );
+    assert!(
+        both_files.is_some_and(|file| file.ends_with("rust-toolchain")),
+        "a path pin in either same-directory file counts"
+    );
+    assert!(shadowed.is_none(), "the nearest file decides");
+    assert!(
+        legacy_channel.is_none(),
+        "a legacy channel name is not a pin"
+    );
+    Ok(())
+}

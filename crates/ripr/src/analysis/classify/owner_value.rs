@@ -301,9 +301,30 @@ impl<'a> Parser<'a> {
 }
 
 impl ClosedOwner {
+    /// [`Self::read`] of an owner's current text, read once per run scope
+    /// (#11738). The owner-return pin reads the current owner for every
+    /// changed line it pins and every repo seam it audits, so a long owner
+    /// with many changed lines paid a mask and lex of its whole text each
+    /// time. The reading is a pure function of the text and the name, which
+    /// key the entry. A reconstructed pre-change text is new for every
+    /// changed line and is still read by [`Self::read`] directly.
+    pub(super) fn read_current(definition: &str, name: &str) -> Option<Self> {
+        crate::analysis::syntax::run_memo::memoize_with(
+            crate::analysis::syntax::run_memo::Product::ClosedOwnerRead,
+            0,
+            name,
+            definition,
+            || std::rc::Rc::new(Self::read(definition, name)),
+        )
+        .as_ref()
+        .clone()
+    }
+
     /// Read `definition` (the owner's `fn` text) as the closed subset, or
     /// `None` when any part of it is outside it.
     pub(super) fn read(definition: &str, name: &str) -> Option<Self> {
+        #[cfg(test)]
+        CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
         let masked = crate::analysis::extract::mask_comments_and_strings(definition);
         // Attributes and visibility before `fn` are not part of the subset's
         // concern: the reading starts at the `fn <name>` item itself.
@@ -360,18 +381,45 @@ impl ClosedOwner {
             parameters: &parameters,
         };
         let mut guards = Vec::new();
+        let mut tail = None;
         while parser.eat_ident("if") {
             let cond = parser.cond()?;
-            if !(parser.eat_sym("{") && parser.eat_ident("return")) {
+            if !parser.eat_sym("{") {
                 return None;
             }
+            if parser.eat_ident("return") {
+                let ret = parser.ret()?;
+                if !(parser.eat_sym(";") && parser.eat_sym("}")) {
+                    return None;
+                }
+                guards.push((cond, ret));
+                continue;
+            }
+            // #14387: a tail `if C { A } else if D { B } else { E }` runs as
+            // the guards `C -> A`, `D -> B` and the tail `E`: each branch
+            // block holds only its value, and the chain ends the body.
             let ret = parser.ret()?;
-            if !(parser.eat_sym(";") && parser.eat_sym("}")) {
+            if !(parser.eat_sym("}") && parser.eat_ident("else")) {
                 return None;
             }
             guards.push((cond, ret));
+            if parser.peek() == Some(&Token::Ident("if".to_string())) {
+                continue;
+            }
+            if !parser.eat_sym("{") {
+                return None;
+            }
+            let last = parser.ret()?;
+            if !parser.eat_sym("}") {
+                return None;
+            }
+            tail = Some(last);
+            break;
         }
-        let tail = parser.ret()?;
+        let tail = match tail {
+            Some(tail) => tail,
+            None => parser.ret()?,
+        };
         (parser.at == body.len()).then_some(Self {
             parameters,
             range,
@@ -508,7 +556,7 @@ impl ClosedChange {
         let mut lines: Vec<&str> = definition.lines().collect();
         *lines.get_mut(changed_line)? = before.trim_end();
         Some(Self {
-            after: ClosedOwner::read(definition, name)?,
+            after: ClosedOwner::read_current(definition, name)?,
             before: ClosedOwner::read(&lines.join("\n"), name)?,
         })
     }
@@ -620,11 +668,36 @@ impl ClosedChange {
     /// diff (the repo-wide audit, #12394 item 3): a literal the current owner
     /// provably does not return is unpinned.
     pub(super) fn current(definition: &str, name: &str) -> Option<Self> {
-        let owner = ClosedOwner::read(definition, name)?;
+        let owner = ClosedOwner::read_current(definition, name)?;
         Some(Self {
             before: owner.clone(),
             after: owner,
         })
+    }
+
+    /// #14387: whether an exact pin of `expected` on `call` provably tells the
+    /// two versions apart: both run on the call's literal arguments, they
+    /// return different values, and `expected` is one of the two, so the pin
+    /// passes on one version and fails on the other. `false` is "no
+    /// evidence": an argument or the pinned value outside the subset, an
+    /// unevaluated `Err(..)` payload, or versions that agree.
+    pub(super) fn pin_discriminates(&self, name: &str, call: &str, expected: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        let (Some(after), Some(before), Some(pinned)) = (
+            self.after.run(&arguments),
+            self.before.run(&arguments),
+            literal_outcome(expected),
+        ) else {
+            return false;
+        };
+        // An `Err(..)` payload is not evaluated, so two `Err` exits may still
+        // differ, and an `Err` pin cannot be matched to either one.
+        if [after, before, pinned].contains(&Outcome::Err) {
+            return false;
+        }
+        after != before && (pinned == after || pinned == before)
     }
 
     /// Whether `expected` is a value neither version provably returns for
@@ -1026,324 +1099,13 @@ pub(super) fn lower_tuple_call(call: &str, name: &str, type_name: &str) -> Optio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DIV: &str = "pub fn checked_div(a: u32, b: u32) -> Result<u32, ()> {\n    if b == 0 {\n        return Err(());\n    }\n    Ok(a / b)\n}\n";
-
-    fn differs(definition: &str, name: &str, call: &str, expected: &str) -> bool {
-        ClosedOwner::read(definition, name)
-            .is_some_and(|owner| owner.provably_differs(name, call, expected))
-    }
-
-    const CONFIG: &str =
-        "pub fn config(n: u32) -> Result<Config, ()> {\n    Ok(Config { retries: n + 1 })\n}\n";
-
-    fn field_change(before: &str, ty: &str) -> Option<ClosedChange> {
-        ClosedChange::read_field(CONFIG, "config", 1, before, "retries", ty)
-    }
-
-    /// #12394 item 5: a struct field's initializer is read as a scalar owner.
-    #[test]
-    fn a_field_initializer_is_unpinned_only_when_neither_version_computes_it() {
-        let change = field_change("    Ok(Config { retries: n + 2 })", "u32");
-        assert!(change.is_some(), "premise: both versions read");
-        let Some(change) = change else {
-            return;
-        };
-        assert!(change.provably_unpinned("config", "config(2)", "9"));
-        // The new value (3) and the old value (4) each tell the versions apart.
-        assert!(!change.provably_unpinned("config", "config(2)", "3"));
-        assert!(!change.provably_unpinned("config", "config(2)", "4"));
-        // A call outside the subset, or a non-decimal pin, is no evidence.
-        assert!(!change.provably_unpinned("config", "config(n)", "9"));
-        assert!(!change.provably_unpinned("config", "config(2)", "limit"));
-    }
-
-    /// #12865 review: rustfmt wraps a long initializer with the operator on the
-    /// next line, so a changed line that ends without a terminator may be only
-    /// the head of the expression. It is not read, instead of read as `n`.
-    #[test]
-    fn a_wrapped_initializer_is_not_read_as_its_first_line() {
-        let wrapped = "pub fn config(n: u32) -> Result<Config, ()> {\n    Ok(Config {\n        retries: n\n            + 1,\n    })\n}\n";
-        let change = ClosedChange::read_field(
-            wrapped,
-            "config",
-            2,
-            "        retries: n + 2,",
-            "retries",
-            "u32",
-        );
-        assert!(change.is_none());
-    }
-
-    /// #12865 review: a statement on the opening-brace line is not scanned, so the
-    /// field would be read from the unrebound parameter. The owner is not read.
-    #[test]
-    fn a_statement_on_the_opening_brace_line_leaves_the_owner_unread() {
-        let owner = "pub fn config(n: u32) -> Result<Config, ()> { let n = n + 1;\n    Ok(Config { retries: n + 1 })\n}\n";
-        let change = ClosedChange::read_field(
-            owner,
-            "config",
-            1,
-            "    Ok(Config { retries: n + 2 })",
-            "retries",
-            "u32",
-        );
-        assert!(change.is_none());
-    }
-
-    #[test]
-    fn a_field_initializer_outside_the_subset_is_not_read() {
-        // A different integer type for the field than for the parameters.
-        assert!(field_change("    Ok(Config { retries: n + 2 })", "u8").is_none());
-        // A non-integer field type, a string, a call, a second mention.
-        assert!(field_change("    Ok(Config { retries: n + 2 })", "String").is_none());
-        assert!(field_change("    Ok(Config { retries: \"a\" })", "u32").is_none());
-        assert!(field_change("    Ok(Config { retries: f(n) })", "u32").is_none());
-        assert!(field_change("    Ok(Config { retries: n, retries: 1 })", "u32").is_none());
-        // A multi-line old text, or none.
-        assert!(field_change("", "u32").is_none());
-        assert!(field_change("a\nb", "u32").is_none());
-    }
-
-    /// #12865 review: a `let n = n + 1;` above the field rebinds the
-    /// parameter, so the field reads through it in both directions.
-    #[test]
-    fn a_straight_line_rebinding_is_resolved_into_the_field() {
-        let owner = "pub fn config(n: u32) -> Result<Config, ()> {\n    let n = n + 1;\n    Ok(Config { retries: n + 1 })\n}\n";
-        let read = |definition: &str, changed_line, before: &str| {
-            ClosedChange::read_field(definition, "config", changed_line, before, "retries", "u32")
-        };
-        let change = read(owner, 2, "    Ok(Config { retries: n + 2 })");
-        assert!(change.is_some(), "premise: both versions read");
-        let Some(change) = change else {
-            return;
-        };
-        // config(2): new (2 + 1) + 1 = 4, old (2 + 1) + 2 = 5.
-        assert!(!change.provably_unpinned("config", "config(2)", "4"));
-        assert!(!change.provably_unpinned("config", "config(2)", "5"));
-        // 3 is what the changed line alone would compute, and no version does.
-        assert!(change.provably_unpinned("config", "config(2)", "3"));
-        // A second binding sees the first; a later one shadows an earlier name.
-        let chained = "pub fn config(n: u32) -> Result<Config, ()> {\n    let a = n + 1;\n    let n = a * 2;\n    Ok(Config { retries: n + 1 })\n}\n";
-        let Some(chained) = read(chained, 3, "    Ok(Config { retries: n + 2 })") else {
-            return;
-        };
-        // config(2): a = 3, n = 6, new 7, old 8.
-        assert!(!chained.provably_unpinned("config", "config(2)", "7"));
-        assert!(!chained.provably_unpinned("config", "config(2)", "8"));
-        assert!(chained.provably_unpinned("config", "config(2)", "4"));
-        // Anything else before the field leaves the owner unread: a guard, a
-        // mutation, a `mut` or typed binding, a binding inside the literal.
-        for before_field in [
-            "    if n == 0 {\n        return Err(());\n    }\n",
-            "    n += 1;\n",
-            "    let mut n = n + 1;\n",
-            "    let n: u32 = n + 1;\n",
-            "    let n = n + 1; let m = 2;\n",
-        ] {
-            let definition = format!(
-                "pub fn config(n: u32) -> Result<Config, ()> {{\n{before_field}    Ok(Config {{ retries: n + 1 }})\n}}\n"
-            );
-            let changed = 1 + before_field.matches('\n').count();
-            assert!(
-                read(&definition, changed, "    Ok(Config { retries: n + 2 })").is_none(),
-                "{before_field:?}"
-            );
-        }
-    }
-
-    const REBOUND: &str = "pub fn config(n: u32) -> Result<Config, ()> {\n    let n = n + 1;\n    Ok(Config { retries: n + 1 })\n}\n";
-
-    /// #12865 review: a `let` above the literal rebinds the parameter the
-    /// field reads, so the versions are `(n + 1) + 1` and `(n + 1) + 2`.
-    #[test]
-    fn a_rebinding_above_the_field_is_resolved_not_ignored() {
-        let change = ClosedChange::read_field(
-            REBOUND,
-            "config",
-            2,
-            "    Ok(Config { retries: n + 2 })",
-            "retries",
-            "u32",
-        );
-        assert!(change.is_some(), "premise: both versions read");
-        let Some(change) = change else {
-            return;
-        };
-        // config(2): new 4, old 5. 3 (the value read without the `let`) and 9
-        // are neither; 4 and 5 each tell the versions apart.
-        assert!(change.provably_unpinned("config", "config(2)", "3"));
-        assert!(change.provably_unpinned("config", "config(2)", "9"));
-        assert!(!change.provably_unpinned("config", "config(2)", "4"));
-        assert!(!change.provably_unpinned("config", "config(2)", "5"));
-    }
-
-    #[test]
-    fn a_statement_the_reader_cannot_follow_leaves_the_owner_unread() {
-        let read = |body: &str| {
-            let definition = format!(
-                "pub fn config(n: u32) -> Result<Config, ()> {{\n{body}    Ok(Config {{ retries: n + 1 }})\n}}\n"
-            );
-            let line = definition.lines().count() - 2;
-            ClosedChange::read_field(
-                &definition,
-                "config",
-                line,
-                "    Ok(Config { retries: n + 2 })",
-                "retries",
-                "u32",
-            )
-            .is_some()
-        };
-        assert!(read(""));
-        assert!(read("    let m = n * 2;\n"));
-        // A guard, a mutation, a `mut` or typed binding, a block value.
-        assert!(!read("    if n == 0 {\n        return Err(());\n    }\n"));
-        assert!(!read("    let mut n = n;\n"));
-        assert!(!read("    let n: u32 = n + 1;\n"));
-        assert!(!read("    let n = { n + 1 };\n"));
-        assert!(!read("    n += 1;\n"));
-    }
-
-    #[test]
-    fn the_initializer_stops_at_the_literal_s_closing_bracket_or_comma() {
-        let read = |line, field| field_initializer(line, field, true);
-        let read_source = |line, field| field_initializer(line, field, false);
-        assert_eq!(
-            read("Ok(Config { retries: n + 1 })", "retries").as_deref(),
-            Some("n + 1")
-        );
-        assert_eq!(
-            read("    retries: (n + 1) * 2,", "retries").as_deref(),
-            Some("(n + 1) * 2")
-        );
-        // A longer field name is another field.
-        assert_eq!(read("Ok(Config { max_retries: 4 })", "retries"), None);
-        assert_eq!(read("retries::new(1)", "retries"), None);
-        // An initializer that reaches the end of the line unterminated may
-        // continue on the next one (`retries: n` then `+ 1,`), so it is not read.
-        assert_eq!(read_source("    retries: n", "retries"), None);
-        assert_eq!(
-            read_source("    retries: n // wrapped below", "retries"),
-            None
-        );
-        // The removed side is the probe's text, comma already stripped.
-        assert_eq!(read("retries: n + 2", "retries").as_deref(), Some("n + 2"));
-    }
-
-    #[test]
-    fn a_wrong_literal_provably_differs_and_the_right_one_does_not() {
-        assert!(differs(DIV, "checked_div", "checked_div(17, 5)", "Ok(4)"));
-        assert!(!differs(DIV, "checked_div", "checked_div(17, 5)", "Ok(3)"));
-    }
-
-    #[test]
-    fn a_guard_exit_is_the_other_variant() {
-        assert!(differs(DIV, "checked_div", "checked_div(17, 0)", "Ok(0)"));
-        assert!(!differs(
-            DIV,
-            "checked_div",
-            "checked_div(17, 0)",
-            "Err(())"
-        ));
-    }
-
-    #[test]
-    fn multi_line_calls_read_like_single_line_ones() {
-        assert!(differs(
-            DIV,
-            "checked_div",
-            "checked_div(\n    17,\n    5,\n)",
-            "Ok(4)"
-        ));
-    }
-
-    #[test]
-    fn anything_outside_the_subset_is_no_evidence() {
-        // overflow in the parameter type
-        let add = "fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n";
-        assert!(!differs(add, "add", "add(200, 100)", "7"));
-        assert!(differs(add, "add", "add(2, 3)", "6"));
-        // division by zero without a guard
-        let div = "fn q(a: u32, b: u32) -> u32 {\n    a / b\n}\n";
-        assert!(!differs(div, "q", "q(1, 0)", "9"));
-        // a suffixed literal, a name, an expression argument
-        assert!(!differs(
-            DIV,
-            "checked_div",
-            "checked_div(17u32, 5)",
-            "Ok(4)"
-        ));
-        assert!(!differs(DIV, "checked_div", "checked_div(x, 5)", "Ok(4)"));
-        assert!(!differs(
-            DIV,
-            "checked_div",
-            "checked_div(16 + 1, 5)",
-            "Ok(4)"
-        ));
-        // a method call, a cast, a let, a loop in the owner
-        for body in [
-            "a.pow(2)",
-            "(a as u32) + b",
-            "let c = a + b;\n    c",
-            "for _ in 0..a {}\n    a",
-        ] {
-            let owner = format!("fn f(a: u32, b: u32) -> u32 {{\n    {body}\n}}\n");
-            assert!(!differs(&owner, "f", "f(1, 2)", "99"), "{body}");
-        }
-        // mixed parameter types, a generic, a receiver
-        assert!(ClosedOwner::read("fn f(a: u32, b: u64) -> u64 { a }", "f").is_none());
-        assert!(ClosedOwner::read("fn f<T>(a: u32) -> u32 { a }", "f").is_none());
-        assert!(ClosedOwner::read("fn f(&self, a: u32) -> u32 { a }", "f").is_none());
-    }
-
-    #[test]
-    fn a_pinned_variant_the_owner_returns_is_not_a_mismatch() {
-        let half = "fn half(n: u32) -> Option<u32> {\n    if n % 2 == 1 {\n        return None;\n    }\n    Some(n / 2)\n}\n";
-        assert!(differs(half, "half", "half(4)", "Some(3)"));
-        assert!(!differs(half, "half", "half(4)", "Some(2)"));
-        assert!(differs(half, "half", "half(5)", "Some(2)"));
-        assert!(!differs(half, "half", "half(5)", "None"));
-        // a plain literal against a wrapped return does not compile
-        assert!(!differs(half, "half", "half(4)", "3"));
-    }
-
-    #[test]
-    fn signed_arithmetic_truncates_toward_zero() {
-        let neg = "fn q(a: i32, b: i32) -> i32 {\n    a / b\n}\n";
-        assert!(!differs(neg, "q", "q(-7, 2)", "-3"));
-        assert!(differs(neg, "q", "q(-7, 2)", "-4"));
-        let rem = "fn r(a: i32, b: i32) -> i32 {\n    a % b\n}\n";
-        assert!(!differs(rem, "r", "r(-7, 2)", "-1"));
-    }
-
-    #[test]
-    fn mismatched_braces_are_no_evidence_not_a_panic() {
-        assert!(ClosedOwner::read("fn f(a: u32) -> u32 } a {", "f").is_none());
-        assert!(ClosedOwner::read("fn f(a: u32) -> u32 {", "f").is_none());
-    }
-
-    #[test]
-    fn a_literal_neither_version_returns_is_unpinned() {
-        // The tail moved from `Ok(a / b + 1)` (4 for 17, 5) to `Ok(a / b)` (3).
-        let change = ClosedChange::read(DIV, "checked_div", 4, "    Ok(a / b + 1)");
-        assert!(change.is_some(), "both versions are in the subset");
-        let Some(change) = change else { return };
-        let unpinned = |expected: &str| {
-            change.provably_unpinned("checked_div", "checked_div(17, 5)", expected)
-        };
-        assert!(!unpinned("Ok(3)"), "the new value");
-        assert!(!unpinned("Ok(4)"), "the old value");
-        assert!(unpinned("Ok(9)"));
-        // an old line outside the subset reads no evidence
-        assert!(ClosedChange::read(DIV, "checked_div", 4, "    Ok(a.pow(2))").is_none());
-        // a multi-line or empty old text is not one replaced line
-        assert!(
-            ClosedChange::read(DIV, "checked_div", 4, "    let c = 1;\n    Ok(a / b + c)")
-                .is_none()
-        );
-        assert!(ClosedChange::read(DIV, "checked_div", 4, "  ").is_none());
-    }
+thread_local! {
+    /// How many owner texts this thread has read as the closed subset.
+    static CLOSED_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+mod read_current_tests;
+
+#[cfg(test)]
+mod tests;

@@ -203,6 +203,8 @@ jobs:
 
       - name: Install the pinned toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.95.0
 
       - name: Fetch the locked fixture manifests
         run: |
@@ -423,7 +425,7 @@ jobs:
             state="The PR does not carry \`merge-ready\`."
           fi
           gh api "repos/$REPOSITORY/issues/$PR_NUMBER/comments" -f body="<!-- goldens-rebless-rearm:$NEW_SHA -->
-          Hosted formatting-only re-bless landed on the PR head (\`${NEW_SHA:0:8}\`). $state A \`GITHUB_TOKEN\` push and label edit start no workflow runs, so nothing was re-armed: remove and re-apply \`merge-ready\` to request admission and qualification on the new head." > /dev/null
+          Hosted formatting-only re-bless landed on the PR head (\`${NEW_SHA:0:8}\`). $state A \`GITHUB_TOKEN\` push and label edit start no workflow runs, so nothing was re-armed: remove and re-apply \`merge-ready\` to request the current required PR Result on the new head." > /dev/null
 
   refuse:
     name: Comment the classified drift on a judged refusal

@@ -469,3 +469,37 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_literal_guarded (40)
+
+Reason:
+RIPR-SPEC-0122: one blank line, not two, separates the More block from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_literal_guarded --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_literal_guarded (41)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_literal_guarded --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_literal_guarded (42)
+
+Reason:
+RIPR-SPEC-0087: the unreachable-boundary refusal says missing check, the glossary's plain wording for missing discriminator (#16502)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_literal_guarded --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
