@@ -86,11 +86,12 @@ fn replay(name: &str, policy_name: &str, expected: &str) -> Result<()> {
     for relative in ["root", "nested/relocated α"] {
         let root = tmp.path().join(relative);
         copy_inputs(&fixture.join("input"), &root)?;
-        assert_eq!(
-            &observe(&policy, &root, &patch)?,
-            answer,
-            "{name} at {relative}"
-        );
+        let observed = observe(&policy, &root, &patch)?;
+        if &observed != answer {
+            return Err(
+                format!("{name} at {relative}: expected {answer}, observed {observed}").into(),
+            );
+        }
     }
     Ok(())
 }
@@ -133,5 +134,26 @@ fn missing_go_source_is_a_read_failure_in_diff_and_absent_from_discovery() -> Re
     let key: Value = serde_json::from_slice(&fs::read(fixture.join("dispatch.json"))?)?;
     let policy = fs::read_to_string(fixture.join("policies/enabled.toml"))?;
     assert_eq!(observe(&policy, tmp.path(), &patch)?, key["missing_source"]);
+    Ok(())
+}
+
+// The enabled oracle itself must reject both routes that skip real dispatch.
+// Only the policy changes in an opt-in build. In an identity-only build the
+// policy stays enabled and the production factory returns no adapter.
+#[test]
+fn absent_dispatch_falsifies_the_enabled_fixture() -> Result<()> {
+    let (policy, reason) = if cfg!(feature = "lang-go") {
+        ("disabled.toml", "disabled")
+    } else {
+        ("enabled.toml", "feature_unavailable")
+    };
+    let failure = replay("go_core_module", policy, "enabled")
+        .expect_err("the enabled answer requires both adapter methods to run");
+    assert!(
+        failure
+            .to_string()
+            .ends_with(&format!("observed {}", json!({"dispatch": reason}))),
+        "{failure}"
+    );
     Ok(())
 }
