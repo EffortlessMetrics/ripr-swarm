@@ -197,3 +197,87 @@ fn a_non_dunder_alias_is_not_read_as_dunder_dispatch() -> Result<(), String> {
     assert_eq!(finding.static_limit_kind, None, "{finding:?}");
     Ok(())
 }
+
+fn classify_source_lines(
+    source: &str,
+    line: usize,
+    old_line: &str,
+    new_line: &str,
+    tests: &str,
+) -> Result<Finding, String> {
+    let file = Path::new("delta.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_delta.py"), tests);
+    classify_change_with_source(
+        file,
+        line,
+        new_line,
+        Some(old_line),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the change must produce a finding".to_string())
+}
+
+fn names_dunder_binding_limit(finding: &Finding) -> bool {
+    finding
+        .evidence
+        .iter()
+        .any(|line| line.contains("class dunder binding"))
+}
+
+#[test]
+fn a_dunder_binding_reads_only_for_a_class_body_rebinding() -> Result<(), String> {
+    // A module-level dunder after the class is not a class binding, even
+    // when the file's first owner starts at the class header.
+    let source = format!("{DELTA}\n\n__version_info__ = (1, 3)\n");
+    let line = source
+        .lines()
+        .position(|text| text.starts_with("__version_info__"))
+        .map(|index| index + 1)
+        .ok_or("fixture must hold the module dunder")?;
+    let finding = classify_source_lines(
+        &source,
+        line,
+        "__version_info__ = (1, 2)",
+        "__version_info__ = (1, 3)",
+        "from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).n == 1\n",
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    // `__slots__` of string names is not a plain value, so it is not read.
+    let source = DELTA.replace("    __bool__ = empty\n", "    __slots__ = (\"n\", \"m\")\n");
+    let finding = classify_source_lines(
+        &source,
+        11,
+        "    __slots__ = (\"n\",)",
+        "    __slots__ = (\"n\", \"m\")",
+        "from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).n == 1\n",
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_dunder_binding_reads_its_protocol_and_not_implicit_truthiness() -> Result<(), String> {
+    // `len(..)` is the protocol of `__len__`, so the test keeps its reading.
+    let source = DELTA.replace("    __bool__ = empty\n", "    __len__ = empty\n");
+    let finding = classify_source_lines(
+        &source,
+        11,
+        "    __len__ = nonempty",
+        "    __len__ = empty",
+        "from delta import Delta\n\n\ndef test_len():\n    assert len(Delta(1)) == 0\n",
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    // Implicit truthiness is not read as dispatch through `__bool__`, and a
+    // look-alike call is not the builtin.
+    for tests in [
+        "from delta import Delta\n\n\ndef test_if():\n    if Delta(1):\n        assert Delta(1).n == 1\n",
+        "from delta import Delta, isbool\n\n\ndef test_n():\n    assert isbool(Delta(1).n) is False\n",
+    ] {
+        let finding = classify_delta(tests)?;
+        assert!(names_dunder_binding_limit(&finding), "{tests}: {finding:?}");
+    }
+    Ok(())
+}

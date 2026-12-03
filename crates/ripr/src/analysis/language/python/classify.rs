@@ -1034,6 +1034,7 @@ fn classify_change_for_owner_inner<'a>(
                 old_line_text,
                 owner,
                 owner_source,
+                line,
                 &related_candidates,
             )
         })

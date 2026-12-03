@@ -139,6 +139,7 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     old_line_text: Option<&str>,
     owner: &PythonOwner,
     owner_source: Option<&str>,
+    line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<PythonStaticLimit> {
     let (name, new_value) = assigned_value(line_text)?;
@@ -146,10 +147,20 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     if name != old_name || old_value == new_value || !is_dunder(&name) {
         return None;
     }
-    let header = owner_source?
-        .lines()
-        .nth(owner.start_line.checked_sub(1)?)?;
+    let source = owner_source?;
+    let header = source.lines().nth(owner.start_line.checked_sub(1)?)?;
     if !header.trim_start().starts_with("class ") {
+        return None;
+    }
+    // The assignment must be a direct statement of the owner's class body,
+    // not a module-level dunder (`__version_info__ = ..`) in a file whose
+    // owner happens to start at a class header.
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<class-dunder-binding>"), source)
+    else {
+        return None;
+    };
+    let class = enclosing_class(&module.body, source, line)?;
+    if owner.start_line != line_of(source, usize::from(class.range.start())) {
         return None;
     }
     let mut oracle_tests = related_candidates
@@ -163,7 +174,7 @@ pub(super) fn python_dunder_alias_dispatch_limit(
         let body = &candidate.test.body_text;
         mentions_word(body, &name)
             || body_exercises_dunder_protocol(body, protocol)
-            || truthiness && body.contains("bool(")
+            || truthiness && calls_bool(body)
     }) {
         return None;
     }
@@ -176,6 +187,17 @@ pub(super) fn python_dunder_alias_dispatch_limit(
             "Static limit `dynamic_dispatch`: `{name}` on `{}` is a dunder Python invokes through syntax on an instance; the related tests reach the class but neither name `{name}` nor use a protocol the preview adapter reads for it, so it does not claim they observe the change `{old_value}` -> `{new_value}`.",
             owner.name
         ),
+    })
+}
+
+/// Whether `body` calls the `bool` builtin: `bool(` not preceded by an
+/// identifier character or `.` (so `isbool(` and `np.bool(` do not count).
+fn calls_bool(body: &str) -> bool {
+    body.match_indices("bool(").any(|(at, _)| {
+        !body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
     })
 }
 
