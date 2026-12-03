@@ -3504,6 +3504,15 @@ keys); do not take the next number.
   production-path positive and negative, and the honesty-corpus fixtures
   `typescript_array_is_array_guard_skipped_input` and
   `typescript_typeof_guard_skipped_input` refuse promotion independently.
+- #15261: a braced entry guard of the form `if (typeof p.key === 'kind')`
+  or `!==` can read a single own data property from a call such as
+  `size({ kind: 7 })`. The owner has one stable, non-defaulted parameter.
+  A string, number, boolean or null literal supplies its runtime kind.
+  A missing, computed or spread property, a binding supplied as the argument,
+  and a guard after another statement leave the existing verdict in place.
+  `typescript_typeof_member_guard_skipped_input` exercises the CLI. The
+  skipped, entering and unknown calls are pinned by
+  `entry_typeof_member_credits_only_possible_calls`.
 - #16435: a test registered through a renamed root
   (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
   outer registration callee is read as `test`, since extraction already proved
