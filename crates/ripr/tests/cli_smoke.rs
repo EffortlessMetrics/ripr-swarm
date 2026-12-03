@@ -183,6 +183,9 @@ mod receipt_write_containment;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/related_test_miss.rs"]
+mod related_test_miss;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
 #[cfg(all(unix, feature = "lang-rust"))]
