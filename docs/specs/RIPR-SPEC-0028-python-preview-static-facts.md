@@ -417,8 +417,13 @@ directory pytest's prepend import mode puts ahead on `sys.path` for that test
 means a bare import of that name is not the owner's for that test (#13706). The
 directory set is the basedir of the test's directory (the first ancestor,
 inclusive, without an `__init__.py`), the same basedir for each `conftest.py`
-at or above the test, and the repository root; package directories themselves
-are not on `sys.path` and are not included.
+at or above the test, the same basedir for each directory above the test, up
+to and including its nearest project root, that holds a module pytest collects
+by default (`test_*.py`, `*_test.py`; a run that collects that directory
+inserts it, #14083), and the repository root; package directories themselves
+are not on `sys.path` and are not included. Collection order and a run of the
+test's subdirectory alone (which does not collect the modules above it) are not
+modeled, nor are sibling directories collected in the same run.
 Known limits of this pass: directories a pytest `pythonpath` setting
 (`pytest.ini`, `[tool.pytest.ini_options]`, `tox.ini`, `setup.cfg`) puts ahead on
 `sys.path` are not read, so a shadowing module reachable only through one is not
@@ -1430,6 +1435,30 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+A changed equality or inequality comparison (`n == 11` -> `n == 10`,
+`n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
+different witness: a strong related call counts only when the old and the new
+comparison give it different results, because an input that satisfies both, or
+neither, passes either way (#15287). An operand may be a slice of an owner
+parameter with integer-literal bounds and no step (`tag[:4]`, `name[-3:]`),
+read against a plain string-literal argument, a literal default or an
+unrebound test-module constant. When a slice bound and its compared literal
+move together (`tag[:4] != "musl"` -> `tag[:3] != "mus"`) no operand is
+shared, so the missing discriminator is the pair itself,
+`(tag[:3] == "mus") != (tag[:4] == "musl")`, and the reason lists the slice
+values the calls produced. The pair is also the discriminator whenever an
+operand is a slice, because two slices of one name are not independent
+(`tag[:4] == "mus"` holds only where `tag[:3] == "mus"` does). A slice result
+is read only when it is printable ASCII. A string with a backslash or quote,
+a stepped or computed slice, a parameter the owner rebinds on either side of
+the edit, and a call whose argument cannot be read leave the witness unknown,
+and a `!=` finding reads `weakly_exposed`; a call that takes only a literal
+default is read like any other. For `==`, a call whose old comparison cannot
+be read keeps the earlier reading, where placing the new equality is the
+witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
+edit that also changes the text around the comparison (`n != 11 and on` ->
+`n != 10 or on`) stay outside this gate.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
@@ -2157,10 +2186,28 @@ When a side has no bracket evidence (the file does not lex, or there is no
 rebuilt old file), a string-to-string edit keeps the no-op reading. Comment and
 blank lines inside brackets stay no-ops.
 
+Any other changed non-blank line inside the bracket span of a multi-line
+`raise E(` takes the raise's error-path family too (#15246): a non-literal
+argument (an f-string, `"msg" % x`, a name), an argument line that closes the
+call and so does not lex on its own (`f"msg {x}")`), a nested container line,
+a `) from exc` line, or an argument replaced by a comment. Other statements'
+non-literal continuation lines are still classified alone. The joined
+statement goes through the ordinary shape rules, so a raise whose joined text
+holds ` if ... else ` still reads as a predicate. The `match=` message pin
+still reads only a plain literal on its own line, so a literal that closes the
+call (`"msg")`) is not pinned.
+
 Tests: `tests.rs::a_changed_message_string_on_a_continuation_line_gets_a_probe`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comma_is_an_error_path`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comment_is_an_error_path`,
 `tests.rs::a_bracketed_raise_message_is_not_credited_to_a_return_assertion`,
+`tests.rs::an_f_string_raise_argument_on_a_continuation_line_is_an_error_path_not_exposed`,
+`tests.rs::an_f_string_raise_argument_stays_weak_under_a_bare_pytest_raises`,
+`tests.rs::an_f_string_raise_argument_matches_the_one_line_verdict_under_a_match_pin`,
+`tests.rs::a_non_literal_percent_raise_argument_on_a_continuation_line_is_not_exposed`,
+`tests.rs::an_f_string_raise_argument_that_closes_the_call_is_an_error_path_not_exposed`,
+`tests.rs::a_raise_argument_replaced_by_a_comment_is_an_error_path_not_exposed`,
+`tests.rs::a_non_raise_continuation_argument_keeps_its_own_shape`,
 `tests.rs::an_unlexable_file_keeps_a_changed_bare_string_quiet`,
 `deleted_lines_tests.rs::deleted_string_argument_inside_brackets_is_base_side_evidence` and
 `deleted_lines_tests.rs::changed_string_argument_inside_brackets_gets_a_finding`.
@@ -2239,45 +2286,114 @@ Tests: `connective_swap_tests.rs::agreeing_operands_do_not_expose_an_and_or_swap
 
 A one-line edit whose only change picks another `strip`, `lstrip` or `rstrip`
 on a parameter with no arguments, or another literal digit count in
-`round(<parameter>, <int>)`, or flips the literal `reverse` flag alone on one
-`sorted(<parameter>)` or `<parameter>.sort()` call with no other argument
-(#16203), changes the result only for a string with whitespace on a side one
-version keeps, a number with more decimal places than the smaller count, or a
-collection holding two different elements. The parameter must be one the body
-never rebinds; for a sort, the changed line must also be the start of the first
+`round(<parameter>, <int>)` (a negative count rounds to tens and coarser; the
+count's sign is read on each side, so an edit that adds or removes the `-` is
+still one edit), or
+flips the literal `reverse` flag alone on one `sorted(<parameter>)` or
+`<parameter>.sort()` call with no other argument (#16203), changes the result
+only for a string with whitespace on a side one version keeps, a number the
+two counts round differently (an int spelling is read by exact decimal
+half-to-even rounding, a plain decimal float spelling likewise, except that
+Python rounds a float by the double it names, which can lie on either side of
+a decimal tie, so a float spelling on an exact tie at either count is not
+read; a count whose place lies past the value's leading digit rounds the value
+to zero; the reading stays within 15 significant digits, a spelling of 48
+digits and counts within ±20, and a number beyond those bounds, or in
+scientific notation, is not read, so the gate does not apply to it), or a
+collection holding
+two different elements,
+where two scalars agree only as Python compares them: an int spelling is the
+exact number and a float spelling is the nearest representable double, so
+above `2^53` `9007199254740993` and `9007199254740993.0` are unequal while
+`9007199254740992` and `9007199254740993.0` are equal. The parameter must be one the body never
+rebinds; for a sort, the changed line must also be the start of the first
 top-level body statement that names the parameter, and name it once, so the
-sort sees the collection the test passed; because Python normalizes
-identifiers, a non-ASCII parameter or statement before that line leaves the
-reading alone. A bare `round` or `sorted` must name
-the builtin (nothing in the owner's file rebinds it), the owner must not call
-itself, and a line inside a multiline string is never read as a call. When
-every strong related call binds the parameter to a plain literal the rule
-evaluates (a quoted string without escapes, an int or decimal float, or a list,
-tuple or set display the call itself spells, not a parametrize case value the
-test may change in place) and both versions give the same result, the edit
-reads `weakly_exposed` and the missing discriminator names the separating
-input. List elements agree only when they share a spelling or are plain strings
-or ints of equal value. A call the reader cannot resolve, or no resolved call
-at all, leaves the reading to the other rules.
+sort sees the collection the test passed. A body statement holding a
+non-ASCII character in code, outside strings and comments, may spell the
+parameter under Python's NFKC normalization or a confusable, so the
+first-mention scan abstains for that parameter and the sort gate does not
+fire (#16221). The scan also abstains for a statement the text reader
+cannot follow to its end (a single-line f-string whose quote pairing cannot
+be followed, or a field of a triple-quoted f-string it cannot prove closed),
+because a mention of the parameter after that place would be missed. The gate does not read a recursive owner (its own call can
+hand it an argument no test passes), an owner whose file rebinds `round`
+or `sorted` anywhere (the bare call may be that other function), or a
+changed line inside a multi-line string (its text is data). For a sort,
+only a display the call itself spells is read, not a parametrize case
+value the test may change in place. When every
+strong related call binds the parameter to a plain literal the rule
+evaluates (a quoted string without escapes, an int or decimal float within
+the bounds above, or a list, tuple or set display of scalars that the call
+itself spells, where a string element with an escape is compared as spelled,
+so two spellings of one text are two elements) and both
+versions give the same result, the edit reads `weakly_exposed` and the
+missing discriminator names an input the two versions treat differently; the
+messages say only that no related call is seen to pass it, not that the
+versions agree on every input. For a `round` count the message names a value
+the two counts round differently, never a wider set such as a number with
+more digits than the smaller count keeps, and it gives an example only when
+the same rule finds one the counts round differently inside the bounds
+above. A call the reader cannot resolve, an unreadable literal, or no
+resolved call at all, leaves the reading to the other rules.
+
+The same gate reads a one-line edit that changes only the literal fallback of
+`<parameter>.get(<literal key>, <literal>)` (#16203): the result differs only
+for a dict without the key. As for a sort, the changed line must start the
+first top-level body statement that names the parameter and name it once, and
+a parametrize case value is not read. When every strong related call binds the
+parameter to a dict display the call spells whose keys are all scalar
+literals, and each such dict holds the key, the edit reads `weakly_exposed`
+and the missing discriminator names a dict without the key. A key matches by
+Python equality in any key order; a float key, or a comparison the reader
+cannot settle with no other key matching, leaves the call unread. The key and
+both fallbacks must be literals other than f-strings, and the two fallbacks
+must differ in value.
 
 Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
 `call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
 `call_variant_tests.rs::inputs_within_the_smaller_digit_count_do_not_expose_a_round_change`,
+`call_variant_tests.rs::a_literal_both_counts_round_alike_does_not_expose_a_round_change`,
 `call_variant_tests.rs::an_input_with_more_decimals_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_negative_count_agreeing_input_does_not_expose_a_round_change`,
+`call_variant_tests.rs::an_example_the_reader_cannot_read_is_left_out_of_the_message`,
+`call_variant_tests.rs::the_missing_check_names_an_input_the_counts_round_differently`,
+`call_variant_tests.rs::every_example_is_an_input_the_counts_round_differently`,
+`call_variant_tests.rs::a_count_that_changes_its_sign_is_read_as_one_edit`,
+`call_variant_tests.rs::a_sign_added_to_a_count_is_read_as_one_edit`,
+`call_variant_tests.rs::a_negative_count_off_grid_input_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_recursive_owner_keeps_the_entry_rows_from_reading_agreement`,
+`call_variant_tests.rs::a_line_inside_a_multiline_string_is_not_read_as_a_call`,
+`call_variant_tests.rs::an_unrelated_non_ascii_string_does_not_block_the_sort_reading`,
 `call_variant_tests.rs::an_unread_argument_keeps_its_reading`,
 `call_variant_tests.rs::only_a_strip_side_or_round_digits_edit_on_a_name_is_read`,
 `call_variant_tests.rs::agreement_follows_python_strip_and_round`,
 `call_variant_tests.rs::lists_without_two_different_elements_do_not_expose_a_sort_direction_flip`,
 `call_variant_tests.rs::a_list_with_different_elements_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_list_python_compares_unequal_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_list_python_compares_equal_does_not_expose_a_sort_direction_flip`,
 `call_variant_tests.rs::an_unread_list_keeps_a_sort_direction_flip_exposed`,
 `call_variant_tests.rs::a_list_the_body_changes_before_the_sort_keeps_its_reading`,
+`call_variant_tests.rs::a_list_the_body_changes_where_the_text_reader_stops_short_keeps_a_sort_direction_flip_exposed`,
 `call_variant_tests.rs::only_a_lone_reverse_flag_flip_on_a_named_sort_is_read`,
 `call_variant_tests.rs::sorting_agrees_only_without_two_different_elements`,
 `call_variant_tests.rs::a_module_round_or_sorted_keeps_its_reading`,
+`call_variant_tests.rs::a_module_that_defines_round_is_not_read_as_the_builtin`,
 `call_variant_tests.rs::a_parametrized_list_keeps_a_sort_direction_flip_exposed`,
 `call_variant_tests.rs::a_recursive_owner_keeps_its_reading`,
 `call_variant_tests.rs::a_call_shaped_line_inside_a_multiline_string_is_not_read_as_a_call`,
-`call_variant_tests.rs::a_prior_use_spelled_with_a_normalized_identifier_keeps_the_sort_exposed`.
+`call_variant_tests.rs::a_prior_use_spelled_with_a_normalized_identifier_keeps_the_sort_exposed`,
+`call_variant_tests.rs::an_exact_tie_rounds_to_the_even_digit`,
+`call_variant_tests.rs::a_count_past_the_leading_digit_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_float_on_a_decimal_tie_keeps_a_round_change_exposed`,
+`boundary.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
+`boundary.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
+`call_variant_tests.rs::dicts_holding_the_key_do_not_expose_a_get_fallback_change`,
+`call_variant_tests.rs::a_dict_without_the_key_keeps_a_get_fallback_change_exposed`,
+`call_variant_tests.rs::an_unpacked_dict_keeps_a_get_fallback_change_exposed`,
+`call_variant_tests.rs::only_a_lone_literal_fallback_edit_on_a_named_get_is_read`,
+`call_variant_tests.rs::dict_keys_are_read_only_from_a_literal_display`,
+`call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
+`call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
 
 ## Changed Range Header Amendment (#12948)
 

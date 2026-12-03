@@ -84,13 +84,13 @@ action is needed.
 
 ```text
 The Python adapter is preview and not enabled, so these files were not analyzed
-To enable, add to ripr.toml:
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
 Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+`[languages]` block to add when it does not. Apply it and run `ripr check`
+again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`
@@ -145,6 +145,14 @@ does not resolve to a commit (the analysis did not run)
 Exit code `2`. The message names the ref. Check its spelling with
 `git branch --list`, fetch it, or pass `--base <ref>` for a ref the
 repository has.
+
+With a resolved default base, doctor reports `git_base` and names the ref.
+A shared ancestor with HEAD passes. If none is available, a shallow clone gets
+the `git fetch --unshallow` and Actions `fetch-depth: 0` repairs. For unrelated
+histories in a full clone, choose a `--base` on HEAD's history. These advisories
+keep exit 0 when other checks pass. For an origin without a default-branch
+pointer, doctor suggests `git remote set-head origin --auto`. Doctor leaves
+fetching and ref changes to the user.
 
 In CI the usual cause is a shallow clone. A `--depth` clone also tracks only
 the branch it cloned, so ripr asks you to widen `origin` before fetching:
