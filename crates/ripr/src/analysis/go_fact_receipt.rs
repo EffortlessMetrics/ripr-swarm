@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// An explicitly selected Go build. Effective tags include `cgo` when enabled.
+/// An explicitly selected Go build, independent of ambient process settings.
 /// An absent context keeps build-constrained syntax unresolved.
 #[derive(Clone, Copy, Serialize)]
 pub struct BuildContext<'a> {
@@ -20,6 +20,8 @@ pub struct BuildContext<'a> {
     pub goarch: &'a str,
     /// Canonical set of enabled build tags.
     pub tags: &'a BTreeSet<String>,
+    /// Effective cgo setting when established, independently of explicit tags.
+    pub cgo_enabled: Option<bool>,
 }
 
 /// Provenance supplied only for enrichment actually consumed by the fact producer.

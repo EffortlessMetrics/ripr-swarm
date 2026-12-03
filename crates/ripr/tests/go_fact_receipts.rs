@@ -73,10 +73,19 @@ fn selected_context_and_consumed_enrichment_partition_the_same_project() -> Resu
         goos: "linux",
         goarch: "amd64",
         tags: &plain_tags,
+        cgo_enabled: None,
     };
     let mut keys = BTreeSet::from([original.cache_key().to_owned()]);
     for build in [
         linux,
+        BuildContext {
+            cgo_enabled: Some(false),
+            ..linux
+        },
+        BuildContext {
+            cgo_enabled: Some(true),
+            ..linux
+        },
         BuildContext {
             goos: "darwin",
             ..linux
