@@ -520,7 +520,10 @@ fn rejected_summary_retains_selected_status_and_verifying_attempt() -> Result<()
     for (value, expected) in [
         (Some("100"), "recorded nextest exit 100"),
         (Some("143"), "recorded nextest exit 143"),
-        (Some("143\n::error::shutdown"), "invalid nextest status"),
+        (Some("007"), "invalid nextest status"),
+        // Over the status byte budget the receipt is refused unread, so its
+        // text can never reach the summary.
+        (Some("143\n::error::shutdown"), "nextest status unavailable"),
         (None, "nextest status unavailable"),
     ] {
         match value {
