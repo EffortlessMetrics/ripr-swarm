@@ -514,41 +514,43 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                     policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
                 })
         }
+        // #16996: the item came from the current snapshot (`require_item`
+        // resolved it before binding), so its id is never stale here: an id
+        // the snapshot does not hold refuses earlier with `item_not_found`
+        // and keeps the re-list route. The CLI reason calls a Rust probe id
+        // "stale", which fits a pasted `ripr check` id but not a listed one,
+        // and its re-list-then-retry recovery would return the same id and
+        // loop an agent. A non-Rust or `static_unknown` item keeps the CLI's
+        // own terminal cause (#10718); every in-snapshot item routes to the
+        // manual route `ripr_prepare_repair` gives (`write_test_by_hand`).
         RepairSubjectOutcome::Unknown => {
-            let detail = format!(
-                "agent card cannot name a seam for canonical item {}: {}",
-                item.canonical_id,
+            let cause = if unknown_repair_item_is_terminal(&item.finding_id) {
                 unknown_repair_item_reason(None, &item.finding_id)
-            );
-            // A non-Rust or `static_unknown` item is a terminal state the
-            // shared reason sentence already names: re-listing ids cannot
-            // bind a seam, so the generic re-list-then-retry recovery would
-            // loop an agent (#16978). The route is the one
-            // `ripr_prepare_repair` gives the same item (`write_test_by_hand`).
-            // A stale id keeps the re-list route below.
-            if unknown_repair_item_is_terminal(&item.finding_id) {
-                AttemptFailure::new(
-                    AgentCardRefusalKind::SeamNotFound.as_str(),
-                    detail,
-                    TERMINAL_SEAM_NOT_FOUND_RECOVERY,
-                )
             } else {
-                agent_card_failure(AgentCardError::refusal(
-                    AgentCardRefusalKind::SeamNotFound,
-                    detail,
-                ))
-            }
+                format!(
+                    "finding id `{}` is in the current snapshot, so the id is current and re-listing returns it unchanged, but the snapshot's seam inventory resolves it to no repair seam (for example a compound condition the inventory records only as narrower sub-expressions)",
+                    item.finding_id
+                )
+            };
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card cannot name a seam for canonical item {}: {cause}",
+                    item.canonical_id
+                ),
+                IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY,
+            )
         }
         RepairSubjectOutcome::Ambiguous { .. } => unbound(),
     }
 }
 
-/// The recovery for a `seam_not_found` refusal of an item that can never
-/// bind a seam (`unknown_repair_item_is_terminal`): the manual route
+/// The recovery for a `seam_not_found` card refusal of an item the current
+/// snapshot holds but no seam resolves (#16996): the manual route
 /// `ripr_prepare_repair`'s `write_test_by_hand` names for the same item. It
 /// states that repeating the call changes nothing, so the derived remedy
 /// never reports a retry.
-const TERMINAL_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
+const IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
 
 /// Map one card-assembly failure onto the typed wire vocabulary. Refusal
 /// kinds travel under their pinned spellings so a loop driver branches on
