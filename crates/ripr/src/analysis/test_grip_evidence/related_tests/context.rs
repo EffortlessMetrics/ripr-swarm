@@ -7,6 +7,8 @@ use crate::domain::StaticLimitKind;
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+type OtherFunctionPinKey = (usize, usize, usize, Option<SeamKind>);
+
 /// Precomputed per-test facts for repo seam evidence consumers. This
 /// avoids repeatedly tokenizing the same test assertions and import
 /// lines while classifying every seam in a workspace.
@@ -59,8 +61,7 @@ pub(crate) struct CompactGripContext<'a> {
     /// A direct call requires the stronger closed-constant proof. Other
     /// relations can refuse an assertion with the ordinary other-function test.
     /// Both decisions depend only on the index and survive window boundaries.
-    other_function_pin_decisions:
-        Mutex<std::collections::HashMap<(usize, usize, usize, Option<SeamKind>), bool>>,
+    other_function_pin_decisions: Mutex<std::collections::HashMap<OtherFunctionPinKey, bool>>,
     /// Manifest-backed default target identity, once per observer file.
     /// Small, immutable-index answers survive evidence window boundaries.
     default_unit_test_files: Mutex<BTreeMap<&'a Path, bool>>,
