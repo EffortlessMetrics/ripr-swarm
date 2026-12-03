@@ -2369,6 +2369,9 @@ fn remote_name_is_plain(name: &str) -> bool {
             .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-'))
 }
 
+/// Lead of the unborn-HEAD refusal; the `--base` error keys its tail on it.
+const UNBORN_NO_COMMITS_PREFIX: &str = "This repository has no commits yet";
+
 /// The repair for a revision that does not resolve. `git fetch` never
 /// deepens a shallow clone, so an ancestor such as `HEAD~5` needs the
 /// unshallow repair there. Otherwise the advice follows the repo's own
@@ -2382,8 +2385,6 @@ fn remote_name_is_plain(name: &str) -> bool {
 /// locally present remote-tracking refs (`refs/remotes/<remote>/<ref>`) are
 /// probed for every configured remote — a local probe, no network: exactly
 /// one names the followable advice, several are all named without picking.
-const UNBORN_NO_COMMITS_PREFIX: &str = "This repository has no commits yet";
-
 fn missing_ref_repair(
     root: &Path,
     missing_ref: &str,
