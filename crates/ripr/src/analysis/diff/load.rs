@@ -2427,7 +2427,7 @@ fn missing_ref_repair(
             && base_advice::is_plain_ref_name(missing_ref)
             && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
         {
-            return format!("No ref named `{missing_ref}` exists here: did you mean `{near}`?");
+            return format!("No ref named `{missing_ref}` exists here; did you mean `{near}`");
         }
         if plain_typo_candidate && origin_tracks_a_single_branch(root, git_timeout) {
             // Bound to the selected root like the other printed probes, so

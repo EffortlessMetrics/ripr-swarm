@@ -1943,13 +1943,13 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
     let err = load_diff(&dir, Some("fea"), None, None).expect_err("`fea` is a typo");
     assert!(
         err.contains("No ref named `fea`")
-            && err.contains("did you mean `feat`?")
+            && err.contains("did you mean `feat`")
             && !err.contains(WIDEN_ORIGIN_COMMAND),
         "a close typo must lead with a did-you-mean, got: {err}"
     );
     let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
     assert!(
-        err.contains("did you mean `origin/feat`?"),
+        err.contains("did you mean `origin/feat`"),
         "a close remote-qualified typo gets the did-you-mean, got: {err}"
     );
     let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
