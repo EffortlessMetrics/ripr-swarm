@@ -1,0 +1,6 @@
+[package]
+name = "rust_trait_impl_same_name_std_trait_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]

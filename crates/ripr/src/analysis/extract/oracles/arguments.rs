@@ -21,6 +21,10 @@ pub(crate) fn equality_assertion_arguments(line: &str) -> Option<Vec<String>> {
 /// (or the two comparison/pattern operands) is diagnostic formatting, including
 /// non-string expressions. Unknown helpers keep their existing fallback path.
 pub(crate) fn assertion_oracle_text(line: &str) -> Option<String> {
+    assertion_oracle_text_at(line).map(|(_, text)| text)
+}
+
+pub(super) fn assertion_oracle_text_at(line: &str) -> Option<(usize, String)> {
     let masked = mask_comments_and_strings(line);
     [
         ("assert!", 1),
@@ -44,7 +48,27 @@ pub(crate) fn assertion_oracle_text(line: &str) -> Option<String> {
     // `assert!(matches!(...))` must use the outer assertion's condition;
     // a nested assertion in its diagnostic never becomes the observer.
     .min_by_key(|(offset, _)| *offset)
-    .map(|(_, text)| text)
+}
+
+/// A line-scanned helper can follow a closure introducer on the same row.
+pub(super) fn custom_assertion_call_offset(text: &str) -> Option<usize> {
+    if !super::patterns::is_custom_assertion_helper(text) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(text);
+    masked.match_indices("assert_").find_map(|(offset, _)| {
+        let prefix = &masked[..offset];
+        if prefix
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+        {
+            return None;
+        }
+        let tail =
+            masked[offset..].trim_start_matches(|ch: char| ch == '_' || ch.is_alphanumeric());
+        tail.trim_start().starts_with('(').then_some(offset)
+    })
 }
 
 pub(super) fn custom_assertion_arguments(line: &str) -> Option<Vec<String>> {
@@ -134,6 +158,16 @@ pub(crate) fn assertion_compares_only_literals(line: &str) -> bool {
     operands
         .iter()
         .all(|operand| operand_is_literal_only(operand))
+}
+
+/// #15476: the compared operands of the outermost equality or boolean
+/// assertion macro (`assert_eq!(a, b)` gives `[a, b]`, `assert!(c)` gives
+/// `[c]`), without its diagnostic arguments. `None` for any other macro.
+pub(crate) fn assertion_compared_operands(line: &str) -> Option<Vec<String>> {
+    match assertion_comparison(line)? {
+        AssertionComparison::Operands { left, right, .. } => Some(vec![left, right]),
+        AssertionComparison::Condition(condition) => Some(vec![condition]),
+    }
 }
 
 /// Every word of the masked operand is a numeric literal (its suffix
@@ -500,99 +534,4 @@ pub(super) fn comparable_expression(expression: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        assertion_compares_only_literals, assertion_oracle_text, equality_assertion_arguments,
-    };
-
-    #[test]
-    fn literal_only_assertions_are_recognized_and_reads_are_not() {
-        for text in [
-            "assert!(true);",
-            "assert!(false);",
-            "std::assert!(true);",
-            "debug_assert!(!false, \"never {}\", value);",
-            "assert_eq!(1, 1);",
-            "assert_eq!(2 + 2, 4u32);",
-            "assert_ne!(0x1F, 1.5e3);",
-            "assert_eq!(\"a\", \"a\");",
-            "assert_eq!('x', 'x');",
-            "assert!(1 < 2 /* owner(5) */);",
-        ] {
-            assert!(assertion_compares_only_literals(text), "{text}");
-        }
-        for text in [
-            "assert!(r == 5);",
-            "assert!(f(5) > 0);",
-            "assert_eq!(f(5), 7);",
-            "assert_eq!(LIMIT, 3);",
-            "assert!(matches!(1, 1));",
-            "assert!(cfg!(test));",
-            "assert_eq!(b\"a\", b\"a\");",
-            "assert_eq!(1.max(2), 2);",
-            "assert_matches!(1, 1);",
-            "check!(true);",
-            "assert!();",
-            "let _ = f(5);",
-        ] {
-            assert!(!assertion_compares_only_literals(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn oracle_operands_exclude_all_diagnostic_arguments() {
-        for text in [
-            r#"assert_eq!(rdr.len(), 10, "read error");"#,
-            r##"assert_eq!(rdr.len(), 10, r#"read "error", ) ] }"#, read_error);"##,
-            r#"assert_eq!(rdr.len(), 10, "read \"error\", )", read_error);"#,
-            r#"assert_eq![rdr.len(), 10, "{}", read_error];"#,
-            r#"assert_eq!{rdr.len(), 10, "{}", read_error};"#,
-            r#"assert_eq!(rdr.len(), 10, "assert!(Err(ReadError::Closed))");"#,
-        ] {
-            assert_eq!(
-                assertion_oracle_text(text).as_deref(),
-                Some("assert_eq!(rdr.len()\n, 10\n)"),
-                "{text}"
-            );
-        }
-        assert_eq!(
-            assertion_oracle_text("assert_eq!(read::<A, B>(rdr).unwrap_err(), Other, error)")
-                .as_deref(),
-            Some("assert_eq!(read::<A, B>(rdr).unwrap_err()\n, Other\n)")
-        );
-        assert_eq!(
-            assertion_oracle_text("assert!(a < b, error)").as_deref(),
-            Some("assert!(a < b\n)")
-        );
-        assert_eq!(
-            assertion_oracle_text(
-                r#"assert!(matches!(result, Err(ReadError::Closed)), "{}", diagnostic);"#
-            )
-            .as_deref(),
-            Some("assert!(matches!(result, Err(ReadError::Closed))\n)")
-        );
-    }
-
-    #[test]
-    fn argument_boundaries_ignore_literal_and_comment_syntax() {
-        let text =
-            r##"assert_eq!(r#"one "quoted", ) two"#, "three, four", /* ), Err(_) */ "message");"##;
-        assert_eq!(
-            equality_assertion_arguments(text),
-            Some(vec![
-                r##"r#"one "quoted", ) two"#"##.to_string(),
-                r#""three, four""#.to_string(),
-                r#"/* ), Err(_) */ "message""#.to_string()
-            ])
-        );
-        assert_eq!(assertion_oracle_text(r#"helper("assert_eq!(a, b)")"#), None);
-        assert_eq!(
-            assertion_oracle_text("my_assert_eq!(rdr, read_error)"),
-            None
-        );
-        assert_eq!(
-            assertion_oracle_text("/* assert_eq!(a, b) */ assert!(ready, error)"),
-            Some("assert!(ready\n)".to_string())
-        );
-    }
-}
+mod tests;

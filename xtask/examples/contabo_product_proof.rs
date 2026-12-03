@@ -121,6 +121,50 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 .split_once(':')
                 .ok_or("malformed step environment")?;
             let value = value.trim().trim_matches('"');
+            let formatting_projection = match key {
+                "NATIVE_FORMATTING_RECEIPT" => {
+                    Some(("${{ inputs.native-formatting-receipt }}", ""))
+                }
+                "USE_SCRATCH" => Some(("${{ inputs.use-scratch }}", "true")),
+                "TEST_SHARDS" => Some(("${{ inputs.test-shards }}", "1")),
+                _ => None,
+            };
+            if let Some((expected, projected)) = formatting_projection {
+                if *name != "Formatting preflight"
+                    || value != expected
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // The detached owned/unpartitioned route has no native receipt.
+                // Explicit values preserve its ordinary formatter and prevent
+                // ambient hosted inputs from supplying qualification authority.
+                environment.push((key.to_owned(), projected.to_owned()));
+                continue;
+            }
+            if key == "FRESH_TREE" {
+                if *name != "Golden and fixture contracts"
+                    || value != "${{ steps.goldens_fresh_merge.outputs.worktree }}"
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // The rehearsal already runs on its detached subject.
+                environment.push((key.to_owned(), String::new()));
+                continue;
+            }
+            if key == "HOSTED_RUSTUP" {
+                if *name != "Golden and fixture contracts"
+                    || value != "${{ !inputs.use-scratch }}"
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // This rehearsal requires the owned/scratch route. Explicitly
+                // disable hosted isolation instead of inheriting ambient state.
+                environment.push((key.to_owned(), "false".to_owned()));
+                continue;
+            }
             if key == "CARGO_BUILD_JOBS" {
                 if *name != "Strict workspace Clippy" || value != CLIPPY_BUILD_JOBS {
                     return Err(format!("unsupported build-job projection: {name}"));
@@ -151,10 +195,22 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 "ADMISSION_HEAD" => Some(("${{ inputs.admission-head }}", Some(""))),
                 "SYNC_SOURCE" => Some(("${{ inputs.history-sync-source }}", Some(""))),
                 "SYNC_BASE" => Some(("${{ inputs.history-sync-base }}", Some(""))),
+                // The honesty digest has no qualification profile or admitted
+                // base in the detached rehearsal; empty inputs select its
+                // local merge-base mode, as before the step took any input.
+                "RIPR_HONESTY_PROFILE" => Some(("${{ inputs.proof-profile }}", Some(""))),
+                "RIPR_HONESTY_ADMITTED_BASE" => {
+                    Some(("${{ steps.admitted.outputs.base }}", Some("")))
+                }
                 _ => None,
             };
             if let Some((expected, projected)) = projection {
-                if *name != "PR evidence" || value != expected {
+                let owner = if key.starts_with("RIPR_HONESTY_") {
+                    "Evidence promotion honesty"
+                } else {
+                    "PR evidence"
+                };
+                if *name != owner || value != expected {
                     return Err(format!("unsupported event projection: {key}"));
                 }
                 if let Some(projected) = projected {
@@ -165,6 +221,23 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
             } else {
                 environment.push((key.to_owned(), value.to_owned()));
             }
+        }
+        if *name == "Formatting preflight" {
+            for key in ["NATIVE_FORMATTING_RECEIPT", "USE_SCRATCH", "TEST_SHARDS"] {
+                if !environment.iter().any(|(existing, _)| existing == key) {
+                    return Err(format!("missing detached formatting projection: {key}"));
+                }
+            }
+        }
+        if *name == "Golden and fixture contracts"
+            && !environment.iter().any(|(key, _)| key == "FRESH_TREE")
+        {
+            return Err("missing detached golden worktree projection".into());
+        }
+        if *name == "Golden and fixture contracts"
+            && !environment.iter().any(|(key, _)| key == "HOSTED_RUSTUP")
+        {
+            return Err("missing owned Rustup projection".into());
         }
         if runs[0].text.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
@@ -817,6 +890,203 @@ mod tests {
     }
 
     #[test]
+    fn detached_formatting_runs_native_check_and_keeps_failure() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for (native_exit, command, expected) in [
+            (0, "cargo fmt --check", 0),
+            (37, "cargo fmt --check", 37),
+            (0, "cargo 'fmt --check'", 98),
+        ] {
+            let mut formatting = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Formatting preflight")
+                .ok_or("missing formatting step")?;
+            for (key, value) in [
+                ("NATIVE_FORMATTING_RECEIPT", ""),
+                ("USE_SCRATCH", "true"),
+                ("TEST_SHARDS", "1"),
+            ] {
+                assert!(formatting.environment.contains(&(key.into(), value.into())));
+            }
+            assert_eq!(formatting.script.matches("cargo fmt --check").count(), 1);
+            formatting.script = formatting.script.replacen("cargo fmt --check", command, 1);
+            formatting.script = format!(
+                "format_calls=0\ncargo() {{ test \"$#\" = 2 && test \"$1\" = fmt && test \"$2\" = --check || return 98; format_calls=$((format_calls + 1)); return {native_exit}; }}\n{}\ntest \"$format_calls\" = 1",
+                formatting.script
+            );
+            assert_eq!(execute(&formatting, "base", "head")?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_formatting_projections_refuse_changed_ownership() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let golden_owner = concat!(
+            "      - name: Golden and fixture contracts\n",
+            "        id: goldens_fixtures\n",
+            "        env:\n",
+        );
+        assert_eq!(source.matches(golden_owner).count(), 1);
+        for (key, expression, projected) in [
+            (
+                "NATIVE_FORMATTING_RECEIPT",
+                "${{ inputs.native-formatting-receipt }}",
+                "",
+            ),
+            ("USE_SCRATCH", "${{ inputs.use-scratch }}", "true"),
+            ("TEST_SHARDS", "${{ inputs.test-shards }}", "1"),
+        ] {
+            let field = format!("          {key}: {expression}");
+            assert_eq!(source.matches(&field).count(), 1);
+            let unsupported = format!("unsupported event projection: {key}");
+            for value in ["${{ inputs.unknown }}", "forged", projected] {
+                let changed = source.replacen(&field, &format!("          {key}: {value}"), 1);
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(unsupported.clone()));
+            }
+            for (changed, expected) in [
+                (
+                    source.replacen(&field, "", 1),
+                    format!("missing detached formatting projection: {key}"),
+                ),
+                (
+                    source.replacen(&field, &format!("{field}\n{field}"), 1),
+                    unsupported.clone(),
+                ),
+                (
+                    source.replacen(golden_owner, &format!("{golden_owner}{field}\n"), 1),
+                    unsupported.clone(),
+                ),
+            ] {
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(expected));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_goldens_bind_only_the_reviewed_worktree_projection() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let steps = portfolio(&source, jobs)?;
+        let golden = steps
+            .iter()
+            .find(|step| step.name == "Golden and fixture contracts")
+            .ok_or("missing golden step")?;
+        if !golden
+            .environment
+            .contains(&("FRESH_TREE".into(), String::new()))
+        {
+            return Err("detached golden step could inherit an ambient worktree".into());
+        }
+        let field = "          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}";
+        for (changed, expected) in [
+            (
+                source.replacen(field, "", 1),
+                "missing detached golden worktree projection",
+            ),
+            (
+                source.replacen(field, &format!("{field}\n{field}"), 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replacen(field, "          FRESH_TREE: /other", 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replacen(field, "          FRESH_TREE: ${{ inputs.unknown }}", 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replace(
+                    "id: formatting",
+                    &format!("id: formatting\n        env:\n{field}"),
+                ),
+                "unsupported event projection: FRESH_TREE",
+            ),
+        ] {
+            if portfolio(&changed, jobs).err().as_deref() != Some(expected) {
+                return Err(format!(
+                    "detached golden projection should refuse: {expected}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_goldens_keep_owned_rustup_and_native_exit() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for native_exit in [0, 37] {
+            let mut golden = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Golden and fixture contracts")
+                .ok_or("missing golden step")?;
+            assert!(
+                golden
+                    .environment
+                    .contains(&("HOSTED_RUSTUP".into(), "false".into()))
+            );
+            golden.script = format!(
+                "test \"$HOSTED_RUSTUP\" = false || exit 97\ncargo() {{ test \"$*\" = 'xtask goldens check-with-fixtures' || return 98; return {native_exit}; }}\n{}",
+                golden.script
+            );
+            assert_eq!(execute(&golden, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_misplaced_hosted_rustup_projections_refuse() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let field = "          HOSTED_RUSTUP: ${{ !inputs.use-scratch }}";
+        for value in [
+            "${{ inputs.use-scratch }}",
+            "${{ !inputs.use-scratch || true }}",
+            "${{ secrets.UNKNOWN }}",
+            "true",
+            "false",
+            "",
+        ] {
+            let changed = source.replace(field, &format!("          HOSTED_RUSTUP: {value}"));
+            assert_ne!(changed, source);
+            assert_eq!(
+                portfolio(&changed, jobs).err().as_deref(),
+                Some("unsupported event projection: HOSTED_RUSTUP")
+            );
+        }
+        for (changed, expected) in [
+            (source.replace(field, ""), "missing owned Rustup projection"),
+            (
+                source.replace(field, &format!("{field}\n{field}")),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+            (
+                source.replace(
+                    "id: formatting",
+                    &format!("id: formatting\n        env:\n{field}"),
+                ),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+        ] {
+            assert_ne!(changed, source);
+            assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn detached_evidence_does_not_inherit_admission_or_change_subject_projection()
     -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -836,6 +1106,11 @@ mod tests {
             ("${{ inputs.admission-head }}", "ADMISSION_HEAD"),
             ("${{ inputs.history-sync-source }}", "SYNC_SOURCE"),
             ("${{ inputs.history-sync-base }}", "SYNC_BASE"),
+            ("${{ inputs.proof-profile }}", "RIPR_HONESTY_PROFILE"),
+            (
+                "${{ steps.admitted.outputs.base }}",
+                "RIPR_HONESTY_ADMITTED_BASE",
+            ),
         ] {
             for replacement in ["${{ inputs.unknown }}", "history_sync_admitted"] {
                 let changed = source.replace(expression, replacement);

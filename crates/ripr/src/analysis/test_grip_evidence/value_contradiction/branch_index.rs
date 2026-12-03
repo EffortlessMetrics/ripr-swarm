@@ -16,8 +16,10 @@ use std::rc::Rc;
 
 /// The owner's branch structure, or `None` when the owner cannot be read
 /// (no clean parse, no function or body, a parameter that is not a plain
-/// name, an `if` without a then block) or rebinds or mutates a parameter.
-/// Each of those made the per-pair answer `None` whatever the call.
+/// name, an `if` without a then block). Each of those made the per-pair
+/// answer `None` whatever the call. A rebound or mutated parameter is
+/// recorded per `if` instead, because a `let` in a block that closes before
+/// that `if`'s path shadows nothing its fold reads (#14569).
 pub(super) fn owner_branch_index(body: &str) -> Rc<Option<BranchIndex>> {
     run_memo::memoize(Product::OwnerBranchIndex, 0, body, || {
         Rc::new(BranchIndex::read(body))
@@ -36,8 +38,16 @@ pub(super) struct BranchIndex {
 
 struct IndexedIf {
     condition: Option<String>,
+    /// Whether the owner rebinds or mutates a parameter in scope for this
+    /// `if`'s condition or any condition on its path.
+    rebound: bool,
     /// Every `if` above this one, innermost first.
     enclosing: Vec<Enclosing>,
+    /// #16524: the body lines the condition, the then block and the `else`
+    /// branch (a block or an `else if`) span, first and last inclusive.
+    condition_lines: Option<(usize, usize)>,
+    then_lines: (usize, usize),
+    else_lines: Option<(usize, usize)>,
 }
 
 struct Enclosing {
@@ -64,9 +74,9 @@ impl BranchIndex {
             };
             names.push(ident.name()?.text().to_string());
         }
-        if parameter_is_rebound_or_mutated(&block, &names) {
-            return None;
-        }
+        // The scoped check only relaxes the unscoped one, so an owner that
+        // rebinds nothing anywhere skips the per-`if` walk.
+        let any_rebound = parameter_is_rebound_or_mutated(&block, &names, None);
         let newlines: Vec<usize> = body
             .bytes()
             .enumerate()
@@ -75,6 +85,13 @@ impl BranchIndex {
         let line_of = |node: &ra_ap_syntax::SyntaxNode| {
             let offset = usize::from(node.text_range().start());
             newlines.partition_point(|newline| *newline < offset) + 1
+        };
+        let lines_of = |node: &ra_ap_syntax::SyntaxNode| {
+            let end = usize::from(node.text_range().end()).saturating_sub(1);
+            (
+                line_of(node),
+                newlines.partition_point(|newline| *newline < end) + 1,
+            )
         };
         let mut both_arms = HashSet::new();
         let mut at_line: HashMap<(String, usize), Vec<(usize, bool)>> = HashMap::new();
@@ -114,7 +131,17 @@ impl BranchIndex {
                 condition: if_expr
                     .condition()
                     .map(|condition| condition.syntax().text().to_string()),
+                rebound: any_rebound
+                    && parameter_is_rebound_or_mutated(&block, &names, Some(&if_expr)),
                 enclosing: enclosing_ifs(&if_expr),
+                condition_lines: if_expr
+                    .condition()
+                    .map(|condition| lines_of(condition.syntax())),
+                then_lines: lines_of(then_block.syntax()),
+                else_lines: if_expr.else_branch().map(|branch| match branch {
+                    ast::ElseBranch::Block(block) => lines_of(block.syntax()),
+                    ast::ElseBranch::IfExpr(inner) => lines_of(inner.syntax()),
+                }),
             });
         }
         Some(Self {
@@ -137,21 +164,9 @@ impl BranchIndex {
             return None;
         }
         let environment: BTreeMap<String, i128> = self.names.iter().cloned().zip(values).collect();
-        let target = normalized_expression(seam_expression);
-        if self.both_arms.contains(&target) {
-            return None;
-        }
-        let matches = self
-            .at_line
-            .get(&(target, line))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let [(position, in_then)] = matches else {
-            return None;
-        };
-        let indexed = self.ifs.get(*position)?;
+        let (indexed, in_then) = self.arm_at(seam_expression, line)?;
         let condition = fold_condition(indexed.condition.as_ref()?, &environment)?;
-        let reached = if *in_then { condition } else { !condition };
+        let reached = if in_then { condition } else { !condition };
         if !reached {
             return Some(false);
         }
@@ -170,6 +185,79 @@ impl BranchIndex {
             }
         }
         Some(true)
+    }
+
+    /// #16524: [`Self::reached`] for a body line instead of a seam's text.
+    /// The line must sit in exactly one arm of every `if` whose arms hold
+    /// it, after that `if`'s condition and on no line its other arm
+    /// shares; the innermost such `if` carries the path.
+    pub(super) fn line_reached(&self, values: Vec<i128>, line: usize) -> Option<bool> {
+        if self.names.len() != values.len() {
+            return None;
+        }
+        let holds = |(first, last): (usize, usize)| (first..=last).contains(&line);
+        let mut innermost: Option<(&IndexedIf, bool)> = None;
+        for indexed in &self.ifs {
+            let in_then = holds(indexed.then_lines);
+            let in_else = indexed.else_lines.is_some_and(holds);
+            if !in_then && !in_else {
+                continue;
+            }
+            if in_then == in_else
+                || indexed.condition_lines.is_none_or(|(_, last)| line <= last)
+                || indexed.rebound
+            {
+                return None;
+            }
+            if innermost
+                .is_none_or(|(current, _)| indexed.enclosing.len() > current.enclosing.len())
+            {
+                innermost = Some((indexed, in_then));
+            }
+        }
+        let (indexed, in_then) = innermost?;
+        let environment: BTreeMap<String, i128> = self.names.iter().cloned().zip(values).collect();
+        let condition = fold_condition(indexed.condition.as_ref()?, &environment)?;
+        if condition != in_then {
+            return Some(false);
+        }
+        for enclosing in &indexed.enclosing {
+            if !enclosing.in_then && !enclosing.in_else {
+                return None;
+            }
+            let condition = fold_condition(enclosing.condition.as_ref()?, &environment)?;
+            if condition != enclosing.in_then {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// The edited side of a single outer guard with this exact condition.
+    pub(super) fn outer_arm(&self, expression: &str, line: usize, condition: &str) -> Option<bool> {
+        let (guard, in_then) = self.arm_at(expression, line)?;
+        (guard.enclosing.is_empty() && guard.condition.as_deref() == Some(condition))
+            .then_some(in_then)
+    }
+
+    fn arm_at(&self, seam_expression: &str, line: usize) -> Option<(&IndexedIf, bool)> {
+        let target = normalized_expression(seam_expression);
+        if self.both_arms.contains(&target) {
+            return None;
+        }
+        let matches = self
+            .at_line
+            .get(&(target, line))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let [(position, in_then)] = matches else {
+            return None;
+        };
+        let indexed = self.ifs.get(*position)?;
+        if indexed.rebound {
+            return None;
+        }
+        Some((indexed, *in_then))
     }
 }
 
