@@ -1403,7 +1403,10 @@ fn extension_history_select(
     )
 }
 
-fn extension_history_has_only_commits_and_trees(fixture: &Fixture, history: &str) -> TestResult<bool> {
+fn extension_history_has_only_commits_and_trees(
+    fixture: &Fixture,
+    history: &str,
+) -> TestResult<bool> {
     let objects = fixture.git(&[
         "--git-dir",
         history,
@@ -1413,7 +1416,9 @@ fn extension_history_has_only_commits_and_trees(fixture: &Fixture, history: &str
     ])?;
     assert!(objects.lines().any(|kind| kind == "commit"));
     assert!(objects.lines().any(|kind| kind == "tree"));
-    Ok(objects.lines().all(|kind| matches!(kind, "commit" | "tree")))
+    Ok(objects
+        .lines()
+        .all(|kind| matches!(kind, "commit" | "tree")))
 }
 
 #[test]
@@ -1446,7 +1451,9 @@ fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() 
             expected,
             "full-checkout and bare paths must retain the same selection"
         );
-        assert!(extension_history_has_only_commits_and_trees(&fixture, &history)?);
+        assert!(extension_history_has_only_commits_and_trees(
+            &fixture, &history
+        )?);
     }
     // The same prepared history must observe a destination that settles later.
     fixture.git(&["update-ref", "refs/heads/main", &base])?;
@@ -1462,12 +1469,17 @@ fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() 
         extension_history_select(&fixture, &history, "merge_group", &base, &head)?,
         "true"
     );
-    assert!(extension_history_has_only_commits_and_trees(&fixture, &history)?);
+    assert!(extension_history_has_only_commits_and_trees(
+        &fixture, &history
+    )?);
     // Prove the no-blob oracle observes transport, not just a filter spelling.
     let unfiltered = fetch.replace("--filter=blob:none ", "");
     assert_ne!(unfiltered, fetch);
     let unfiltered = extension_history_acquire(&fixture, &unfiltered, &base, &head, &fixture.root)?;
-    assert!(!extension_history_has_only_commits_and_trees(&fixture, &unfiltered)?);
+    assert!(!extension_history_has_only_commits_and_trees(
+        &fixture,
+        &unfiltered
+    )?);
     Ok(())
 }
 
@@ -1503,9 +1515,11 @@ fn extension_history_misses_retain_full_checkout_and_conservative_selection() ->
     assert!(selection.contains("        if: '!steps.extension_history.outputs.git_dir'\n"));
     assert!(selection.contains("          fetch-depth: 0\n"));
     assert!(selection.contains("          persist-credentials: false\n"));
-    assert!(selection.contains(
-        "          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}\n"
-    ));
+    assert!(
+        selection.contains(
+            "          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}\n"
+        )
+    );
     assert!(fetch.lines().any(|line| {
         line.trim_start()
             .starts_with("timeout --kill-after=5s 120s git ")
