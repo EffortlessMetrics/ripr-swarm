@@ -208,7 +208,7 @@ callee = "unwrap"
 
 [[allow]]
 id = "panic-0018"
-path = "crates/ripr/src/analysis/mod.rs"
+path = "crates/ripr/src/analysis/tests.rs"
 family = "unwrap"
 classification = "test_only"
 explanation = "Test helper function for creating temporary directories"
@@ -227,7 +227,7 @@ column = 21
 
 [[allow]]
 id = "panic-0019"
-path = "crates/ripr/src/analysis/mod.rs"
+path = "crates/ripr/src/analysis/tests.rs"
 family = "unwrap"
 classification = "test_only"
 explanation = "Test helper function for creating temporary directories"

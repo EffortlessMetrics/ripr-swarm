@@ -90,7 +90,10 @@ not enqueue or authorize merge. After inspecting the results and making the curr
 product/integration judgment, enqueue the exact reviewed head for qualification of
 the actual merge composition. GitHub performs the protected squash when the queue's
 conditions pass. Direct expected-head squash is a refused historical route
-(#14247); do not arm generic auto-merge instead. Preserve actual required checks
+(#14247). A REST-only session may enqueue with the auto-merge call under the
+[enqueue interface](docs/MERGE_FLOW.md#enqueue-interface) conditions: every
+required result green on the exact reviewed head and the final review marker
+posted. It is never an armed wait. Preserve actual required checks
 and approvals; this guidance does not change triggers, settings or result producers.
 
 Source review and focused proof can be complete while hosted qualification is
@@ -430,10 +433,13 @@ unrelated processes. Report lock, timeout, runner or capacity failures as
 infrastructure state rather than source failure. Diagnose background work by
 its retained task/driver identity rather than a guessed process name.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Focused and fixed-candidate commands include, as appropriate:
 
 ```bash
-cargo fmt --check
 cargo xtask precommit
 cargo xtask check-pr
 cargo xtask fixtures
@@ -475,7 +481,11 @@ integration, merge, and reconciliation. A committed candidate with
 selected candidate's owning lead inspects current results, then merges only after
 the exact published head has the final `REVIEW_READY` disposition and all enforced
 conditions hold. A later material change refreshes affected review/proof dimensions.
-Do not arm auto-merge or substitute a queue for the final judgment.
+Do not arm auto-merge as a wait or substitute a queue for the final judgment. The
+admission job parses review bodies: the marker review's first line is exactly
+`SOURCE_REVIEW_READY` or `REVIEW_READY`, no later line states a disposition, and a
+later refusing review from the shared login supersedes an earlier admitting one
+([review marker](docs/MERGE_FLOW.md#review-marker-read-by-admission)).
 
 Useful remote-owned outcomes:
 
@@ -535,4 +545,8 @@ file presence or a structural gate pass.
 - no mandatory approval pause for ordinary engineering decisions;
 - no parallel mutable lifecycle database or label/prose token as proof authority;
 - no release, publication, tag, signing, marketplace, or secret operation
-  without the existing explicit repository authority.
+  without the existing explicit repository authority. Crate rehearsal is
+  `cargo xtask publish-dry-run` from the source root, which builds and packages
+  the publish stage; publication runs from that stage under `docs/RELEASE.md`.
+  A plain `cargo package` or `cargo publish` of the checkout is not the release
+  path.
