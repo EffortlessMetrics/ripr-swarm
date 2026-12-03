@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
-use super::parser;
+use super::{imports::FileImports, parser};
 mod project;
 
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -120,6 +120,33 @@ impl<'s> ScopeFacts<'s> {
             .declarations
             .iter()
             .flat_map(|(name, bindings)| bindings.iter().map(move |binding| (*name, binding))))
+    }
+
+    /// Prepare the enclosing-name lookup for *import* queries once per file.
+    /// A failed registration supplies no import authority. Other enclosing
+    /// interpretations (e.g. a package function) require their own evidence.
+    pub(super) fn import_lookup<'a, Id>(
+        &self,
+        file: &str,
+        project_revision: &str,
+        imports: &'a FileImports<'_, Id>,
+    ) -> impl Fn(&str) -> Enclosing<'a> + use<'a, Id> {
+        let current = imports.identity.file == file
+            && imports.identity.project.as_ref().is_some_and(|p| {
+                p.revision == project_revision && p.captured_source == self.source
+            });
+        move |name| {
+            if current
+                && let Some(row) = imports.registered(name)
+                && let Some(path) = row.path.as_deref()
+            {
+                return Enclosing::Import {
+                    path,
+                    declaration: row.span.clone(),
+                };
+            }
+            Enclosing::Limited
+        }
     }
 
     /// Resolve a parser name-use span, deferring an unshadowed name to the

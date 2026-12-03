@@ -1,5 +1,5 @@
 use std::ops::{ControlFlow, Range};
-use tree_sitter::{ParseOptions, Parser, Tree};
+use tree_sitter::{ParseOptions, Parser};
 
 // The byte cap applies before entering C. Node and region caps bound the
 // projection after parsing. The syntax tree stays within the private Go adapter.
@@ -24,6 +24,50 @@ pub(crate) enum Limit {
     Regions,
     Cancelled,
     ParserUnavailable,
+}
+
+pub(super) fn bounded_tree(
+    source: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<tree_sitter::Tree, Limit> {
+    if source.len() > MAX_BYTES {
+        return Err(Limit::SourceBytes);
+    }
+    if cancelled() {
+        return Err(Limit::Cancelled);
+    }
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_go::LANGUAGE.into())
+        .is_err()
+    {
+        return Err(Limit::ParserUnavailable);
+    }
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let bytes = source.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    let Some(tree) = tree else {
+        return Err(Limit::Cancelled);
+    };
+    if cancelled() {
+        return Err(Limit::Cancelled);
+    }
+    let root = tree.root_node();
+    if root.descendant_count() > MAX_NODES {
+        return Err(Limit::TreeNodes);
+    }
+    Ok(tree)
 }
 
 pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
@@ -64,45 +108,4 @@ pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
             }
         }
     }
-}
-
-pub(super) fn bounded_tree(source: &str, cancelled: &impl Fn() -> bool) -> Result<Tree, Limit> {
-    if source.len() > MAX_BYTES {
-        return Err(Limit::SourceBytes);
-    }
-    if cancelled() {
-        return Err(Limit::Cancelled);
-    }
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_go::LANGUAGE.into())
-        .is_err()
-    {
-        return Err(Limit::ParserUnavailable);
-    }
-    let mut progress = |_: &tree_sitter::ParseState| {
-        if cancelled() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    let options = ParseOptions::new().progress_callback(&mut progress);
-    let bytes = source.as_bytes();
-    let tree = parser.parse_with_options(
-        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
-        None,
-        Some(options),
-    );
-    let Some(tree) = tree else {
-        return Err(Limit::Cancelled);
-    };
-    if cancelled() {
-        return Err(Limit::Cancelled);
-    }
-    let root = tree.root_node();
-    if root.descendant_count() > MAX_NODES {
-        return Err(Limit::TreeNodes);
-    }
-    Ok(tree)
 }

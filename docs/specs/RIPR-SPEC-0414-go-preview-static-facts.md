@@ -49,7 +49,11 @@ package facts only; it never upgrades a limitation to a pass by itself.
 
 For a source snapshot, `ScopeFacts::owner_at` accepts an exact UTF-8 byte range
 and a lookup for the file's already-admitted import, package and predeclared
-names. The lookup receives the written name. #6406 supplies import identity.
+names. The lookup receives the written name. For imports, `import_lookup` checks
+the file, captured source and project revision once and consults #6406's
+registered names. The import owner references the registry row by its exact
+ImportSpec range and path. A missing, conflicting or stale registration yields
+a typed limitation when the use needs import authority.
 A local owner identifies its declaration token, kind, containing block and
 first visible byte. Two type-switch clauses share the guard's declaration
 token and have distinct block spans. Sibling blocks cannot lend declarations

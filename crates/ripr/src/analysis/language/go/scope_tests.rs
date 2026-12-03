@@ -1,4 +1,8 @@
 use super::scope::{Enclosing, Kind, Limitation, Owner, ScopeFacts};
+use super::{
+    GoAdapter,
+    imports::{ProjectFile, Target},
+};
 use std::ops::Range;
 
 type Result = std::result::Result<(), String>;
@@ -60,26 +64,55 @@ func untouched() {{ {name}.Outside() }}
 "#
         );
         let f = facts(&source)?;
-        let alias = token(&source, &format!("import {name} "), name);
+        let file = "p/owner.go";
+        let project = ProjectFile {
+            file,
+            captured_source: &source,
+            package: &1_u32,
+            revision: "r1",
+        };
+        let imports = GoAdapter::imports(
+            file,
+            Some(project),
+            &source,
+            |written| {
+                if written == "example.org/other" {
+                    Target::Repository {
+                        id: &2,
+                        declared_name: "other",
+                    }
+                } else {
+                    Target::External
+                }
+            },
+            || false,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let lookup = f.import_lookup(file, "r1", &imports);
+        let spec = format!("{name} \"{path}\"");
+        let expected_span = token(&source, &spec, &spec);
         for method in ["Before", "Factory", "After", "Outside"] {
             let span = token(&source, &format!("{name}.{method}"), name);
-            let owner = Enclosing::Import {
-                path,
-                declaration: alias.clone(),
-            };
             assert_eq!(
-                f.owner_at(span, |written| {
-                    assert_eq!(written, name);
-                    owner.clone()
-                }),
-                Owner::Enclosing(owner)
+                f.owner_at(span, &lookup),
+                Owner::Enclosing(Enclosing::Import {
+                    path,
+                    declaration: expected_span.clone()
+                })
+            );
+        }
+        let before = token(&source, &format!("{name}.Before"), name);
+        for stale in [
+            f.import_lookup("other.go", "r1", &imports),
+            f.import_lookup(file, "r2", &imports),
+        ] {
+            assert_eq!(
+                f.owner_at(before.clone(), stale),
+                Owner::Limited(Limitation::EnclosingAuthority)
             );
         }
         let nested = token(&source, &format!("{name}.First"), name);
-        let selected = f.owner_at(nested, |_| Enclosing::Import {
-            path,
-            declaration: alias.clone(),
-        });
+        let selected = f.owner_at(nested, &lookup);
         let exact = token(&source, &format!("{name} := {name}"), name);
         assert!(
             matches!(&selected, Owner::Declared(binding) if binding.declaration == exact),
@@ -281,5 +314,34 @@ fn a_statement_snippet_cannot_declare_a_package_owner() -> Result {
         Owner::Limited(Limitation::DamagedSyntax)
     );
     local(&f, s, "param", "use(param)", "param int", Kind::Parameter);
+    Ok(())
+}
+
+#[test]
+fn unresolved_import_registration_cannot_leak_across_a_local_shadow() -> Result {
+    let source = r#"package p
+import tt "testing"
+import "other.test/unknown/v2"
+func f() { { tt := local(); tt.Inner() }; tt.After() }
+"#;
+    let f = facts(source)?;
+    let file = "p/owner.go";
+    let project = ProjectFile {
+        file,
+        captured_source: source,
+        package: &1_u32,
+        revision: "r1",
+    };
+    let imports = GoAdapter::imports(file, Some(project), source, |_| Target::External, || false)
+        .map_err(|e| format!("{e:?}"))?;
+    let lookup = f.import_lookup(file, "r1", &imports);
+    let expected = token(source, "tt :=", "tt");
+    assert!(
+        matches!(f.owner_at(token(source,"tt.Inner","tt"),&lookup),Owner::Declared(b) if b.declaration == expected)
+    );
+    assert_eq!(
+        f.owner_at(token(source, "tt.After", "tt"), lookup),
+        Owner::Limited(Limitation::EnclosingAuthority)
+    );
     Ok(())
 }

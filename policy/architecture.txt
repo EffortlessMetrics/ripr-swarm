@@ -36,6 +36,7 @@ crates/ripr/src/output/**|crate::cli|output must not import CLI adapters
 !crates/ripr/src/output/first_pr/tests.rs|crate::cli|#5193: cfg(test) wrapper drives the first-pr argv entry in the CLI adapter end to end; production output code takes parsed FirstPrOptions and never imports cli
 crates/ripr/src/**|tree_sitter::|#6352: native Go syntax types belong inside the dormant parser
 !crates/ripr/src/analysis/language/go/parser.rs|tree_sitter::|#6352: private parser boundary
+!crates/ripr/src/analysis/language/go/imports.rs|tree_sitter::|#6406: project import specs inside the private Go adapter
 !crates/ripr/src/analysis/language/go/scope/project.rs|tree_sitter::|#6409: bounded lexical projection inside the Go adapter
 crates/ripr/src/**|tree_sitter_go::|#6352: load the Go grammar only inside its private parser
 !crates/ripr/src/analysis/language/go/parser.rs|tree_sitter_go::|#6352: private grammar loader
