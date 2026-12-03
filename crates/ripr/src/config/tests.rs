@@ -1569,6 +1569,8 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "profiles.bun_ub",
         "source_path",
         "source_text",
+        "languages_enabled_explicit",
+        "deprecation_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1876,7 +1878,8 @@ fn parse_config_reads_production_like_targets() -> Result<(), String> {
     let config_text =
         "[analysis]\nproduction_like_targets = [\"tests/api_contract.rs\", \"benches/perf.rs\"]\n";
     let raw = toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?;
-    let config = RiprConfig::from_raw(raw, config_text).map_err(|diagnostic| diagnostic.message)?;
+    let config = RiprConfig::from_raw(raw, config_text, UncompiledLanguagePolicy::Refuse)
+        .map_err(|diagnostic| diagnostic.message)?;
     let targets = config.analysis().production_like_targets();
     assert_eq!(targets.len(), 2);
     assert!(
@@ -1908,7 +1911,7 @@ fn parse_config_rejects_absolute_production_like_target() -> Result<(), String> 
     };
     let text = format!("[analysis]\nproduction_like_targets = ['{outside}']\n");
     let raw = toml::from_str::<RawConfig>(&text).map_err(|error| error.to_string())?;
-    match RiprConfig::from_raw(raw, &text) {
+    match RiprConfig::from_raw(raw, &text, UncompiledLanguagePolicy::Refuse) {
         Err(error) => assert!(
             error.message.contains("production_like_targets"),
             "error must name the field: {}",
@@ -1943,7 +1946,7 @@ marker = 'libtest_mimic'
 
 fn parse_test_harnesses(toml_text: &str) -> Result<Vec<TestHarnessRegistration>, String> {
     let raw = toml::from_str::<RawConfig>(toml_text).map_err(|error| error.to_string())?;
-    RiprConfig::from_raw(raw, toml_text)
+    RiprConfig::from_raw(raw, toml_text, UncompiledLanguagePolicy::Refuse)
         .map(|config| config.analysis.test_harnesses)
         .map_err(|diagnostic| diagnostic.message)
 }
@@ -1992,6 +1995,7 @@ marker = "myco::contract_test"
     let identity = RiprConfig::from_raw(
         toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?,
         config_text,
+        UncompiledLanguagePolicy::Refuse,
     )
     .map_err(|diagnostic| diagnostic.message)?
     .check_artifact_identity_fields();
@@ -2148,57 +2152,6 @@ fn an_unknown_key_gets_no_table_hint() -> Result<(), String> {
 }
 
 #[test]
-fn a_recorded_retired_key_names_its_release_and_replacement() -> Result<(), String> {
-    // #7453: no released key is retired yet, so the production table is empty
-    // and the lookup is proved through an injected table.
-    let retired = [
-        RetiredKey {
-            key: "old_mode",
-            retired_in: "9.9.0",
-            replacement: Some("analysis.mode"),
-        },
-        RetiredKey {
-            key: "gone_key",
-            retired_in: "9.9.0",
-            replacement: None,
-        },
-    ];
-    let err = "unknown field `old_mode`, expected one of `analysis`";
-    let hint = retired_key_hint_in(&retired, err)
-        .ok_or_else(|| "a recorded retired key must produce a hint".to_string())?;
-    assert_eq!(
-        hint,
-        "\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead"
-    );
-    let removed = retired_key_hint_in(&retired, &err.replace("old_mode", "gone_key"))
-        .ok_or_else(|| "a removed key must produce a hint".to_string())?;
-    assert!(removed.ends_with("`gone_key` was retired in ripr 9.9.0; remove it from ripr.toml"));
-    // A key that is not recorded keeps the plain serde error.
-    assert_eq!(
-        retired_key_hint_in(&retired, &err.replace("old_mode", "typo_key")),
-        None
-    );
-    // The shipped table records nothing, so today's errors are unchanged.
-    assert_eq!(retired_key_hint(err), None);
-    // An error that is not an unknown-field refusal never yields a hint.
-    assert_eq!(
-        retired_key_hint_in(&retired, "invalid type: integer `1`, expected a string"),
-        None
-    );
-    // The hint also reads the error the real parser produces, so the lookup is
-    // tied to serde's wording and not only to a hand-built string.
-    let Err(real) = toml::from_str::<RawConfig>("old_mode = 1\n") else {
-        return Err("an unknown top-level key must be refused".to_string());
-    };
-    assert_eq!(
-        retired_key_hint_in(&retired, real.message()),
-        Some("\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead".to_string()),
-        "real parser error: {real}"
-    );
-    Ok(())
-}
-
-#[test]
 fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() -> Result<(), String>
 {
     // A valid key in the wrong table still gets its table hint, and the
@@ -2220,25 +2173,14 @@ fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() ->
     };
     assert!(!typo.message.contains("is a valid key"), "{}", typo.message);
     assert!(!typo.message.contains("was retired in"), "{}", typo.message);
-    assert_eq!(retired_key_hint(&typo.message), None);
     Ok(())
 }
 
 #[test]
-fn a_config_error_summary_keeps_a_recorded_retirement_but_drops_forged_lines() {
-    let retired = [RetiredKey {
-        key: "old_mode",
-        retired_in: "9.9.0",
-        replacement: Some("analysis.mode"),
-    }];
-    let line = retired_key_hint_line(&retired[0]);
-    let error = format!("TOML parse error\n{line}");
-    assert_eq!(
-        config_error_summary_with(&retired, &error),
-        format!("TOML parse error; {line}")
-    );
-    // Without the record the same text is file content and is dropped.
-    assert_eq!(config_error_summary_with(&[], &error), "TOML parse error");
+fn a_config_error_summary_drops_a_forged_retirement_line() {
+    let forged =
+        "TOML parse error\n`reports.old` was retired in ripr 9.9.0; remove it from ripr.toml";
+    assert_eq!(config_error_summary(forged), "TOML parse error");
 }
 
 #[test]
@@ -3431,5 +3373,80 @@ fn config_link_without_a_repository_marker_is_bounded_by_its_own_directory() -> 
     let loaded = load_for_root(&tree);
     let _ = fs::remove_dir_all(&base);
     assert!(loaded?.analysis().mode().is_some());
+    Ok(())
+}
+
+#[test]
+fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), String> {
+    // #16130: the ancestor-config policy drops a language this build lacks and
+    // keeps every other refusal; the in-root policy still names the feature.
+    let values = ["rust", "python", "typescript"].map(str::to_string);
+    let available: Vec<_> = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| language.is_available())
+        .collect();
+    let unavailable: Vec<_> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| !language.is_available())
+        .collect();
+    assert_eq!(
+        parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?,
+        (available.clone(), unavailable)
+    );
+    let refused = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse);
+    if available.len() == values.len() {
+        assert_eq!(refused?, (available, Vec::new()));
+    } else {
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("built without Cargo feature")),
+            "{refused:?}"
+        );
+    }
+    let duplicate = ["python", "python"].map(str::to_string);
+    let duplicate = parse_languages_enabled(&duplicate, UncompiledLanguagePolicy::Omit);
+    assert!(
+        duplicate
+            .as_ref()
+            .is_err_and(|error| error.contains("more than once")),
+        "{duplicate:?}"
+    );
+    let unknown = ["pyhton".to_string()];
+    let unknown = parse_languages_enabled(&unknown, UncompiledLanguagePolicy::Omit);
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|error| error.contains("unknown language `pyhton`")),
+        "{unknown:?}"
+    );
+    Ok(())
+}
+
+/// The temp dir bounds discovery in unit tests (#16130). This test is only
+/// discriminating when a `ripr.toml` sits above the temp dir, as the checkout
+/// root's does under the repository's `.cargo/config.toml`; elsewhere it
+/// still checks that a temp-rooted fixture sees no config.
+#[test]
+fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
+    let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    let root = temp.join(format!(
+        "ripr-config-temp-bound-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("member")).map_err(|error| error.to_string())?;
+    let found = discover_config_entry(&root.join("member"));
+    fs::write(root.join(CONFIG_FILE_NAME), "").map_err(|error| error.to_string())?;
+    let inner = discover_config_entry(&root.join("member"));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, None);
+    // Discovery inside the temp dir still walks to an ancestor file.
+    assert_eq!(inner, Some((root.join(CONFIG_FILE_NAME), false)));
+    assert!(!is_unit_test_temp_root(&root));
+    assert!(is_unit_test_temp_root(&temp));
     Ok(())
 }

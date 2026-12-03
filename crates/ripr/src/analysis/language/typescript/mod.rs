@@ -80,6 +80,7 @@ mod class_heritage;
 mod classifier;
 mod committed_snapshot;
 mod commonjs_default_class;
+mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
 mod custom_matcher_guard;
@@ -92,6 +93,7 @@ mod discovery;
 mod dropped_term_guard;
 mod enum_member_guard;
 mod error_payload_guard;
+mod export_equals;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -111,6 +113,8 @@ mod fact_prefetch_tests;
 mod fact_store_tests;
 mod field_update_guard;
 mod fixture_receivers;
+#[cfg(test)]
+mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
 mod guard_entry_guard;
@@ -123,6 +127,7 @@ mod identifier_write_scale_tests;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
+mod inline_new_receiver;
 mod instance_class_guard;
 mod instance_factories;
 mod jsx_render;
@@ -138,6 +143,8 @@ mod local_constant_tests;
 mod lookup_table_guard;
 mod loop_bound_guard;
 mod match_object_guard;
+#[cfg(test)]
+mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
 mod module_class_nodes;
@@ -157,6 +164,8 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg(test)]
+mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
@@ -203,6 +212,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
 mod boolean_pin_guard;

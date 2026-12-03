@@ -12,9 +12,10 @@
 //!    fragment entry whose message now has a cue (or was deleted) also fails, so
 //!    fixing a message means deleting its line. This is a presence floor, not a
 //!    judgment that the cue is the right one; the live half and review own that.
-//!    The scan covers all production code in a file (each `#[cfg(test)]` item
-//!    is skipped, not everything after the first one) and reads a message from
-//!    inside its own call, so it cannot borrow a neighbour's cue (#14163).
+//!    The scan covers the facade source tree and its explicitly lowered cache
+//!    owner. Each `#[cfg(test)]` item is skipped, not everything after the first
+//!    one. A message is read from its own call, so it cannot borrow a neighbour's
+//!    cue (#14163).
 //! 2. **Live floor.** A table of real bad invocations of the built binary. Each
 //!    must exit with its documented code, print on stderr, and carry the cue.
 //!
@@ -30,6 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
+
+// These production owners moved out of the facade without losing their source
+// floor. Keep the real owner in each key; a same-named facade literal is distinct.
+const LOWERED_SOURCE_OWNERS: &[&str] = &["crates/ripr-contract/src/cache_integrity.rs"];
 
 /// Words that mark a literal as describing a failure or refusal.
 const REASON_CUES: &[&str] = &[
@@ -100,6 +105,7 @@ const ACTION_OPENERS: &[&str] = &[
     "fetch",
     "update",
     "regenerate",
+    "rebuild ",
     "delete",
     "rename",
     "move ",
@@ -184,6 +190,14 @@ fn workspace_root() -> PathBuf {
     crate_dir().join("../..")
 }
 
+/// "..., then pass .." and "free memory, then save again": the second
+/// imperative of a sequence starts after `, then`. A bare "start then save"
+/// inside a failure sentence is not a sequence of steps.
+fn follows_then(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end_matches(' ');
+    trimmed.len() != prefix.len() && (trimmed.ends_with(", then") || trimmed.ends_with("; then"))
+}
+
 fn is_clause_start(prefix: &str) -> bool {
     let trimmed = prefix.trim_end_matches(' ');
     if trimmed.is_empty() {
@@ -197,6 +211,30 @@ fn is_clause_start(prefix: &str) -> bool {
     }
 }
 
+/// The text the action cue is judged on. A later literal starts its own
+/// clause only when the text before it ends in a `{}` placeholder, so a next
+/// step passed to fill the tail (`"read failed: {}", .., "check the path"`)
+/// counts, while an argument that fills a subject (`"{} could not be read",
+/// "update manifest"`) does not. A `\` line continuation drops the newline
+/// and the indentation after it, as the compiler does. The baseline key keeps
+/// the plain joined text.
+fn cue_text(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        if !out.is_empty() {
+            let tail_placeholder = out.trim_end().ends_with('}');
+            out.push_str(if tail_placeholder { "; " } else { " " });
+        }
+        let mut rest = part.as_str();
+        while let Some(at) = rest.find("\\\n") {
+            out.push_str(&rest[..at]);
+            rest = rest[at + 2..].trim_start();
+        }
+        out.push_str(rest);
+    }
+    out.to_lowercase()
+}
+
 /// True when `text` (already lowercase) names an action the reader can take.
 fn has_action_cue(text: &str) -> bool {
     if ANYWHERE_CUES.iter().any(|cue| text.contains(cue)) {
@@ -207,7 +245,7 @@ fn has_action_cue(text: &str) -> bool {
         while let Some(found) = text[from..].find(opener) {
             let at = from + found;
             // A message opens with the failure, so a cue at offset 0 restates it.
-            if at != 0 && is_clause_start(&text[..at]) {
+            if at != 0 && (is_clause_start(&text[..at]) || follows_then(&text[..at])) {
                 return true;
             }
             from = at + opener.len();
@@ -358,23 +396,25 @@ fn lex_at(bytes: &[u8], at: usize) -> (Lexeme, usize) {
     (Lexeme::Code(byte), at + 1)
 }
 
-/// String literals inside the call, joined with spaces. For an incomplete
-/// call, `end` caps the original bytes passed to the lexer as well as the
-/// walk, so even a long string or comment cannot spill past the fallback.
-fn literals_from(source: &str, start: usize, end: usize) -> String {
-    let bytes = &source.as_bytes()[..end];
-    let mut out = String::new();
+/// The string literals inside the call whose opening paren ends just before
+/// `start`, one entry per literal (the baseline key joins them with spaces;
+/// the cue check reads each as its own phrase). The walk stops at the matching
+/// close paren, so a message in expression position (`Err("..".to_string())` as
+/// a match arm or tail expression) is judged on its own text and cannot borrow
+/// a cue from the next statement. For an incomplete call, `end` caps the walk;
+/// a literal that closes at or before `end` is kept, one that would cross it is
+/// not used because it could be partial.
+fn literal_parts(source: &str, start: usize, end: usize) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let end = end.min(bytes.len());
+    let mut out = Vec::new();
     let mut depth = 1usize;
     let mut at = start;
     while at < end {
         let (lexeme, next) = lex_at(bytes, at);
         match lexeme {
-            // Do not use a possibly partial string at a fallback cut.
-            Lexeme::Str(from, to) if next < end || end == source.len() => {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&String::from_utf8_lossy(&bytes[from..to]));
+            Lexeme::Str(from, to) if next <= end => {
+                out.push(String::from_utf8_lossy(&bytes[from..to.min(bytes.len())]).to_string());
             }
             Lexeme::Str(..) | Lexeme::Skip => {}
             Lexeme::Code(b'(') => depth += 1,
@@ -492,13 +532,40 @@ const TRIGGERS: &[&str] = &[
 /// Triggers that hold the message right after them. A bare `Err(` or `ok_or(`
 /// only counts when what follows is a string or a formatted string, so
 /// `Err(error)` forwarding does not pick up unrelated literals nearby.
+/// `text` after leading whitespace and `//` or `/* */` comments, so a
+/// comment that opens a block closure does not hide its message.
+fn skip_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    loop {
+        if let Some(line) = rest.strip_prefix("//") {
+            rest = line.find('\n').map_or("", |end| &line[end..]).trim_start();
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            rest = block
+                .find("*/")
+                .map_or("", |end| &block[end + 2..])
+                .trim_start();
+        } else {
+            return rest;
+        }
+    }
+}
+
 fn message_follows(trigger: &str, after: &str) -> bool {
     let rest = after.trim_start();
     let rest = if trigger == "map_err(" || trigger == "ok_or_else(" {
         // closures: `|error| format!(..)`, `|| "..".to_string()`
         match rest.strip_prefix('|') {
+            // A block body counts when the message is its first expression
+            // (`|error| { format!(..) }`): rustfmt picks that shape for a long
+            // message, and before #16394 the scan never read it.
             Some(inner) => match inner.find('|') {
-                Some(close) => inner[close + 1..].trim_start(),
+                Some(close) => {
+                    let body = inner[close + 1..].trim_start();
+                    match body.strip_prefix('{') {
+                        Some(block) => skip_comments(block),
+                        None => body,
+                    }
+                }
                 None => return false,
             },
             None => return false,
@@ -540,12 +607,13 @@ fn offenders_in_production(relative: &str, body: &str) -> BTreeSet<String> {
                 .get(&(from - 1))
                 .copied()
                 .unwrap_or_else(|| (from + INCOMPLETE_CALL_LIMIT).min(body.len()));
-            let text = literals_from(body, from, end);
+            let parts = literal_parts(body, from, end);
+            let text = parts.join(" ");
             if text.chars().count() < 12 {
                 continue;
             }
             let lower = text.to_lowercase();
-            if !has_reason_cue(&lower) || has_action_cue(&lower) {
+            if !has_reason_cue(&lower) || has_action_cue(&cue_text(&parts)) {
                 continue;
             }
             keys.insert(format!("{relative}|{}", text.trim_end().replace('\n', " ")));
@@ -832,6 +900,20 @@ fn current_offenders(src: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, S
         .collect())
 }
 
+fn current_workspace_offenders(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut out = current_offenders(&root.join("crates/ripr/src"))?;
+    for &relative in LOWERED_SOURCE_OWNERS {
+        let path = root.join(relative);
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        let keys = offenders_in(relative, &source);
+        if !keys.is_empty() {
+            out.insert(relative.to_string(), keys);
+        }
+    }
+    Ok(out)
+}
+
 fn baseline() -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let dir = workspace_root().join(FRAGMENT_DIR);
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -864,7 +946,7 @@ fn baseline() -> Result<BTreeMap<String, BTreeSet<String>>, String> {
 
 #[test]
 fn error_messages_name_a_next_step_or_are_baselined() -> Result<(), String> {
-    let current = current_offenders(&crate_dir().join("src"))?;
+    let current = current_workspace_offenders(&workspace_root())?;
     let accepted = baseline()?;
     let prune = std::env::var("RIPR_PRUNE_REFUSAL_BASELINE").is_ok_and(|value| value == "1");
 
@@ -1227,6 +1309,14 @@ fn following() -> Result<(), &'static str> {{ Err("other widget is missing") }}
 }
 
 #[test]
+fn scan_keeps_a_literal_that_closes_exactly_at_the_fallback_cut() {
+    // The literal spans exactly the 2,000 fallback bytes after the open paren.
+    let body = format!("widget is missing {}", "x".repeat(1_998 - "widget is missing ".len()));
+    let source = format!(r#"fn incomplete() {{ let _ = Err("{body}"; }} fn after() {{}}"#);
+    assert_eq!(offender_messages(&source), [body]);
+}
+
+#[test]
 fn scan_skips_the_body_after_a_braced_const_argument() {
     let source = r#"
 #[cfg(test)]
@@ -1249,6 +1339,65 @@ fn scan_module_fixture(
         std::fs::write(path, body)?;
     }
     Ok(current_offenders(&src)?.into_values().flatten().collect())
+}
+
+#[test]
+fn scan_keeps_lowered_cache_refusals_under_their_actual_owner()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let facade = root.join("crates/ripr/src");
+    let contract = root.join("crates/ripr-contract/src");
+    std::fs::create_dir_all(&facade)?;
+    std::fs::create_dir_all(&contract)?;
+    std::fs::write(
+        facade.join("lib.rs"),
+        r#"fn f() { Err("shared widget is missing"); }"#,
+    )?;
+    let owner = contract.join("cache_integrity.rs");
+    std::fs::write(
+        &owner,
+        r#"
+fn f() { Err("shared widget is missing"); }
+fn added() { Err("new cache widget is missing"); }
+#[cfg(test)]
+fn helper() { Err("test cache widget is missing"); }
+"#,
+    )?;
+    let keys: BTreeSet<_> = current_workspace_offenders(root)?
+        .into_values()
+        .flatten()
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "crates/ripr/src/lib.rs|shared widget is missing".to_string(),
+            "crates/ripr-contract/src/cache_integrity.rs|shared widget is missing".to_string(),
+            "crates/ripr-contract/src/cache_integrity.rs|new cache widget is missing".to_string(),
+        ])
+    );
+    // Fixing the lower message removes only its own key; the facade cannot
+    // supply continued baseline credit for the previous owner.
+    std::fs::write(
+        &owner,
+        r#"fn f() { Err("shared widget is missing; pass a cache path"); }"#,
+    )?;
+    let keys: BTreeSet<_> = current_workspace_offenders(root)?
+        .into_values()
+        .flatten()
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["crates/ripr/src/lib.rs|shared widget is missing".to_string()])
+    );
+    // An unavailable moved owner is a failed census, never an empty pass.
+    std::fs::remove_file(&owner)?;
+    let error = match current_workspace_offenders(root) {
+        Ok(keys) => return Err(format!("missing lower owner was accepted: {keys:?}").into()),
+        Err(error) => error,
+    };
+    assert!(error.contains("cache_integrity.rs"), "{error}");
+    Ok(())
 }
 
 #[test]
@@ -1648,6 +1797,67 @@ fn load<'a,'b>(left: &'a str, right: &'b str) -> Result<&'a str, String> {
         offender_messages(source),
         vec!["{right} is not readable and no route is named".to_string()]
     );
+}
+
+#[test]
+fn scan_reads_a_message_inside_a_block_closure() {
+    // #16394: rustfmt wraps a long message as `|error| { format!(..) }`, and
+    // the scan used to stop at the `{`, so such messages were never judged.
+    let source = r#"
+fn load(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| {
+        format!("read the widget manifest {path} failed: {error}")
+    })?;
+    std::fs::read_to_string(path).map_err(|error| {
+        // A leading comment does not hide the message either.
+        format!("read the sprocket manifest {path} failed: {error}")
+    })?;
+    std::fs::read_to_string(path).map_err(|error| {
+        format!("read the gadget manifest {path} failed: {error}; pass a readable path")
+    })
+}
+"#;
+    assert_eq!(
+        offender_messages(source),
+        vec![
+            "read the sprocket manifest {path} failed: {error}".to_string(),
+            "read the widget manifest {path} failed: {error}".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn action_cue_reads_continuations_separate_literals_and_then() {
+    // #16394: a `\` continuation keeps its next-line opener at a clause
+    // start, a next step passed as its own format argument starts a clause,
+    // and "free memory, then save again" names the second step after `then`.
+    let continued = "widget limit exceeded. \\\n              Pass `--limit` to raise it";
+    assert!(has_action_cue(&cue_text(&[continued.to_string()])));
+    assert!(has_action_cue(&cue_text(&[
+        "failed to read the widget: {}".to_string(),
+        "check that the path exists".to_string(),
+    ])));
+    assert!(has_action_cue(
+        "could not start the worker; free memory, then save again"
+    ));
+    assert!(!has_action_cue(
+        "the worker could not start then save failed"
+    ));
+    // An argument that fills a subject placeholder is not a next step.
+    assert!(!has_action_cue(&cue_text(&[
+        "{} could not be read".to_string(),
+        "update manifest".to_string(),
+    ])));
+    // "rebuilding failed" reports a failure; it does not ask for a rebuild.
+    assert!(!has_action_cue("cache unavailable; rebuilding failed"));
+    assert!(has_action_cue(
+        "cache unavailable; rebuild it with `cargo build`"
+    ));
+    // A plain message still needs a cue of its own.
+    assert!(!has_action_cue(&cue_text(&[
+        "failed to read the widget: {}".to_string(),
+        "is not readable".to_string(),
+    ])));
 }
 
 #[test]

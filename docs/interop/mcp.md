@@ -283,8 +283,8 @@ MCP envelope byte budget. Follow `continuation.next_page.arguments`, which pins
 `inventory_id` and advances by the number actually returned. The identity binds
 root, observed HEAD and all summary rows. Changed observations return typed
 `stale_inventory` with `current_inventory_id`; restart at offset zero without
-the old identity. A missing store is an empty inventory, an unavailable root is
-`workspace_unavailable`, and a store-level read refusal is `attempt_invalid`.
+the old identity. A missing store is an empty inventory, an unavailable root (never
+started, or deleted after start) is `workspace_unavailable` with restart recovery, and a store-level read refusal is `attempt_invalid`.
 
 This is a live observation, not an atomic filesystem snapshot. Output is bounded;
 canonical validation still reads the whole store. Receipt status retains the
@@ -368,7 +368,23 @@ established producer-custody agreement, withheld with the cause
 otherwise). `ripr_get_repair_card` re-verifies, on every read, the captured
 digests of the files the card's evidence is bound to: an edit or commit after
 `ripr_refresh` (the server does not watch the worktree) refuses with
-`stale_snapshot`, names the path and says to run `ripr_refresh` again. A committed refresh whose findings and checkout Rust files were not
+`stale_snapshot`, names the path and says to run `ripr_refresh` again.
+`ripr_prepare_repair` runs the same shared check before it creates or replays
+a transaction, ahead of the ineligible (negative) documents, and refuses with
+the same typed `stale_snapshot` (#15240) when a checked file changed or was
+deleted. The check is point-in-time: the server does not lock workspace
+files, so an edit that lands after the check is caught by a later call. The checked files are those with a captured digest among the bound
+seam's evidence files plus, for every item, its own file and fix-site file.
+Seam evidence paths are compared in their native spelling; rendered item and
+fix-site paths drop a leading `./` and decode stable path text, so on Unix a
+literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
+and only on Windows is it a separator. A ready Rust item whose own file, or an
+existing test its fix site extends, has no captured digest (an absolute or
+`..` path, or an unavailable capture) is refused with `stale_snapshot`,
+`data.custody: "not_verifiable"` and a recovery that does not promise
+`ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
+no captured digest are not custody-checked; a ready packet says so in
+`limitations`. A committed refresh whose findings and checkout Rust files were not
 shown to agree (a consumed file edited, staged, deleted or changed during the
 refresh, or any uncommitted or untracked Rust source or test file, including
 one outside the diff) likewise withholds repair cards (`incomplete_inventory`)
@@ -387,6 +403,9 @@ roots at equivalent inputs share one portable identity, while the concrete
 root evidence stays a separate
 host-local hash), `failed` with a typed failure code and bounded detail (the
 last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
+A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
+a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
+such cause says to retry `ripr_refresh`. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
 An attempt runs to a terminal state; cancelling the MCP request never rolls
 an attempt back or manufactures a snapshot. A cancelled attempt still commits
 as a completed snapshot when it finishes and only transport teardown abandons
@@ -669,7 +688,10 @@ listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the
 related-test array nor its count says `test: ?`. An absent value is `?`, an
 explicit `null` (`static_limitation`, a test's `miss`) is `none`, and an absent
-`next` step is left out rather than written. Identities (`canonical_id`,
+`next` step is left out rather than written. For a finding on removed code
+whose document carries `base_line`, the old-file line of that code, `source`
+reads `<currentness> (old line N)`; `location.line` stays the current-file
+position. Identities (`canonical_id`,
 `snapshot_id`, file paths) are escaped but never clipped, so they can be passed
 back to a tool. Other strings are clipped at 200 characters like the digest.
 The following stay in `structuredContent` only: observed values, evidence
@@ -801,7 +823,8 @@ remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
 object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
-`commit_then_refresh`, `await_producer_fact`, or `terminal_static_limit`; the
+`commit_then_refresh`, `await_producer_fact`, `terminal_static_limit`, or
+`resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
 `after_editing_tests`; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
@@ -852,6 +875,23 @@ refuses with `incomplete_inventory` naming the file instead of reporting
 `commit_then_refresh` (commit or stash that file, then refresh). An item whose
 `probe:` finding id names no seam is resolved once more by its readable gap id,
 the identity `ripr repair` and the card accept (#15307).
+
+`ripr_prepare_repair` creates no session transaction while a live durable
+attempt exists for the item's seam (the CLI rule `ripr repair` uses: awaiting
+its edit at the current HEAD). It answers the refusal shape with
+`ineligibility.reason: durable_attempt_awaiting`, `attempt: null`, an
+`existing_attempt` block and links naming the durable attempt, and
+`next.mcp` routing to `ripr_get_repair_attempt`; a session transaction would
+be superseded by the refresh that follows the edit, and only a durable
+attempt can reach `improved` (#15244).
+A ready
+item whose seam binding is missing, or whose HEAD or durable store cannot be
+read, fails closed (`no_snapshot`, `seam_not_found`, or `analysis_failed`) and
+creates no session transaction, because a rival attempt could not be ruled out.
+A store holding a manifest the inventory cannot read refuses the same way
+(`analysis_failed`, naming the unreadable manifests), since its seam cannot be
+told. The store is read without holding the session lock; a snapshot replaced
+meanwhile refuses with `stale_snapshot` before anything is created.
 
 `ripr_get_repair_attempt` (and `ripr://repair-attempt/{attempt_id}`) reads
 one transaction by identity: session transactions answer first; otherwise
@@ -1055,6 +1095,16 @@ names one. Still JSON-RPC errors: an unknown tool name, a `tools/call` whose
 `arguments` is not an object or whose `name` is missing, a missing `_meta`, a
 catalog `cursor`, and resource-read errors, because in those cases no tool ran.
 
+A tool's `snapshot_id` that is not of the form `snapshot:sha256:<64 lowercase
+hex>` is an `invalid_argument` failure naming that form (ahead of the escaped
+value, so the bounded detail keeps it); a well-formed identity
+that is not current stays `stale_snapshot` (resource reads keep their stale
+handling). Every caller-supplied value echoed into a failure `detail`
+(`canonical_id`, `class`, `language`, `snapshot_id`, `attempt_id`) goes through
+one escaping rule: control characters, line and paragraph separators, and bidi
+or zero-width format characters appear as visible escapes (`\n`, `\u{202e}`), and the echo is capped at 256
+characters (32 for `class` and `language`).
+
 Unknown argument names are echoed exactly up to 128 Unicode scalar values.
 Longer names use that prefix in `failure.data.argument`, with
 `failure.data.argument_truncated: true` and `failure.data.argument_bytes`
@@ -1184,6 +1234,19 @@ JSON-serialized form is at most 16 KiB. Otherwise the reply carries
 answers `-32600` and continues reading the session. An over-cap input
 message is discarded and answered with `-32600`, retaining its ID only
 when it can be recovered from the first 4 KiB; otherwise the ID is null.
+The oversize reply states the limit in bytes (`262144`).
+
+A request before the handshake that lacks the inline `_meta` keys answers
+`-32602` naming the missing keys and both lifecycles: send `initialize`
+(then `notifications/initialized`) or put the keys in `params._meta`. A
+malformed `initialize` names the offending field (`protocolVersion`,
+`capabilities` or `clientInfo`) instead, before or after a handshake. A
+`tools/call` without a string `name` or with non-object `arguments`, and a
+`resources/read` without a string `uri`, answer `-32602` saying what to pass.
+An `initialize`, `tools/call` or `resources/read` whose `params` is present,
+not `null` and not an object (for example an array) stays `-32600` with its
+request id, and the message names the object shape to send. `params: null`
+decodes as absent params and gets the `-32602` reply above.
 
 Incoming messages are capped at 256 KiB. The complete serialized JSON
 response is capped at 128 KiB, with its newline delimiter appended

@@ -356,8 +356,9 @@ second definition of the same name anywhere in the file makes the name
 ambiguous and indexes nothing. A definition containing a token that spans
 lines (a multi-line string literal) is left out, a file that does not parse
 cleanly resolves nothing, and only a file that spells `name!` for a macro whose
-definition mentions `test` is resolved at all. `build.rs`, `main.rs` and
-`lib.rs` are crate roots. Parents are followed up to four modules, and
+definition mentions `test` is resolved at all. `build.rs`, `main.rs`,
+`lib.rs` and a file directly in `src/bin/` (including `src/bin/build.rs`, a
+binary under an explicit `[[bin]]` name rather than a build script) are crate roots (#10298). Parents are followed up to four modules, and
 `#[macro_use]` modules down to about four.
 
 A text precheck may avoid the generator-call parse only when it cannot hide
@@ -374,8 +375,10 @@ and distinguish absent names, incidental hits and real calls on identical inputs
 
 A module resolves only to one file: `name.rs` or `name/mod.rs` under the
 declaring file's anchor (a crate root, `mod.rs`, or a file directly in
-`tests`, `benches` or `examples` has its children beside it; any other file
-has them under `<stem>/`; a file in a root directory is tried under both).
+`tests`, `benches`, `examples` or `src/bin` has its children beside it; any other file
+has them under `<stem>/`; a file in a root directory is tried under both
+when some module declares it, and only beside itself when it is its own crate
+root).
 Nothing is resolved, and the invocation indexes nothing, when the
 declaration has a `#[path]` or any attribute other than `macro_use`,
 `cfg(test)`, `allow`, `warn`, `deny` or `doc`; when zero or several files
@@ -390,8 +393,12 @@ A third route names the generator by path (#10298). The file spells an
 attribute-free `use crate::name;` (or a group `use crate::{a, b};` of plain
 names, each resolved on its own) at the top level, and in the file's crate
 (the crate root its `mod` declarations lead up to: `lib.rs`, `main.rs`,
-`build.rs`, or a file directly in `tests`, `benches` or `examples` that no
-other module declares) exactly one macro of that name exists and it carries a
+`build.rs`, a file directly in `tests`, `benches`, `examples` or `src/bin`,
+or a target its package manifest names with `path`, that no other file declares, plainly or with an attribute, and that no
+`#[path]` value elsewhere names once its escapes are decoded (its last
+component after `/` or `\`, compared without ASCII case); a value that
+does not decode, or a macro fragment in its place, may name any file. Two
+declarers or a `#[path]` one, under any module name, leave the crate unknown) exactly one macro of that name exists and it carries a
 plain `#[macro_export]` (only `doc`, `allow`, `warn` or `deny` besides it).
 ripr hoists that definition like the others and blanks the `use` so the
 expander does not read the import as a second source of the name. In a group
@@ -600,6 +607,48 @@ classified-cache hit/edit/cold-parity/revert behavior, same-line module shadow
 and custom inequality refusals, and native original/wrong-owner, zero-cases,
 diagnostic-return and weak-check controls. Native runtime truth stays separate
 from static exposure.
+
+### Repository provider-failure evidence (#10864)
+
+A supported property invocation whose existing offline provider verification
+failed carries that source-bound failure into both full and compact repository
+seam evidence. The shared property-mention selector uses the same retained
+package authority and failure preference as the finding pipeline. It creates
+no new resolver or provider admission.
+
+When no independent owner path is established, the repository reach is opaque
+with `rust_macro_reach_unresolved`; activation, propagation, observation and
+discrimination remain unknown. No related test, observed value, missing
+boundary discriminator or proposed new test target may be borrowed from the
+unverified invocation or nearby tests. An established ordinary owner path keeps
+its existing evidence independently of the failed property registration.
+
+The full evidence record retains the sanitized operational diagnosis and exact
+recovery guidance produced by the existing provider-diagnostic owner. Its
+canonical item is a static limitation, rather than advice to add a missing
+test. The compact summary carries matching class/limitation aggregates; it does
+not expose per-seam diagnosis text. A metadata capture failure recommends
+repairing temporary-directory access, while an unsuccessful metadata exit keeps
+the same-root offline/locked inspection command. Neither guesses a package
+name from exit 101 or starts an online retry.
+
+Classified cache identity distinguishes these existing typed failure outcomes;
+unchanged source alone cannot retain the previous failure's recovery advice.
+A complete admitted provider identity continues using its existing validation
+digest. Both full and compact semantic cache generations change together.
+
+Source-backed controls:
+
+- `facts/proptest/metadata_failure_tests.rs::repository_provider_failure_uses_the_same_source_bound_diagnosis`
+  covers both evidence paths, no borrowed evidence, full-record actionability,
+  changed-source refusal and the independent ordinary owner path.
+- `seam_cache.rs::property_cache_identity_separates_operational_failure_recovery`
+  distinguishes unsuccessful metadata, capture failure, refused eligibility and
+  verified identity.
+
+Installed healthy/withheld/repeat/restored qualification remains an execution
+requirement on the identified wheel and unchanged fixture/Cargo home/RIPR cache.
+Source tests and cache-key checks do not establish that installed journey.
 
 ### Original empty-string property (#10843)
 
