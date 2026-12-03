@@ -390,6 +390,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    also discards its value. Spelling a reader or container there supplies no
    observation. Formatted strings can execute expressions and retain the usual
    reader scan.
+   The same exclusions apply when checking public or module container names
+   in an oracle-eligible related test. Unrelated tests, foreign imports and
+   fixture or hook checks retain their original visibility limits.
    Existing guards for fixtures, setup receivers and attached value helpers
    still apply.
    Readers are the functions and methods of the

@@ -430,11 +430,7 @@ pub(super) fn python_self_container_reader_gap(
     eligible.peek()?;
     for candidate in eligible {
         let test = candidate.test;
-        let observed = if recorded.wide() {
-            std::borrow::Cow::Borrowed(test.body_text.as_str())
-        } else {
-            private_reader_evidence(test)
-        };
+        let observed = reader_evidence(test);
         if !test.fixtures.is_empty()
             || !test.setup_receivers.is_empty()
             || !test.value_helpers.is_empty()
@@ -502,7 +498,7 @@ pub(super) fn python_self_container_reader_gap(
 
 /// Exclude direct statements or operands that cannot observe a recorded value.
 /// Nested assertions can be caught, so their messages remain potential oracles.
-fn private_reader_evidence(test: &PythonTest) -> std::borrow::Cow<'_, str> {
+fn reader_evidence(test: &PythonTest) -> std::borrow::Cow<'_, str> {
     use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
     use std::borrow::Cow;
 
@@ -748,12 +744,21 @@ fn wide_container_is_unobserved(
     // A conftest fixture or hook may read the container around any test; a
     // module under a test directory (`tests.helpers`) may read it for any
     // test that imports from it.
-    !all_tests.iter().any(|test| {
-        test.constant_rebinding.implicit_reach
-            || mentions_identifier(&test.body_text, name)
+    let names_record = |text: &str| {
+        mentions_identifier(text, name)
             || readers
                 .iter()
-                .any(|reader| mentions_identifier(&test.body_text, reader))
+                .any(|reader| mentions_identifier(text, reader))
+    };
+    !all_tests.iter().any(|test| {
+        let possible_read = names_record(&test.body_text)
+            && (!related_candidates.iter().any(|candidate| {
+                candidate.relation.uses_oracle()
+                    && candidate.test.file == test.file
+                    && candidate.test.line == test.line
+            }) || names_record(&reader_evidence(test)));
+        test.constant_rebinding.implicit_reach
+            || possible_read
             || test.imports.iter().any(|import| {
                 let module = module_of(import);
                 import.imported == "*"

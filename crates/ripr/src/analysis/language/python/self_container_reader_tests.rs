@@ -610,6 +610,38 @@ fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn public_reader_credit_requires_an_evaluated_operand() -> Result<(), String> {
+    let source = CLOCK_PY.replace("_seen", "seen");
+    for (label, assertion, expected) in [
+        (
+            "public-message",
+            "assert c.tick(2) == 3, c.seen",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "public-string",
+            "assert c.tick(2) == 3\n    'seen'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "public-value",
+            "assert c.tick(2) == 3, c.seen\n    assert c.seen == [3]",
+            ExposureClass::Exposed,
+        ),
+        (
+            "public-caught",
+            "assert c.tick(2) == 3\n    try:\n        assert False, c.seen\n    except AssertionError as exc:\n        assert '[3]' in str(exc)",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = tests_then("").replace("assert c.tick(2) == 3", assertion);
+        let finding = analyze(label, &source, &test)?;
+        assert_eq!(finding.class, expected, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
 /// `tick` records into the module container `LOG`; `dump` reads it.
 const MODULE_PY: &str = concat!(
     "LOG = []\n",
