@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0003"
+tests = [
+  "crates/ripr/tests/explain_location_miss_cause.rs::empty_default_range_miss_names_the_last_commit_retry",
+  "crates/ripr/tests/explain_location_miss_cause.rs::nonempty_range_miss_keeps_the_same_scope_listing_only",
+]
+code = [
+  "crates/ripr/src/app/explain.rs",
+]
