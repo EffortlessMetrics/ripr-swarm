@@ -4708,7 +4708,10 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
-        arm_reading_test_names_owner(&context, index, owner, test, unique)
+        // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
+        // its inputs select no arm.
+        !super::gap_admission::is_ignored(test)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
@@ -4758,7 +4761,9 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
                 true,
             );
             related_tests.iter().any(|test| {
-                arm_reading_test_names_owner(&context, index, owner, test, unique)
+                // #16942: an `#[ignore]`d test never runs by default.
+                !super::gap_admission::is_ignored(test)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
