@@ -159,5 +159,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/clock.py","digest":"sha256:c1fbf414ebfae7fac6c23586e80c84f6ad2b44e82d6e4a05778cab9a55d42646"},{"path":"tests/test_clock.py","digest":"sha256:dd56987b24db62658d9398012c9b3303236176f033c04ee3295ea575f70af25b"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/clock.py","digest":"sha256:c1fbf414ebfae7fac6c23586e80c84f6ad2b44e82d6e4a05778cab9a55d42646"},{"path":"tests/test_clock.py","digest":"sha256:df8f09ced7ffc7c85003bc7de95debb0890c8b0515e505f2a0eac429e235656d"}]}
 }

@@ -436,9 +436,11 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 A same-file test can call a changed predicate or return-value owner while
 its unconditional assertion compares only an unrelated pure function on
 literal inputs. The compact evidence producer retains the direct call and
-withholds that assertion's observation and oracle credit. A conditional
-assertion, owner-dependent operand, or function outside the closed primitive
-grammar retains its existing evidence (#15807, RIPR-SPEC-0094).
+withholds that assertion's observation and oracle credit. For the same closed
+comparison inside a guard, the compact producer also checks canonical assertion
+admission for the predicate or return value. An owner-dependent operand or a
+function outside the closed primitive grammar retains its existing evidence
+(#15807, RIPR-SPEC-0094).
 
 ### Canonical working-set identity (shipped)
 
