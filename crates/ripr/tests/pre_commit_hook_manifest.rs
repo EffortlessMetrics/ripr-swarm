@@ -67,7 +67,14 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
         };
         if starts_item {
             finish(current.take(), &mut hooks)?;
-            current = Some((None, None, String::new(), String::new(), String::new(), false));
+            current = Some((
+                None,
+                None,
+                String::new(),
+                String::new(),
+                String::new(),
+                false,
+            ));
         }
         let item = current
             .as_mut()
