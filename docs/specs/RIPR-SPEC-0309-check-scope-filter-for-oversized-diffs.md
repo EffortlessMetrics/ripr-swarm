@@ -214,7 +214,7 @@ still refused (#14307).
 - `crates/ripr/src/analysis/pipeline.rs`: intake partition,
   `scope_matched_nothing_error`, `out_of_scope_limitation`,
   `configured_exclusion_note`.
-- `crates/ripr/src/analysis_outcome.rs`: `AnalysisLimitationKind::RequestedScopeExcluded`.
+- `crates/ripr-contract/src/analysis_outcome.rs`: `AnalysisLimitationKind::RequestedScopeExcluded`.
 - `crates/ripr/src/cli/commands/check.rs`: `--path`, `--exclude`.
 - `crates/ripr/src/app/navigation.rs`: printed drill-in argv.
 - `crates/ripr/src/cli/commands.rs`: `explain` parser and `bind_diff_scope_flags`.

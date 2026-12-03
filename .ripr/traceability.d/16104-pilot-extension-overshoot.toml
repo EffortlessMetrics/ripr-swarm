@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0009"
 tests = [
-  "crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries",
+  "crates/ripr/src/cli/commands/pilot_tests.rs::pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries",
 ]
