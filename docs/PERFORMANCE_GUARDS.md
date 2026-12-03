@@ -160,8 +160,9 @@ test comparison requires one named passing test. It reports the effective
 tool environment in `plan.json` and rejects unsupported Cargo configuration.
 The first slot must be `cold`. A failed command retains its receipt and yields
 a nonzero exit. Optional CPU, memory, time diagnostics and byte measures appear
-as null when unavailable. Cargo's own timing HTML stays in the measured target
-as a human diagnostic. Import can verify a separately retained HTML digest.
+as null when unavailable. If Cargo creates one new bounded timing HTML file, the recorder retains it
+as a human diagnostic and records its digest. A missing or ambiguous report
+leaves the optional digest unavailable.
 The producer's disk observation is the allocated size of the retained target
 after the command. Reporter wall time brackets the native process and stdout
 drain. All observations apply to the recorded Linux worker, cache and profile.

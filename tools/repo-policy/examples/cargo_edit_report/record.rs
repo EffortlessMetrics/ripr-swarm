@@ -3,7 +3,7 @@ use super::input::{bounded, valid_label};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
     io::{Read, Write},
@@ -317,6 +317,47 @@ fn empty_target() -> R<bool> {
         Err(e) => Err(e.to_string()),
     }
 }
+// Timing HTML is optional and opaque. Only retain a single file newly created
+// in this invocation's owned target. A leftover "latest" link is ambiguous.
+fn timing_files(directory: &Path) -> Option<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(files),
+        Err(_) => return None,
+    };
+    for (i, entry) in entries.enumerate() {
+        if i >= 1024 {
+            return None;
+        }
+        let path = entry.ok()?.path();
+        if path.file_name()?.to_str()?.starts_with("cargo-timing-")
+            && path.extension().is_some_and(|ext| ext == "html")
+        {
+            files.insert(path);
+        }
+    }
+    Some(files)
+}
+fn retain_timing(
+    directory: &Path,
+    before: Option<BTreeSet<PathBuf>>,
+    dest: &Path,
+) -> Option<String> {
+    let before = before?;
+    let after = timing_files(directory)?;
+    let mut created = after.difference(&before);
+    let current = created.next()?;
+    if created.next().is_some() {
+        return None;
+    }
+    let bytes = bounded(current, 16 * 1024 * 1024).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    write_new(dest, &bytes).ok()?;
+    Some(sha(&bytes))
+}
 pub(super) fn record(dir: &Path, label: &str, expected_plan: &str) -> R<Value> {
     let vars = environment()?;
     let bytes = bounded(&dir.join("plan.json"), 256 * 1024)?;
@@ -362,6 +403,8 @@ pub(super) fn record(dir: &Path, label: &str, expected_plan: &str) -> R<Value> {
     }
     let capture = dir.join(format!("{label}.stdout"));
     let mut f = File::create_new(&capture).map_err(|e| e.to_string())?;
+    let timing_dir = Path::new("target/cargo-timings");
+    let prior_timings = timing_files(timing_dir);
     let start = Instant::now();
     let mut child = Command::new("cargo")
         .args(&argv[1..])
@@ -389,6 +432,11 @@ pub(super) fn record(dir: &Path, label: &str, expected_plan: &str) -> R<Value> {
     let disk = string("du", &["-s", "-B1", "target"], &vars)
         .ok()
         .and_then(|s| s.split_whitespace().next()?.parse::<i64>().ok());
+    let timing = retain_timing(
+        timing_dir,
+        prior_timings,
+        &dir.join(format!("{label}.html")),
+    );
     let context_current = context(&vars)? == ctx;
     let target_id = string("stat", &["-c", "%d:%i", "target"], &vars).ok();
     let receipt = json!({
@@ -398,7 +446,7 @@ pub(super) fn record(dir: &Path, label: &str, expected_plan: &str) -> R<Value> {
         "target_dir_id": target_id, "wall": elapsed,
         "user": null, "system": null, "waited_maxrss_kib": null,
         "target_allocated_bytes": disk, "stdout_sha256": sha(&raw),
-        "timings_html_sha256": null
+        "timings_html_sha256": timing
     });
     let encoded = json_bytes(&receipt)?;
     write_new(&dir.join(format!("{label}.json")), &encoded)?;
