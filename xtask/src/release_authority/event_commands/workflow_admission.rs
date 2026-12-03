@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::github_reader::CommentObservation;
 use super::super::release_authorization_consumption::{ConsumptionRecord, State};
-use super::super::release_authorization_event::EventReceipt;
+use super::super::release_authorization_event::{EventReceipt, with_receipt_id};
 use super::super::workflow_observation::RunnerFacts;
 use super::{
     Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader, Outcome,
@@ -27,9 +27,11 @@ const WORKFLOW_FLAGS: [&str; 7] = [
     "--out",
 ];
 const WORKFLOW_RECEIPT: &str = "workflow-event-receipt.json";
+const SHIP_INPUTS_RECEIPT: &str = "ship-inputs-receipt.json";
+const RETAINED_INPUTS_RECEIPT: &str = "retained-inputs-receipt.json";
 
 /// A live verified event, never caller-supplied authority JSON.
-struct VerifiedWorkflowEvent {
+pub(in crate::release_authority) struct VerifiedWorkflowEvent {
     inputs: RecordInputs,
     remote: String,
     runner: RunnerFacts,
@@ -44,6 +46,20 @@ struct VerifiedWorkflowEvent {
 struct ExecutionStart {
     comment: CommentObservation,
     record: ConsumptionRecord,
+}
+
+/// Private observation seam. The production constructor below obtains every
+/// field from the actual runner, live API, existing record owner and Git.
+/// Tests may substitute those I/O observations; there is no fixture CLI or
+/// exported constructor that can turn caller data into live authority.
+struct WorkflowObservation {
+    runner: RunnerFacts,
+    triggering_actor: u64,
+    durable: Durable,
+    facts: EventFacts,
+    checkout_head: Option<String>,
+    source_tree: Option<String>,
+    checkout_clean: bool,
 }
 
 impl VerifiedWorkflowEvent {
@@ -62,34 +78,9 @@ impl VerifiedWorkflowEvent {
                 durable.receipt.reasons.join("; ")
             )
         })?;
-        bind_runtime(packet, &runner, triggering_actor)?;
-        let envelope = durable
-            .envelope
-            .as_ref()
-            .ok_or("no event envelope was derived")?;
-        let index = durable
-            .consumption_index
-            .as_ref()
-            .map_err(|error| format!("execution start index: {}: {}", error.kind, error.detail))?;
-        let start = owned_start(
-            index,
-            &durable.policy,
-            packet,
-            &envelope.id,
-            durable.expected_tag_object.as_deref(),
-            runner.run_id,
-        )?;
-        if runner.run_attempt > 1 && start.is_none() {
-            return Err("a rerun has no retained execution start to resume".to_string());
-        }
-        if git.head()?.as_deref() != Some(packet.workflow_commit.as_str())
-            || git.tree_of(&packet.source_commit)?.as_deref() != Some(packet.source_tree.as_str())
-            || !git.worktree_clean()?
-        {
-            return Err(
-                "workflow checkout or candidate tree differs from the authorization".into(),
-            );
-        }
+        let checkout_head = git.head()?;
+        let source_tree = git.tree_of(&packet.source_commit)?;
+        let checkout_clean = git.worktree_clean()?;
         let tag = match packet.event_ref.as_deref() {
             Some(full_ref) => git.read_tag(full_ref),
             None => TagRead::Missing,
@@ -111,6 +102,74 @@ impl VerifiedWorkflowEvent {
             peeled_tree,
             request: runner.request.clone(),
         };
+        Self::from_observation(
+            inputs,
+            remote,
+            WorkflowObservation {
+                runner,
+                triggering_actor,
+                durable,
+                facts,
+                checkout_head,
+                source_tree,
+                checkout_clean,
+            },
+        )
+    }
+
+    fn from_observation(
+        inputs: RecordInputs,
+        remote: String,
+        observed: WorkflowObservation,
+    ) -> Result<Self, String> {
+        let WorkflowObservation {
+            runner,
+            triggering_actor,
+            durable,
+            facts,
+            checkout_head,
+            source_tree,
+            checkout_clean,
+        } = observed;
+        let packet = durable
+            .packet()
+            .ok_or("workflow record is not a live authorization")?;
+        bind_runtime(packet, &runner, triggering_actor)?;
+        if facts.event_name != runner.event_name
+            || facts.payload.as_ref() != Ok(&runner.payload)
+            || facts.actor_id != Ok(runner.actor_id)
+            || facts.workflow_commit != runner.workflow_commit
+            || facts.request != runner.request
+        {
+            return Err("event observations differ from the actual runner facts".into());
+        }
+        let envelope = durable
+            .envelope
+            .as_ref()
+            .ok_or("no event envelope was derived")?;
+        let index = durable
+            .consumption_index
+            .as_ref()
+            .map_err(|error| format!("execution start index: {}: {}", error.kind, error.detail))?;
+        let start = owned_start(
+            index,
+            &durable.policy,
+            packet,
+            &envelope.id,
+            durable.expected_tag_object.as_deref(),
+            runner.run_id,
+        )?;
+        if runner.run_attempt > 1 && start.is_none() {
+            return Err("a rerun has no retained execution start to resume".to_string());
+        }
+        if checkout_head.as_deref() != Some(packet.workflow_commit.as_str())
+            || source_tree.as_deref() != Some(packet.source_tree.as_str())
+            || !checkout_clean
+        {
+            return Err(
+                "workflow checkout or candidate tree differs from the authorization".into(),
+            );
+        }
         let receipt = decide_event(
             &facts,
             &Authority {
@@ -155,6 +214,10 @@ impl VerifiedWorkflowEvent {
     /// check exact run ownership before it exposes a channel capability.
     fn revalidate(&mut self) -> Result<(), String> {
         let fresh = Self::observe(self.inputs.clone(), self.remote.clone())?;
+        self.accept_revalidation(fresh)
+    }
+
+    fn accept_revalidation(&mut self, fresh: Self) -> Result<(), String> {
         if fresh.runner != self.runner
             || fresh.triggering_actor != self.triggering_actor
             || fresh.facts != self.facts
@@ -166,6 +229,12 @@ impl VerifiedWorkflowEvent {
         }
         *self = fresh;
         Ok(())
+    }
+
+    pub(in crate::release_authority) fn packet(&self) -> Result<&Packet, String> {
+        self.durable
+            .packet()
+            .ok_or_else(|| "no live workflow authorization".into())
     }
 }
 
@@ -241,7 +310,7 @@ fn bind_runtime(
 pub(super) fn verify_workflow(args: &[String]) -> Result<(), String> {
     let flags = Flags::parse(args, &WORKFLOW_FLAGS)?;
     let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
-    with_current_receipt(&out, || observe_workflow(&flags, &out))
+    with_current_receipt(&out, WORKFLOW_RECEIPT, || observe_workflow(&flags, &out))
 }
 
 /// A failed observation must not leave an earlier admitted result at the
@@ -249,9 +318,10 @@ pub(super) fn verify_workflow(args: &[String]) -> Result<(), String> {
 /// refuses observation; sibling reports and directories are never removed.
 fn with_current_receipt(
     out: &Path,
+    name: &str,
     observe: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let receipt = out.join(WORKFLOW_RECEIPT);
+    let receipt = out.join(name);
     match std::fs::remove_file(&receipt) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -265,13 +335,16 @@ fn with_current_receipt(
     observe()
 }
 
-fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
+fn verified_from_flags(flags: &Flags<'_>) -> Result<VerifiedWorkflowEvent, String> {
     let policy_text = std::fs::read_to_string(POLICY_PATH)
         .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
     let policy = AuthorizerPolicy::parse(&policy_text)?;
     let inputs = RecordInputs::read(flags, &policy)?;
-    let mut verified =
-        VerifiedWorkflowEvent::observe(inputs, flags.required("--remote")?.to_string())?;
+    VerifiedWorkflowEvent::observe(inputs, flags.required("--remote")?.to_string())
+}
+
+fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
+    let mut verified = verified_from_flags(flags)?;
     verified.revalidate()?;
     println!(
         "live workflow: repository={} run={} attempt={} workflow={} commit={}",
@@ -290,6 +363,85 @@ fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
         verified.durable.receipt.live,
         false,
     )
+}
+
+pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
+    verify_inputs(args, InputInspection::Metadata)
+}
+
+pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
+    verify_inputs(args, InputInspection::RetainedBytes)
+}
+
+enum InputInspection {
+    Metadata,
+    RetainedBytes,
+}
+
+fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), String> {
+    let mut known = WORKFLOW_FLAGS.to_vec();
+    known.extend([
+        "--ship-packet",
+        "--retained-catalog",
+        "--transaction-request",
+    ]);
+    let flags = Flags::parse(args, &known)?;
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    let receipt_name = match inspection {
+        InputInspection::Metadata => SHIP_INPUTS_RECEIPT,
+        InputInspection::RetainedBytes => RETAINED_INPUTS_RECEIPT,
+    };
+    with_current_receipt(&out, receipt_name, || {
+        use super::super::publication_inputs::{VerifiedShipInputs, read_input};
+
+        let mut admitted = verified_from_flags(&flags)?;
+        let ship = read_input(flags.required("--ship-packet")?)?;
+        let catalog = read_input(flags.required("--retained-catalog")?)?;
+        let request = read_input(flags.required("--transaction-request")?)?;
+        let git = Git::new(Path::new("."));
+        let inputs = VerifiedShipInputs::observe(&admitted, &ship, &catalog, &request, &git)?;
+        admitted.revalidate()?;
+        inputs.revalidate(&admitted, &git)?;
+        let receipt = match inspection {
+            InputInspection::Metadata => inputs.receipt(),
+            InputInspection::RetainedBytes => {
+                let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
+                admitted.revalidate()?;
+                inputs.revalidate(&admitted, &git)?;
+                let request_id = &admitted.packet()?.transaction_request_id;
+                let evidence = captured.receipt_evidence(&inputs, request_id)?;
+                retained_receipt(&admitted, &inputs, evidence)
+            }
+        };
+        println!("Read-only input inspection; no execution start or publication was performed.");
+        finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)
+    })
+}
+
+fn retained_receipt(
+    admitted: &VerifiedWorkflowEvent,
+    inputs: &super::super::publication_inputs::VerifiedShipInputs,
+    evidence: serde_json::Value,
+) -> serde_json::Value {
+    with_receipt_id(serde_json::json!({
+        "schema": "ripr.release.retained_inputs.receipt.v1",
+        "publication_inputs": inputs.receipt(),
+        "workflow_event_receipt": admitted.receipt.value,
+        "execution_observation": {
+            "run_id": admitted.runner.run_id,
+            "run_attempt": admitted.runner.run_attempt,
+            "workflow_commit": admitted.runner.workflow_commit,
+        },
+        "capture": evidence,
+        "artifact_byte_custody": "captured_and_matched_in_this_invocation",
+        "artifact_creation_attempt": "not_established",
+        "qualification": "not_evaluated",
+        "live_write_authority": false,
+        "execution_start_written": false,
+        "external_mutation_attempts": false,
+        "publication_credentials_requested": false,
+        "outcome": "admitted",
+    }))
 }
 
 #[cfg(test)]

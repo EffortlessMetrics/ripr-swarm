@@ -114,6 +114,25 @@ credential. It refuses a request with violations before any read. For each
 package it asks two independent sources about the exact version: the registry
 API and the sparse index a dependent resolves through.
 
+The installed transfer executable is resolved to an absolute path before
+launch. The existing owned byte-capture process clears the child environment
+without enumerating inherited values; only Windows `SystemRoot`/`WINDIR` paths
+are explicitly restored on that platform. Stdin is null. Fixed arguments
+disable user configuration, URL globbing and proxies, require HTTPS, and do
+not follow redirects or retry. Endpoint validation admits only literal paths
+on `crates.io`, `index.crates.io` and `static.crates.io`; encoded, traversing,
+credential-bearing, query and fragment inputs refuse before a process starts.
+
+Each GET has a 125-second owned-process deadline, a 32 MiB stdout limit and a
+16 KiB stderr limit. Timeout, stream overflow, incomplete output, nonzero exit
+or a missing valid HTTP status yields a fixed unavailable diagnostic. Raw
+child stderr and HTTP response bodies do not enter transport errors. HTTP
+statuses, including redirects, remain observations for the existing registry
+classifier; a successful process does not turn a non-200 status into public
+package evidence. The ordinary byte-capture APIs preserve their previous
+environment semantics. The cleared-environment entry point is used by this
+read-only consumer; it grants no write or credential authority.
+
 | API | Index | Reported as |
 | --- | --- | --- |
 | The registry's own not-found answer | No file, or no line for the version | `absent` |
@@ -265,6 +284,19 @@ reads as absent or exact.
 
 The decision tests use stand-in inventories. The observer tests use scripted
 HTTP answers and check each row of the observation table.
+
+The registry-process controls use a native Unix fixture executable and no
+network. A child test invocation supplies synthetic ambient token/config/proxy
+values; the actual `HttpsGet` consumer must clear them, preserve the exact
+public response bytes and use the independently pinned argument vector. Other
+controls refuse an unadmitted URL before launch, retain a 302 observation,
+withhold synthetic diagnostic text, enforce both output bounds and the process
+deadline, then restore a useful response. The shared process-owner control
+first observes an inherited synthetic value through the existing API, then
+requires its absence and the declared environment/input through the new API.
+These authored controls require native execution; source review is not a
+runtime pass. Their Unix execution does not establish native Windows process
+or registry behavior, and no control reads a real credential.
 
 The preparation controls add actual unpublished Cargo packages with generic
 names, a glob-selected facade, inherited workspace fields, a renamed exact

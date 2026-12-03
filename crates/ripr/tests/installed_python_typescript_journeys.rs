@@ -2511,8 +2511,8 @@ fn typescript_excluded_by_config_is_not_a_clean_result() -> Result<(), String> {
     need(&out, "analysis incomplete", "incomplete analysis")?;
     need(
         &out,
-        "enabled = [\"rust\", \"typescript\"]",
-        "names the enabling config",
+        "To enable, append \"typescript\" to the existing `languages.enabled` array in the configuration listed above.",
+        "names the adapter to append to the selected config",
     )?;
     Ok(())
 }
