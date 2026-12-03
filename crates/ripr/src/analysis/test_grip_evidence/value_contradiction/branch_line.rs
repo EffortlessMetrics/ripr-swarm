@@ -11,9 +11,11 @@
 use super::{branch_index, declared_integer_range, integer_literal_in_type};
 use crate::analysis::classify::{callee_is_unique, macro_names_rebound};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{NameScopes, parse_clean_source_file_memoized};
 use crate::domain::{Probe, ProbeFamily, RelationReason};
-use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasGenericParams, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericParams, ast::HasName,
+};
 
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
 const STANDARD_DERIVES: [&str; 9] = [
@@ -97,17 +99,7 @@ fn changed_line_reached(
         .source_syntax
         .get(index, &test.file)?
         .name_scopes(test)?;
-    // A bare call of a const or static in the test's own module can invoke
-    // the owner with different arguments, even when the name is capitalized.
-    let test_module = scopes.scopes.iter().find(|scope| !scope.fn_body)?;
-    if test.body_calls().any(|call| {
-        test_module
-            .const_or_static_items
-            .contains(call.name.trim_start_matches("r#"))
-    }) {
-        return None;
-    }
-    let calls = test_owner_calls(test, &owner.name)?;
+    let calls = test_owner_calls(test, &owner.name, &scopes)?;
     if calls.is_empty() {
         return None;
     }
@@ -384,7 +376,11 @@ fn struct_is_plain(file: &ast::SourceFile, name: &str) -> bool {
 
 /// The argument lists of every call in the test, when each is a bare call of
 /// `owner` and the body holds only `let` statements and assertion macros.
-fn test_owner_calls(test: &TestSummary, owner: &str) -> Option<Vec<Vec<String>>> {
+fn test_owner_calls(
+    test: &TestSummary,
+    owner: &str,
+    scopes: &NameScopes,
+) -> Option<Vec<Vec<String>>> {
     let parse = parse_clean_source_file_memoized(test.body.as_str())?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
     let body = function.body()?;
@@ -427,7 +423,7 @@ fn test_owner_calls(test: &TestSummary, owner: &str) -> Option<Vec<Vec<String>>>
     }
     let mut calls = Vec::new();
     for text in texts {
-        calls.extend(owner_calls_in(&text, owner)?);
+        calls.extend(owner_calls_in(&text, owner, scopes)?);
     }
     Some(calls)
 }
@@ -441,47 +437,54 @@ fn assertion_arguments(call: &ast::MacroCall) -> Option<String> {
     Some(call.token_tree()?.syntax().text().to_string())
 }
 
-/// Every call in `text` (masked), when each is a bare call of `owner`. A
-/// call of anything else, a method call or a macro may run the owner where
-/// this reader cannot see it, so it makes the whole answer `None`.
-fn owner_calls_in(text: &str, owner: &str) -> Option<Vec<Vec<String>>> {
-    let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let bytes = masked.as_bytes();
+/// A bare prelude constructor runs no user code. Check every visible scope:
+/// a local alias, a module item or a glob import can bind a callable value
+/// with exactly the same name. A same-file `super::*` is covered by the
+/// parent module in this same scope chain.
+fn prelude_constructor(name: &str, scopes: &NameScopes) -> bool {
+    matches!(name, "Some" | "Ok" | "Err")
+        && scopes.scopes.iter().all(|scope| {
+            !scope.defines.contains(name)
+                && !scope.local_bindings.contains_key(name)
+                && !scope.block_bindings.contains(name)
+                && scope.imports_of(name).next().is_none()
+                && !scope.block_globs
+                && scope.globs.iter().all(|path| {
+                    !scope.modules.is_empty()
+                        && path.as_deref().is_some_and(|parts| parts == ["super"])
+                })
+        })
+}
+
+/// Read each actual call expression in an initializer or assertion's
+/// arguments. A callback, a method, or a nested macro can run the owner
+/// with arguments other than the ones this reader folds.
+fn owner_calls_in(text: &str, owner: &str, scopes: &NameScopes) -> Option<Vec<Vec<String>>> {
+    let parse = parse_clean_source_file_memoized(&format!("fn ripr_args() {{ let _ = {text}; }}"))?;
     let mut calls = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let byte = bytes[at];
-        if !(byte.is_ascii_alphabetic() || byte == b'_') {
-            at += 1;
-            continue;
-        }
-        let start = at;
-        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-            at += 1;
-        }
-        let name = &masked[start..at];
-        let after = masked[at..].trim_start();
-        if after.starts_with('!') {
-            // A macro inside an assertion (`format!`, `vec!`) may call
-            // anything.
+    for node in parse.tree().syntax().descendants() {
+        if ast::MacroCall::can_cast(node.kind()) || ast::MethodCallExpr::can_cast(node.kind()) {
             return None;
         }
-        if !after.starts_with('(') {
+        let Some(call) = ast::CallExpr::cast(node) else {
             continue;
-        }
-        let before = masked[..start].trim_end();
-        if before.ends_with('.') {
+        };
+        let ast::Expr::PathExpr(callee) = call.expr()? else {
+            return None;
+        };
+        let path = callee.path()?;
+        let name = path.as_single_name_ref()?.text().to_string();
+        let name = name.trim_start_matches("r#");
+        if name == owner {
+            calls.push(
+                call.arg_list()?
+                    .args()
+                    .map(|arg| arg.syntax().text().to_string())
+                    .collect(),
+            );
+        } else if !prelude_constructor(name, scopes) {
             return None;
         }
-        if name.starts_with(|first: char| first.is_ascii_uppercase()) && !before.ends_with("::") {
-            continue;
-        }
-        if name != owner || before.ends_with("::") {
-            return None;
-        }
-        let open = at + (masked[at..].len() - after.len());
-        let inside = super::super::delimited_contents_at(&masked, open)?;
-        calls.push(super::super::split_top_level_commas(&inside));
     }
     Some(calls)
 }

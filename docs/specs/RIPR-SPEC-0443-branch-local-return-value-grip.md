@@ -465,6 +465,12 @@ Any shape outside these keeps today's reading. A call whose literals take the
 changed branch, a second call or test that does, or an argument the reader
 cannot fold leaves the finding `exposed`.
 
+A test assertion or initializer may wrap an owner call with a bare prelude
+`Some`, `Ok` or `Err` constructor when its lexical scopes leave that name
+unshadowed. A callback from a local item, an imported alias or a function
+pointer can call the owner with a different input. Such calls keep existing
+credit, including when their names start with an uppercase letter.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::branch_local_return_value_seam_is_not_strongly_gripped_by_an_else_branch_test`

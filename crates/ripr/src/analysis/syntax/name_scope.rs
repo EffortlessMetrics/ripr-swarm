@@ -78,8 +78,6 @@ pub(crate) struct NameScope {
     /// A bare call of such a name runs that item, never a same-named `fn`
     /// a glob or an enclosing scope would otherwise supply.
     pub(crate) value_items: BTreeSet<String>,
-    /// Declared constants and statics can hold callable values.
-    pub(crate) const_or_static_items: BTreeSet<String>,
     /// Names of `mod` items declared directly in this scope.
     pub(crate) child_modules: BTreeSet<String>,
     /// Names an item inside a nested block of this function body binds.
@@ -1126,9 +1124,6 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
     let mut define = |name: Option<ast::Name>, value_item: bool| {
         if let Some(name) = name {
             if value_item {
-                if matches!(item, ast::Item::Const(_) | ast::Item::Static(_)) {
-                    scope.const_or_static_items.insert(unraw(name.text()));
-                }
                 scope.value_items.insert(unraw(name.text()));
             }
             scope.defines.insert(unraw(name.text()));

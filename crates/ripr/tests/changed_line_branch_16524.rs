@@ -286,6 +286,29 @@ fn code_that_may_reenter_the_owner_keeps_todays_credit() -> Result<(), String> {
         repo.class(ProbeFamily::FieldConstruction)?,
         ExposureClass::Exposed
     );
+    for (outer, local, call) in [
+        (
+            "",
+            "use super::origin_shift as POSITIVE_SHIFT;",
+            "POSITIVE_SHIFT(2)",
+        ),
+        (
+            "const POSITIVE_SHIFT: fn(i32) -> Point = origin_shift;",
+            "",
+            "POSITIVE_SHIFT(2)",
+        ),
+        ("", "use super::origin_shift as Some;", "Some(2)"),
+        ("", "const S: fn(i32) -> Point = origin_shift;", "(S)(2)"),
+    ] {
+        let test = format!("assert_eq!(origin_shift(-1).y, 9);\n        assert_eq!({call}.y, 1);");
+        let module = format!("    {local}\n{}", tests(&[&test]));
+        let repo = TempRepo::create(&format!("{inline}\n{outer}"), &module)?;
+        assert_eq!(
+            repo.class(ProbeFamily::FieldConstruction)?,
+            ExposureClass::Exposed,
+            "{call}"
+        );
+    }
     // An ordinary prelude constructor still wraps only the opposite-arm read.
     let wrapped = "assert_eq!(Some(origin_shift(-1).y), Some(9));";
     for source in [&inline, &format!("{POINT}{OWNER}")] {
