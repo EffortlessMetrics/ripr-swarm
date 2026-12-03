@@ -95,6 +95,31 @@ pub(crate) struct StripIdentity {
     pub(crate) digest: String,
 }
 
+/// Cargo 1.95 can omit the dirty bit for a verbatim --manifest-path.
+/// Use the ordinary spelling only for the short ASCII drive case verified
+/// on Windows, when it resolves back to the exact retained manifest.
+#[cfg(windows)]
+pub(crate) fn ordinary_staged_manifest(manifest: &Path) -> Option<&Path> {
+    use std::os::windows::fs::MetadataExt;
+
+    let text = manifest.to_str()?;
+    if !text.is_ascii() || !text.starts_with(r"\\?\") {
+        return None;
+    }
+    let ordinary = Path::new(clone_path::argument(manifest).ok()?);
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    for part in manifest.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = fs::symlink_metadata(part).ok()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (part == manifest && !metadata.is_file())
+        {
+            return None;
+        }
+    }
+    let resolved = fs::canonicalize(ordinary).ok()?;
+    (resolved.as_os_str() == manifest.as_os_str()).then_some(ordinary)
+}
+
 /// Check out `HEAD` of `workspace` into `stage` (which must not exist) as a
 /// sparse local clone, then strip inline test modules from the staged
 /// `crates/ripr/src` and write the marker. Only committed content is staged:
