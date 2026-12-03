@@ -3578,8 +3578,8 @@ fn resolve_default_base_commit_returns_the_ref_and_its_commit() -> std::io::Resu
     let err = resolve_default_base_commit(&bare, None)
         .expect_err("expected a named error when no default base resolves");
     assert!(
-        err.contains("could not resolve a default base"),
-        "expected the candidate-search error, got: {err}"
+        err.contains("could not resolve a default base") && !err.contains("git_invocation_timeout"),
+        "genuine absent candidates must report the completed search, got: {err}"
     );
 
     ignore_remove_dir_all(&dir);
@@ -3873,8 +3873,8 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     let err = resolve_default_base_commit(&dir, Some(Duration::ZERO))
         .expect_err("a zero-deadline default-base search must fail closed");
     assert!(
-        err.contains("could not resolve a default base"),
-        "expected the candidate-search error, got: {err}"
+        err.contains("git_invocation_timeout") && err.contains("symbolic-ref"),
+        "expected the unanswered default-branch probe, got: {err}"
     );
 
     // The same workspace resolves normally without a deadline, proving

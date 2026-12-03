@@ -47,7 +47,9 @@ mod unowned_literal;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
-pub(in crate::analysis) use literal_assertion::asserts_only_dropped_literals;
+pub(in crate::analysis) use literal_assertion::{
+    asserts_only_dropped_literals, compares_fresh_field_projection,
+};
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;
@@ -95,7 +97,8 @@ pub(in crate::analysis) use activation::{
     literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
     pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_selected,
-    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
+    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -208,8 +211,9 @@ pub(in crate::analysis) use owner_pin::{
     claims_payload_eq_candidates, direct_call_name, equality_condition_operands,
     expected_operand_value, function_declaration_is_async, helper_pins_owner_call,
     literal_matches_assertion_operands, matches_owner_ok, owner_builds_declared_error_variant,
-    pin_scope_needs, returned_closure_pin_required, targeted_free_call_reaches_owner,
-    targeted_name_is_alias, targeted_type_name_is_unresolved, trait_impl_self_type_names,
+    owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
+    targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
+    trait_impl_self_type_names,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,

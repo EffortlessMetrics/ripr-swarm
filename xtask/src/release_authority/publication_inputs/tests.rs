@@ -167,7 +167,7 @@ fn artifact_member(name: &str, role: &str, channel: &str, content: &[u8]) -> Jso
 }
 
 impl Case {
-    fn refresh(&mut self) -> Result<(), String> {
+    pub(in crate::release_authority) fn refresh(&mut self) -> Result<(), String> {
         self.ship["publication_inputs"]["retained_catalog_sha256"] =
             json!(sha256_hex(&bytes(&self.catalog)?));
         let ship_sha = sha256_hex(&bytes(&self.ship)?);
