@@ -1,0 +1,37 @@
+{
+  "enabled": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 1,
+      "skipped": 1,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": "value.go",
+          "files": 1,
+          "detail": "Go source has incomplete or invalid syntax."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 1,
+      "selected": 0,
+      "production": 0,
+      "skipped": 1,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": "value.go",
+          "files": 1,
+          "detail": "Go source has incomplete or invalid syntax."
+        }
+      ],
+      "partial": true
+    }
+  }
+}
