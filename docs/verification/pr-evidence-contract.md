@@ -13,8 +13,9 @@ From the affected workspace, run `ripr pr-evidence --canonical-delta` to write
 `target/ripr/pr/canonical-delta.json`. The comparison uses committed snapshots.
 Pass `--base <revision> --head <revision>` to select a specific comparison.
 The artifact records the resolved commit IDs, coverage and limitations. A failed
-snapshot read or analysis leaves the previous artifact in place. To omit the
-optional projection, remove that file.
+snapshot read or analysis leaves the previous artifact in place. The installed
+command uses the bounded Git tree reader, which refuses unsupported entries
+such as symlinks and submodules. To omit the optional projection, remove the file.
 
 ## Canonical Questions
 
