@@ -1689,6 +1689,7 @@ name = "ripr-contract"
 version = "0.11.0"
 dependencies = [
  "serde",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -2835,6 +2836,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-hook",
  "tar",
  "toml",
  "yaml-rust2",
