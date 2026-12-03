@@ -41,9 +41,9 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, changed_line_reached, every_owner_call_separates,
-    fold_owner_body_at, owner_change_visibility, range_change_visibility,
-    return_seam_tail_reached_by_call, tuple_branch_reached,
+    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, range_change_visibility, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -1094,6 +1094,7 @@ fn credited_related_tests<'a>(
     owner_fn: Option<&FunctionSummary>,
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
+    seam_kind: SeamKind,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
     let owner_reach = refuse_other_function_oracle
@@ -1108,9 +1109,33 @@ fn credited_related_tests<'a>(
     // A local the assertion reads is the function that bound it, so its
     // initializer joins the text, the same attribution `ripr check` makes
     // (#12056, #12264).
-    let pins_other_function = |owner: &FunctionSummary, test: &TestSummary, oracle: &OracleFact| {
+    let pins_other_function = |owner: &FunctionSummary,
+                               test: &TestSummary,
+                               oracle: &OracleFact,
+                               direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
-            context.other_function_pin_decision(owner, test, oracle, || {
+            context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
+                if let Some(kind) = direct_kind {
+                    let family = match kind {
+                        SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
+                        SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
+                        _ => return false,
+                    };
+                    return reach.direct_test_asserts_unrelated_constant(
+                        owner,
+                        test,
+                        oracle,
+                        || {
+                            context.pin_syntax().admits_assertion_family(
+                                family,
+                                Some(owner),
+                                test,
+                                oracle,
+                                context.index,
+                            )
+                        },
+                    );
+                }
                 let text = super::classifier::assertion_text_with_local_initializers(
                     context.index,
                     test,
@@ -1125,8 +1150,14 @@ fn credited_related_tests<'a>(
         .iter()
         .map(|(test, reason)| {
             let mut view = std::borrow::Cow::Borrowed(*test);
+            let direct = *reason == RelationReason::DirectOwnerCall
+                && matches!(
+                    seam_kind,
+                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                );
             if let Some((owner, _)) = owner_reach.as_ref()
-                && (reason.is_proximity_only()
+                && (direct
+                    || reason.is_proximity_only()
                     || *reason == RelationReason::AssertionTargetAffinity)
             {
                 // One decision per oracle: the text it reads is rebuilt from
@@ -1135,7 +1166,9 @@ fn credited_related_tests<'a>(
                 let pins: Vec<bool> = test
                     .assertions
                     .iter()
-                    .map(|oracle| pins_other_function(owner, test, oracle))
+                    .map(|oracle| {
+                        pins_other_function(owner, test, oracle, direct.then_some(seam_kind))
+                    })
                     .collect();
                 if pins.contains(&true) {
                     let mut position = 0;
@@ -1240,6 +1273,15 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
+    weaken_seam_in_unselected_arm(
+        seam,
+        &related,
+        owner_fn,
+        context.index,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     let pin_syntax = context.pin_syntax();
     let refuse = refuses_other_function_oracle(
         seam,
@@ -1257,6 +1299,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         &related_reasons,
         refuse,
+        seam.kind(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -1268,7 +1311,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
 
     // One admission per test file for this seam: the verdict depends only on
@@ -1386,6 +1429,7 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         related_with_reason
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
@@ -2951,6 +2995,15 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
+    weaken_seam_in_unselected_arm(
+        seam,
+        &every_related,
+        owner_fn,
+        context.index,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -2987,6 +3040,7 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         &limited_reasons,
         refuse,
+        seam.kind(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -2998,7 +3052,7 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
     let statically_contradicted_related_tests = related
         .iter()
@@ -3047,6 +3101,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         ranked
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
@@ -3593,6 +3648,106 @@ fn weaken_unselected_arm(
         );
     }
 }
+
+/// #15401: a seam on a line inside a `match` arm (a `return` value, a field,
+/// an error variant) runs only when the owner's `match` selects that arm, so
+/// it takes the arm's selection reading instead of the owner call's
+/// activation from a direct owner call. Established activation holds when every
+/// enclosing arm is read as selected by a related test (the arm a test enters
+/// stays credited); otherwise it reads unknown, with no missing value named.
+/// A `match_arm` seam is the arm itself and reads through
+/// [`weaken_unselected_arm`].
+fn weaken_seam_in_unselected_arm(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
+) {
+    if seam.kind() == SeamKind::MatchArm || activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    // Only a related test that names the owner by a direct call carries an
+    // input the arm reading can judge. A seam activated through a helper, a
+    // wrapper type's same-named method or a decoy has no readable input
+    // either way, so its activation is left as it was.
+    if !super::classify::repo_seam_owner_named_by_a_test(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) {
+        return;
+    }
+    if super::classify::repo_seam_enclosing_arms_selected(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) {
+        return;
+    }
+    // A missing value read from a call that enters another arm is no repair
+    // for this seam: the test must first enter its arm.
+    missing.clear();
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_ARM_UNREAD_REASON_PREFIX} `{}` of `{}`: no related test input is read as selecting the arm this seam sits in",
+            seam.expression()
+                .lines()
+                .next()
+                .unwrap_or(seam.expression()),
+            owner.name
+        ),
+    );
+}
+
+/// Activation as it stood before the enclosing-arm downgrade, which the
+/// same-test boundary pairing guard reads. The full and compact paths share
+/// this one rule (#16907).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BeforeArmActivation {
+    activated: bool,
+    no_missing: bool,
+}
+
+impl BeforeArmActivation {
+    pub(crate) fn snapshot(activate: &StageEvidence, missing: &[MissingDiscriminatorFact]) -> Self {
+        Self {
+            activated: activate.state == StageState::Yes,
+            no_missing: missing.is_empty(),
+        }
+    }
+
+    /// The pairing guard's activation input. When the enclosing-arm
+    /// downgrade moved activation off `Yes`, the guard reads the snapshot:
+    /// an activation-only downgrade must not lift discrimination past it,
+    /// and the facts it cleared still count. Otherwise the guard reads the
+    /// current state, so a later weak-read fact (compact path) still counts.
+    pub(crate) fn pairing_guard_input(
+        self,
+        activate: &StageEvidence,
+        missing: &[MissingDiscriminatorFact],
+    ) -> bool {
+        if self.activated && activate.state != StageState::Yes {
+            self.no_missing
+        } else {
+            activate.state == StageState::Yes && missing.is_empty()
+        }
+    }
+}
+
+/// Opens the activation reason of a seam inside a `match` arm that no
+/// related test input is read as selecting (#15401).
+pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).

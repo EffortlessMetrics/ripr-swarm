@@ -27,6 +27,8 @@
 //! The strip is fail-closed: a file that does not parse before or after the
 //! edit stops the stage, and the rehearsal then compiles the packaged crate.
 
+mod clone_path;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -93,6 +95,31 @@ pub(crate) struct StripIdentity {
     pub(crate) digest: String,
 }
 
+/// Cargo 1.95 can omit the dirty bit for a verbatim --manifest-path.
+/// Use the ordinary spelling only for the short ASCII drive case verified
+/// on Windows, when it resolves back to the exact retained manifest.
+#[cfg(windows)]
+pub(crate) fn ordinary_staged_manifest(manifest: &Path) -> Option<&Path> {
+    use std::os::windows::fs::MetadataExt;
+
+    let text = manifest.to_str()?;
+    if !text.is_ascii() || !text.starts_with(r"\\?\") {
+        return None;
+    }
+    let ordinary = Path::new(clone_path::argument(manifest).ok()?);
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    for part in manifest.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = fs::symlink_metadata(part).ok()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (part == manifest && !metadata.is_file())
+        {
+            return None;
+        }
+    }
+    let resolved = fs::canonicalize(ordinary).ok()?;
+    (resolved.as_os_str() == manifest.as_os_str()).then_some(ordinary)
+}
+
 /// Check out `HEAD` of `workspace` into `stage` (which must not exist) as a
 /// sparse local clone, then strip inline test modules from the staged
 /// `crates/ripr/src` and write the marker. Only committed content is staged:
@@ -105,8 +132,8 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
         ));
     }
     let commit = git_output(workspace, &["rev-parse", "--verify", "HEAD"])?;
-    let workspace_arg = workspace.to_string_lossy().into_owned();
-    let stage_arg = stage.to_string_lossy().into_owned();
+    let workspace_arg = clone_path::argument(workspace)?;
+    let stage_arg = clone_path::argument(stage)?;
     let parent = stage
         .parent()
         .ok_or_else(|| format!("publish stage {} has no parent", stage.display()))?;
@@ -127,11 +154,18 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
             "core.eol=lf",
             "--shared",
             "--no-checkout",
-            workspace_arg.as_str(),
-            stage_arg.as_str(),
+            workspace_arg,
+            stage_arg,
         ],
     )?;
-    let mut sparse = vec!["sparse-checkout", "set", "--cone"];
+    // Git 2.34 treats `--cone` on `sparse-checkout set` as a path.
+    // Select cone mode for the command so the stage includes root files.
+    let mut sparse = vec![
+        "-c",
+        "core.sparseCheckoutCone=true",
+        "sparse-checkout",
+        "set",
+    ];
     sparse.extend_from_slice(STAGED_DIRECTORIES);
     git_output(stage, &sparse)?;
     git_output(stage, &["checkout", "--quiet", "--detach", commit.as_str()])?;
