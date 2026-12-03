@@ -166,3 +166,84 @@ fn a_return_reached_only_through_a_wrapper_method_keeps_its_activation() -> Resu
     }
     Ok(())
 }
+
+/// `CMP_PRE` with `before` ahead of the match and `after` ahead of its tail.
+fn cmp_pre_with(before: &str, after: &str) -> String {
+    CMP_PRE
+        .replace(
+            "Ordering {\n    match",
+            &format!("Ordering {{\n    {before}\n    match"),
+        )
+        .replace(
+            "    left.cmp(right)\n}",
+            &format!("    {after}\n    left.cmp(right)\n}}"),
+        )
+}
+
+#[test]
+fn an_emptiness_arm_the_owner_may_never_reach_credits_no_call() -> Result<(), String> {
+    // The arm reading credits an arm only once the match runs: an earlier
+    // return, branch or panicking macro may leave a call before it.
+    for before in [
+        "if left == right { return Ordering::Equal; }",
+        "if left.len() > 9 { return left.cmp(right); }",
+        "assert!(left.len() < 64);",
+    ] {
+        let source = cmp_pre_with(before, "");
+        assert!(source.contains(before), "fixture: {source}");
+        let (full, compact, class) =
+            return_evidence(&source, &cmp_pre_tests(CMP_PRE_BODY), "Ordering::Greater")?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Unknown,
+                "{before}: {evidence:?}"
+            );
+        }
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{before}");
+    }
+    // A plain `let` before the match leaves it always reached.
+    let source = cmp_pre_with("let width = left.len();", "let _ = width;");
+    let (_, _, class) =
+        return_evidence(&source, &cmp_pre_tests(CMP_PRE_BODY), "Ordering::Greater")?;
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    Ok(())
+}
+
+#[test]
+fn an_emptiness_match_inside_a_closure_credits_no_call() -> Result<(), String> {
+    let source = CMP_PRE
+        .replace(
+            "Ordering {\n    match",
+            "Ordering {\n    let pick = || match",
+        )
+        .replace(
+            "(false, false) => {}\n    }\n",
+            "(false, false) => Ordering::Equal,\n    };\n",
+        )
+        .replace(
+            "    left.cmp(right)\n}",
+            "    let _ = pick;\n    left.cmp(right)\n}",
+        );
+    assert!(source.contains("let pick = || match"), "fixture: {source}");
+    let (_, _, class) =
+        return_evidence(&source, &cmp_pre_tests(CMP_PRE_BODY), "Ordering::Greater")?;
+    assert_ne!(class[0], SeamGripClass::StronglyGripped, "{source}");
+    assert_ne!(class[1], SeamGripClass::StronglyGripped, "{source}");
+    Ok(())
+}
+
+#[test]
+fn a_closure_parameter_that_shadows_a_probed_name_credits_no_call() -> Result<(), String> {
+    // Only the owner's own signature binds the probed name; a closure
+    // parameter of the same name elsewhere in the body may shadow it.
+    let source = cmp_pre_with("", "let _ = [\"x\"].map(|left: &str| left.len());");
+    assert!(source.contains("|left: &str|"), "fixture: {source}");
+    let (full, compact, class) =
+        return_evidence(&source, &cmp_pre_tests(CMP_PRE_BODY), "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}

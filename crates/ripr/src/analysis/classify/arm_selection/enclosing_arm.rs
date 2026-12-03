@@ -11,8 +11,8 @@
 
 use super::{
     FunctionSummary, TestSummary, is_call_or_plain_value_use, line_starts_of,
-    mask_comments_and_strings, owner_calls_in, owner_has_self_parameter, parameter_declaration,
-    parameter_name, whole_word_offsets,
+    mask_comments_and_strings, match_always_runs, owner_calls_in, owner_has_self_parameter,
+    parameter_declaration, parameter_name, whole_word_offsets,
 };
 use crate::analysis::classify::activation::function_parameters;
 
@@ -215,6 +215,17 @@ fn emptiness_tuple_arm(
     }
     let list = arm.syntax().parent().and_then(ast::MatchArmList::cast)?;
     let matched = list.syntax().parent().and_then(ast::MatchExpr::cast)?;
+    // The arm reading says which arm runs once the match runs; it credits
+    // nothing unless every call of the owner reaches the match (no earlier
+    // return, branch, loop, closure or `?`), as `ArmSelector` requires.
+    let match_start = usize::from(matched.syntax().text_range().start());
+    let masked_body = mask_comments_and_strings(&owner.body);
+    if !masked_body
+        .get(..match_start)
+        .is_some_and(match_always_runs)
+    {
+        return None;
+    }
     let ast::Expr::TupleExpr(scrutinee) = matched.expr()? else {
         return None;
     };
@@ -243,13 +254,15 @@ fn emptiness_tuple_arm(
             || declared.qualified
             || declared.mutable
             || function.syntax().descendants().any(|node| {
-                // A binding of the name outside the signature (a `let`, a
-                // closure parameter, a pattern) may shadow the parameter.
+                // A binding of the name outside the owner's own signature (a
+                // `let`, a closure parameter, a pattern) may shadow the
+                // parameter.
                 ast::IdentPat::cast(node.clone())
                     .is_some_and(|pat| pat.name().is_some_and(|n| n.text() == name))
-                    && !node
-                        .ancestors()
-                        .any(|ancestor| ast::ParamList::can_cast(ancestor.kind()))
+                    && !node.ancestors().any(|ancestor| {
+                        ast::ParamList::can_cast(ancestor.kind())
+                            && ancestor.parent().as_ref() == Some(function.syntax())
+                    })
             })
         {
             return None;
