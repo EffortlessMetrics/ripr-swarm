@@ -66,6 +66,15 @@ existed with no way to begin the attempt.
    existing terminal reason, and refuses the Python repair-trust flags: a
    gap-bound start is the unbound flow for both languages, and the governed
    Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped.
+   A finding id (`probe:...`, the id `ripr explain` and `ripr context` take) is
+   refused as a finding id, not a gap id, and the refusal says a start line
+   exists only for a finding whose packet is ready. The not-ready refusal
+   points to `ripr check`'s Next step, never to a gap, test node or verify
+   command `ripr check` does not print (#16326). Symmetrically, `ripr check`
+   for a TypeScript or JavaScript preview finding it will not route names the
+   preview authority's packet state (`why_not_actionable`) instead of "no gap
+   ID", since the finding carries its canonical gap. Pinned by
+   `crates/ripr/tests/typescript_preview_refusal_circle.rs`.
 4. Acceptance writes `before.check-findings.json` and `gap-repair-packet.json`
    (packet `seam_id` is the gap id) and a manifest with `seam_id` = gap id and
    `gap_binding.base`. The edit cage is derived from the packet's test

@@ -1,0 +1,154 @@
+//! A TypeScript preview finding whose repair packet is not ready (#16326).
+//!
+//! `ripr check` and `ripr agent repair` must not each point at an identifier
+//! or route the other never prints. The finding is `weakly_exposed` under an
+//! exact assertion on a changed default parameter value the adapter cannot
+//! turn into a repair packet. Every step runs the real binary.
+
+#![cfg(feature = "lang-typescript")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Repo(PathBuf);
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<(), String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .map_err(|error| format!("git {args:?}: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+fn write(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(path, contents).map_err(|error| error.to_string())
+}
+
+fn repo() -> Result<Repo, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-refusal-circle-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let repo = Repo(root);
+    let root = &repo.0;
+    git(root, &["init", "-q"])?;
+    write(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write(
+        root,
+        "package.json",
+        "{\"name\":\"r\",\"devDependencies\":{\"vitest\":\"^1.0.0\"}}\n",
+    )?;
+    write(
+        root,
+        "src/f.ts",
+        "export function f(x: number, n: number = 3): number {\n  return x * n;\n}\n",
+    )?;
+    write(
+        root,
+        "src/f.test.ts",
+        "import { test, expect } from 'vitest';\nimport { f } from './f';\ntest('pins', () => { expect(f(2)).toBe(6); });\n",
+    )?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    write(
+        root,
+        "src/f.ts",
+        "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\n",
+    )?;
+    git(root, &["commit", "-q", "-am", "change"])?;
+    Ok(repo)
+}
+
+fn ripr(root: &Path, args: &[&str]) -> Result<(Option<i32>, String), String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .map_err(|error| format!("ripr {args:?}: {error}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok((output.status.code(), text))
+}
+
+#[test]
+fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Result<(), String> {
+    let repo = repo()?;
+    let root = &repo.0;
+    let (_, check) = ripr(root, &["check", "--base", "HEAD~1"])?;
+    // Precondition: the finding is a TypeScript preview one with no ready packet.
+    assert!(
+        check.contains("Language: typescript") && check.contains("no repair start offered"),
+        "precondition: check offers no repair start:\n{check}"
+    );
+    assert!(
+        !check.contains("has no gap ID"),
+        "check must not claim a finding has no gap ID when it carries one:\n{check}"
+    );
+    assert!(
+        check.contains("repair packet"),
+        "check names the packet state instead:\n{check}"
+    );
+    let (_, agent) = ripr(root, &["check", "--format", "agent", "--base", "HEAD~1"])?;
+    let probe_id = agent
+        .split_whitespace()
+        .find(|word| word.starts_with("probe:src_f.ts:typescript_preview:"))
+        .ok_or_else(|| format!("no probe id in agent output:\n{agent}"))?
+        .to_string();
+
+    let (status, refusal) = ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", &probe_id, "--phase", "before",
+        ],
+    )?;
+    assert_eq!(status, Some(2), "{refusal}");
+    assert!(
+        refusal.contains("is a finding id, not a gap id")
+            && refusal.contains("ripr explain")
+            && !refusal.contains("as `ripr check` prints it"),
+        "the probe-id refusal names what it is and where the id belongs:\n{refusal}"
+    );
+
+    let gap_id = probe_id.replacen("probe:src_f.ts:", "gap:typescript:", 1);
+    let (status, refusal) = ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", &gap_id, "--base", "HEAD~1", "--phase", "before",
+        ],
+    )?;
+    assert_eq!(status, Some(2), "{refusal}");
+    assert!(
+        refusal.contains("the repair packet is not ready")
+            && refusal.contains("offers no repair start for this finding")
+            && !refusal.contains("remain the manual route"),
+        "the not-ready refusal points at no route check does not print:\n{refusal}"
+    );
+    Ok(())
+}

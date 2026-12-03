@@ -585,6 +585,9 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
                     "agent repair --gap-id `{gap}` is not a TypeScript or Python gap: {}",
                     crate::app::task_first::no_seam_inventory_reason(language, "")
                 ),
+                _ if gap.starts_with("probe:") => format!(
+                    "agent repair --gap-id `{gap}` is a finding id, not a gap id: `ripr explain` and `ripr context` take it, `agent repair` does not. `ripr check` prints `ripr agent repair --gap-id {GAP_BOUND_REPAIR_GAP_PREFIX}<id> --base <ref> ...` only for a finding whose repair packet is ready; a finding without that line has no repair start, so add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`"
+                ),
                 _ => format!(
                     "agent repair --gap-id accepts only a canonical TypeScript preview gap (`{GAP_BOUND_REPAIR_GAP_PREFIX}<id>`) or Python gap (`{PYTHON_GAP_BOUND_PREFIX}<file>:...`) as `ripr check` prints it; got `{gap}`"
                 ),

@@ -3525,7 +3525,8 @@ fn repair_route_lookup(
         // gap; its start is the gap-bound packet route above, so "no seam" is
         // the wrong reason. Name the packet state when a plain blocker is
         // known (unresolved expected value, moved assertion selection); other
-        // causes keep the existing line until their wording is owned.
+        // causes fall back to the preview authority's own reason (#16326), so
+        // the line never says "no gap ID" for a finding that carries one.
         if let Some(language) = finding.language.filter(|language| {
             matches!(
                 language,
@@ -3533,6 +3534,11 @@ fn repair_route_lookup(
             )
         }) && let Some(reason) =
             crate::output::typescript_packet_projection::typescript_advisory_blocker(finding)
+                .or_else(|| {
+                    crate::output::typescript_packet_projection::typescript_not_actionable_reason(
+                        finding,
+                    )
+                })
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
