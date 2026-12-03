@@ -264,6 +264,17 @@ pub use verification_result::{
     VerificationProcessDispositionV1, command_spec_sha256,
 };
 
+/// Cause and next step for Python call and collection evidence. The reader
+/// records the same diagnosis that the human limitation section displays.
+pub(crate) const PYTHON_CALL_ARGUMENT_LIMIT: (&str, &str) = (
+    "The test does not establish that its arguments can be evaluated before entering the owner.",
+    "Bind the argument values in the test and rerun its exact assertion.",
+);
+pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
+    "Python evaluates the pytest.param case ID while importing the test module.",
+    "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
+);
+
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
