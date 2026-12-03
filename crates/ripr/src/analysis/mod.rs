@@ -41,6 +41,9 @@ pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
 // consumers outside `analysis` ask it instead of matching attribute text.
 pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
+// #16977: the MCP empty-scope hint names a deletion-only diff through the
+// same wording owner as the stderr disclosure.
+pub(crate) use diff_intake_disclosure::deletion_only_scope_sentence;
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;

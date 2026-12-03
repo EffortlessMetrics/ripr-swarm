@@ -647,11 +647,13 @@ pub struct AnalysisOutcome {
 /// counts come from, so a consumer never re-derives it from Git. A file the
 /// diff only removed lines from is present with no lines. It also names the
 /// changed files the operator's own configuration left out of analysis, with
-/// the setting that matched (#16250).
+/// the setting that matched (#16250), and the files the diff deleted, which
+/// seed no probe and are never changed files.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
+    deleted_files: std::collections::BTreeSet<String>,
 }
 
 impl ChangedLineIndex {
@@ -676,6 +678,18 @@ impl ChangedLineIndex {
     /// analysis, or `None` when no configured exclusion matched it.
     pub fn configured_exclusion_of(&self, path: &str) -> Option<&str> {
         self.configured_exclusions.get(path).map(String::as_str)
+    }
+
+    /// Record that the analyzed diff deleted the file at `path` (stable
+    /// root-relative path text). A deleted file has no new-side code, so it
+    /// seeds no probe and is not a changed file.
+    pub fn record_deleted(&mut self, path: String) {
+        self.deleted_files.insert(path);
+    }
+
+    /// The files the analyzed diff deleted, in path order.
+    pub fn deleted_files(&self) -> impl Iterator<Item = &str> {
+        self.deleted_files.iter().map(String::as_str)
     }
 }
 

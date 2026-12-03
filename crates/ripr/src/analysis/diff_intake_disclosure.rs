@@ -22,29 +22,66 @@ use crate::analysis::language::route;
 use crate::analysis::pipeline::bounded_path_listing;
 use crate::terminal_text::terminal_safe;
 
+/// The reader-facing text of one deleted path: the diff path with `/`
+/// separators. The pipeline records this text on the run-local
+/// [`crate::analysis_outcome::ChangedLineIndex`], so the structured
+/// empty-scope hint names the same files the stderr line names.
+pub(crate) fn deleted_path_text(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// The stderr line for `deleted_paths`, or `None` when nothing was deleted.
 /// `other_changes` is whether the diff also changed files ripr reads.
 pub(crate) fn deleted_files_disclosure(
     deleted_paths: &[PathBuf],
     other_changes: bool,
 ) -> Option<String> {
-    if deleted_paths.is_empty() {
-        return None;
-    }
     let names = deleted_paths
         .iter()
-        .map(|path| terminal_safe(path.to_string_lossy().replace('\\', "/")))
+        .map(|path| deleted_path_text(path))
+        .collect::<Vec<_>>();
+    deleted_files_fact(&names, other_changes).map(|fact| format!("ripr: {fact}."))
+}
+
+/// The deletion fact shared by the stderr line and the MCP empty-scope hint:
+/// `diff deleted N file(s) (listing); reason`. `None` when nothing was
+/// deleted.
+fn deleted_files_fact(deleted_names: &[String], other_changes: bool) -> Option<String> {
+    if deleted_names.is_empty() {
+        return None;
+    }
+    let names = deleted_names
+        .iter()
+        .map(|name| terminal_safe(name.clone()))
         .collect::<Vec<_>>();
     let listed = bounded_path_listing(&names);
-    let count = deleted_paths.len();
+    let count = deleted_names.len();
     let reason = if other_changes {
         "deleted files produce no probes (deleted behavior has no new-side code to analyze), \
          so this result covers only the other changed files"
     } else {
         "deletion-only diffs produce no probes (deleted behavior has no new-side code to analyze)"
     };
+    Some(format!("diff deleted {count} file(s) ({listed}); {reason}"))
+}
+
+/// The empty-scope cause for a committed snapshot whose diff only deleted
+/// files (no changed file ripr reads), or `None` when nothing was deleted.
+/// A base retry cannot help here: the change exists, but deleted code has no
+/// new side to analyze. `requested_base` is the explicit base the snapshot
+/// was analyzed against (`None`: the default base).
+pub(crate) fn deletion_only_scope_sentence(
+    requested_base: Option<&str>,
+    deleted_names: &[String],
+) -> Option<String> {
+    let fact = deleted_files_fact(deleted_names, false)?;
+    let subject = match requested_base {
+        Some(base) => format!("the committed diff against requested base `{base}`"),
+        None => "the committed diff against the default base".to_string(),
+    };
     Some(format!(
-        "ripr: diff deleted {count} file(s) ({listed}); {reason}."
+        "{subject} only deleted files: {fact}, so a different base does not make them \
+         analyzable. This is not an all-clear for the deleted behavior or the tests it held"
     ))
 }
 

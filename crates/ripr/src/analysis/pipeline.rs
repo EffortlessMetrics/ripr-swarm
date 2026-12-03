@@ -20,7 +20,7 @@ use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
 
 use crate::analysis::diff_intake_disclosure::{
     BINARY_SOURCE_RECOVERY, binary_rendered_source_paths, binary_source_detail,
-    deleted_files_disclosure,
+    deleted_files_disclosure, deleted_path_text,
 };
 use crate::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, diff_scope_label,
@@ -2544,6 +2544,12 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
+    }
+    // #16977: the deletion fact the stderr disclosure above names, kept on the
+    // run-local index so a structured consumer (the MCP empty-scope hint)
+    // can say a deletion-only diff is why nothing was analyzed.
+    for path in &deleted_paths {
+        changed_line_index.record_deleted(deleted_path_text(path));
     }
     let kind = if limitations.iter().any(|limitation| {
         matches!(

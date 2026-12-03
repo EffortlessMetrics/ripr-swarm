@@ -2125,6 +2125,13 @@ fn empty_scope_hint(session: &WorkspaceSession) -> Option<Value> {
     if !snapshot_analyzed_no_behavior(snapshot) {
         return None;
     }
+    // #16977: a diff that only deleted files is empty for a reason no base retry
+    // changes: deleted code has no new side to analyze. Name the deleted
+    // files through the same owner as the CLI's stderr disclosure instead
+    // of offering a base retry that cannot help.
+    if let Some(hint) = deletion_only_scope_hint(snapshot) {
+        return Some(hint);
+    }
     // #12416: the cause and retry wording live in the shared
     // `AnalysisOutcomeKind` owner; the LSP scope disclosure consumes the
     // same cause sentence, so the surfaces cannot drift. The bytes are the
@@ -2152,6 +2159,31 @@ fn empty_scope_hint(session: &WorkspaceSession) -> Option<Value> {
             json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_LAST_COMMIT_RETRY_ROUTE);
     }
     Some(hint)
+}
+
+/// The committed empty-scope hint for a snapshot whose diff deleted files
+/// and changed no file ripr reads (`no_scope`, zero changed files). The
+/// deleted paths are the producer's own record on the run-local changed-line
+/// index; `None` when the diff deleted nothing.
+fn deletion_only_scope_hint(snapshot: &Snapshot) -> Option<Value> {
+    if snapshot.outcome.kind != AnalysisOutcomeKind::NoScope
+        || snapshot.outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let deleted = snapshot
+        .outcome
+        .changed_lines
+        .as_ref()?
+        .deleted_files()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let why = crate::analysis::deletion_only_scope_sentence(snapshot.base.as_deref(), &deleted)?;
+    Some(json!({
+        "why": why,
+        "deleted_file_count": deleted.len(),
+        "pass_source": AnalysisOutcomeKind::EMPTY_SCOPE_MCP_SOURCE_RETRY_ROUTE,
+    }))
 }
 
 /// #13096 worktree leg: a worktree snapshot whose saved diff changed files
