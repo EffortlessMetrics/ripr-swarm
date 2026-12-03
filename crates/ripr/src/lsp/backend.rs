@@ -297,6 +297,8 @@ pub(super) struct Backend {
     refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -450,6 +452,8 @@ impl Backend {
             refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
+            #[cfg(test)]
+            last_requested_config: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -555,9 +559,6 @@ impl Backend {
                 return;
             }
         }
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
         // Debounce interactive triggers (did_open/did_save/did_close) so
         // rapid saves collapse into one analysis run. Explicit refresh,
         // config reload, and watched-input bypass the debounce (#1908).
@@ -602,10 +603,27 @@ impl Backend {
                 }
             }
         }
+        // Read the session configuration only now, after every await above
+        // (the pending-marker publication, the root-authority transition and
+        // the interactive debounce). A `workspace/configuration` answer that
+        // commits during the debounce schedules its own `config_reload`
+        // refresh; a config sampled before the sleep would then reach the
+        // scheduler as a newer request carrying the superseded settings and
+        // replace that refresh, publishing e.g. the `actionable` profile while
+        // status reports the pulled `full` one (#16982). No await separates
+        // this read from `refresh_scheduler.request`, so the submitted request
+        // carries the configuration current at submission.
+        let Some(config) = self.analysis_config() else {
+            return;
+        };
         let workspace_revision = self.workspace_revision();
         #[cfg(test)]
         self.last_requested_workspace_revision
             .store(workspace_revision, Ordering::Release);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_config.lock() {
+            *last = Some(config.clone());
+        }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
         let decision = self.refresh_scheduler.request(
             root,
@@ -1898,6 +1916,14 @@ impl Backend {
         &self,
     ) -> super::refresh_scheduler::RefreshTelemetrySnapshot {
         self.refresh_scheduler.telemetry()
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
+        self.last_requested_config
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
     }
 
     #[cfg(test)]
