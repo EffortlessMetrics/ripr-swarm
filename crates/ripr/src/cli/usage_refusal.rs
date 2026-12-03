@@ -22,7 +22,7 @@
 
 use crate::cli::CommandError;
 use crate::output::refusal::{
-    PURPOSE_LIST_ARGUMENTS, PURPOSE_LIST_COMMANDS, RefusalBlock, RefusalNext,
+    PURPOSE_LIST_ARGUMENTS, PURPOSE_LIST_COMMANDS, PURPOSE_STATED_STEP, RefusalBlock, RefusalNext,
 };
 use std::cell::RefCell;
 
@@ -45,6 +45,11 @@ pub(crate) const CODE_CONFLICTING_FLAGS: &str = "conflicting_flags";
 /// such as a word where a whole number belongs (#11979).
 pub(crate) const CODE_INVALID_VALUE: &str = "invalid_value";
 
+/// Machine code of an input the argv named (a file, directory or receipt)
+/// that could not be used, for a run that cannot complete without it
+/// (#15260). The message keeps the human cause; `next` is a help pointer.
+pub(crate) const CODE_INPUT_UNUSABLE: &str = "input_unusable";
+
 thread_local! {
     /// The most recent usage-class refusal a builder noted on this thread.
     static NOTED: RefCell<Option<RefusalBlock>> = const { RefCell::new(None) };
@@ -65,11 +70,13 @@ pub(super) fn reset() {
 }
 
 /// Note an unknown flag or positional. `pointer` is the command's help route.
+/// An empty positional has no token to report (the contract requires a
+/// non-empty `token`).
 pub(crate) fn note_unknown_argument(token: &str, message: &str, pointer: &str) {
     record(RefusalBlock {
         code: CODE_UNKNOWN_ARGUMENT.to_string(),
         message: message.to_string(),
-        token: Some(token.to_string()),
+        token: (!token.is_empty()).then(|| token.to_string()),
         next: Some(RefusalNext {
             purpose: PURPOSE_LIST_ARGUMENTS,
             command: pointer.to_string(),
@@ -95,15 +102,33 @@ pub(crate) fn note_unknown_value(token: &str, message: &str, pointer: Option<&st
     });
 }
 
-/// Note an unknown top-level command.
+/// Note an unknown top-level command. An empty command name has no token
+/// to report: the published contract requires a non-empty `token` (#15985).
 pub(crate) fn note_unknown_command(token: &str, message: &str) {
     record(RefusalBlock {
         code: CODE_UNKNOWN_COMMAND.to_string(),
         message: message.to_string(),
-        token: Some(token.to_string()),
+        token: (!token.is_empty()).then(|| token.to_string()),
         next: Some(RefusalNext {
             purpose: PURPOSE_LIST_COMMANDS,
             command: "ripr --help".to_string(),
+        }),
+        disposition: None,
+        choices: None,
+    });
+}
+
+/// Note an unknown `ripr help <topic>`. It keeps the `unknown_command` code
+/// (the topic names no command), but `next` is `ripr help`, the listing route
+/// the message names (#16374).
+pub(crate) fn note_unknown_help_topic(token: &str, message: &str) {
+    record(RefusalBlock {
+        code: CODE_UNKNOWN_COMMAND.to_string(),
+        message: message.to_string(),
+        token: (!token.is_empty()).then(|| token.to_string()),
+        next: Some(RefusalNext {
+            purpose: PURPOSE_LIST_COMMANDS,
+            command: "ripr help".to_string(),
         }),
         disposition: None,
         choices: None,
@@ -172,15 +197,56 @@ pub(crate) fn note_invalid_value(value: &str, message: &str) {
     });
 }
 
+/// [`note_invalid_value`] for a builder that owns the command listing the
+/// valid values (`ripr agent status` lists attempt IDs): `next` is that
+/// command, composed from typed state and never lifted from the typed value.
+/// Returns the message so a parser can `Err(..)` it in one expression.
+pub(crate) fn invalid_value_with_next(value: &str, message: &str, next: &str) -> String {
+    record(RefusalBlock {
+        code: CODE_INVALID_VALUE.to_string(),
+        message: message.to_string(),
+        token: (!value.is_empty()).then(|| value.to_string()),
+        next: Some(RefusalNext {
+            purpose: PURPOSE_STATED_STEP,
+            command: next.to_string(),
+        }),
+        disposition: None,
+        choices: None,
+    });
+    message.to_string()
+}
+
+/// The refusal for an argv-named input (a receipt, a ledger, a cache root)
+/// that could not be used (#15260). The token is the input as typed, when
+/// the caller has it; the boundary fills the help route from argv. Command
+/// owners keep their own wording; only the code travels. No `next` is lifted
+/// from the message, which embeds caller-controlled paths.
+pub(crate) fn input_unusable(token: Option<&str>, message: &str) -> String {
+    record(RefusalBlock {
+        code: CODE_INPUT_UNUSABLE.to_string(),
+        message: message.to_string(),
+        token: token.filter(|token| !token.is_empty()).map(str::to_string),
+        next: None,
+        disposition: None,
+        choices: None,
+    });
+    message.to_string()
+}
+
 /// Note a selector that matched no finding. The miss prose embeds the
-/// caller's own selector text, so no `next` is ever lifted from it: the field
-/// stays `null` (fail closed, #11584).
-pub(crate) fn note_selector_miss(selector: &str, message: &str) {
+/// caller's own selector text, so no `next` is ever lifted from it (fail
+/// closed, #11584). The owner passes the listing command it composed from
+/// typed state (root, base, scope), never from the selector, as `list_next`
+/// (#15260); `None` leaves the field `null`.
+pub(crate) fn note_selector_miss(selector: &str, message: &str, list_next: Option<&str>) {
     record(RefusalBlock {
         code: CODE_SELECTOR_MISS.to_string(),
         message: message.to_string(),
         token: Some(selector.to_string()),
-        next: None,
+        next: list_next.map(|command| RefusalNext {
+            purpose: PURPOSE_STATED_STEP,
+            command: command.to_string(),
+        }),
         disposition: None,
         choices: None,
     });
@@ -189,9 +255,27 @@ pub(crate) fn note_selector_miss(selector: &str, message: &str) {
 /// Note a typed `repair`/`continue` refusal (exit 3) at its one owner
 /// (#14931). The code and disposition are the `RepairRefusalCode` the
 /// stderr `refusal code=` line already names, the disposition derived from
-/// the code; `next` is always null.
+/// the code; `next` is null (see [`note_typed_refusal_with_next`] for the one
+/// owner-composed step).
 pub(crate) fn note_typed_refusal(code: crate::app::task_first::RepairRefusalCode, message: &str) {
     note_typed_refusal_with_choices(code, message, None);
+}
+
+/// [`note_typed_refusal`] for a refusal whose owner names one next step and
+/// composed it from typed state (the bound root), not from prose (#15260).
+/// `next` is that command, exactly as the prose's `Next:` line prints it.
+pub(crate) fn note_typed_refusal_with_next(
+    code: crate::app::task_first::RepairRefusalCode,
+    message: &str,
+    next: &str,
+) {
+    let mut block = RefusalBlock::from_prose(code.as_str(), message);
+    block.next = Some(RefusalNext {
+        purpose: PURPOSE_STATED_STEP,
+        command: next.to_string(),
+    });
+    block.disposition = Some(code.disposition().as_str());
+    record(block);
 }
 
 /// [`note_typed_refusal`] for a selection refusal that also offers the
@@ -273,6 +357,7 @@ fn fills_help_route(code: &str) -> bool {
             | CODE_INVALID_VALUE
             | CODE_MISSING_REQUIRED
             | CODE_CONFLICTING_FLAGS
+            | CODE_INPUT_UNUSABLE
     )
 }
 
@@ -319,127 +404,34 @@ pub(super) fn document_for(args: &[String], error: &CommandError) -> Option<Stri
 /// failure leaves stdout empty: the prose error is still delivered.
 pub(super) fn emit_for(args: &[String], error: &CommandError) {
     if let Some(document) = document_for(args, error) {
+        let document = if context_compact_requested(args) {
+            crate::output::compact_json::finish(
+                document,
+                &crate::output::format::OutputFormat::JsonCompact,
+            )
+        } else {
+            document
+        };
         let _ = crate::cli::commands_context::write_stdout_refusal_json(document);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
-    }
-
-    #[test]
-    fn json_request_is_explicit_json_or_a_json_format() {
-        for yes in [
-            &["ripr", "check", "--json"][..],
-            &["ripr", "check", "--format", "json"],
-            &["ripr", "check", "--format=json-compact"],
-            &["ripr", "check", "--format", "json-terse"],
-            &["ripr", "check", "--format", "check-findings-json"],
-            &["ripr", "check", "--format", "agent-seam-packets-json"],
-            &["ripr", "--json", "chekc"],
-        ] {
-            assert!(json_requested(&args(yes)), "{yes:?}");
-        }
-        for no in [
-            &["ripr", "check"][..],
-            &["ripr", "check", "--format", "human"],
-            &["ripr", "check", "--format", "sarif"],
-            &["ripr", "check", "--format", "badge-shields"],
-            &["ripr", "check", "--format", "yaml-json"],
-            &["ripr", "check", "--format"],
-            &["ripr", "check", "--formatjson"],
-        ] {
-            assert!(!json_requested(&args(no)), "{no:?}");
-        }
-    }
-
-    #[test]
-    fn document_requires_the_noted_message_to_be_the_escaped_failure() {
-        let message = "unknown command \"chekc\". Run `ripr --help`.";
-        reset();
-        note_unknown_command("chekc", message);
-        let other = CommandError::Failure("some other failure".to_string());
-        assert_eq!(document_for(&args(&["ripr", "--json"]), &other), None);
-
-        // No JSON request: nothing is written, and the note is consumed.
-        note_unknown_command("chekc", message);
-        let same = CommandError::Failure(message.to_string());
-        assert_eq!(document_for(&args(&["ripr", "chekc"]), &same), None);
-
-        note_unknown_command("chekc", message);
-        let document = document_for(&args(&["ripr", "chekc", "--json"]), &same);
-        assert!(document.is_some_and(|text| text.contains("\"unknown_command\"")));
-        // The note is consumed: a second failure cannot reuse it.
-        assert_eq!(document_for(&args(&["ripr", "--json"]), &same), None);
-    }
-
-    #[test]
-    fn value_refusals_name_the_two_word_help_route_from_argv() -> Result<(), String> {
-        let message = "missing value for --attempt; pass a value right after it";
-        reset();
-        note_missing_value("--attempt", message);
-        let failure = CommandError::Failure(message.to_string());
-        let document = document_for(
-            &args(&["ripr", "agent", "status", "--json", "--attempt"]),
-            &failure,
-        )
-        .ok_or("a JSON-requested missing value must write a document")?;
-        let value: serde_json::Value =
-            serde_json::from_str(&document).map_err(|err| err.to_string())?;
-        assert_eq!(value["error"]["code"], CODE_MISSING_VALUE);
-        assert_eq!(value["error"]["token"], "--attempt");
-        assert_eq!(
-            value["error"]["next"]["command"],
-            "ripr agent status --help"
-        );
-
-        // A second word without its own help falls back to the command.
-        note_missing_value("--attempt", message);
-        let document = document_for(&args(&["ripr", "status", "nosuch", "--json"]), &failure)
-            .ok_or("the fallback still writes a document")?;
-        assert!(document.contains("\"ripr status --help\""), "{document}");
-
-        // The global verbosity flag between command words is not a word.
-        for verbose in ["-v", "--verbose"] {
-            note_missing_value("--attempt", message);
-            let document = document_for(
-                &args(&["ripr", "agent", verbose, "status", "--json", "--attempt"]),
-                &failure,
-            )
-            .ok_or("a verbose run still writes a document")?;
-            assert!(
-                document.contains("\"ripr agent status --help\""),
-                "{verbose}: {document}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_empty_invalid_value_carries_no_token() -> Result<(), String> {
-        let message =
-            "--top requires a positive integer; pass a whole number of 1 or more, got \"\"";
-        reset();
-        note_invalid_value("", message);
-        let failure = CommandError::Failure(message.to_string());
-        let document = document_for(&args(&["ripr", "swarm", "queue", "--json"]), &failure)
-            .ok_or("a JSON-requested invalid value must write a document")?;
-        let value: serde_json::Value =
-            serde_json::from_str(&document).map_err(|err| err.to_string())?;
-        assert_eq!(value["error"]["code"], CODE_INVALID_VALUE);
-        assert!(value["error"].get("token").is_none(), "{value}");
-        Ok(())
-    }
-
-    #[test]
-    fn decision_exits_never_become_usage_documents() {
-        reset();
-        note_unknown_command("x", "unknown command \"x\".");
-        let decision = CommandError::Decision("unknown command \"x\".".to_string());
-        assert_eq!(document_for(&args(&["ripr", "--json"]), &decision), None);
-    }
+/// `ripr context --format json-compact` compacts every JSON document on
+/// stdout, including the boundary's `selector_miss` refusal (#13356). Other
+/// commands keep their existing refusal presentation.
+fn context_compact_requested(args: &[String]) -> bool {
+    let mut words = args.iter().skip(1).map(String::as_str);
+    let is_context = words
+        .by_ref()
+        .find(|arg| !arg.starts_with('-'))
+        .is_some_and(|arg| arg == "context");
+    is_context
+        && args.iter().enumerate().any(|(i, arg)| {
+            arg == "--format=json-compact"
+                || (arg == "--format"
+                    && args.get(i + 1).is_some_and(|value| value == "json-compact"))
+        })
 }
+
+#[cfg(test)]
+mod tests;

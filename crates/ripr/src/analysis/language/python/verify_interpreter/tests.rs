@@ -1,0 +1,240 @@
+use super::*;
+
+/// A per-test temp root removed on drop.
+struct TempRoot(std::path::PathBuf);
+impl TempRoot {
+    fn new(tag: &str) -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "ripr-verify-interpreter-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn evidence(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(ToString::to_string).collect()
+}
+
+const ROUTE: [&str; 4] = [
+    "suggested_verify_command: python -m pytest tests/test_a.py::test_total",
+    "suggested_verify_command_confidence: high",
+    "suggested_test_location_reason: strengthen existing weak pytest relation",
+    "test_verify_command: python -m pytest tests/test_a.py::test_total (test_total)",
+];
+
+fn applied(venv: Option<&'static str>, pytest: VenvPytest) -> Vec<String> {
+    let mut lines = evidence(&ROUTE);
+    let decision = PytestVerifyInterpreter::from_facts(venv, pytest);
+    decision.rewrite_evidence(&mut lines, &[]);
+    // Idempotent: a second pass changes nothing.
+    let once = lines.clone();
+    decision.rewrite_evidence(&mut lines, &[]);
+    assert_eq!(lines, once);
+    once
+}
+
+#[test]
+fn venv_with_pytest_names_the_venv_interpreter_and_keeps_high() {
+    let evidence = applied(
+        Some(".venv/bin/python"),
+        VenvPytest::Present(Some("9.2.0".to_string())),
+    );
+    assert_eq!(
+        evidence,
+        [
+            "suggested_verify_command: .venv/bin/python -m pytest tests/test_a.py::test_total",
+            "suggested_verify_command_confidence: high",
+            "suggested_verify_venv_pytest: present",
+            "suggested_test_location_reason: strengthen existing weak pytest relation",
+            "test_verify_command: .venv/bin/python -m pytest tests/test_a.py::test_total (test_total)",
+        ]
+    );
+}
+
+#[test]
+fn venv_without_pytest_is_low_and_unreadable_venv_is_medium() {
+    let missing = applied(Some("venv/bin/python"), VenvPytest::Missing);
+    assert_eq!(
+        missing[0],
+        "suggested_verify_command: venv/bin/python -m pytest tests/test_a.py::test_total"
+    );
+    assert_eq!(missing[1], "suggested_verify_command_confidence: low");
+    assert_eq!(missing[2], "suggested_verify_venv_pytest: missing");
+    let unknown = applied(Some(".venv/bin/python"), VenvPytest::Unknown);
+    assert_eq!(unknown[1], "suggested_verify_command_confidence: medium");
+    assert_eq!(unknown[2], "suggested_verify_venv_pytest: unknown");
+}
+
+#[test]
+fn no_venv_keeps_path_python_and_confidence_byte_for_byte() {
+    assert_eq!(applied(None, VenvPytest::NoVenv), ROUTE);
+    // A stale `pytest` fact without an interpreter cannot rewrite.
+    assert_eq!(applied(None, VenvPytest::Missing), ROUTE);
+}
+
+#[test]
+fn unittest_and_findings_without_a_pytest_route_are_untouched() {
+    let decision =
+        PytestVerifyInterpreter::from_facts(Some(".venv/bin/python"), VenvPytest::Missing);
+    for lines in [
+        &[
+            "suggested_verify_command: python -m unittest tests.test_a.TestA.test_total",
+            "suggested_verify_command_confidence: high",
+        ][..],
+        &["suggested_verify_command_confidence: high", "owner: total"][..],
+        &[][..],
+    ] {
+        let mut rewritten = evidence(lines);
+        decision.rewrite_evidence(&mut rewritten, &[]);
+        assert_eq!(rewritten, lines);
+    }
+    // Per-test commands follow the venv without capping a confidence
+    // that no suggested route carries.
+    let mut per_test = evidence(&["test_verify_command: python -m pytest t.py::test_a (test_a)"]);
+    decision.rewrite_evidence(&mut per_test, &[]);
+    assert_eq!(
+        per_test,
+        ["test_verify_command: .venv/bin/python -m pytest t.py::test_a (test_a)"]
+    );
+}
+
+/// #15302: a related test outside the nested project keeps its
+/// root-relative PATH command; only in-project lines take the project's
+/// venv, and a second pass changes nothing.
+#[test]
+fn nested_move_leaves_foreign_related_tests_root_relative_without_the_venv() {
+    let mut lines = evidence(&[
+        "suggested_verify_command: python -m pytest py/tests/test_a.py::test_total",
+        "suggested_verify_command_confidence: high",
+        "test_verify_command: python -m pytest py/tests/test_a.py::test_total (test_total)",
+        "test_verify_command: python -m pytest other/tests/test_b.py::test_b (test_b)",
+    ]);
+    let foreign = relativize_to_project("py", &mut lines);
+    assert_eq!(foreign, Some(vec![4]));
+    let decision = PytestVerifyInterpreter::from_facts(
+        Some(".venv/bin/python"),
+        VenvPytest::Present(Some("9.2.0".to_string())),
+    );
+    decision.rewrite_evidence(&mut lines, &foreign.unwrap_or_default());
+    let expected = [
+        "suggested_verify_command: .venv/bin/python -m pytest tests/test_a.py::test_total",
+        "suggested_verify_command_confidence: high",
+        "suggested_verify_venv_pytest: present",
+        "suggested_verify_cwd: py",
+        "test_verify_command: .venv/bin/python -m pytest tests/test_a.py::test_total (test_total)",
+        "test_verify_command: python -m pytest other/tests/test_b.py::test_b (test_b)",
+    ];
+    assert_eq!(lines, expected);
+    let again = relativize_to_project("py", &mut lines);
+    decision.rewrite_evidence(&mut lines, &again.unwrap_or_default());
+    assert_eq!(lines, expected);
+}
+
+/// #15302: a suggested command that cannot move into the nested project
+/// leaves the evidence untouched, so the caller keeps the root route.
+#[test]
+fn nested_move_that_cannot_relativize_leaves_the_root_route() {
+    let original = evidence(&[
+        "suggested_verify_command: python -m pytest other/tests/test_b.py::test_b",
+        "suggested_verify_command_confidence: high",
+    ]);
+    let mut lines = original.clone();
+    assert_eq!(relativize_to_project("py", &mut lines), None);
+    assert_eq!(lines, original);
+    let mut unittest = evidence(&[
+        "suggested_verify_command: python -m unittest py.tests.test_a",
+        "suggested_verify_command_confidence: high",
+    ]);
+    let before = unittest.clone();
+    assert_eq!(relativize_to_project("py", &mut unittest), None);
+    assert_eq!(unittest, before);
+}
+
+/// #15302: only a declared project owns the verify cwd; a trailing
+/// header comment still counts, tool-only configuration does not.
+#[test]
+fn project_ownership_needs_a_packaging_declaration() -> std::io::Result<()> {
+    let dir = TempRoot::new("ownership")?;
+    let cases: [(&str, &str, bool); 7] = [
+        (
+            "pyproject.toml",
+            "[project]  # metadata\nname = \"pkg\"\n",
+            true,
+        ),
+        (
+            "pyproject.toml",
+            "[tool.poetry.dependencies]\npython = \"^3.12\"\n",
+            true,
+        ),
+        ("pyproject.toml", "[build-system]\nrequires = []\n", true),
+        ("pyproject.toml", "[tool.ruff]\nline-length = 100\n", false),
+        ("setup.cfg", "[options]\npackages = find:\n", true),
+        ("setup.cfg", "[flake8]\nmax-line-length = 100\n", false),
+        ("tox.ini", "[tox]\nenvlist = py312\n", false),
+    ];
+    for (file, text, owns) in cases {
+        let case = dir.path().join(format!("{file}-{owns}-{}", text.len()));
+        std::fs::create_dir_all(&case)?;
+        std::fs::write(case.join(file), text)?;
+        assert_eq!(owns_python_project(&case), owns, "{file}: {text}");
+    }
+    let with_setup_py = dir.path().join("setup-py");
+    std::fs::create_dir_all(&with_setup_py)?;
+    std::fs::write(with_setup_py.join("setup.py"), "")?;
+    assert!(owns_python_project(&with_setup_py));
+    Ok(())
+}
+
+#[test]
+fn cap_confidence_only_lowers() {
+    for (current, capped) in [("high", "medium"), ("medium", "medium"), ("low", "low")] {
+        let mut lines = vec![format!("{CONFIDENCE}{current}")];
+        cap_confidence(&mut lines, "medium");
+        assert_eq!(lines, [format!("{CONFIDENCE}{capped}")]);
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn root_with_dot_venv_selects_its_interpreter_from_static_facts() -> std::io::Result<()> {
+    let dir = TempRoot::new("posix")?;
+    assert_eq!(
+        PytestVerifyInterpreter::at(dir.path()),
+        PytestVerifyInterpreter::from_facts(None, VenvPytest::NoVenv)
+    );
+    let site = dir.path().join(".venv/lib/python3.13/site-packages");
+    std::fs::create_dir_all(site.join("pytest-9.2.0.dist-info"))?;
+    std::fs::create_dir_all(dir.path().join(".venv/bin"))?;
+    std::fs::write(dir.path().join(".venv/bin/python"), "")?;
+    assert_eq!(
+        PytestVerifyInterpreter::at(dir.path()),
+        PytestVerifyInterpreter::from_facts(
+            Some(".venv/bin/python"),
+            VenvPytest::Present(Some("9.2.0".to_string()))
+        )
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
+    let dir = TempRoot::new("windows")?;
+    std::fs::create_dir_all(dir.path().join(".venv/bin"))?;
+    std::fs::write(dir.path().join(".venv/bin/python"), "")?;
+    let mut lines = evidence(&ROUTE);
+    PytestVerifyInterpreter::at(dir.path()).rewrite_evidence(&mut lines, &[]);
+    assert_eq!(lines, ROUTE);
+    Ok(())
+}
