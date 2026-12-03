@@ -4689,6 +4689,8 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
         ("node_modules/.vitest-cache", "transformed"),
         ("node_modules/.vite/vitest/abc", "results.json"),
         ("packages/app/node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+        ("packages/app/node_modules/.vitest", ".vitest-secret-token"),
     ] {
         let cache = attempt.root.join(dir);
         std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
@@ -4698,8 +4700,23 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
     if status_current()? != Some(true) {
         return Err("Vitest cache written after the receipt staled the attempt".to_string());
     }
+    // The named control file is ordinary output only while it stays ignored.
+    fixture_git_ok(
+        &attempt.root,
+        &["add", "-f", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(false) {
+        return Err("a staged Vitest token did not stale the attempt".to_string());
+    }
+    fixture_git_ok(
+        &attempt.root,
+        &["reset", "--", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(true) {
+        return Err("unstaging the ignored Vitest token did not restore currentness".to_string());
+    }
     // Control: a non-cache ignored path still moves the bound delta.
-    let other = attempt.root.join("node_modules/pkg");
+    let other = attempt.root.join("node_modules/.vitest");
     std::fs::create_dir_all(&other).map_err(|error| format!("control directory: {error}"))?;
     std::fs::write(other.join("index.js"), "module.exports = 1")
         .map_err(|error| format!("control file: {error}"))?;
