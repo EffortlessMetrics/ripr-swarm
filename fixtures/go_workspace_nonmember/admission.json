@@ -1,0 +1,18 @@
+{
+  "workspace": "go.work",
+  "selected": {
+    "app/main.go": [
+      "example.test/calc",
+      ".",
+      "calc"
+    ],
+    "app/lib/p.go": [
+      "example.test/calc",
+      "lib",
+      "calc"
+    ]
+  },
+  "omitted": {
+    "app/nested/p.go": "nonmember"
+  }
+}
