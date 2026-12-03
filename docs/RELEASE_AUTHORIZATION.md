@@ -29,6 +29,7 @@ cargo xtask release-authority prepare-tag --repository <owner/name> --issue <num
 cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
 cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -766,3 +767,71 @@ fan-in, terminal consumption, legacy writer retirement and public workflow
 integration remain later #1646 slices. The full #1469 ship-generation and
 readiness outcome stays open, as do the accepted deferred attestation
 programmes; this bounded input join does not restore them.
+
+## Captured retained inputs
+
+`verify-retained-inputs` uses the same live workflow and sealed ship-input
+construction, then downloads the exact retained origins. It accepts the same
+flags and has no fixture, actor, event or workflow override. The existing
+metadata command remains available; it does not perform these downloads.
+
+The capture owner consumes the actual private `VerifiedShipInputs` value.
+It cannot be constructed from a saved receipt, a supplied catalog alone or a
+bare provenance-policy view. The command revalidates the actual workflow and
+selected policy bytes immediately before capture and again before emitting
+its receipt. Captured bytes stay in memory for this invocation; a pathname
+is never reopened to stand in for them.
+
+| Origin | Actual observations required |
+| --- | --- |
+| Git blob | Exact repository ID/name, commit, complete nonrecursive tree path, ordinary file mode and blob ID, followed by raw blob bytes with the selected size and SHA-256 |
+| Actions artifact | Exact repository ID/name, run ID/head, artifact ID and its run/repository/head binding, nonexpired metadata and archive digest, followed by the exact archive bytes and complete member inventory |
+
+Git tree traversal is bounded to 32 path components. JSON responses use the
+existing duplicate-key-refusing parser and are capped at 16 MiB. Each GET has
+a 120-second process deadline, bounded output/drain and fixed GitHub API host;
+the adapter exposes GET only. A non-successful process refuses even when its
+captured HTTP/JSON prefix is valid. It uses existing operator read access
+without requesting a channel publication credential. Missing, unreadable, changed or
+ambiguous observations refuse; there is no artifact-name search, local-byte
+fallback or substitution from another run.
+
+The complete catalog has at most 256 members and 512 MiB of declared/captured
+body bytes. Downloaded compressed artifacts also have a 512 MiB aggregate
+bound. Each ZIP is checked without filesystem extraction: regular members,
+portable relative names, complete central/local-header agreement and coverage,
+supported compression, exact CRC/length and bounded decompression. Duplicate
+or case-aliased names, file/directory collisions, links, hidden local entries,
+prefix/trailing bytes and unsupported container shapes refuse. Signed 32-bit
+streaming descriptors are supported; ZIP64 and multi-disk containers are not.
+Raw local and central ZIP64 sentinels/extra tags refuse even with an ordinary
+footer or normalized equal sizes. Every central member also names disk zero.
+The declared central region contains exactly the declared entry count, with
+no surplus headers or unlisted bytes.
+These are byte-count bounds, not a claim about total process memory or speed.
+
+One artifact is downloaded once. Its entire member set must equal the
+authenticated catalog group, including every `retained_control`. Controls
+are captured and reported, never filtered away or promoted to upload subjects.
+Every actual member's size and digest must match; changing the archive digest
+alone cannot bless changed or omitted member bytes. Logical names and
+physical origin members remain distinct and cannot be aliased to another role.
+
+The receipt is `retained-inputs-receipt.json`, schema
+`ripr.release.retained_inputs.receipt.v1`. It retains the complete authenticated
+input receipt, actual workflow-event receipt, separate executing run/attempt,
+catalog digest and each actual captured member's size/digest. It reports
+`captured_and_matched_in_this_invocation`, while artifact creation-attempt
+origin remains `not_established` and qualification remains `not_evaluated`.
+The run API's current attempt, status or conclusion cannot establish which
+attempt created these artifact bytes or transfer its qualification to them.
+The selected provenance nonclaim or remaining Required obligation stays in
+the authenticated input receipt; byte capture does not verify an attestation.
+
+Before observation, only a prior `retained-inputs-receipt.json` is invalidated.
+A failed origin read or changed workflow admission therefore leaves no old
+capture admission under that name; sibling workflow/ship receipts survive.
+The output is diagnostic evidence, not a reloadable execution capability.
+This command writes no execution start, control record, tag, release or asset.
+The actual A3 execution/attempt owner, real channel transport, terminal
+consumption and public workflow integration remain later #1644/#1646 work.

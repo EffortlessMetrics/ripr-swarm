@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::github_reader::CommentObservation;
 use super::super::release_authorization_consumption::{ConsumptionRecord, State};
-use super::super::release_authorization_event::EventReceipt;
+use super::super::release_authorization_event::{EventReceipt, with_receipt_id};
 use super::super::workflow_observation::RunnerFacts;
 use super::{
     Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader, Outcome,
@@ -28,6 +28,7 @@ const WORKFLOW_FLAGS: [&str; 7] = [
 ];
 const WORKFLOW_RECEIPT: &str = "workflow-event-receipt.json";
 const SHIP_INPUTS_RECEIPT: &str = "ship-inputs-receipt.json";
+const RETAINED_INPUTS_RECEIPT: &str = "retained-inputs-receipt.json";
 
 /// A live verified event, never caller-supplied authority JSON.
 pub(in crate::release_authority) struct VerifiedWorkflowEvent {
@@ -365,6 +366,19 @@ fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
 }
 
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
+    verify_inputs(args, InputInspection::Metadata)
+}
+
+pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
+    verify_inputs(args, InputInspection::RetainedBytes)
+}
+
+enum InputInspection {
+    Metadata,
+    RetainedBytes,
+}
+
+fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), String> {
     let mut known = WORKFLOW_FLAGS.to_vec();
     known.extend([
         "--ship-packet",
@@ -373,7 +387,11 @@ pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
     ]);
     let flags = Flags::parse(args, &known)?;
     let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
-    with_current_receipt(&out, SHIP_INPUTS_RECEIPT, || {
+    let receipt_name = match inspection {
+        InputInspection::Metadata => SHIP_INPUTS_RECEIPT,
+        InputInspection::RetainedBytes => RETAINED_INPUTS_RECEIPT,
+    };
+    with_current_receipt(&out, receipt_name, || {
         use super::super::publication_inputs::{VerifiedShipInputs, read_input};
 
         let mut admitted = verified_from_flags(&flags)?;
@@ -384,18 +402,46 @@ pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
         let inputs = VerifiedShipInputs::observe(&admitted, &ship, &catalog, &request, &git)?;
         admitted.revalidate()?;
         inputs.revalidate(&admitted, &git)?;
-        println!(
-            "Authenticated ship inputs; artifact capture, execution start and publication were not performed."
-        );
-        finish(
-            &out,
-            SHIP_INPUTS_RECEIPT,
-            &inputs.receipt(),
-            Outcome::Admitted,
-            true,
-            false,
-        )
+        let receipt = match inspection {
+            InputInspection::Metadata => inputs.receipt(),
+            InputInspection::RetainedBytes => {
+                let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
+                admitted.revalidate()?;
+                inputs.revalidate(&admitted, &git)?;
+                let request_id = &admitted.packet()?.transaction_request_id;
+                let evidence = captured.receipt_evidence(&inputs, request_id)?;
+                retained_receipt(&admitted, &inputs, evidence)
+            }
+        };
+        println!("Read-only input inspection; no execution start or publication was performed.");
+        finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)
     })
+}
+
+fn retained_receipt(
+    admitted: &VerifiedWorkflowEvent,
+    inputs: &super::super::publication_inputs::VerifiedShipInputs,
+    evidence: serde_json::Value,
+) -> serde_json::Value {
+    with_receipt_id(serde_json::json!({
+        "schema": "ripr.release.retained_inputs.receipt.v1",
+        "publication_inputs": inputs.receipt(),
+        "workflow_event_receipt": admitted.receipt.value,
+        "execution_observation": {
+            "run_id": admitted.runner.run_id,
+            "run_attempt": admitted.runner.run_attempt,
+            "workflow_commit": admitted.runner.workflow_commit,
+        },
+        "capture": evidence,
+        "artifact_byte_custody": "captured_and_matched_in_this_invocation",
+        "artifact_creation_attempt": "not_established",
+        "qualification": "not_evaluated",
+        "live_write_authority": false,
+        "execution_start_written": false,
+        "external_mutation_attempts": false,
+        "publication_credentials_requested": false,
+        "outcome": "admitted",
+    }))
 }
 
 #[cfg(test)]

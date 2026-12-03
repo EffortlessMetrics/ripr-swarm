@@ -1608,6 +1608,15 @@ count. `summary.changed_rust_files` stays Rust-adapter-only (#2103):
 preview-language files never inflate it, so it is `0` for a Python-only diff
 by design; read `changed_files_by_language` for other languages.
 
+`typescript_repo_scope_excluded_files` is an optional positive count in JSON
+rendered from the repo analysis API. It counts discovered TypeScript/JavaScript
+declarations, docs-site files and tool configs that the adapter excluded by role.
+Declaring an eligible docs-site file or tool config in
+`[languages.typescript] handwritten_files` removes it from that count.
+A missing field can mean zero exclusions or unavailable accounting, including
+truncated discovery. The separate `repo-exposure-json` CLI inventory reports
+TypeScript presence and its diff-first limitation.
+
 `summary.conflicting_expressions` (additive, no `schema_version` bump, #11554)
 counts changed expressions, keyed by file, line and expression text, that
 carry findings of more than one exposure class. It is emitted only when it is
@@ -11469,6 +11478,10 @@ Field contract:
   `gate evaluate` reads such records as non-blocking. Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
+  On the gap-ledger route, `unavailable_typescript_package_root` withholds
+  Verify when the recorded nested package cannot be resolved safely under
+  the selected root. The row retains its gap identity and directs the user
+  to restore the package directory under that root and regenerate the ledger.
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary

@@ -13,6 +13,8 @@ use crate::release_authority::release_authorization_record::{Bindings, Locator, 
 use crate::release_authority::release_authorization_tag::{parse_tag_object, tag_object_bytes};
 use crate::release_authority::{parse_utc_seconds, sha256_hex};
 
+mod retained_capture;
+
 struct Reader {
     repository: RepositoryObservation,
     comments: Vec<CommentObservation>,
