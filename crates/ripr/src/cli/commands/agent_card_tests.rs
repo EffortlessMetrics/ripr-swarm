@@ -888,6 +888,14 @@ fn prose_words_every_instruction_state_once() -> Result<(), String> {
         ),
     ];
     for (state, wire, words) in cases {
+        // A new variant fails to compile here until the table names it.
+        match state {
+            FixInstructionState::FixSiteReady
+            | FixInstructionState::StaticLimitation
+            | FixInstructionState::Stale
+            | FixInstructionState::InspectOnly
+            | FixInstructionState::Unavailable => {}
+        }
         if super::wire_name(&state) != wire {
             return Err(format!(
                 "wire spelling of {state:?} moved; update this table"
@@ -895,6 +903,7 @@ fn prose_words_every_instruction_state_once() -> Result<(), String> {
         }
         let mut card = prose_test_card();
         card.instruction.state = state;
+        card.readiness.repair_ready = true;
         let text =
             agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
                 .join("\n");
