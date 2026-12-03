@@ -1049,7 +1049,8 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
     run_git(&["config", "user.email", "ripr@example.invalid"])?;
     run_git(&["config", "user.name", "ripr test"])?;
     run_git(&["config", "commit.gpgSign", "false"])?;
-    run_git(&["config", "diff.ignoreSubmodules", "all"])?;
+    // Older Git treats a gitlink-only commit as empty under ignoreSubmodules=all.
+    run_git(&["config", "diff.ignoreSubmodules", "none"])?;
     let first = "1111111111111111111111111111111111111111";
     let second = "2222222222222222222222222222222222222222";
     run_git(&[
@@ -1067,6 +1068,7 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
         &format!("160000,{second},vendor/lib"),
     ])?;
     run_git(&["commit", "-m", "bump"])?;
+    run_git(&["config", "diff.ignoreSubmodules", "all"])?;
     let mut run = PacketRun {
         root: root.clone(),
         exe: PathBuf::from("ripr"),
