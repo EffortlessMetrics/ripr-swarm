@@ -5,4 +5,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_no_related_test_dispatches_through_is_a_dynamic_dispatch_limit",
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_a_related_test_spells_keeps_its_reading",
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_non_dunder_alias_is_not_read_as_dunder_dispatch",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_reads_only_for_a_class_body_rebinding",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_dunder_binding_reads_its_protocol_and_not_implicit_truthiness",
 ]
