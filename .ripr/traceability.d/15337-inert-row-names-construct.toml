@@ -3,7 +3,7 @@
 [[extend]]
 id = "RIPR-SPEC-0224"
 tests = [
-  "crates/ripr/src/output/related_test_miss.rs::tests::an_inert_row_names_its_construct_only_from_its_own_support",
+  "crates/ripr/src/output/related_test_miss/tests.rs::an_inert_row_names_its_construct_only_from_its_own_support",
 ]
 fixtures = [
   "fixtures/rust_assertion_inert_names_construct",

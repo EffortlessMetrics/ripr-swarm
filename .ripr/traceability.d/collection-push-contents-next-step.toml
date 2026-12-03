@@ -5,7 +5,7 @@ spec = "docs/specs/RIPR-SPEC-0412-collection-push-contents-check-next-step.md"
 tests = [
   "crates/ripr/src/analysis/repair_route/tests.rs::collection_contents_next_step_gate_matches_the_repair_route_decision",
   "crates/ripr/src/analysis/classify/decision/tests.rs::recommended_next_step_covers_side_effect_and_default_weak_guidance",
-  "crates/ripr/src/lsp/hover.rs::seam_hover_tests::localized_collection_push_side_effect_hover_names_contents_check_not_mock",
+  "crates/ripr/src/lsp/hover/seam_hover_tests.rs::localized_collection_push_side_effect_hover_names_contents_check_not_mock",
 ]
 fixtures = [
   "fixtures/collection_push_contents_check_next_step",

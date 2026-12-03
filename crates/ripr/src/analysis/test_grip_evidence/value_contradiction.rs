@@ -96,6 +96,11 @@ pub(super) fn exact_value_assertion_verdict_for_test(
     test: &TestSummary,
     index: &RustIndex,
 ) -> ExactValueVerdict {
+    if owner.is_some_and(|owner| {
+        crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
+    }) {
+        return ExactValueVerdict::NotEvaluable;
+    }
     let shadowed =
         owner.is_some_and(|owner| bare_owner_call_is_shadowed(test, owner, oracle_text, index));
     let Some(rows) = case_row_bindings(test) else {
@@ -125,7 +130,9 @@ pub(super) fn boolean_assertion_verdict_for_test(
     test: &TestSummary,
     index: &RustIndex,
 ) -> ExactValueVerdict {
-    if bare_owner_call_is_shadowed(test, owner, oracle_text, index) {
+    if bare_owner_call_is_shadowed(test, owner, oracle_text, index)
+        || crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
+    {
         return ExactValueVerdict::NotEvaluable;
     }
     let Some(condition) = outer_assertion_condition(oracle_text) else {
@@ -2299,7 +2306,7 @@ mod branch_index;
 mod branch_line;
 mod owner_fold;
 mod tuple_guard;
-pub(in crate::analysis) use branch_line::changed_line_reached;
+pub(in crate::analysis) use branch_line::skipped_branch_change;
 use owner_fold::{Folded, OwnerFold, literal_receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 
