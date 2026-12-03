@@ -2574,9 +2574,59 @@ fn known_static_limit_kind(kind: &str) -> bool {
     ) {
         return true;
     }
-    StaticLimitKind::ALL
-        .iter()
-        .any(|known| known.as_str() == kind)
+    [
+        StaticLimitKind::DynamicDispatch,
+        StaticLimitKind::Metaprogramming,
+        StaticLimitKind::MissingImportGraph,
+        StaticLimitKind::DecoratorIndirection,
+        StaticLimitKind::MockedModule,
+        StaticLimitKind::OpaqueCustomAssertionHelper,
+        StaticLimitKind::PropertyBasedTest,
+        StaticLimitKind::UnresolvedPytestFixture,
+        StaticLimitKind::UnsupportedSyntax,
+        StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+        StaticLimitKind::RustTraitDispatchUnresolved,
+        StaticLimitKind::RustMacroReachUnresolved,
+        StaticLimitKind::RustMacroWrappedTestCallUnresolved,
+        StaticLimitKind::RustMacroWrappedAssertionUnresolved,
+        StaticLimitKind::RustValuePropagationUnresolved,
+        StaticLimitKind::RustSubprocessBinaryReachUnresolved,
+        StaticLimitKind::WrapperErrorBindingUnresolved,
+        StaticLimitKind::PythonTransitiveReachUnresolved,
+        StaticLimitKind::RustAssertionContextUnresolved,
+        StaticLimitKind::RustLogCaptureUnresolved,
+        StaticLimitKind::RustPanicOutcomeUnresolved,
+        StaticLimitKind::RustDebugAssertionProfileUnresolved,
+        StaticLimitKind::RustCallFactBudget,
+        StaticLimitKind::RustFrameworkOracleUnresolved,
+        StaticLimitKind::RustPinnedShapeUnresolved,
+        StaticLimitKind::RustImplicitCallUnresolved,
+        StaticLimitKind::RustIndirectOwnerCallUnresolved,
+        StaticLimitKind::RustCallerLoopSelectorUnresolved,
+        StaticLimitKind::ProofHarnessNotEvaluated,
+        StaticLimitKind::RustInherentReceiverUnestablished,
+        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
+        StaticLimitKind::TypescriptWorkspaceReadLimited,
+        StaticLimitKind::RustFutureNeverPolled,
+        StaticLimitKind::ActivationBoundaryInputUnresolved,
+        StaticLimitKind::RustGatedDoctestUnread,
+        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
+    ]
+    .iter()
+    .any(|known| known.as_str() == kind)
 }
 
 #[cfg(test)]
