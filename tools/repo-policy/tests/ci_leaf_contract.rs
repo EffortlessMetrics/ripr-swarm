@@ -613,7 +613,7 @@ fn pr_owned_step_allowance_is_exact_and_job_scoped() {
 // #13201/#13212: the editor host must be verified before compilation and packaging.
 const VSCODE_PAYLOAD: &[&str] = &[
     "npm ci",
-    "sudo apt-get update && sudo apt-get install -y xvfb",
+    "hash xvfb-run Xvfb xauth 2>/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb xauth)",
     "xvfb-run -a npm run setup:verify-editor",
     "npm run compile",
     "npm run package",

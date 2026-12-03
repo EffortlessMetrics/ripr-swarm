@@ -39,7 +39,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
 
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: hash xvfb-run Xvfb xauth 2>/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb xauth)
       # Source observations and one native host smoke precede RIPR/xtask builds.
       - run: xvfb-run -a npm run setup:verify-editor
       - run: npm run compile
