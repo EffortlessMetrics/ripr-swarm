@@ -85,9 +85,22 @@ pub(crate) enum BindingReach {
     /// The initializer is the owner call itself, with an optional `?` or
     /// `.unwrap()`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
+    /// An unqualified owner call with no projection or receiver.
+    BareOwnerCall,
     /// The initializer contains an owner call anywhere and the binding may be
     /// `mut`; an assignment, shadow or pattern binder still withdraws it.
     OwnerCallInInitializer,
+}
+
+impl BindingReach {
+    pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
+        match self {
+            Self::OwnerCallInInitializer => text_calls(initializer, owner),
+            Self::DirectOwnerCall | Self::BareOwnerCall => {
+                initializer_is_owner_call(initializer, owner, self)
+            }
+        }
+    }
 }
 
 /// The latest statement before `oracle_line` that introduces or reassigns
@@ -735,7 +748,7 @@ fn statement_binding_verdict(
             .split_once(':')
             .map_or(pattern, |(pattern, _)| pattern.trim());
         let plain = match reach {
-            BindingReach::DirectOwnerCall => bound == name,
+            BindingReach::DirectOwnerCall | BindingReach::BareOwnerCall => bound == name,
             BindingReach::OwnerCallInInitializer => {
                 bound == name
                     || bound
@@ -745,12 +758,8 @@ fn statement_binding_verdict(
         };
         return Some(BindingVerdict::Scoped(
             plain
-                && initializer.is_some_and(|initializer| match reach {
-                    BindingReach::DirectOwnerCall => {
-                        initializer_is_owner_call(initializer, owner_name)
-                    }
-                    BindingReach::OwnerCallInInitializer => text_calls(initializer, owner_name),
-                }),
+                && initializer
+                    .is_some_and(|initializer| reach.matches_initializer(initializer, owner_name)),
         ));
     }
     if binds_by_pattern(trimmed, name) || borrows_mutably(trimmed, name) {
@@ -1003,12 +1012,15 @@ fn in_pattern_position(statement: &str) -> bool {
 /// The initializer's top-level expression is the owner call itself, with an
 /// optional `?` / `.unwrap()`: `make_count(2)`, `svc.make_count(2)?`. A call
 /// wrapped in another call, comparison or method chain is another value.
-fn initializer_is_owner_call(initializer: &str, owner_name: &str) -> bool {
+fn initializer_is_owner_call(initializer: &str, owner_name: &str, reach: BindingReach) -> bool {
     let text = initializer.trim().trim_end_matches(';').trim();
     let mut search = 0;
     while let Some(found) = text[search..].find(owner_name) {
         let start = search + found;
         search = start + owner_name.len();
+        if reach == BindingReach::BareOwnerCall && start != 0 {
+            return false;
+        }
         let before_ok = text[..start]
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':' | '.' | '&'));
@@ -1028,7 +1040,9 @@ fn initializer_is_owner_call(initializer: &str, owner_name: &str) -> bool {
                     depth -= 1;
                     if depth == 0 {
                         let rest = args[at + 1..].trim();
-                        return matches!(rest, "" | "?" | ".unwrap()");
+                        return rest.is_empty()
+                            || (reach == BindingReach::DirectOwnerCall
+                                && matches!(rest, "?" | ".unwrap()"));
                     }
                 }
                 _ => {}

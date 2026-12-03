@@ -438,10 +438,15 @@ To repair: answer and resolve the threads and confirm the head is unchanged.
 Then start a fresh run by the route that produced the refused one. For a
 `merge-ready` PR run, remove and reapply the label, but not while a current-head
 run is queued or running. For a merge-group run, enqueue the PR again;
-relabelling requests the PR Result; only enqueue creates a new merge group. Re-running the
-failed job cannot pass on either route, because the recheck binds the admitted
-request to the original run attempt (`routed-rust.yml`, `admission_binding`;
-#8858).
+relabelling requests the PR Result; only enqueue creates a new merge group.
+
+The `admission_binding` recheck compares the admitted request with the current
+run ID and attempt (`routed-rust.yml`, `EXPECTED_REQUEST`; #8858). Re-running
+only Result with admission output from an earlier attempt fails this comparison.
+If admission also runs again, it can emit a binding for the new attempt, so
+attempt binding alone does not make every rerun fail. The current review, head,
+thread and request-succession checks still apply. For normal recovery, use the
+fresh-request procedure above.
 
 To prevent it: after publishing or pushing, give the bot reviewers about five
 minutes, disposition and resolve their threads, and only then apply
