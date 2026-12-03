@@ -2680,27 +2680,28 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
     Ok(())
 }
 
-/// #16977: a deletion-only diff records the deleted files on the run-local
-/// changed-line index, beside the stderr disclosure, so a structured consumer
-/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
-#[test]
-fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
-    let root = temp_root("deletion-only-index")?;
+/// #16977: runs one diff file through the diff pipeline in a fresh Cargo
+/// root and returns the run-local changed-line index, the outcome's changed
+/// file count and kind, and the stderr disclosures.
+fn deletion_index_run(
+    label: &str,
+    diff_text: &str,
+) -> Result<
+    (
+        crate::analysis_outcome::ChangedLineIndex,
+        AnalysisOutcomeKind,
+        u64,
+        Vec<String>,
+    ),
+    String,
+> {
+    let root = temp_root(label)?;
     write(
         &root.join("Cargo.toml"),
         "[package]\nname = \"deletion-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
     )?;
     let diff_file = root.join("deletion.diff");
-    write(
-        &diff_file,
-        "diff --git a/src/gone.rs b/src/gone.rs\n\
-             deleted file mode 100644\n\
-             index 1111111..0000000\n\
-             --- a/src/gone.rs\n\
-             +++ /dev/null\n\
-             @@ -1 +0,0 @@\n\
-             -pub fn gone() -> u32 { 1 }\n",
-    )?;
+    write(&diff_file, diff_text)?;
 
     let (result, disclosures) = crate::analysis::capture_disclosures(|| {
         run_diff_pipeline_with_oracle_policy(
@@ -2731,16 +2732,40 @@ fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Resul
         .analysis_outcome
         .as_ref()
         .ok_or("a diff run must carry an outcome")?;
-    assert_eq!(outcome.kind, AnalysisOutcomeKind::NoScope);
-    assert_eq!(outcome.counts.changed_file_count, 0);
     let index = result
         .changed_lines
-        .as_ref()
+        .clone()
         .ok_or("a diff run must carry the changed-line index")?;
+    Ok((
+        index,
+        outcome.kind,
+        outcome.counts.changed_file_count,
+        disclosures,
+    ))
+}
+
+/// #16977: a deletion-only diff records the deleted files on the run-local
+/// changed-line index, beside the stderr disclosure, so a structured consumer
+/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
+#[test]
+fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
+    let (index, kind, changed_file_count, disclosures) = deletion_index_run(
+        "deletion-only-index",
+        "diff --git a/src/gone.rs b/src/gone.rs\n\
+             deleted file mode 100644\n\
+             index 1111111..0000000\n\
+             --- a/src/gone.rs\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -pub fn gone() -> u32 { 1 }\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
     assert_eq!(
         index.deleted_files().collect::<Vec<_>>(),
         vec!["src/gone.rs"]
     );
+    assert!(index.is_deletion_only());
     // A deleted file is not a changed file.
     assert_eq!(index.lines_of("src/gone.rs"), None);
     assert!(
@@ -2749,6 +2774,51 @@ fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Resul
             .any(|line| line.contains("diff deleted 1 file(s) (src/gone.rs)")),
         "{disclosures:?}"
     );
+    Ok(())
+}
+
+/// #16977 review: git renders an added empty file as a header-only section
+/// (`new file mode`, `index`, no `---`/`+++`), so it registers no changed
+/// file and the run is still `no_scope` with zero changed files. The diff is
+/// not deletion-only, and the index must say so. The diff text is the exact
+/// `git diff` output for a commit that deletes `gone.py` and adds an empty
+/// `empty.py`.
+#[test]
+fn deletion_beside_an_empty_added_file_is_not_deletion_only() -> Result<(), String> {
+    let (index, kind, changed_file_count, _) = deletion_index_run(
+        "deletion-beside-empty-add",
+        "diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n\
+             diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(index.deleted_files().collect::<Vec<_>>(), vec!["gone.py"]);
+    assert!(!index.is_deletion_only());
+
+    // The same deletion with the empty addition after it: section order
+    // must not matter.
+    let (index, _, _, _) = deletion_index_run(
+        "deletion-before-empty-add",
+        "diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n\
+             diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n",
+    )?;
+    assert!(!index.is_deletion_only());
     Ok(())
 }
 

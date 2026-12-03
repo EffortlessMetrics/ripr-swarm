@@ -4022,6 +4022,7 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
     let session_for = |kind: AnalysisOutcomeKind,
                        changed_files: u64,
                        deleted: &[&str],
+                       other_sections: bool,
                        base: Option<&str>|
      -> Result<WorkspaceSession, String> {
         let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
@@ -4038,6 +4039,9 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
         for path in deleted {
             index.record_deleted((*path).to_string());
         }
+        if other_sections {
+            index.record_other_file_sections();
+        }
         outcome.changed_lines = Some(index);
         empty.analysis_outcome = Some(outcome);
         let mut snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
@@ -4053,6 +4057,7 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
             AnalysisOutcomeKind::NoScope,
             0,
             &["calc.py"],
+            false,
             base,
         )?);
         let hint = document.get("empty_scope_hint").ok_or_else(|| {
@@ -4092,6 +4097,7 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
         AnalysisOutcomeKind::NoScope,
         0,
         &[],
+        false,
         Some("main"),
     )?);
     assert_eq!(
@@ -4111,6 +4117,7 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
         AnalysisOutcomeKind::NoChangedLines,
         1,
         &["calc.py"],
+        false,
         Some("main"),
     )?);
     assert_eq!(
@@ -4123,6 +4130,28 @@ fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Res
             .get("deleted_file_count")
             .is_none(),
         "{mixed}"
+    );
+
+    // Control: a deletion beside a file section ripr reads no line of (an
+    // empty added file, a submodule bump) is still `no_scope` with zero
+    // changed files, but not deletion-only, so it keeps the base retry.
+    let beside_empty_add = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoScope,
+        0,
+        &["calc.py"],
+        true,
+        Some("main"),
+    )?);
+    assert_eq!(
+        beside_empty_add["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{beside_empty_add}"
+    );
+    assert!(
+        beside_empty_add["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{beside_empty_add}"
     );
     Ok(())
 }

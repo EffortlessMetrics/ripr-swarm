@@ -2162,19 +2162,24 @@ fn empty_scope_hint(session: &WorkspaceSession) -> Option<Value> {
 }
 
 /// The committed empty-scope hint for a snapshot whose diff deleted files
-/// and changed no file ripr reads (`no_scope`, zero changed files). The
-/// deleted paths are the producer's own record on the run-local changed-line
-/// index; `None` when the diff deleted nothing.
+/// and held no other file section (`no_scope`, zero changed files, and no
+/// edit, addition, rename, mode, submodule or symlink section). The deleted
+/// paths and the other-section fact are the producer's own record on the
+/// run-local changed-line index; `None` otherwise.
 fn deletion_only_scope_hint(snapshot: &Snapshot) -> Option<Value> {
     if snapshot.outcome.kind != AnalysisOutcomeKind::NoScope
         || snapshot.outcome.counts.changed_file_count != 0
     {
         return None;
     }
-    let deleted = snapshot
-        .outcome
-        .changed_lines
-        .as_ref()?
+    let index = snapshot.outcome.changed_lines.as_ref()?;
+    // An empty added file, a submodule bump or a symlink section changes no
+    // file ripr reads but is still a change a base retry may matter for, so
+    // only a diff with no other file section takes this hint.
+    if !index.is_deletion_only() {
+        return None;
+    }
+    let deleted = index
         .deleted_files()
         .map(str::to_string)
         .collect::<Vec<_>>();

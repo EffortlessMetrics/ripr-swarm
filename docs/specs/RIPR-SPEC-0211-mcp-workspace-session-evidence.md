@@ -313,7 +313,7 @@ official SDK transport:
     does not exist fails closed with the typed base failure. It changes no
     outcome kind, verdict or identity.
   - A committed zero-item `no_scope` snapshot whose diff deleted at least
-    one file and changed none (#16977) gets a deletion-only
+    one file and held no other file section (#16977) gets a deletion-only
     `empty_scope_hint`: `why` says the diff only deleted files and names
     them through the same wording owner as the CLI stderr deletion note
     (`diff deleted N file(s) (...); deletion-only diffs produce no probes`),
@@ -321,7 +321,10 @@ official SDK transport:
     and `pass_base_last_commit` are omitted, because a different base does
     not make deleted code analyzable. The deleted paths come from the
     producer's run-local changed-line index, never from a re-read of Git. A
-    deletion beside a changed file keeps the ordinary hint. It changes no
+    deletion beside any other file section keeps the ordinary hint, including
+    a section that registers no changed file: an added empty file (git
+    renders it with no `---`/`+++` header), a rename, a mode change, a
+    submodule bump or a symlink. It changes no
     outcome kind, verdict or identity.
   - The source kind is part of a worktree snapshot's identity (the committed
     identity payload is unchanged, so existing committed identities do not

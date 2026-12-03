@@ -654,6 +654,7 @@ pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
     deleted_files: std::collections::BTreeSet<String>,
+    other_file_sections: bool,
 }
 
 impl ChangedLineIndex {
@@ -690,6 +691,20 @@ impl ChangedLineIndex {
     /// The files the analyzed diff deleted, in path order.
     pub fn deleted_files(&self) -> impl Iterator<Item = &str> {
         self.deleted_files.iter().map(String::as_str)
+    }
+
+    /// Record that the analyzed diff also held a file section that was not a
+    /// deletion (an edit, an addition, including an empty file with no hunk,
+    /// a rename, mode, submodule or symlink section), whether or not ripr
+    /// reads that file.
+    pub fn record_other_file_sections(&mut self) {
+        self.other_file_sections = true;
+    }
+
+    /// Whether the analyzed diff deleted at least one file and held no other
+    /// file section of any kind.
+    pub fn is_deletion_only(&self) -> bool {
+        !self.deleted_files.is_empty() && !self.other_file_sections
     }
 }
 

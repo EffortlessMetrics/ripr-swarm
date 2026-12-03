@@ -175,8 +175,8 @@ outcome kind and an empty result is not an all-clear. For a base-less
 `pass_base_last_commit`, which names `{"source": "committed", "base": "HEAD~1"}` as the retry when the
 change under review is the last commit (#13096); the server names it but never
 infers it.
-When that committed diff only deleted files (`no_scope` with zero changed
-files and at least one deleted file), a base retry cannot help, so the hint
+When that committed diff only deleted files (`no_scope`, at least one deleted
+file and no other file section, not even an added empty file), a base retry cannot help, so the hint
 carries `why` (the diff only deleted files, naming them with the same wording
 as the `ripr check` stderr note), `deleted_file_count` and `pass_source`, and
 omits `pass_base` and `pass_base_last_commit` (#16977).

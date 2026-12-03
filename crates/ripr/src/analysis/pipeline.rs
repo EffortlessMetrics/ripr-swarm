@@ -1616,6 +1616,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
     let deleted_paths = parsed_diff.deleted_paths;
+    let non_deletion_section_count = parsed_diff.non_deletion_section_count;
     let binary_paths = parsed_diff.binary_paths;
     let submodule_file_count = parsed_diff.submodule_file_count;
     let symlink_file_count = parsed_diff.symlink_file_count;
@@ -2550,6 +2551,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     // can say a deletion-only diff is why nothing was analyzed.
     for path in &deleted_paths {
         changed_line_index.record_deleted(deleted_path_text(path));
+    }
+    if non_deletion_section_count > 0 {
+        changed_line_index.record_other_file_sections();
     }
     let kind = if limitations.iter().any(|limitation| {
         matches!(
