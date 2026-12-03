@@ -166,7 +166,8 @@ it and never infers or widens the base.
 
 When a committed refresh analyzed nothing (`no_scope`, `no_changed_lines` or
 `no_behavioral_candidates` with zero items), `ripr_refresh` adds an
-`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213): the default base
+`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213; a deletion-only
+diff omits `pass_base`, see below): the default base
 may have resolved to the analyzed commit (detached HEAD, `origin/HEAD` at HEAD),
 and `base` or `source: "worktree"` widen the diff. The hint never changes the
 outcome kind and an empty result is not an all-clear. For a base-less
@@ -174,6 +175,11 @@ outcome kind and an empty result is not an all-clear. For a base-less
 `pass_base_last_commit`, which names `{"source": "committed", "base": "HEAD~1"}` as the retry when the
 change under review is the last commit (#13096); the server names it but never
 infers it.
+When that committed diff only deleted files (`no_scope`, at least one deleted
+file and no other file section, not even an added empty file), a base retry cannot help, so the hint
+carries `why` (the diff only deleted files, naming them with the same wording
+as the `ripr check` stderr note), `deleted_file_count` and `pass_source`, and
+omits `pass_base` and `pass_base_last_commit` (#16977).
 
 `ripr_refresh` is read-only with respect to source, but the shared analysis
 writes its warm cache under the root's `target/ripr/`. Cargo projects normally

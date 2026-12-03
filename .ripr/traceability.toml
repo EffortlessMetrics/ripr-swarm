@@ -17201,6 +17201,10 @@ name = "MCP workspace session evidence"
 spec = "docs/specs/RIPR-SPEC-0211-mcp-workspace-session-evidence.md"
 tests = [
   "crates/ripr/src/mcp/workspace/tests.rs::worktree_tests_only_snapshot_names_the_base_retry",
+  "crates/ripr/src/mcp/workspace/tests.rs::deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry",
+  "crates/ripr/src/analysis/diff_intake_disclosure/tests.rs::a_deletion_only_scope_sentence_names_the_base_and_the_deleted_files",
+  "crates/ripr/src/analysis/pipeline/tests.rs::deletion_only_diff_records_deleted_files_on_the_changed_line_index",
+  "crates/ripr/src/analysis/pipeline/tests.rs::deletion_beside_an_empty_added_file_is_not_deletion_only",
   "crates/ripr/tests/mcp_stdio.rs::worktree_tests_only_refresh_names_a_retry_that_keeps_the_worktree_source",
   "crates/ripr/tests/mcp_stdio.rs::deleted_root_after_start_recovers_by_restart_not_retry",
   "crates/ripr/tests/mcp_stdio.rs::shallow_clone_without_merge_base_recovers_by_fetching_history",
