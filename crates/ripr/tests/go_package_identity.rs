@@ -42,7 +42,7 @@ fn write_layout(root: &Path) -> std::io::Result<()> {
     ] {
         fs::write(root.join(file), SOURCE)?;
     }
-    fs::write(root.join("other/GO.MOD"), b"module wrong")?;
+    fs::write(root.join("lib2/GO.MOD"), b"module wrong")?;
     fs::write(root.join("go.work"), b"use ../outside")?;
     fs::write(root.join("lib/x_test.go"), EXTERNAL)
 }
@@ -51,7 +51,7 @@ fn read_layout(root: &Path) -> Result<String, Box<dyn Error>> {
     let paths = [
         "go.mod",
         "go.work",
-        "other/GO.MOD",
+        "lib2/GO.MOD",
         "other/go.mod",
         "main.go",
         "lib/x.go",
