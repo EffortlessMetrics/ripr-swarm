@@ -140,6 +140,9 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
 mod field_selector;
 use field_selector::FieldSelector;
 
+mod enclosing_arm;
+pub(in crate::analysis) use enclosing_arm::{enclosing_arms, owner_local_roots};
+
 mod witness;
 pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,

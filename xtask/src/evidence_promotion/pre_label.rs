@@ -41,37 +41,107 @@ pub(super) fn check(root: &Path, args: &[String]) -> Result<(), String> {
             &merge_ref,
         ],
     )?;
-    let oid = |name: &str| {
-        listing.lines().filter_map(|line| line.split_once('\t'))
-            .find(|(_, reference)| *reference == name)
-            .map(|(sha, _)| sha)
-            .filter(|s| super::is_exact_git_commit(s))
-            .ok_or_else(|| format!("origin does not advertise {name}; refresh the PR composition before requesting qualification"))
-    };
-    let (base, head) = (oid(&base_ref)?, oid(&head_ref)?);
+    let base = advertised_oid("origin", &listing, &base_ref)?;
+    let head = advertised_oid("origin", &listing, &head_ref)?;
     println!("PR #{number} target={target} base={base} head={head}");
-    let merge = oid(&merge_ref)?;
+    let merge = advertised_oid("origin", &listing, &merge_ref)?;
     println!("composition={merge}");
-    let read_commit = || git(root, &["cat-file", "commit", merge]);
-    let commit = match read_commit() {
-        Ok(commit) => commit,
-        Err(_) => {
-            git(
-                root,
-                &[
-                    "fetch",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    "--refmap=",
-                    "origin",
-                    merge,
-                ],
-            )?;
-            read_commit()?
-        }
-    };
+    let commit = read_remote_commit(root, "origin", merge)?;
     verify_parents(&commit, base, head)?;
     check_tree(root, merge)
+}
+
+fn advertised_oid<'a>(remote: &str, listing: &'a str, name: &str) -> Result<&'a str, String> {
+    listing.lines().filter_map(|line| line.split_once('\t'))
+        .find(|(_, reference)| *reference == name)
+        .map(|(sha, _)| sha)
+        .filter(|s| super::is_exact_git_commit(s))
+        .ok_or_else(|| format!("{remote} does not advertise {name}; refresh the composition before requesting qualification"))
+}
+
+fn read_remote_commit(root: &Path, remote: &str, oid: &str) -> Result<String, String> {
+    let read = || git(root, &["cat-file", "commit", oid]);
+    if let Ok(commit) = read() {
+        return Ok(commit);
+    }
+    git(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--",
+            remote,
+            oid,
+        ],
+    )?;
+    read()
+}
+
+/// REMOTE/BRANCH names a destination directly: a custom fetch refspec or
+/// single-branch clone need not store it under refs/remotes/REMOTE/BRANCH.
+/// Fully qualified local refs, revision expressions and OIDs select snapshots.
+pub(crate) fn preflight_base(root: &Path, revision: &str) -> Result<String, String> {
+    let remotes = git(root, &["remote"])?;
+    let destination = remotes
+        .lines()
+        .chain(["origin"])
+        .filter_map(|remote| {
+            revision
+                .strip_prefix(remote)?
+                .strip_prefix('/')
+                .map(|branch| (remote, branch))
+        })
+        .max_by_key(|(remote, _)| remote.len());
+    if let Some((remote, branch)) = destination {
+        let reference = format!("refs/heads/{branch}");
+        if git(root, &["check-ref-format", &reference]).is_ok() {
+            // HEAD is the remote's default branch selector.
+            let reference = if branch == "HEAD" { "HEAD" } else { &reference };
+            // Transport diagnostics can contain remote credentials and are not receipt data.
+            let listing = git(root, &["ls-remote", "--", remote, reference])
+                .map_err(|_transport_diagnostic| format!("could not read {reference} from remote {remote}; verify the target and remote access"))?;
+            let oid = advertised_oid(remote, &listing, reference)?;
+            read_remote_commit(root, remote, oid)
+                .map_err(|_transport_diagnostic| format!("could not read advertised commit {oid} from remote {remote}; fetch the target and retry"))?;
+            println!("Evidence target: {remote} advertised {reference} at {oid}");
+            return Ok(oid.to_string());
+        }
+    }
+    let commit = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    let oid = commit.trim();
+    println!("Evidence target: local snapshot {revision} at {oid}");
+    Ok(oid.to_owned())
+}
+
+pub(crate) fn check_preflight_composition(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Result<String, String> {
+    let output = git(root, &["merge-tree", "--write-tree", base, head]).map_err(|err| {
+        format!("cannot compose evidence preflight base={base} head={head}: {err}")
+    })?;
+    let tree = output.trim();
+    if !super::is_exact_git_commit(tree) {
+        return Err(format!(
+            "expected a single composed tree for base={base} head={head}"
+        ));
+    }
+    println!("Evidence currentness: base={base} head={head} tree={tree}");
+    check_tree(root, tree).map_err(|error| {
+        format!("evidence currentness for base={base} head={head} tree={tree}: {error}")
+    })?;
+    Ok(tree.to_owned())
 }
 
 fn verify_parents(commit: &str, base: &str, head: &str) -> Result<(), String> {
@@ -268,6 +338,140 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn local_preflight_checks_unpublished_head_against_advertised_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        crate::tests::with_temp_cwd(
+            "preflight-currentness",
+            |root| -> Result<_, Box<dyn std::error::Error>> {
+                git(root, &["init", "-q", "-b", "main"])?;
+                let commit = |repo: &Path, message: &str| -> Result<(), String> {
+                    git(repo, &["add", "-A"])?;
+                    git(
+                        repo,
+                        &[
+                            "-c",
+                            "user.name=fixture",
+                            "-c",
+                            "user.email=fixture@example.invalid",
+                            "commit",
+                            "-qm",
+                            message,
+                        ],
+                    )?;
+                    Ok(())
+                };
+                let schema = |repo: &Path, version: &str| {
+                    fs::write(
+                        repo.join(SEAM_CACHE_SOURCE),
+                        format!("pub(crate) const CACHE_SCHEMA_VERSION: &str = \"{version}\";\n"),
+                    )
+                };
+                fs::write(root.join(".gitignore"), "target/\n")?;
+                let corpus = root.join(EVIDENCE_PROMOTION_HONESTY_CORPUS);
+                let reports = corpus.with_file_name("reports");
+                fs::create_dir_all(&reports)?;
+                fs::create_dir_all(
+                    root.join(SEAM_CACHE_SOURCE)
+                        .parent()
+                        .ok_or("schema parent")?,
+                )?;
+                fs::create_dir(root.join("policy"))?;
+                fs::write(
+                    root.join("policy/ci-lane-whitelist.toml"),
+                    "[[lane]]\nid = \"fixture\"\ncommands = [\"cargo --version\"]\n",
+                )?;
+                fs::write(
+                    root.join("policy/proof-packs.toml"),
+                    r#"[[pack]]
+id = "fixture"
+paths = ["fixtures/**"]
+required_commands = ["cargo --version"]
+advisory_commands = []
+ci_lane = "fixture"
+proves = "The routed command ran."
+does_not_prove = "Corpus currentness."
+"#,
+                )?;
+                fs::write(&corpus, "{}")?;
+                schema(root, "1.1")?;
+                commit(root, "common base")?;
+                let remote = root.join(".git/target-checkout");
+                let remote_path = remote.to_str().ok_or("target path")?;
+                git(root, &["clone", "-q", ".", remote_path])?;
+                git(root, &["remote", "add", "origin", remote_path])?;
+                git(root, &["fetch", "-q", "origin"])?;
+                let old = git(root, &["rev-parse", "origin/main"])?;
+                let report = reports.join("local.json");
+                let capture = |version: &str| {
+                    fs::write(
+                        &report,
+                        serde_json::json!({
+                            "source_subject": {"corpus": {"cache_schema_version": version}}
+                        })
+                        .to_string(),
+                    )
+                };
+                capture("1.1")?;
+                commit(root, "unpublished capture")?;
+                let run = || crate::reports::proof(&["preflight".to_string()]);
+                run()?;
+                let receipt = root.join("target/ripr/reports/proof-preflight.json");
+                let read_receipt = || -> Result<Value, Box<dyn std::error::Error>> {
+                    Ok(serde_json::from_slice(&fs::read(&receipt)?)?)
+                };
+                assert_eq!(
+                    read_receipt()?.pointer("/commands/0/status"),
+                    Some(&Value::from("pass"))
+                );
+                schema(&remote, "1.2")?;
+                commit(&remote, "advance target only")?;
+                assert_eq!(git(root, &["rev-parse", "origin/main"])?, old);
+                let stale = run()
+                    .err()
+                    .ok_or("the advanced target accepted the unpublished capture")?;
+                assert!(
+                    stale.contains(
+                        "local.json: records cache schema `1.1` but the analyzer is at `1.2`"
+                    ),
+                    "{stale}"
+                );
+                let blocked = read_receipt()?;
+                assert_eq!(blocked["overall_status"], "blocked");
+                assert_eq!(blocked["commands"], serde_json::json!([]));
+                assert!(blocked["reuse_binding"].is_null());
+                crate::reports::proof(&[
+                    "preflight".into(),
+                    "--base".into(),
+                    "refs/remotes/origin/main".into(),
+                ])?;
+                assert_eq!(
+                    read_receipt()?.pointer("/base/sha").and_then(Value::as_str),
+                    Some(old.trim())
+                );
+                capture("1.2")?;
+                commit(root, "current capture fixture")?;
+                run()?;
+                let advertised = git(&remote, &["rev-parse", "HEAD"])?;
+                let tree = git(
+                    root,
+                    &["merge-tree", "--write-tree", advertised.trim(), "HEAD"],
+                )?;
+                let receipt = read_receipt()?;
+                assert_eq!(
+                    receipt.pointer("/base/sha").and_then(Value::as_str),
+                    Some(advertised.trim())
+                );
+                assert_eq!(
+                    receipt["evidence_currentness_tree"].as_str(),
+                    Some(tree.trim())
+                );
+                Ok(())
+            },
+        )
     }
 
     #[test]

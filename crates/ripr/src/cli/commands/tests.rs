@@ -1547,7 +1547,6 @@ reason = "accepted durable policy exception"
 scope = "seam:pricing::threshold"
 created_at = "2026-01-01"
 last_seen = "2026-05-01"
-review_by = "2026-12-01"
 expected_visibility = "suppressed_visible"
 static_class = "weakly_exposed"
 language = "rust"
@@ -1572,7 +1571,7 @@ language = "rust"
     let md_text = std::fs::read_to_string(&out_md)
         .map_err(|err| format!("read suppression health md: {err}"))?;
     assert!(json_text.contains("\"kind\": \"suppression_health\""));
-    assert!(json_text.contains("\"status\": \"healthy\""));
+    assert!(json_text.contains("\"status\": \"warning\""));
     assert!(json_text.contains("\"still_visible\": true"));
     assert!(md_text.contains("# RIPR Suppression Health"));
     assert!(md_text.contains("Suppressed findings remain visible"));
