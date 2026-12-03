@@ -383,6 +383,27 @@ one changed raise only (#12952); the general class-only table row stays weak.
    the builtin `len`: a module or local binding, a parameter named `len`,
    or opaque module bindings such as a wildcard import keep the existing
    verdict when a test calls the reader. Unread-container gaps are unchanged.
+   For a private container, a reader or container mentioned only in the
+   failure message of a direct bare assertion in an undecorated synchronous
+   test does not observe the edit. Python evaluates the message only on failure.
+   A standalone string literal after the docstring position in the same test
+   also discards its value. Spelling a reader or container there supplies no
+   observation. Formatted strings can execute expressions and retain the usual
+   reader scan.
+   Two bounded private-list observations yield `static_unknown` when no
+   eligible test pins another recorded value. A standalone, argument-free
+   method call discards its result when the reader only returns a slice
+   (`self._name[-1:]` or `self._name[:]`). Static analysis cannot tie a
+   possible exception or side effect of that call to the changed value.
+   A direct `assert obj._name[0] == <integer>` after an `append` rewrite
+   also leaves discrimination unknown when the initializer assigns a list
+   containing one integer. The analysis cannot establish that an appended
+   value reaches the already occupied first position.
+   The same exclusions apply when checking public or module container names
+   in an oracle-eligible related test. Unrelated tests, foreign imports and
+   fixture or hook checks retain their original visibility limits.
+   Existing guards for fixtures, setup receivers and attached value helpers
+   still apply.
    Readers are the functions and methods of the
    same file whose body names the container as a whole word, closed over
    same-file functions that name a reader. The existing verdict is kept

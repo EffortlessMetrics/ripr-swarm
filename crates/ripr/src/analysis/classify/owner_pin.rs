@@ -1229,7 +1229,7 @@ impl OwnerPinSyntax {
             == Some(true)
     }
 
-    fn admits_assertion_family(
+    pub(in crate::analysis) fn admits_assertion_family(
         &self,
         family: ProbeFamily,
         owner: Option<&FunctionSummary>,
