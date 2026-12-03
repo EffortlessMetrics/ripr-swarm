@@ -1045,6 +1045,12 @@ exactly like `ripr agent card`, so an already-gripped seam the policy omits
 refuses with `policy_omitted` (for a `strongly_gripped` seam the detail and recovery say the change is already pinned and nothing remains to do, not that the policy is misconfigured), and an item the repair-subject resolver maps to
 no seam (for example a Python finding, since the seam inventory covers Rust
 files only) refuses with `seam_not_found` carrying the CLI's own cause text.
+When that cause is terminal (a non-Rust item or a `static_unknown` finding,
+which never gains a seam), the recovery routes to `ripr_get_gap` and a test
+written by hand, the same route `ripr_prepare_repair` gives as
+`write_test_by_hand`, and states that re-listing or calling the card again
+changes nothing (`remedy.retry_stated: false`); only a stale id keeps the
+`ripr_list_gaps`-then-retry recovery.
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

@@ -4296,6 +4296,16 @@ fn unknown_repair_item(root: &Path, item: &str) -> String {
     unknown_repair_item_reason(Some(root), item)
 }
 
+/// Whether [`unknown_repair_item_reason`] words `item` as a terminal state
+/// rather than a stale id: a non-Rust item (the seam inventory is Rust-only)
+/// or a `static_unknown` finding id never gains a seam, so re-listing current
+/// ids cannot change the refusal. Every other unknown item keeps the re-list
+/// route. One predicate over the same branches the reason sentence takes, so
+/// a transport choosing a recovery never re-derives the distinction.
+pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
+    non_rust_item_language(item).is_some() || static_unknown_repair_hint(item).is_some()
+}
+
 /// The refusal sentence for a repair item that names no seam. `ripr repair`
 /// words it with its selected root; the MCP adapter, whose verdicts are
 /// already relative to its workspace root, passes `None` and so shares the
