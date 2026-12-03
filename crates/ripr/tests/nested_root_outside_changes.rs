@@ -15,7 +15,7 @@ impl Fixture {
     fn create() -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let top = std::env::temp_dir().join(format!(
-            "ripr-nested-root-{}-{}",
+            "ripr nested-root-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -94,6 +94,13 @@ fn worktree_edit_outside_nested_root_is_named_with_the_root_command() -> Result<
     let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
     assert!(stdout.contains("`src/lib.rs`"), "{stdout}");
     assert!(stdout.contains("ripr check --root "), "{stdout}");
+    // The fixture path has a space, so the printed root must stay one
+    // shell argument when pasted.
+    if cfg!(unix) {
+        let top = std::fs::canonicalize(&fixture.top).map_err(|e| e.to_string())?;
+        let quoted = format!("ripr check --root '{}'", top.display());
+        assert!(stdout.contains(&quoted), "expected {quoted} in: {stdout}");
+    }
     assert!(!stdout.contains("edit a tracked source file"), "{stdout}");
     // The command it names does see the edit.
     let seen = fixture.check_from(&fixture.top, &[])?;

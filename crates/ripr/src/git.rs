@@ -745,11 +745,13 @@ pub(crate) struct OutsideRootChanges {
 }
 
 impl OutsideRootChanges {
-    /// The root-bound command that analyzes the repository top level.
+    /// The root-bound command that analyzes the repository top level, quoted
+    /// so a path with spaces or shell metacharacters pastes as one argument.
     pub(crate) fn command(&self) -> String {
+        let top = crate::output::path::human_path(&self.top);
         format!(
             "ripr check --root {}",
-            crate::output::path::human_path(&self.top)
+            crate::agent::loop_commands::shell_arg(&top)
         )
     }
 
