@@ -216,7 +216,6 @@ const READABLE_CALIBRATION_SCHEMAS: [&str; 3] = [
 /// object to read the totals from. Without this check any JSON file reported
 /// `status: "loaded"` with zero or forged totals (#16527).
 fn check_calibration_context_shape(source: &str, value: &Value) -> Result<(), String> {
-    const REGENERATE: &str = "regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun";
     let readable = READABLE_CALIBRATION_SCHEMAS.join(", ");
     match value.get("schema_version") {
         Some(Value::String(version))
@@ -232,12 +231,12 @@ fn check_calibration_context_shape(source: &str, value: &Value) -> Result<(), St
                 found.push_str("...");
             }
             return Err(format!(
-                "mutation calibration context {source} has schema_version {found}; evidence-health reads `ripr calibrate` output at schema {readable}; {REGENERATE}"
+                "mutation calibration context {source} has schema_version {found}; evidence-health reads `ripr calibrate` output at schema {readable}; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
             ));
         }
         None => {
             return Err(format!(
-                "mutation calibration context {source} has no schema_version, so it was not written by `ripr calibrate`; {REGENERATE}"
+                "mutation calibration context {source} has no schema_version, so it was not written by `ripr calibrate`; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
             ));
         }
     }
@@ -246,7 +245,7 @@ fn check_calibration_context_shape(source: &str, value: &Value) -> Result<(), St
         .any(|section| value.get(*section).is_some_and(Value::is_object));
     if !has_totals {
         return Err(format!(
-            "mutation calibration context {source} has no metrics object to read calibration totals from; {REGENERATE}"
+            "mutation calibration context {source} has no metrics object to read calibration totals from; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
         ));
     }
     Ok(())
