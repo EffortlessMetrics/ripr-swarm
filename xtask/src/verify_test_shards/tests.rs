@@ -1069,6 +1069,7 @@ fn singleton_receipts_still_reach_every_existing_validation_boundary() -> Result
 #[test]
 fn singleton_receipt_byte_limits_include_exactly_the_last_byte() -> Result<(), String> {
     let root = crate::tests::temp_dir("singleton-receipt-byte-limits");
+    println!("Using temporary directory: {root:?}");
     let (dir, options) = complete_singleton(&root, 1, false)?;
     for (name, limit) in [
         ("shard-1.status", 4),

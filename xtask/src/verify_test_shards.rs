@@ -1807,6 +1807,7 @@ mod tests {
     #[test]
     fn supervised_receipts_enforce_their_byte_budgets_before_parsing() -> Result<(), String> {
         let root = crate::tests::temp_dir("supervised-receipt-limits");
+        println!("Using temporary directory: {root:?}");
         supervised_fixture(&root)?;
         let dir = shard_dir(&root, 1);
         let partition = dir.join("native-argv-partition.bin");
