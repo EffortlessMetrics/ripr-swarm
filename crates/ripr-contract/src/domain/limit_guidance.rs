@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 39] = [
+    pub const ALL: [StaticLimitKind; 50] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -57,6 +57,17 @@ impl StaticLimitKind {
         StaticLimitKind::ActivationBoundaryInputUnresolved,
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -233,6 +244,40 @@ impl StaticLimitKind {
                 "Check whether a test compares the changed text, for example a golden file or \
                  rendered help output; ripr does not follow a string literal outside every \
                  function to the code that reads it. Add a test only if none compares it."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "Check the file's build tags and filename against the intended build context."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "Check the applicable `go.mod`, `go.work` and local replacement paths."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "Check which concrete receiver is assigned to the interface at this call."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "Check the assignment of the function or bound method at the call site."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "Check the C declaration and implementation used by the Go caller."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "Check the assembly symbol or the target named by the linkname directive."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "Check the goroutine and channel operations between the changed value and its \
+                 observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "Check the row inputs and the name passed to `t.Run` for the case in question."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "Check which paths through the package's `TestMain` call `m.Run`."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "Check which GOOS, GOARCH and build tags select the changed file."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "Check the remaining calls after the last helper that ripr could trace."
             }
         }
     }

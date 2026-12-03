@@ -650,6 +650,39 @@ pub enum StaticLimitKind {
     /// gap is withheld and the class is `static_unknown`; nothing is
     /// credited. See RIPR-SPEC-0240 (#13843).
     RustUnownedLiteralReaderUnresolved,
+    /// A constrained Go file has no configured build context, so ripr cannot determine
+    /// whether the file participates.
+    GoBuildContextUnresolved,
+    /// The Go module or workspace graph is incomplete, so ripr cannot establish the
+    /// package identity or dependency edge.
+    GoModuleGraphUnresolved,
+    /// The call uses a Go interface method, and ripr cannot establish which concrete
+    /// implementation it invokes.
+    GoInterfaceDispatch,
+    /// The call uses a Go function or method value, and ripr cannot establish which
+    /// function body it invokes.
+    GoFunctionValue,
+    /// The Go source refers to C through cgo, and ripr cannot trace behavior across
+    /// that boundary.
+    GoCgoBoundary,
+    /// The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked
+    /// implementation.
+    GoAssemblyOrLinkname,
+    /// The observation depends on a goroutine or channel, and ripr cannot trace the
+    /// changed value to the observer.
+    GoConcurrencyObserver,
+    /// The Go table row or subtest cannot be identified statically, so ripr cannot
+    /// establish which case is selected.
+    GoDynamicTableOrSubtest,
+    /// The package defines `TestMain`, and ripr cannot establish whether control
+    /// reaches `m.Run`.
+    GoTestmainGate,
+    /// The configured build context excludes the changed Go file, so ripr cannot
+    /// analyze its behavior in that context.
+    GoExcludedByContext,
+    /// The Go call chain exceeds the helper depth limit, so ripr cannot establish
+    /// whether it reaches the changed owner.
+    GoTransitiveHelperUnresolved,
 }
 
 impl StaticLimitKind {
@@ -737,6 +770,17 @@ impl StaticLimitKind {
             StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
                 "rust_unowned_literal_reader_unresolved"
             }
+            StaticLimitKind::GoBuildContextUnresolved => "go_build_context_unresolved",
+            StaticLimitKind::GoModuleGraphUnresolved => "go_module_graph_unresolved",
+            StaticLimitKind::GoInterfaceDispatch => "go_interface_dispatch",
+            StaticLimitKind::GoFunctionValue => "go_function_value",
+            StaticLimitKind::GoCgoBoundary => "go_cgo_boundary",
+            StaticLimitKind::GoAssemblyOrLinkname => "go_assembly_or_linkname",
+            StaticLimitKind::GoConcurrencyObserver => "go_concurrency_observer",
+            StaticLimitKind::GoDynamicTableOrSubtest => "go_dynamic_table_or_subtest",
+            StaticLimitKind::GoTestmainGate => "go_testmain_gate",
+            StaticLimitKind::GoExcludedByContext => "go_excluded_by_context",
+            StaticLimitKind::GoTransitiveHelperUnresolved => "go_transitive_helper_unresolved",
         }
     }
 
@@ -966,6 +1010,50 @@ impl StaticLimitKind {
                  every function, and the related tests only share its file or a name token. \
                  ripr does not follow the text to the code that reads it, so it does not claim \
                  a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "A constrained Go file has no configured build context, so ripr cannot determine \
+                 whether the file participates."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "The Go module or workspace graph is incomplete, so ripr cannot establish the package \
+                 identity or dependency edge."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "The call uses a Go interface method, and ripr cannot establish which concrete \
+                 implementation it invokes."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "The call uses a Go function or method value, and ripr cannot establish which \
+                 function body it invokes."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "The Go source refers to C through cgo, and ripr cannot trace behavior across that \
+                 boundary."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked \
+                 implementation."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "The observation depends on a goroutine or channel, and ripr cannot trace the changed \
+                 value to the observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "The Go table row or subtest cannot be identified statically, so ripr cannot \
+                 establish which case is selected."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "The package defines `TestMain`, and ripr cannot establish whether control reaches \
+                 `m.Run`."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "The configured build context excludes the changed Go file, so ripr cannot analyze \
+                 its behavior in that context."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "The Go call chain exceeds the helper depth limit, so ripr cannot establish whether \
+                 it reaches the changed owner."
             }
         }
     }

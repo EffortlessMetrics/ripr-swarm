@@ -271,10 +271,14 @@ shared vocabulary cannot express the stop:
 | `go_excluded_by_context` | Changed file excluded by the configured build context |
 | `go_transitive_helper_unresolved` | Helper chain beyond the bounded depth |
 
-Shared output metadata in RIPR-SPEC-0026 lists `go` as an allowed `language`
-value but does not yet list these tokens. A later additive schema change
-(#5535) extends the shared vocabulary with them before the adapter emits them;
-until then this spec is the normative contract for the tokens only.
+The shared output contract admits these tokens before a Go producer emits them.
+Use `go_module_graph_unresolved` for module or workspace membership and
+dependency identity. An unresolved source import in an identified package uses
+`missing_import_graph`. Use `go_interface_dispatch` or `go_function_value`
+when the call is known to use that Go construct. A dynamic call whose
+mechanism is unknown stays `dynamic_dispatch`. An opaque custom comparison
+helper uses `opaque_custom_assertion_helper`. A comparison form outside the
+modeled syntax uses `unsupported_syntax`.
 
 ### Capability and authority boundary
 
@@ -479,7 +483,11 @@ limitation and a partial result. It never yields a clean empty result.
 
 ## Test Mapping
 
-Planned proof (not in this docs slice):
+`crates/ripr-contract/src/domain/language/tests.rs` pins the admitted tokens,
+wire bytes, description predicates and strict rejection of aliases.
+`crates/ripr/src/lsp/gap_artifacts/tests.rs` exercises strict artifact reading.
+
+Planned producer proof:
 
 - `crates/ripr/src/analysis/language/go/tests.rs` pins each acceptance example;
 - `fixtures/go-preview-static-facts/` golden check output (#5536);
@@ -488,7 +496,10 @@ Planned proof (not in this docs slice):
 
 ## Implementation Mapping
 
-Planned (not in this docs slice):
+`crates/ripr-contract/src/domain/language.rs` owns the public limitation
+vocabulary and descriptions.
+
+Planned production paths:
 
 - `crates/ripr/src/analysis/language/go/` for fact extraction (#5535, #5537-#5540);
 - `crates/ripr/src/config/` for `[languages]` and build contexts;

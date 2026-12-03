@@ -50,6 +50,7 @@ fn one_limitation_reads_the_same_on_mcp_hover_and_cli() -> Result<(), String> {
             StaticLimitKind::RustAssertionContextUnresolved,
         ),
         (ProbeFamily::Predicate, StaticLimitKind::UnsupportedSyntax),
+        (ProbeFamily::Predicate, StaticLimitKind::GoInterfaceDispatch),
     ] {
         let mut finding = test_finding()?;
         finding.probe.family = family.clone();

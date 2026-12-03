@@ -59,9 +59,20 @@ fn static_limit_kinds_all_is_a_gap_free_ordinal_sequence() {
             StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
             StaticLimitKind::RustGatedDoctestUnread => 37,
             StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
+            StaticLimitKind::GoBuildContextUnresolved => 39,
+            StaticLimitKind::GoModuleGraphUnresolved => 40,
+            StaticLimitKind::GoInterfaceDispatch => 41,
+            StaticLimitKind::GoFunctionValue => 42,
+            StaticLimitKind::GoCgoBoundary => 43,
+            StaticLimitKind::GoAssemblyOrLinkname => 44,
+            StaticLimitKind::GoConcurrencyObserver => 45,
+            StaticLimitKind::GoDynamicTableOrSubtest => 46,
+            StaticLimitKind::GoTestmainGate => 47,
+            StaticLimitKind::GoExcludedByContext => 48,
+            StaticLimitKind::GoTransitiveHelperUnresolved => 49,
         }
     }
-    const COUNT: usize = 39;
+    const COUNT: usize = 50;
     assert_eq!(StaticLimitKind::ALL.len(), COUNT);
     let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
     assert_eq!(
