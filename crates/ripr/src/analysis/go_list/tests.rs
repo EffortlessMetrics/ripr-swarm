@@ -128,7 +128,7 @@ fn malformed_or_truncated_tail_never_returns_a_successful_prefix() {
 
 #[test]
 fn stops_reading_after_a_bound_and_distinguishes_pipe_failure() {
-    let mut source = Cursor::new(vec![b' '; 100]);
+    let mut source = Cursor::new([b' '; 100]);
     let result = parse(
         &mut source,
         Limits {

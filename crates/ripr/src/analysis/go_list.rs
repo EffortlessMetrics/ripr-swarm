@@ -100,6 +100,7 @@ pub fn parse(mut reader: impl Read, limits: Limits) -> Result<Vec<GoListPackage>
                 }
             }
             if frame.push(byte, limits)? {
+                // from_slice can skip invalid UTF-8 in an unknown string field.
                 let json =
                     std::str::from_utf8(&frame.bytes).map_err(|_| ParseError::MalformedOutput)?;
                 let row: GoListPackage =
