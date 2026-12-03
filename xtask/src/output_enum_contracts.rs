@@ -123,6 +123,12 @@ pub(crate) const GOVERNED_ENUMS: &[GovernedEnum] = &[
         "NextActionClass",
         "crates/ripr/src/domain/next_action.rs",
     ),
+    governed(
+        "pilot_repair_start_state",
+        "pilot_repair_start_state",
+        "PilotRepairStartState",
+        "crates/ripr/src/output/pilot/render/complete.rs",
+    ),
 ];
 
 const fn governed(

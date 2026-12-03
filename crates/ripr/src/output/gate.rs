@@ -710,11 +710,16 @@ fn guidance_item_has_changed_reaching_test(item: &Value) -> bool {
 fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) -> GateCandidate {
     let nearby_test_changed = guidance_item_has_changed_reaching_test(item);
     let route_facts = normalize_route_source(GateRouteSource::ReviewCard(item));
+    let withheld_gap_id = (suppressed
+        && item["reason"] == super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+        .then(|| string_field(item.get("gap_id")))
+        .flatten();
     let source_id = item
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| item.get("dedupe_key").and_then(Value::as_str))
         .or_else(|| item.get("seam_id").and_then(Value::as_str))
+        .or(withheld_gap_id.as_deref())
         .unwrap_or("unknown")
         .to_string();
     let placement = GatePlacement {
@@ -753,7 +758,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
     GateCandidate {
         source: source.to_string(),
         source_id,
-        gap_id: None,
+        gap_id: withheld_gap_id,
         gap_kind: None,
         canonical_gap_id: route_facts.canonical_gap_id.clone(),
         seam_id: route_facts.seam_id.clone(),
@@ -1315,6 +1320,12 @@ fn gate_reason(
         return "changed gap withheld from repair guidance as `static_limitation`; \
                 preserved as advisory, not resolved"
             .to_string();
+    }
+    if candidate.suppressed
+        && candidate.suppression_reason.as_deref()
+            == Some(super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+    {
+        return super::review_comments::PACKAGE_ROOT_RECOVERY.to_string();
     }
     if candidate.suppressed || candidate.configured_off {
         return format!(
