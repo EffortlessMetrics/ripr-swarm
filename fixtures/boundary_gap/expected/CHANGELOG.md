@@ -1,5 +1,31 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.237 for enclosing-arm activation (#15401)
+
+A seam inside a match arm that no related test input is read as selecting
+now reads activation unknown, which bumps the analyzer cache schema to 1.237.
+The portable unchanged-attempt snapshots now carry generation 1.237. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.236 for guarded closed comparisons (#15807)
+
+The portable unchanged-attempt snapshots now carry generation 1.236. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.233 for type-qualified import-path affinity (#16523)
+
+Import-path affinity for an owner inside an impl now needs the test line that
+spells `::<name>` to name the owner's type or trait, which bumps the analyzer
+cache schema to 1.233 (1.232 is claimed in flight). Move the portable
+unchanged-attempt snapshots to 1.233, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
 ## Pending — corpus cache generation 1.231 for bare-name return tails (#13037)
 
 A bare owner parameter or `let`-bound local returned as the changed tail now

@@ -197,6 +197,37 @@ fn stale_feature_contract_is_rejected() -> Result<(), String> {
             .iter()
             .any(|violation| violation.contains("product.features"))
     );
+
+    for (before, after) in [
+        (", \"ripr-contract/default\"", ""),
+        ("\"ripr-contract/default\"", "\"other-contract/default\""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/test-fixtures\"",
+        ),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"ripr-contract/default\"",
+        ),
+        ("\"lang-python\", ", ""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"lang-perl\"",
+        ),
+    ] {
+        let mutated_crate = CRATE_TEXT.replace(before, after);
+        assert_ne!(mutated_crate, CRATE_TEXT, "missing fixture anchor {before}");
+        let violations = evaluated(
+            CONTRACT_TEXT,
+            WORKSPACE_TEXT,
+            &mutated_crate,
+            NPM_MANIFEST_TEXT,
+        )?;
+        assert!(
+            has_violation(&violations, "features.default"),
+            "{before} -> {after}: {violations:#?}"
+        );
+    }
     Ok(())
 }
 
@@ -268,6 +299,35 @@ fn python_adapter_rejects_feature_backend_and_target_drift() -> Result<(), Strin
     assert!(has_violation(&violations, "build-system.requires"));
     assert!(has_violation(&violations, "tool.maturin.targets"));
     assert!(has_violation(&violations, "tool.maturin.features"));
+    Ok(())
+}
+
+#[test]
+fn python_adapter_requires_explicit_feature_selection() -> Result<(), String> {
+    let contract = parsed_contract(CONTRACT_TEXT)?;
+    for (replacement, field) in [
+        ("", "tool.maturin.no-default-features"),
+        (
+            "no-default-features = false",
+            "tool.maturin.no-default-features",
+        ),
+        (
+            "no-default-features = true\nall-features = true",
+            "tool.maturin.all-features",
+        ),
+    ] {
+        let mutated = PYTHON_MANIFEST_TEXT.replace("no-default-features = true", replacement);
+        let violations = python::validate_python_adapter(
+            &contract,
+            python_sources(
+                &mutated,
+                PYTHON_README_TEXT,
+                PYTHON_LICENSE_MIT_TEXT,
+                PYTHON_LICENSE_APACHE_TEXT,
+            ),
+        );
+        assert!(has_violation(&violations, field), "{field}: {violations:?}");
+    }
     Ok(())
 }
 

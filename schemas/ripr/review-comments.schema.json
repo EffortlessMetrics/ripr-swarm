@@ -1573,6 +1573,10 @@
             "gap_id"
           ],
           "properties": {
+            "canonical_gap_id": {
+              "type": "string",
+              "minLength": 1
+            },
             "gap_id": {
               "type": "string",
               "minLength": 1
