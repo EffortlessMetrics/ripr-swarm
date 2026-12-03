@@ -20,6 +20,21 @@ pub(super) fn issued_reading(
     reading
 }
 
+/// The `test_run` object for the receipt issued to `manifest`'s attempt, for
+/// a transport that projects one attempt (#16251). It is the object `ripr agent
+/// status --attempt` emits, built from the same retained record, and is `None`
+/// when the receipt does not record that ripr ran no test.
+pub(crate) fn issued_test_run_json(
+    manifest: &RepairAttemptManifest,
+    value: &Value,
+) -> Option<Value> {
+    let reading = issued_reading(manifest, value);
+    reading.test_not_run().then(|| test_run_json(&reading))
+}
+
+/// What a failing run adds when none of its tests is the edited one (#16311).
+const NOT_COVERED_FAILURE: &str = "The reported run also did not include the test this attempt's edit added or changed, so that test has no reported run.";
+
 /// The counts of a caller-reported run, in the words the finish printed.
 pub(crate) fn reported_test_run_counts(run: &ReportedTestRun) -> String {
     format!(
@@ -31,10 +46,66 @@ pub(crate) fn reported_test_run_counts(run: &ReportedTestRun) -> String {
 /// What a caller-reported run leaves to do. A reported failure is named:
 /// static movement `improved` never turns a failing test into a pass.
 pub(crate) fn reported_test_run_next_step(run: &ReportedTestRun) -> String {
+    const BOUND: &str = "ripr checked that the result is bound to this attempt, its HEAD and the test file; it did not run or observe the tests, and the receipt's static movement is separate evidence.";
     if run.failed > 0 {
-        "The reported run has a failing test: make the focused test pass before keeping it. Static movement `improved` does not establish a passing test.".to_string()
+        let failing = "The reported run has a failing test: make the focused test pass before keeping it. Static movement `improved` does not establish a passing test.";
+        // #16311: a failing sibling must not hide that the edited test has
+        // no reported run.
+        match run.edited_test {
+            Some("not_covered") => format!("{failing} {NOT_COVERED_FAILURE}"),
+            _ => failing.to_string(),
+        }
     } else {
-        "ripr checked that the result is bound to this attempt, its HEAD and the test file; it did not run or observe the tests, and the receipt's static movement is separate evidence.".to_string()
+        // #16311: say whether the run included a test the edit added or
+        // changed, when ripr could tell.
+        match run.edited_test {
+            Some("covered") => {
+                format!("The run included a test this attempt's edit added or changed. {BOUND}")
+            }
+            Some("not_covered") => format!(
+                "None of the reported tests is one this attempt's edit added or changed, so the edited test has no reported run. {BOUND}"
+            ),
+            _ => BOUND.to_string(),
+        }
+    }
+}
+
+/// The finish's next step once the caller reported a focused run (#16263).
+///
+/// An `advisory` receipt whose static movement is `improved` asks the caller
+/// to run the focused test; that guidance is the receipt's static-only
+/// default and stays in its digest-bound bytes. When the finish recorded a
+/// run, the summary names what is left instead. A pass credits the added or
+/// edited test only when the finish saw it among the ran tests (#16311);
+/// otherwise it names the missing run or asks the caller to confirm it.
+/// A failure means the patch must change, and a changed patch leaves this
+/// receipt stale. Any other receipt keeps its own step: only it decides
+/// whether it is review evidence.
+pub(crate) fn next_step_after_reported_run(
+    run: Option<&ReportedTestRun>,
+    receipt_status: Option<&str>,
+    movement: Option<&str>,
+    receipt_step: &str,
+) -> String {
+    match run {
+        Some(run) if receipt_status == Some("advisory") && movement == Some("improved") => {
+            if run.failed > 0 {
+                let fix = "Make the focused test pass before keeping it; ripr did not run it. A fix that edits the patch leaves this receipt stale, so do not include it in review; re-check the gap with `ripr check` after the fix.";
+                match run.edited_test {
+                    Some("not_covered") => format!("{fix} {NOT_COVERED_FAILURE}"),
+                    _ => fix.to_string(),
+                }
+            } else {
+                // #16311: credit the edited test only when the finish saw it
+                // among the ran tests.
+                match run.edited_test {
+                    Some("covered") => "Keep the focused test (the reported run included the test you added or edited; ripr ran nothing) and include this receipt in review.".to_string(),
+                    Some("not_covered") => "Run the test you added or edited and keep it only if it passes: the reported run did not include it, and ripr ran nothing. Then include this receipt in review.".to_string(),
+                    _ => "Confirm the reported run included the test you added or edited (ripr could not tell which tests the edit changed, and ran nothing), then include this receipt in review.".to_string(),
+                }
+            }
+        }
+        _ => receipt_step.to_string(),
     }
 }
 
@@ -90,7 +161,8 @@ pub(super) fn aggregate_test_run_json(attempt_id: &str, reading: &AgentReceiptRe
 /// prior shape; `caller_reported` adds the reported counts.
 pub(super) fn test_run_json(reading: &AgentReceiptReading) -> Value {
     match &reading.reported_test_run {
-        Some(run) => serde_json::json!({
+        Some(run) => {
+            let mut value = serde_json::json!({
             "status": "caller_reported",
             "test_changed": reading.test_changed,
             "file": run.file,
@@ -98,66 +170,16 @@ pub(super) fn test_run_json(reading: &AgentReceiptReading) -> Value {
             "passed": run.passed,
             "failed": run.failed,
             "next_step": reported_test_run_next_step(run)
-        }),
+            });
+            // #16311: absent for a run retained before the reading existed.
+            if let (Some(edited_test), Some(object)) = (run.edited_test, value.as_object_mut()) {
+                object.insert("edited_test".to_string(), Value::from(edited_test));
+            }
+            value
+        }
         None => test_not_run_json(reading),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reading(run: Option<ReportedTestRun>) -> AgentReceiptReading {
-        let mut reading = AgentReceiptReading::from_value(&serde_json::json!({}));
-        reading.reported_test_run = run;
-        reading
-    }
-
-    fn run(passed: usize, failed: usize) -> ReportedTestRun {
-        ReportedTestRun {
-            file: "tests/pricing.rs".to_string(),
-            ran: passed + failed,
-            passed,
-            failed,
-        }
-    }
-
-    #[test]
-    fn a_reported_run_is_read_back_with_its_counts_and_a_failure_is_named() {
-        let none = reading(None);
-        assert!(test_run_line(&none).starts_with("Test run: none recorded. "));
-        assert_eq!(test_run_json(&none)["status"], "not_recorded");
-        assert_eq!(test_run_json(&none).get("ran"), None);
-
-        let passed = reading(Some(run(2, 0)));
-        let line = test_run_line(&passed);
-        assert!(
-            line.starts_with(
-                "Test run: reported by the caller, not run by ripr: 2 test(s) ran in `tests/pricing.rs` (2 passed, 0 failed). "
-            ),
-            "{line}"
-        );
-        assert!(line.contains("did not run or observe the tests"), "{line}");
-        assert!(!line.contains("failing test"), "{line}");
-        let json = test_run_json(&passed);
-        assert_eq!(json["status"], "caller_reported");
-        assert_eq!(json["file"], "tests/pricing.rs");
-        assert_eq!(json["ran"], 2);
-        assert_eq!(json["passed"], 2);
-        assert_eq!(json["failed"], 0);
-
-        let failed = reading(Some(run(1, 1)));
-        let line = test_run_line(&failed);
-        assert!(line.contains("(1 passed, 1 failed)"), "{line}");
-        assert!(
-            line.contains("The reported run has a failing test"),
-            "{line}"
-        );
-        let json = test_run_json(&failed);
-        assert_eq!(json["failed"], 1);
-        assert_eq!(
-            json["next_step"],
-            reported_test_run_next_step(&run(1, 1)).as_str()
-        );
-    }
-}
+mod tests;

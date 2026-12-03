@@ -284,7 +284,9 @@ pub(crate) fn callback_case_assertions(
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
     let (params, callback_span, body_span) = plain_callback_parameters(callback)?;
-    if rows.iter().any(|row| row.len() != params.len()) {
+    if rows.iter().any(|row| row.len() != params.len())
+        || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+    {
         return None;
     }
     let text: &str = source;
@@ -299,6 +301,67 @@ pub(crate) fn callback_case_assertions(
         bindings,
         returns_to_runner,
     )
+}
+
+/// Inspect the original callback before replacing a binding or lowering an
+/// indexed row to placeholders. Computed keys and default initializers are
+/// expressions, so a read there does not make the binding a write target.
+pub(super) fn callback_writes_row(
+    callback: &oxc_ast::ast::Argument<'_>,
+    is_row: impl Fn(&str) -> bool,
+) -> bool {
+    use oxc_ast::ast::{
+        AssignmentTargetPropertyIdentifier, SimpleAssignmentTarget, UnaryExpression, UnaryOperator,
+    };
+    use oxc_ast_visit::{Visit, walk};
+
+    struct Writes<F> {
+        is_row: F,
+        found: bool,
+    }
+
+    impl<F: Fn(&str) -> bool> Writes<F> {
+        fn inspect_receiver(&mut self, expr: &Expression<'_>) {
+            if let Some(name) = super::owners::member_root_name(expr) {
+                self.found |= (self.is_row)(name);
+            }
+        }
+    }
+
+    impl<'a, F: Fn(&str) -> bool> Visit<'a> for Writes<F> {
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
+                self.found |= (self.is_row)(id.name.as_str());
+            } else if let Some(member) = target.as_member_expression() {
+                self.inspect_receiver(member.object());
+            } else if let Some(inner) = target.get_expression() {
+                self.inspect_receiver(inner);
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            prop: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.found |= (self.is_row)(prop.binding.name.as_str());
+            walk::walk_assignment_target_property_identifier(self, prop);
+        }
+
+        fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+            if unary.operator == UnaryOperator::Delete {
+                self.inspect_receiver(&unary.argument);
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    let mut writes = Writes {
+        is_row,
+        found: false,
+    };
+    writes.visit_argument(callback);
+    writes.found
 }
 
 /// The assertions of a callback whose body (`body`, standing for the text at
@@ -455,17 +518,6 @@ pub(crate) fn for_table_row_assertions(
     if params.rest.is_some() || params.items.len() > 2 {
         return None;
     }
-    // `delete row[0]` (or of any other binding) changes what a later read
-    // sees, which the per-row substitution cannot represent: fail closed.
-    let callback_text = text.get(callback_span.start as usize..callback_span.end as usize)?;
-    if !super::mock_payload_guard::identifier_offsets(
-        &super::tests_extract::mask_comments_and_strings_text(callback_text),
-        "delete",
-    )
-    .is_empty()
-    {
-        return None;
-    }
     let callback_span = callback_span.start as usize..callback_span.end as usize;
     let body_span = body_span.start as usize..body_span.end as usize;
     let body = text.get(body_span.clone())?;
@@ -505,7 +557,9 @@ pub(crate) fn for_table_row_assertions(
                 names.push(ident.name.to_string());
             }
             let rows = literal_array_rows(table, source)?;
-            if rows.iter().any(|row| row.len() != names.len()) {
+            if rows.iter().any(|row| row.len() != names.len())
+                || callback_writes_row(callback, |name| names.iter().any(|p| p == name))
+            {
                 return None;
             }
             substituted_case_assertions(
@@ -521,7 +575,10 @@ pub(crate) fn for_table_row_assertions(
         }
         oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => {
             let name = ident.name.as_str();
-            if !name.is_ascii() || local_identifier_declared_in_test_body(body, name) {
+            if !name.is_ascii()
+                || local_identifier_declared_in_test_body(body, name)
+                || callback_writes_row(callback, |p| p == name)
+            {
                 return None;
             }
             if let Some(rows) = literal_scalar_rows(table, source) {
@@ -1001,136 +1058,4 @@ pub(crate) fn reparse_row_assertions(
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn row_text_guard_refuses_hidden_mutation_routes_outside_quotes() {
-        for ok in [
-            "test.each([{ a: 1 }])(\"plain title\", (t) => { expect(f(t.a)).toBe(1); })",
-            "test(`${t.a} -> x`, () => { expect(f(t.a)).toBe(1); // note\n })",
-            "test(\"x\", () => { /* a note */ expect(f(t.a)).toBe(1); })",
-            // Words in a title, a string or a comment are not code (#12253).
-            "(t) => { expect(f(t.a, \"this\")).toBe(t.out); }",
-            "test(\"handles input with spaces\", (t) => { expect(f(t.a)).toBe(t.out); })",
-            "test.each([[1, \"a\"]])(\"works with empty input\", (t) => { expect(f(t)).toBe(1); })",
-            "test(\"x\", (t) => { // eval(this) in a note\n expect(f(t.a)).toBe(t.out); })",
-            "test(`arguments ${t.a} this`, (t) => { expect(f(t.a)).toBe(t.out); })",
-        ] {
-            assert!(super::row_text_is_inert(ok), "{ok}");
-        }
-        for bad in [
-            "(t) => { expect(f(t.a, arguments[0].out = 1)).toBe(t.out); }",
-            "(t) => { expect(f(t.a, eval(\"t.out = 1\"))).toBe(t.out); }",
-            "(t) => { expect(f(t.a, (0, eval)(\"1\"))).toBe(t.out); }",
-            "(t) => { expect(f(t.a, globalThis.eval(\"1\"))).toBe(t.out); }",
-            "(t) => { globalThis[\"eval\"](\"p=1\"); expect(f(t.a)).toBe(t.out); }",
-            "(t) => { const F = window[\"Function\"]; F(\"return 1\")(); expect(f(t.a)).toBe(t.out); }",
-            "(t) => { x[`this`]; expect(f(t.a)).toBe(t.out); }",
-            "(t) => { globalThis[\"eval\" + \"\"](\"p=1\"); expect(f(t.a)).toBe(t.out); }",
-            "(t) => { x[`${k}Function`]; expect(f(t.a)).toBe(t.out); }",
-            "(t) => { globalThis[(\"ev\", \"eval\")](\"p=1\"); expect(f(t.a)).toBe(t.out); }",
-            "(t) => { expect(f(t.a, new Function(\"1\")())).toBe(t.out); }",
-            "(t) => { expect(f(t.a, this.x)).toBe(t.out); }",
-            "(t) => { expect(f(t.a, new.target)).toBe(t.out); }",
-            "(t) => { expect(f(t.a, t.\\u006fut = 1)).toBe(t.out); }",
-            "(t) => { with (t) { expect(f(a)).toBe(out); } }",
-            "(t) => { expect(f(t.a, x = /\"/)).toBe(t.out); }",
-            "(t) => { expect(f(t.a / 2)).toBe(t.out); }",
-            "(t) => { /* unterminated expect(f(t.a)).toBe(t.out); }",
-            "typeof /'a/, (t) => { expect(f(t.a, eval(\"t.out=3\"), \"it's\")).toBe(t.out); }, typeof /\"a/",
-            "typeof /'a/, (t) => { expect(f(t.a, arguments[0].out = 3, \"it's\")).toBe(t.out); }, typeof /\"a/",
-            "typeof /'a/, (t) => { with (t) { expect(f(a, \"it's\")).toBe(out); } }, typeof /\"a/",
-            "(t) => { expect(f(`${arguments[0]}`)).toBe(t.out); }",
-            // A route in code stays refused wherever the words also appear in text.
-            "test(\"this and eval\", (t) => { expect(f(t.a, eval(\"1\"))).toBe(t.out); })",
-            "test(\"x\", (t) => { expect(f(t.a, globalThis.eval(\"1\"))).toBe(t.out); })",
-            "test(\"x\", (t) => { expect(f(t.a, this.x)).toBe(t.out); }) // with",
-            "test(\"x\", function (t) { return arguments.length; })",
-        ] {
-            assert!(!super::row_text_is_inert(bad), "{bad}");
-        }
-    }
-
-    use super::*;
-
-    /// The row re-parse fails closed: a synthesized callback that does not
-    /// parse, or a callback at the start of a line (no room for the `(`
-    /// prefix), yields `None`, which leaves the whole table unresolved. A
-    /// well-formed callback yields its assertion on the original line.
-    #[test]
-    fn reparse_row_assertions_fails_closed() -> Result<(), String> {
-        let bindings = TypeScriptAssertionBindings::default();
-        let original = "test.each([[1, 2]])(\"t\", (a, b) => {\n  expect(f(a)).toBe(b);\n});\n";
-        let start = original
-            .find("(a, b)")
-            .ok_or_else(|| "fixture has no callback".to_string())?;
-        let parsed = reparse_row_assertions(
-            original,
-            start,
-            "(a, b) => {\n  expect(f(1)).toBe(2);\n}",
-            &bindings,
-            true,
-        );
-        assert_eq!(parsed.as_ref().map(Vec::len), Some(1), "{parsed:?}");
-        assert_eq!(
-            parsed
-                .as_ref()
-                .and_then(|assertions| assertions.first())
-                .map(|assertion| assertion.line),
-            Some(2)
-        );
-        assert_eq!(
-            reparse_row_assertions(
-                original,
-                start,
-                "(a, b) => {\n  expect(f(1)).toBe(2;\n}",
-                &bindings,
-                true
-            ),
-            None
-        );
-        assert_eq!(
-            reparse_row_assertions("(a) => {}", 0, "(a) => {}", &bindings, true),
-            None
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn substitute_row_replaces_plain_reads_only() {
-        let params = ["points".to_string(), "tier".to_string()];
-        let row = ["1000".to_string(), "\"gold\"".to_string()];
-        assert_eq!(
-            substitute_row(
-                "{\n  expect(loyaltyTier(points)).toBe(tier);\n}",
-                &params,
-                &row
-            )
-            .as_deref(),
-            Some("{\n  expect(loyaltyTier(1000)).toBe(\"gold\");\n}")
-        );
-        for body in [
-            "{ points; }",
-            "{ expect(o.points).toBe(tier); }",
-            "{ expect(f({ points })).toBe(tier); }",
-            "{ expect(f({ a: points })).toBe(tier); }",
-            "{ const points = 2; expect(f(points)).toBe(tier); }",
-            "{ expect(f((points) => 1)).toBe(tier); }",
-            "{ expect(f(points = 2)).toBe(tier); }",
-            "{ expect(f(points += 2)).toBe(tier); }",
-            "{ expect(f(`${points}`)).toBe(tier); }",
-            "{ expect(f(points / 2)).toBe(tier); }",
-            "{ expect(f(function () { return points; })).toBe(tier); }",
-        ] {
-            assert_eq!(substitute_row(body, &params, &row), None, "{body}");
-        }
-        assert_eq!(
-            substitute_row(
-                "{ expect(f(\"points\", points == 1)).toBe(tier); // points\n}",
-                &params,
-                &row
-            )
-            .as_deref(),
-            Some("{ expect(f(\"points\", 1000 == 1)).toBe(\"gold\"); // points\n}")
-        );
-    }
-}
+mod tests;
