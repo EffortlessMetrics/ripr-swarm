@@ -10,19 +10,19 @@ use std::path::PathBuf;
 #[test]
 fn property_cache_identity_separates_operational_failure_recovery() {
     use crate::analysis::workspace::MetadataProbeFailure;
-    let missing = proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
-    let capture = proptest_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
+    let missing = provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
+    let capture = provider_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
         std::io::ErrorKind::NotFound,
     )));
     assert_ne!(missing, capture);
-    assert_ne!(missing, proptest_cache_identity(Ok(None)));
+    assert_ne!(missing, provider_cache_identity(Ok(None)));
     assert_ne!(
         missing,
-        proptest_cache_identity(Ok(Some("verified-generation".into())))
+        provider_cache_identity(Ok(Some("verified-generation".into())))
     );
     assert_eq!(
         missing,
-        proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
+        provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
     );
 }
 

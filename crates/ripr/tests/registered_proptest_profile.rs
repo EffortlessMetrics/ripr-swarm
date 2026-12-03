@@ -30,6 +30,8 @@ const REPORT_END: &str = "RIPR_PROPERTY_REPORT_END";
 #[derive(Default)]
 struct ProbeEnvironment {
     cargo_home: Option<PathBuf>,
+    #[cfg(unix)]
+    metadata_bin: Option<PathBuf>,
     human: bool,
 }
 
@@ -117,6 +119,17 @@ fn run(
     }
     if probe {
         command.env(PROBE_ROOT, &fixture.0);
+        #[cfg(unix)]
+        if let Some(bin) = &fixture.1.metadata_bin {
+            let original = std::env::var_os("PATH").ok_or("missing PATH for Cargo probe")?;
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&original)),
+            )
+            .map_err(|error| error.to_string())?;
+            command
+                .env("PATH", path)
+                .env("RIPR_PROVIDER_REAL_PATH", original);
+        }
         if let Some(home) = &fixture.1.cargo_home {
             command.env("CARGO_HOME", home);
         }

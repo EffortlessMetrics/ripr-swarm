@@ -2700,7 +2700,11 @@ fn streaming_collect_matches_legacy_hash_key_and_order() -> Result<(), String> {
 
     // Reverse-order input must fold to the same paths and hash.
     let reversed_paths: Vec<PathBuf> = loaded.iter().map(|(path, _)| path.clone()).rev().collect();
-    let restated = collect_workspace_state_from_files(&root, &config, reversed_paths)?;
+    let restated = collect_workspace_state_from_files(
+        &root,
+        workspace_key_inputs(&root, &config),
+        reversed_paths,
+    )?;
     if restated.files != state.files || restated.files_content_hash != legacy_hash {
         return Err("collect must be independent of input enumeration order".into());
     }
@@ -2753,7 +2757,8 @@ fn single_pass_build_matches_legacy_hash_key_and_order() -> Result<(), String> {
 
     let legacy_hash = super::super::seam_cache::files_content_hash(&loaded);
     let reversed_paths: Vec<PathBuf> = loaded.iter().map(|(path, _)| path.clone()).rev().collect();
-    let mut state = workspace_state_from_paths(&root, &config, reversed_paths);
+    let mut state =
+        workspace_state_from_paths(&root, workspace_key_inputs(&root, &config), reversed_paths);
     let (built, hash_reads) =
         super::hash_pass_source_reads::observe(|| state.build_index_single_pass(&config));
     let _cached = built?;
@@ -4223,8 +4228,11 @@ fn single_pass_inventory_entry_points_skip_hash_pass_reads() -> Result<(), Strin
 fn streaming_collect_fails_closed_on_unreadable_file() -> Result<(), String> {
     let root = make_tempdir("stream-collect-missing")?;
     let config = RiprConfig::default();
-    match collect_workspace_state_from_files(&root, &config, vec![PathBuf::from("src/missing.rs")])
-    {
+    match collect_workspace_state_from_files(
+        &root,
+        workspace_key_inputs(&root, &config),
+        vec![PathBuf::from("src/missing.rs")],
+    ) {
         Ok(_) => Err("collect must fail closed for an unreadable file".into()),
         Err(err) => {
             if err.contains("read ") && err.contains("missing.rs") {
@@ -7697,7 +7705,11 @@ fn given_changed_signature_during_read_when_mapping_store_runs_then_nothing_is_s
     let corpus = scan_corpus_fingerprint(&root, &RiprConfig::default())?;
     let rust_files = corpus.analyzable;
     let pre_fingerprint = corpus.fingerprint;
-    let state = collect_workspace_state_from_files(&root, &RiprConfig::default(), rust_files)?;
+    let state = collect_workspace_state_from_files(
+        &root,
+        workspace_key_inputs(&root, &RiprConfig::default()),
+        rust_files,
+    )?;
     let key = state.cache_key();
 
     // Simulate a mid-read corpus change: the hashed file itself has a
