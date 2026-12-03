@@ -1,7 +1,7 @@
 //! Syntax-first Go package identity within one selected repository snapshot.
 //!
-//! The caller supplies the complete inventory of module boundaries in the selected
-//! root (including unreadable ones) and the admitted source files. Package-name
+//! The caller supplies its selected-root file inventory, including unreadable
+//! manifest entries and parser-admitted sources. Package-name
 //! spans come from the caller's Go parser. Nothing here opens paths or invokes Go.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,11 +12,12 @@ use sha2::{Digest, Sha256};
 mod manifest;
 pub use manifest::{ModuleDeclaration, ModuleLimitation};
 
-/// A selected go.mod or parser input. An unreadable nested manifest still owns its boundary.
+/// An entry in the selected repository snapshot.
 #[non_exhaustive]
 pub enum Input<'a> {
-    /// Exact go.mod bytes, or None if known to exist but unavailable.
-    Manifest(Option<&'a [u8]>),
+    /// File in the inventory. Only go.mod bytes are consumed. An unavailable
+    /// go.mod still establishes a boundary; other files need no content.
+    File(Option<&'a [u8]>),
     /// Source bytes and the parser's half-open UTF-8 package-identifier byte span.
     Source(&'a [u8], Option<Range<usize>>),
 }
@@ -73,7 +74,9 @@ pub struct SourceFact<'a> {
 pub struct PackageFacts<'a> {
     /// SHA-256 of the schema, parser generation, paths, bytes, availability and spans.
     pub currentness: String,
-    /// Every supplied manifest keyed by file path, including malformed ones.
+    /// Inventory entries outside this producer’s module/source selection.
+    pub unselected_files: usize,
+    /// Every discovered manifest keyed by file path, including malformed ones.
     pub modules: BTreeMap<&'a str, Result<ModuleDeclaration<'a>, ModuleLimitation>>,
     /// Every supplied source keyed by file path.
     pub sources: BTreeMap<&'a str, SourceFact<'a>>,
@@ -125,14 +128,7 @@ pub fn resolve<'a>(
     let mut declarations = BTreeMap::new();
     let mut names = BTreeMap::<&str, BTreeMap<&str, bool>>::new();
     for (&path, input) in inputs {
-        let bytes = match input {
-            Input::Manifest(bytes) => bytes.unwrap_or_default(),
-            Input::Source(bytes, _) => *bytes,
-        };
-        let Some(left) = remaining
-            .checked_sub(path.len())
-            .and_then(|n| n.checked_sub(bytes.len()))
-        else {
+        let Some(left) = remaining.checked_sub(path.len()) else {
             return Err(over_budget);
         };
         remaining = left;
@@ -143,10 +139,19 @@ pub fn resolve<'a>(
         {
             return Err(SnapshotError::InvalidPath);
         }
+        let bytes = match input {
+            Input::File(content) if filename(path) == "go.mod" => content.unwrap_or_default(),
+            Input::File(_) => continue,
+            Input::Source(bytes, _) => *bytes,
+        };
+        let Some(left) = remaining.checked_sub(bytes.len()) else {
+            return Err(over_budget);
+        };
+        remaining = left;
         hash_field(&mut digest, path.as_bytes());
         hash_field(&mut digest, bytes);
         match input {
-            Input::Manifest(content) if filename(path) == "go.mod" => {
+            Input::File(content) => {
                 digest.update([u8::from(content.is_some())]);
                 let result = content
                     .ok_or(ModuleLimitation::Unreadable)
@@ -228,6 +233,7 @@ pub fn resolve<'a>(
         );
     }
     Ok(PackageFacts {
+        unselected_files: inputs.len() - modules.len() - sources.len(),
         currentness: format!("sha256:{:x}", digest.finalize()),
         modules,
         sources,

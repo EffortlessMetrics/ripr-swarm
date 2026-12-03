@@ -33,7 +33,7 @@ pub enum ModuleLimitation {
     Unsupported,
 }
 
-// Common module/go/toolchain directives and local unversioned replacements are
+// Common module/go/toolchain directives, canonical dependency versions, and local unversioned replacements are
 // admitted. Other directives, escape sequences and version forms stay limited.
 pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitation> {
     use ModuleLimitation::{Malformed, MissingDirective, Unsupported};
@@ -63,7 +63,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitat
             block.take().ok_or(Malformed)?;
             continue;
         }
-        if let [keyword @ ("module" | "replace"), "("] = words.as_slice() {
+        if let [
+            keyword @ ("module" | "replace" | "require" | "exclude"),
+            "(",
+        ] = words.as_slice()
+        {
             if block.replace(*keyword).is_some() {
                 return Err(Malformed);
             }
@@ -103,6 +107,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitat
                     return Err(Malformed);
                 }
             }
+            // A syntactically recognized requirement does not resolve the dependency.
+            ("require" | "exclude", [path, version])
+                if canonical_dependency(unquote(path)?, version) => {}
             // Admit only the unversioned, relative local replacement shape.
             ("replace", [old, "=>", new])
                 if portable_path(unquote(old)?) && local_replacement(unquote(new)?) =>
@@ -170,4 +177,44 @@ pub(super) fn portable_path(path: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
+}
+
+/// Only canonical numeric versions in the normal major-path form. Query, pre-release,
+/// +incompatible and gopkg.in spellings stay unsupported without graph resolution.
+fn canonical_dependency(path: &str, version: &str) -> bool {
+    let Some(version) = version.strip_prefix('v') else {
+        return false;
+    };
+    let mut numbers = version.split('.');
+    let (Some(major), Some(minor), Some(patch), None) = (
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+        numbers.next(),
+    ) else {
+        return false;
+    };
+    if ![major, minor, patch].iter().all(|s| {
+        !s.is_empty() && (*s == "0" || !s.starts_with('0')) && s.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return false;
+    }
+    let domain = path.split('/').next().unwrap_or("");
+    if !portable_path(path)
+        || !domain.contains('.')
+        || domain == "gopkg.in"
+        || !domain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+    {
+        return false;
+    }
+    let suffix = path
+        .rsplit_once('/')
+        .and_then(|(_, tail)| tail.strip_prefix('v'))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    match major {
+        "0" | "1" => suffix.is_none(),
+        _ => suffix == Some(major),
+    }
 }

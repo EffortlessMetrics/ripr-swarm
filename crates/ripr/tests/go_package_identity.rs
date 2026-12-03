@@ -27,7 +27,7 @@ fn write_layout(root: &Path) -> std::io::Result<()> {
     }
     fs::write(
         root.join("go.mod"),
-        b"// root\r\nmodule \"example.test/a\" // owner\r\ngo 1.23.0\r\ntoolchain go1.23.1\r\n",
+        b"// root\r\nmodule \"example.test/a\" // owner\r\ngo 1.23.0\r\ntoolchain go1.23.1\r\nrequire (\n example.test/dependency v1.0.2 // indirect\n)\n",
     )?;
     fs::write(
         root.join("other/go.mod"),
@@ -42,12 +42,16 @@ fn write_layout(root: &Path) -> std::io::Result<()> {
     ] {
         fs::write(root.join(file), SOURCE)?;
     }
+    fs::write(root.join("other/GO.MOD"), b"module wrong")?;
+    fs::write(root.join("go.work"), b"use ../outside")?;
     fs::write(root.join("lib/x_test.go"), EXTERNAL)
 }
 
 fn read_layout(root: &Path) -> Result<String, Box<dyn Error>> {
     let paths = [
         "go.mod",
+        "go.work",
+        "other/GO.MOD",
         "other/go.mod",
         "main.go",
         "lib/x.go",
@@ -64,16 +68,23 @@ fn read_layout(root: &Path) -> Result<String, Box<dyn Error>> {
         .iter()
         .map(|(&path, data)| {
             let input = match path {
-                "go.mod" | "other/go.mod" => Input::Manifest(Some(data)),
                 "lib/x_test.go" => source(data, 17),
-                _ => source(data, 12),
+                _ if path.ends_with(".go") => source(data, 12),
+                _ => Input::File(Some(data)),
             };
             (path, input)
         })
         .collect();
-    let facts = resolve(&inputs, "fixture.package-clause.v1", 8, 4096)
+    let facts = resolve(&inputs, "fixture.package-clause.v1", 10, 4096)
         .map_err(|e| format!("refused fixture: {e:?}"))?;
-    assert_eq!((facts.modules.len(), facts.sources.len()), (2, 6));
+    assert_eq!(
+        (
+            facts.modules.len(),
+            facts.sources.len(),
+            facts.unselected_files
+        ),
+        (2, 6, 2)
+    );
     for (path, module, dir, name) in [
         ("main.go", "example.test/a", None, "calc"),
         ("lib/x.go", "example.test/a", Some("lib"), "calc"),
@@ -159,13 +170,13 @@ fn nearest_unavailable_or_invalid_manifest_blocks_ancestor_and_moduleless_is_exp
             ModuleLimitation::Unsupported,
         ),
         (
-            Some(&b"module x\nrequire example.org/z v0.1.0"[..]),
+            Some(&b"module x\nrequire example.org/z v2.0.0"[..]),
             ModuleLimitation::Unsupported,
         ),
     ] {
         let inputs = BTreeMap::from([
-            ("go.mod", Input::Manifest(Some(b"module root"))),
-            ("sub/go.mod", Input::Manifest(manifest)),
+            ("go.mod", Input::File(Some(b"module root"))),
+            ("sub/go.mod", Input::File(manifest)),
             ("sub/x.go", source(SOURCE, 12)),
             ("subject/x.go", source(SOURCE, 12)),
         ]);
@@ -195,8 +206,8 @@ fn nearest_unavailable_or_invalid_manifest_blocks_ancestor_and_moduleless_is_exp
 #[test]
 fn conflicting_package_and_duplicate_module_paths_are_limited() -> TestResult {
     let inputs = BTreeMap::from([
-        ("go.mod", Input::Manifest(Some(b"module root"))),
-        ("b/go.mod", Input::Manifest(Some(b"module root"))),
+        ("go.mod", Input::File(Some(b"module root"))),
+        ("b/go.mod", Input::File(Some(b"module root"))),
         ("b/x.go", source(SOURCE, 12)),
         ("lib/c.go", source(SOURCE, 12)),
         ("lib/z.go", source(EXTERNAL, 17)),
@@ -247,13 +258,38 @@ fn refuse_incomplete_or_nonportable_snapshot_and_bind_parser_generation() -> Tes
         "C:/go.mod",
         "a\\go.mod",
         "a/./go.mod",
-        "go.work",
     ] {
-        let outside = BTreeMap::from([(path, Input::Manifest(Some(b"module decoy")))]);
+        let outside = BTreeMap::from([(path, Input::File(Some(b"module decoy")))]);
         assert_eq!(
             resolve(&outside, "v1", 1, 128),
             Err(SnapshotError::InvalidPath)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn equal_import_paths_and_names_can_belong_to_different_modules() -> TestResult {
+    let inputs = BTreeMap::from([
+        ("go.mod", Input::File(Some(b"module example.test/a"))),
+        (
+            "inner/go.mod",
+            Input::File(Some(b"module example.test/a/b")),
+        ),
+        ("b/c/x.go", source(SOURCE, 12)),
+        ("inner/c/x.go", source(SOURCE, 12)),
+    ]);
+    let facts = resolve(&inputs, "v1", 4, 512).map_err(|e| format!("{e:?}"))?;
+    let Ownership::Module(left) = &facts.sources["b/c/x.go"].ownership else {
+        return Err("outer missing".into());
+    };
+    let Ownership::Module(right) = &facts.sources["inner/c/x.go"].ownership else {
+        return Err("nested missing".into());
+    };
+    assert_eq!(left.name, right.name);
+    let import_path = |id: &PackageId<'_>| format!("{}/{}", id.module, id.directory.unwrap_or(""));
+    assert_eq!(import_path(left), "example.test/a/b/c");
+    assert_eq!(import_path(left), import_path(right));
+    assert_ne!(left, right);
     Ok(())
 }
