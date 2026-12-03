@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer};
 
 /// Local package, test variant or test main. Failed packages can lack a name
 /// or directory. Preserve their diagnostics and the original stream order.
+#[non_exhaustive]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct GoListPackage {
@@ -47,6 +48,7 @@ pub struct GoListPackage {
 }
 
 /// Concrete module metadata from a package row.
+#[non_exhaustive]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct GoListModule {
@@ -65,6 +67,7 @@ pub struct GoListModule {
 }
 
 /// Raw package or module diagnostic.
+#[non_exhaustive]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct GoListError {

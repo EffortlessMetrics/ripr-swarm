@@ -29,6 +29,17 @@
 # covered_by: cargo test -p ripr --lib app::repair_card_usability,
 # cargo xtask repair-card-usability-report, cargo xtask check-public-api.
 
+# #6540: owner analysis/go-list; the opt-in library decoder takes an existing
+# stream and explicit limits. Its raw records carry no finding authority.
+# covered_by: cargo test -p ripr --lib analysis::go_list::tests
+pub mod ripr::analysis::go_list
+pub fn ripr::analysis::go_list::parse
+pub struct ripr::analysis::go_list::Limits
+pub enum ripr::analysis::go_list::ParseError
+pub use ripr::analysis::go_list::GoListError
+pub use ripr::analysis::go_list::GoListModule
+pub use ripr::analysis::go_list::GoListPackage
+
 pub const ripr::app::repair_card_usability::REPAIR_CARD_USABILITY_SCHEMA_VERSION
 pub const ripr::domain::guarded_edit::EXACT_TEST_EDIT_PRECONDITION_SCHEMA_VERSION
 pub const ripr::domain::guarded_edit::GUARDED_EDIT_CLAIM_BOUNDARY
