@@ -36,9 +36,21 @@ fn result_step() -> TestResult<&'static str> {
     Ok(step)
 }
 
+fn detector_step() -> TestResult<&'static str> {
+    let detector = job("detect-docs-only")?;
+    let marker = "      - name: Check whether every changed file is docs/spec/markdown\n";
+    assert_eq!(detector.matches(marker).count(), 1);
+    let (_, tail) = detector.split_once(marker).ok_or("classification step")?;
+    tail.split("\n      - ")
+        .next()
+        .ok_or_else(|| "classification step body".into())
+}
+
 fn shell(name: &str) -> TestResult<String> {
     let source = if name == "result" {
         result_step()?
+    } else if name == "detect-docs-only" {
+        detector_step()?
     } else {
         job(name)?
     };
@@ -74,28 +86,74 @@ fn vscode_step_shell() -> TestResult<String> {
 }
 
 fn capability_shell() -> TestResult<String> {
+    docs_scope_shell("Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)")
+}
+
+fn docs_scope_shell(name: &str) -> TestResult<String> {
     let source = job("docs-gate")?;
-    let marker = "      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)\n";
-    assert_eq!(source.matches(marker).count(), 1);
-    let (_, tail) = source.split_once(marker).ok_or("capability step")?;
+    let marker = format!("      - name: {name}\n");
+    assert_eq!(source.matches(marker.as_str()).count(), 1);
+    let (_, tail) = source
+        .split_once(marker.as_str())
+        .ok_or("docs scope step")?;
     let step = tail.split("\n      - ").next().ok_or("step body")?;
     for binding in [
-        "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
-        "          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+        "          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul",
+        "          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}",
+        "          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}",
+        "          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}",
     ] {
         assert_eq!(step.lines().filter(|line| *line == binding).count(), 1);
     }
     let (_, body) = step.split_once("        run: |\n").ok_or("step shell")?;
     let script = body
         .lines()
-        .map(|line| line.strip_prefix("          ").ok_or("shell indentation"))
-        .collect::<Result<Vec<_>, _>>()?
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| line.strip_prefix("          ").unwrap_or(line))
+        .collect::<Vec<_>>()
         .join("\n");
     assert!(!script.trim().is_empty());
     Ok(script)
 }
 
 const CAPABILITY_CALLS: &str = "xtask capability-docs --check\nxtask check-capability-producers\n";
+
+#[test]
+fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("docs/CLI_REFERENCE.md", "Provisional command contract\n")?;
+    let base = fixture.commit()?;
+    fixture.write("changelog.d/tip.md", "Documentation tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        calls,
+        "test -p ripr --test cli_reference_doc --test troubleshooting_guide --test user_journeys --test documented_commands --test generated_review_workflow\ntest -p repo-policy --test future_clippy\n"
+    );
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "37")?;
+    assert_eq!(output.status.code(), Some(37));
+    assert_eq!(calls.lines().count(), 1, "native failure is not swallowed");
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "git diff --no-renames --name-only -z \"$BASE_SHA\" \"$HEAD_SHA\"",
+    );
+    assert_ne!(mutant, script);
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &mutant, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        calls.is_empty(),
+        "tip-only selection loses the prefix contract"
+    );
+    Ok(())
+}
 
 fn capability_calls(
     fixture: &Fixture,
@@ -104,14 +162,50 @@ fn capability_calls(
     head: &str,
     cargo_exit: &str,
 ) -> TestResult<(Output, String)> {
+    capability_calls_for_cohort(fixture, script, base, base, head, cargo_exit)
+}
+
+fn capability_calls_for_cohort(
+    fixture: &Fixture,
+    script: &str,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+    cargo_exit: &str,
+) -> TestResult<(Output, String)> {
     let calls = fixture.root.join(".git/capability-calls");
     fs::write(&calls, "")?;
     let temporary = fixture.root.join(".git/selector-temp");
     fs::create_dir_all(&temporary)?;
-    // Retain the production selector and command order, but record Cargo argv:
-    // this is applicability evidence, not execution of either Rust gate.
+    // Execute the actual scope authority against this Git graph. Only its
+    // Cargo transport and the two product commands are witnesses below.
+    let inventory = fixture.root.join(".git/docs-qualification-scope.nul");
+    let scope =
+        repo_policy::qualification_scope::capture(&fixture.root, protected_main, base, head)
+            .and_then(|scope| {
+                fs::write(&inventory, scope.bytes()).map_err(|error| error.to_string())?;
+                repo_policy::qualification_scope::load(
+                    &fixture.root,
+                    &inventory,
+                    protected_main,
+                    base,
+                    head,
+                )
+            });
+    let mut bytes = Vec::new();
+    let scope_exit = match scope {
+        Ok(scope) => {
+            for path in scope.paths() {
+                bytes.extend_from_slice(path.as_bytes());
+                bytes.push(0);
+            }
+            "0"
+        }
+        Err(_) => "1",
+    };
+    fs::write(fixture.root.join(".git/scope-paths"), bytes)?;
     let script = format!(
-        "cargo() {{ printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
+        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
     );
     let output = fixture.run(
         &script,
@@ -119,6 +213,7 @@ fn capability_calls(
             ("BASE_SHA", base),
             ("HEAD_SHA", head),
             ("CARGO_EXIT", cargo_exit),
+            ("SCOPE_EXIT", scope_exit),
             ("TMPDIR", ".git/selector-temp"),
         ],
         None,
@@ -195,13 +290,20 @@ fn capability_selector_uses_nul_records_independent_of_quote_path() -> TestResul
     let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(calls, CAPABILITY_CALLS);
-    assert_eq!(script.matches("core.quotePath=false").count(), 1);
-    let quoted = script.replace("core.quotePath=false", "core.quotePath=true");
-    let (output, calls) = capability_calls(&fixture, &quoted, &base, &head, "0")?;
+    fixture.git(&["config", "core.quotePath", "false"])?;
+    let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(calls, CAPABILITY_CALLS, "NUL output ignores quotePath");
-    assert_eq!(script.matches("--name-only -z").count(), 1);
-    let mutant = script.replace("--name-only -z", "--name-only");
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "cargo policy qualification-scope paths | tr '\\0' '\\n'",
+    );
+    assert_ne!(
+        mutant, script,
+        "the NUL-loss mutation must change production"
+    );
     let (output, calls) = capability_calls(&fixture, &mutant, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -227,19 +329,20 @@ fn capability_selector_preserves_diff_and_selected_command_failures() -> TestRes
     let (output, calls) = capability_calls(&fixture, &script, &base, &head, "23")?;
     assert_eq!(output.status.code(), Some(23), "{output:?}");
     assert_eq!(calls, "xtask capability-docs --check\n");
-    let wrapper = fixture.wrapper(
-        "if [ \"$3\" = diff ]; then printf 'docs/status/SUPPORT_TIERS.md\\0'; exit 17; fi",
-    )?;
     let output = fixture.run(
-        &format!("cargo() {{ return 99; }}\n{script}"),
+        &format!("cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then printf 'docs/status/SUPPORT_TIERS.md\\0'; return 17; fi; return 99; }}\n{script}"),
         &[
             ("BASE_SHA", &base),
             ("HEAD_SHA", &head),
             ("TMPDIR", ".git/selector-temp"),
         ],
-        Some(&wrapper),
+        None,
     )?;
-    assert_eq!(output.status.code(), Some(17), "partial diff: {output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(17),
+        "partial inventory: {output:?}"
+    );
     assert_eq!(
         fs::read_dir(fixture.root.join(".git/selector-temp"))?.count(),
         0
@@ -286,8 +389,9 @@ fn capability_selector_selects_quoted_spec_paths() -> TestResult {
 fn capability_selector_keeps_empty_diff_and_both_rename_sides() -> TestResult {
     let script = capability_shell()?;
     let fixture = Fixture::new()?;
-    let head = fixture.git(&["rev-parse", "HEAD"])?;
-    let (output, calls) = capability_calls(&fixture, &script, &head, &head, "0")?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    let head = fixture.commit()?;
+    let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert!(calls.is_empty(), "empty diff must not select a build");
     for (from, to, expected) in [
@@ -311,6 +415,38 @@ fn capability_selector_keeps_empty_diff_and_both_rename_sides() -> TestResult {
             "rename {from:?} -> {to:?}"
         );
     }
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("docs/specs/provisional.md", "Provisional specification\n")?;
+    fixture.commit()?;
+    fs::remove_file(fixture.root.join("docs/specs/provisional.md"))?;
+    let base = fixture.commit()?;
+    fixture.write("changelog.d/tip.md", "Documentation tip\n")?;
+    let head = fixture.commit()?;
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        calls, CAPABILITY_CALLS,
+        "edit/revert prefix still owns its checks"
+    );
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "git diff --no-renames --name-only -z \"$BASE_SHA\" \"$HEAD_SHA\"",
+    );
+    assert_ne!(
+        mutant, script,
+        "the tip-only mutation must change production"
+    );
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &mutant, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(
+        calls, CAPABILITY_CALLS,
+        "the same oracle rejects tip-only selection"
+    );
     Ok(())
 }
 
@@ -510,7 +646,7 @@ impl Drop for Fixture {
 #[test]
 fn event_commit_bindings_are_exact_and_history_is_available() -> TestResult {
     let detector = job("detect-docs-only")?;
-    let (step, _) = detector
+    let (step, _) = detector_step()?
         .split_once("        run: |\n")
         .ok_or("detector step")?;
     let (_, env) = step
@@ -880,8 +1016,19 @@ fn routed_result_with_vscode(
         })
         .collect::<Vec<_>>();
     assert!(env.len() >= 20, "actual result env is initialized");
+    let formatting = "rustfmt-v1:EffortlessMetrics/ripr-swarm:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:100:1:1.95.0";
     env.extend([
         ("EVENT_NAME", event),
+        // The absent protected-base capability keeps the bootstrap H and all
+        // merge groups on the existing full-qualification verdict matrix.
+        ("PROOF_PHASE", "qualification"),
+        ("EXPECTED_FORMATTING_RECEIPT", formatting),
+        (
+            "FORMATTING_RECEIPT",
+            if docs == "true" { "" } else { formatting },
+        ),
+        ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("SOURCE_REVIEW_RESULT", "success"),
         // A pull_request result is a qualification only for an explicit
         // merge-ready request; other labels are exercised separately.
         (
@@ -1457,25 +1604,28 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             ("push", "", "success", "admitted", false),
             ("workflow_dispatch", "", "success", "admitted", false),
         ] {
-            // These production predicates use only string equality, conjunction,
-            // disjunction and parentheses, whose decisions match Bash [[ ... ]].
-            let expression = condition
-                .replace("needs.admission.result", &format!("'{result}'"))
-                .replace("needs.admission.outputs.status", &format!("'{status}'"))
-                .replace("github.event_name", &format!("'{event}'"))
-                .replace("github.event.label.name", &format!("'{label}'"));
-            assert!(!expression.contains("needs.") && !expression.contains("github."));
-            let output = fixture.run(
-                &format!("if [[ {expression} ]]; then exit 0; else exit 1; fi"),
-                &[],
-                None,
-            )?;
-            assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
-            assert_eq!(
-                output.status.success(),
-                expected,
-                "{condition}: {event}/{label}/{result}/{status}"
-            );
+            for phase in ["qualification", "admission", ""] {
+                // These production predicates use only string equality, conjunction,
+                // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                let expression = condition
+                    .replace("needs.admission.result", &format!("'{result}'"))
+                    .replace("needs.admission.outputs.status", &format!("'{status}'"))
+                    .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
+                    .replace("github.event_name", &format!("'{event}'"))
+                    .replace("github.event.label.name", &format!("'{label}'"));
+                assert!(!expression.contains("needs.") && !expression.contains("github."));
+                let output = fixture.run(
+                    &format!("if [[ {expression} ]]; then exit 0; else exit 1; fi"),
+                    &[],
+                    None,
+                )?;
+                assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+                assert_eq!(
+                    output.status.success(),
+                    expected && phase == "qualification",
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                );
+            }
         }
     }
     Ok(())

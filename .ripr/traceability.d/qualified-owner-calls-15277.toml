@@ -10,7 +10,7 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0108"
 tests = [
-  "crates/ripr/src/analysis/classify/related_tests.rs::tests::given_fully_qualified_call_to_a_function_without_self_then_only_the_named_impl_is_direct",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::given_fully_qualified_call_to_a_function_without_self_then_only_the_named_impl_is_direct",
 ]
 code = [
   "crates/ripr/src/analysis/classify/related_tests.rs",
