@@ -4576,6 +4576,10 @@ fn block_comment_end(text: &str, start: usize) -> usize {
 /// of the text with no value, so downstream structural scans fail closed
 /// instead of reading past it.
 pub(super) fn lex_strings(text: &str) -> Vec<(usize, usize, Option<String>)> {
+    // Every string spelling has an opening double quote, even if unterminated.
+    if !text.contains('"') {
+        return Vec::new();
+    }
     let mut literals = Vec::new();
     let mut index = 0usize;
     let bytes = text.as_bytes();

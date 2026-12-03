@@ -672,7 +672,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // bool payload is compared (#16400).
     // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
     // 1.231 -> 1.233: type-qualified import-path affinity for impl owners (#16523).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.233");
+    // 1.236 -> 1.237: a seam in an unselected match arm reads activation unknown (#15401).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.237");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -878,8 +879,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // reading as full 1.230 (#16400).
     // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
     // 0.233 -> 0.235: same type-qualified import-path affinity as full 1.233 (#16523).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.235");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.235");
+    // 0.238 -> 0.239: same enclosing-arm activation reading as full 1.237 (#15401).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.239");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.239");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 

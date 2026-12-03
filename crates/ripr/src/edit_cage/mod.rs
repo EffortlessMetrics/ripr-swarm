@@ -2070,14 +2070,25 @@ fn is_python_tool_cache(path: &str) -> bool {
 /// Whether `path` is inside a Vitest cache directory under a `node_modules`
 /// directory: `node_modules/.vite/**` (run-order results) or
 /// `node_modules/.vitest-cache/**` (transformed-module cache), at the
-/// repository root or any package below it.
+/// repository root or any package below it. Vitest 5 also creates one ignored
+/// non-executable file under `node_modules/.vitest/` on its first run.
 ///
 /// This exemption applies only to the post-verdict currentness recompute,
 /// never to the live edit cage: a cache written before the after phase is still
 /// refused, because the transformed-module cache is executable data. A cache
 /// written after the verdict cannot change the static evidence the receipt
 /// describes, which reads committed sources and tests.
-fn is_typescript_test_runner_cache(path: &str) -> bool {
+fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bool {
+    if Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token") {
+        return change.kind == AttemptPathChangeKind::Added
+            && matches!(
+                &change.after_state,
+                Some(RepositoryPathState {
+                    index_entry: None,
+                    worktree_identity: WorktreeIdentity::IgnoredFileProbe { snapshot, .. },
+                }) if !snapshot.executable
+            );
+    }
     let components = path.split('/').collect::<Vec<_>>();
     components.windows(2).enumerate().any(|(index, pair)| {
         pair[0] == "node_modules"
@@ -2678,11 +2689,13 @@ pub(crate) fn without_later_operational_writes_protecting(
     bound_changed_paths: &[String],
     protected_paths: &[&str],
 ) -> AttemptDelta {
-    let operational_only = |path: &str| {
-        policy
+    let expects_ts_caches = policy.expects_typescript_test_runner_caches();
+    let operational_only = |path: &str, change: &AttemptPathChange| {
+        (policy
             .expected_operational_writes
             .iter()
             .any(|rule| rule.matches(path))
+            || (expects_ts_caches && is_typescript_test_runner_cache(path, change)))
             && !policy.selected_target.matches(path)
             && !policy
                 .allowed_edit_surface
@@ -2690,7 +2703,6 @@ pub(crate) fn without_later_operational_writes_protecting(
                 .any(|rule| rule.matches(path))
             && !policy.forbidden_paths.iter().any(|rule| rule.matches(path))
     };
-    let expects_ts_caches = policy.expects_typescript_test_runner_caches();
     AttemptDelta {
         comparable: delta.comparable,
         inline_test_region: delta.inline_test_region.clone(),
@@ -2701,8 +2713,7 @@ pub(crate) fn without_later_operational_writes_protecting(
             .filter(|change| {
                 let later_output = change.kind != AttemptPathChangeKind::Renamed
                     && normalize_repo_relative_path(&change.path).is_ok_and(|path| {
-                        (operational_only(&path)
-                            || (expects_ts_caches && is_typescript_test_runner_cache(&path)))
+                        operational_only(&path, change)
                             && !bound_changed_paths.contains(&path)
                             && !protected_paths.contains(&path.as_str())
                     });
