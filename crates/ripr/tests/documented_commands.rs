@@ -76,11 +76,15 @@ struct Catalog {
     commands: BTreeMap<String, CommandRow>,
 }
 
-fn ripr(args: &[&str]) -> Result<String, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+fn ripr_output(args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
         .output()
-        .map_err(|error| format!("failed to run ripr {args:?}: {error}"))?;
+        .map_err(|error| format!("failed to run ripr {args:?}: {error}"))
+}
+
+fn ripr(args: &[&str]) -> Result<String, String> {
+    let output = ripr_output(args)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: String = stderr
@@ -633,10 +637,7 @@ fn other_editors_lsp_guide_matches_the_lsp_workspace_root_contract() -> Result<(
         "ripr lsp help documents no --root flag"
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(["lsp", "--stdio", "--root", "/tmp"])
-        .output()
-        .map_err(|error| format!("failed to run ripr lsp --root: {error}"))?;
+    let output = ripr_output(&["lsp", "--stdio", "--root", "/tmp"])?;
     assert!(
         !output.status.success(),
         "ripr lsp unexpectedly accepted --root"
