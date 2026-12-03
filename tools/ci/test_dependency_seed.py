@@ -521,8 +521,14 @@ class WorkflowControls(unittest.TestCase):
                  "Upload dependency seed candidate"]
         offsets = [shard.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(offsets, sorted(offsets))
-        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", workflow, re.MULTILINE)), 4)
-        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", shard, re.MULTILINE)), 4)
+        advisory_names = [names[0], names[2], names[3], names[5]]
+        for name in advisory_names:
+            advisory = self.step(shard, name)
+            self.assertEqual(re.findall(r"(?m)^\s*continue-on-error:.*$", advisory),
+                             ["        continue-on-error: true"])
+        for source in (workflow, shard):
+            self.assertEqual(len(re.findall(r"(?m)^\s*continue-on-error:", source)),
+                             len(advisory_names))
         self.assertNotIn("continue-on-error:", self.job(workflow, "rust-test-shards-verify"))
         restore, freeze, upload = (self.step(shard, name) for name in (names[0], names[2], names[5]))
         for step in (restore, freeze, upload):

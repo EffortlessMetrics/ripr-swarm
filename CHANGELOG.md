@@ -2447,6 +2447,9 @@ entries below are the complete record.
   other mix keeps the earlier wording. Human text only; JSON, the agent format
   and classification are unchanged (#15051).
 - A missing or non-directory `--root` is now refused with the shared "<command> root X is not a directory" wording (exit 2) before any work or write, naming the command actually run, for `agent repair`, `diff`, `pr-review front-panel`, `first-pr`, `start-here`, `gate check`, `reports ts-false-actionable`, `receipt write` and `evidence-health` (#15249).
+- `ripr doctor` reuses Perl project detection and counts modules, scripts and tests in one directory walk for both the test catalog and the Perl preview (#16387).
+- `ripr check` reads the current commit and tracked changes together when producing
+  JSON artifacts in a Git checkout, reducing startup subprocesses (#16632).
 
 ### Added
 
@@ -12663,6 +12666,79 @@ entries below are the complete record.
   closed-gap success state (`isError` is unchanged by contract) (#15245).
 - Python: a changed line inside a multi-line `raise Exc(...)` (an f-string or `"msg" % x` argument, an argument line that also closes the call such as `f"msg {x}")`, or a `) from exc` line) is now classified as the raise's error path, so a success-only exact test no longer makes it a false `exposed` (#15246). A literal message that closes the call (`"msg")`) is still not read by the `match=` message pin.
 - Python `assert f(x) is True` / `is False` is graded as an exact identity pin (`exact_value` / strong) like `== True|False`, so a mutant that flips the returned bool is no longer reported as weakly exposed (#15250). `is None`, `is not ...` and truthiness forms are unchanged. An exact pin on a function's result no longer credits an edit that only rewrites a logging call's message or level; only the captured-output (`caplog`) reading decides it.
+- TypeScript guard-entry analysis recognizes a strict `typeof opts.kind`
+  check at function entry when a test passes a single literal property.
+  An assertion from a call that skips the changed arm no longer earns
+  `exposed` for that arm (#15261).
+- TypeScript review comments run the suggested test from its nested package directory when copied from the repository root (#15500).
+- Moved TypeScript packages retain their gap identity and recovery guidance in first-action and gate reports. Inline repair cards show a complete Verify command or direct the reader to the review artifact when it exceeds the comment budget (#15500).
+- Rust review guidance no longer treats an unconditional comparison of an unrelated pure function on literal input as an observation of a predicate or return value that the same test only calls (#15807).
+- The repo analysis API's TypeScript preview advisory counts tool configuration scripts declared in `handwritten_files` (#16027).
+- The repo analysis API reports how many discovered TypeScript and JavaScript files it excluded by role. The count is withheld when discovery is truncated (#16027).
+- `ripr check` now names the preview adapters to append to an existing language list. The hint points to the configuration used for the check and recognizes inline language tables (#16145).
+- `ripr pilot` limits mixed-language gap counts to the Rust files it scanned
+  and names unrouted or unsupported language files. Empty actionable rankings
+  retain the applicable language or recovery step; incomplete analysis scope
+  withholds repeated check commands throughout the human summary. Absent or
+  disabled Rust is named as not ranked rather than a measured zero. The terminal points
+  to the summary JSON for scope and counts (#16344).
+- Rust analysis preserves a test's credit when an integer type alias changes
+  the width of arithmetic in a return value or wrapped comparison (#16514).
+- Direct repair-start refusals now withhold a suggested path commit when it
+  would lose staged work or Git cannot verify it, and give the same read-only
+  inspection guidance as Check, Pilot and the editor (#16518).
+- Import-path affinity no longer relates an associated function to every test
+  that calls any `X::<name>(..)`. For an owner inside an impl, the test line
+  that spells `::<name>` must also name the owner's type or trait, so
+  `Beta::new(..)` is not evidence for `Alpha::new`. Free functions keep the
+  module-path rule. A call through a renamed import (`use a::Alpha as Z;
+  Z::new()`) is not read as naming the type (#16523).
+- `ripr evidence-health --mutation-calibration` refuses a file that is not `ripr calibrate` JSON (missing or unknown `schema_version`, or no `metrics` object) and names the regenerate command, instead of reporting the calibration as loaded with zero or invented totals. It checks format and producer schema, not who wrote an accepted file or how fresh it is (#16527).
+- Rust field and return findings withhold credit when an assertion projects the changed field from a test-built record through an immediately called closure or match arm (#16551).
+- `ripr pilot` preserves an explicit narrow root while reporting incomplete
+  package attribution across JSON, terminal and Markdown output. It withholds
+  snapshot comparisons and offers a verified Cargo-root recovery; Agent Status
+  rebuilds that command from validated root facts instead of repeating an
+  incomplete run or trusting saved command text. A required language route
+  does not replace that recovery with a check of the same incomplete root
+  (#16556).
+- Rust checks credit a direct dependency import when the module re-exports the changed function and withhold credit when it re-exports a different function under the same name (#16561).
+- Python preview now reports a missing value discriminator when a private
+  container or its reader appears only in the failure message of a direct
+  assertion in a plain synchronous test (#16569).
+- Python preview: a test that only observes the size of a recorded
+  private container (`len(self._seen)`, or a helper returning it) no
+  longer confirms a change to the recorded value when both sides use the
+  same sequence mutator (`append`, `appendleft` or `insert`); ripr reports
+  the missing value discriminator instead of `exposed`. Size assertions
+  still observe set collisions. Derived reads such as `len(str(self._seen))`
+  and shadowed or unknown `len` bindings keep the existing verdict (#16569).
+- A tracked symlink that cannot carry Rust source no longer changes how
+  `ripr check` classifies an unrelated changed constant. For example, a
+  link to a text file, or a dangling link not named `*.rs`, used to make the
+  finding `static_unknown` with no repair start. The constant's
+  returned-value finding and its start are now kept. A link named `*.rs`, or
+  a link to a directory, still makes the reader scan refuse, as before
+  (#16646).
+- In a repository that stores its refs in the reftable backend, `ripr check`,
+  `ripr pilot`, the editor and agent status no longer print a
+  `git commit -- <paths>` step. Under reftable, Git keeps an in-progress
+  cherry-pick, revert or rebase pick as a ref rather than a file, so ripr cannot
+  tell whether Git would refuse that commit or end the operation. A merge is
+  still named, because `MERGE_HEAD` stays a file (#16653).
+- `ripr check` with no explicit base now reports `git_invocation_timeout`
+  (`analysis/git-timeout`) when a default-base Git probe times out, instead of
+  silently selecting a lower-priority comparison commit. Healthy preferred
+  refs and fallback for genuinely absent refs keep their existing behavior
+  (#16696).
+- The language server publishes related diagnostic locations only when the client advertises support for them (#1990).
+- The npm launcher reports a zero-byte native executable and tells you which package to restore when the installed payload is empty (#4491).
+- Document and workspace diagnostic pulls that overlap a refresh keep the buffer
+  version and quarantine decision paired with the diagnostics they serve. An older pull leaves a newer edit’s withdrawal warning available
+  for its own diagnostic report (#4998).
+- Python preview withholds exact assertion credit from a test skipped by
+  `unittest.case.skip` (#6344).
+- Pilot and agent brief now withhold a shorthand Rust field when its owner-bound Insta snapshot has unread expected bytes. A literal redaction naming that field preserves its testing gap (#8121).
 
 ### Docs
 
@@ -13281,6 +13357,11 @@ entries below are the complete record.
   diagnostics render `exposed` as informational by default, the VS Code
   extension lists "Start or Continue Repair", and stale static-limit kinds,
   output field names, repair result lines and MCP sizes are corrected (#15243).
+- The 0.11 release notes distinguish related-test discovery from repair
+  eligibility for sibling Rust test files and describe the manual fallback
+  (#11329).
+- Clarify which PyPI wheels the source publisher admits and how maintainers approve a staged Linux x86-64 npm package after qualification (#5378).
+- The upgrade, Quickstart and CI guides now stop at the preview when the generated GitHub workflow pins ripr 0.10.0 and calls its unsupported `reports ci-packet` command (#7454).
 
 ### Internal / CI
 
@@ -14663,6 +14744,128 @@ entries below are the complete record.
   obtained and flagging test-only paths (`src/testing/**`, `tests.rs`,
   `tests/**`, non-allowlisted `*_tests.rs`, `corpus_tests`, Kani proof files)
   so test scaffolding cannot ship unnoticed in the published crates (#15226).
+- Reuse the provisioning test tool model for eligible injected calls while
+  retaining native CLI, activation, permission and process cleanup checks,
+  reducing repeated Node startup in the required provisioning suite (#11566).
+- Retain optional Cargo-reported executable sizes with existing build metrics, keeping incomplete observations unavailable and preserving native build results (#11594).
+- The long added-run test counts index construction and lookup work directly, avoiding flaky merge-queue failures from elapsed-time ratios (#11623).
+- Rejected shard summaries identify the verifying attempt and report a selected shard’s nonzero, invalid or unavailable nextest status (#12703).
+- Compile the producer-owned analysis-outcome contract in `ripr-contract` behind its existing private facade; preserve the 14 relocated tests and schema fixture without claiming a compiler-memory reduction (#12726).
+- Move shared cache-integrity codecs below language adapters into the lockstep contract package, preserving wire bytes, checksum semantics and facade accounting. This is a TypeScript extraction prerequisite, not a compiler-memory reduction claim (#12726).
+- Compile language-outcome records, aggregation and reconciliation in `ripr-contract` behind the existing facade; preserve producer input and test identities without claiming a compiler-memory reduction (#12726).
+- Run the copy, prefix, trailing-text, and UTF-16 patch-file tests with `cargo test -p ripr --test diff_file_contracts`. Each former target name is available as a module filter (#12914).
+- Group the 33 method and receiver call-path controls into one integration-test
+  executable, preserving their fixtures, assertions and source references (#12914).
+- Required Linux guide help can reuse a private copy of the normal default-feature CLI already produced by successful workspace test preparation. Each independent help consumer checks current source bytes, build context, selected artifact and executable contents. Missing optional preparation keeps the ordinary Cargo path; package and portable CLI proof retain their normal Cargo build. The private compilation producer remains inactive, and complete preparation-plus-test cost remains a separate acceptance requirement (#13906).
+- Forward RIPR's default feature to the contract crate's matching default
+  language set while keeping language-only and test-fixture feature boundaries
+  explicit. Native policy preparation and inventory requirements stay unchanged
+  (#13705).
+- Make required Rust qualification use the hosted gate and test shards directly after admission; retire runner inventory and private-host fallback from the normal route while preserving full proof, docs/VS Code gates, historical cost accounting, and the single protected Result. (#14200)
+- Fetch only the exact commits and trees needed for docs-only CI classification, retaining the full-checkout fallback (#14500).
+- Retire automatic main-push cut audits in favor of a main-only release/incident request, preserving the whole-range checker and required successful exact-control-tip receipt for release readiness (#14500).
+- The user-text policy reads committed golden files by the blob IDs from its existing tree listing, saving a second path lookup for each file (#14500).
+- Split the existing native required Result into exact-head H admission and full G qualification, activating only from the verified protected-base admission generation; keep the enabling PR, history-sync and manual main requests on full proof, and preserve currentness checks, hosted product obligations and queue-only rollback requirements. (#14500)
+- Retire the label-triggered conflict-notice workflow before GitHub's event-policy enforcement; retain supplemental conflict feedback through the existing scheduled watchdog, with its nominal 30-minute cadence and explicit delay limits (#14500).
+- Add `cargo xtask release-authority verify-ship-inputs` to bind a live release
+  event to exact ship, request, catalog and selected provenance-policy bytes,
+  preserving explicit nonclaims and refusing rebound or incomplete inputs.
+  This reader does not publish or establish artifact custody
+  ([ripr#1469](https://github.com/EffortlessMetrics/ripr/issues/1469)).
+- Require one retained server payload and producer per manifest target, and verify that the measured executable matches the producer digest before writing the archive size receipt. (#14776)
+- Bound required-shard native Nextest listing children, preserve complete inventory and byte streams, and retain explicit invocation and ownership outcomes without wrapping test execution (#14906).
+- `cargo xtask check-capability-producers` no longer counts a directory under `analysis/language/` that holds only `tests.rs` as a language adapter. That directory is a module's out-of-line tests, so `router.rs` and `read_limit_disclosure.rs` can move their tests out of the published source (#16657, #15193).
+- `cargo xtask check-covered-by` resolves tests in a file reached by `#[path = "x.rs"] mod name;` under the declaring module path, so a `covered_by` claim keeps resolving after an owner's tests move to an owner-local file such as `agent_tests.rs` (#15193).
+- The cache payload tamper/recovery corpus resolves an `owner.rs::tests::name` anchor in the owner-local `owner/tests.rs` as well, so its test anchors keep their owner path after the owner's tests move out of line (#15193).
+- The mechanical relocation verifier stops refusing two kinds of movable owners. It refuses the location API by shape (`::caller`, `.location(`, `panic::Location`, `#[track_caller]`) instead of every token named `Location`, which unblocks `app/test_stub.rs` and `lsp/diagnostics.rs`. It treats `build.rs` as a crate root only outside `src/`, which unblocks `analysis/facts/build.rs` (#15193).
+- `cargo xtask proof preflight` checks report generations on the local head composed with its target before running proof packs (#15536).
+- Pre-commit hook tests force progress before checking the manifest's quiet
+  entries, retaining the no-quiet control without assuming the fixture finishes
+  within the human-pipe hold on native Windows (#15601).
+- The LSP merge-recovery test checks the decoded inspect command's actual root,
+  so Windows path normalization is accepted while a different checkout,
+  a mutating command or extra arguments still fail (#15601).
+- Document installed native H admission and full G qualification in both finish-pr skill mirrors and the shared handoff, and check the source-review marker before requesting the H Result. (#14500, #15854)
+- The publish rehearsal keeps the committed workspace manifest in its sparse stage with Git 2.34.1 (#16284).
+- Check the exact captured GitHub body and complete public subject bytes before
+  emitting a publication route. Keep retained controls outside the public set
+  and preserve the separate live execution and qualification requirements
+  ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
+- Bound GitHub release transaction GET observations and refuse a successful HTTP prefix when the native process failed, while retaining observed HTTP errors for the existing absence/visibility checks. The adapter remains read-only ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
+- Require the exact pre-existing annotated tag in the GitHub release transaction
+  planner and rehearsal, and distinguish a pre-dispatch refusal from an attempted
+  write. The transaction has no tag-creation step; the live transport and authority
+  join remain separate work ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
+- Capture complete retained Git and Actions artifact bytes through the live
+  workflow and authenticated ship-input owners, retaining control members and
+  exact catalog bindings in a read-only receipt. Artifact creation-attempt
+  origin, qualification and live publication remain separate claims
+  ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
+- Add `cargo xtask release-authority verify-workflow` to bind release-event
+  verification to actual runner observations and an independently read Actions
+  attempt, with exact same-run execution-start ownership and fresh authority
+  checks. This source slice is read-only and does not publish or record an
+  execution start ([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)).
+- Admit fixed GitHub and crates publication environment routes only after live
+  workflow and complete retained-input verification. Bind writer scheduling to
+  the verified release identity across runs and grants. Routing diagnostics carry
+  no execution capability or credential value
+  ([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)).
+- Release workflow input retrieval captures four exact data files from a retained
+  artifact located in the event-bound owner comment. Changed records, incomplete
+  inventories and ambiguous JSON refuse before live admission; the data receipt
+  grants no publication authority ([#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)).
+- Add read-only crates transaction preparation from the full committed workspace package roster and a closed retained archive set. The same captured bytes bind package identities, original manifests, registry metadata and upload framing; missing packages, altered first-party edges and coherent archive substitutions refuse. Preparation grants no publication authority and performs no registry write ([ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649)).
+- Bound crates transaction registry observations through the existing owned process helper with an explicitly cleared environment, fixed HTTPS paths, no redirects, and fixed diagnostics. Native fixture controls exercise the real read-only consumer without a network request or credential; this does not enable publication ([ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649)).
+- Release qualification now installs the exact packaged `ripr` and
+  `ripr-contract` pair by patching Cargo to the extracted packaged contract,
+  so a lockstep candidate no longer requires the contract's public registry
+  version before no-publish qualification (#16567).
+- Qualification retains both package extractions in custody through installed
+  execution, binds dependency compiler evidence to the extracted manifest,
+  and rejects a companion outside the selected lockstep release (#16567).
+- Retained extraction checks reject added files, unlisted directories and
+  relocated or linked paths before frozen execution. The installer pins Cargo's
+  intermediate build directory to its owned target even when the environment
+  supplies another location (#16567).
+- Traceability checks the planned Apple and BEAM acceptance examples and reports
+  their semantic controls and explicit non-claims (#16595).
+- Reduce the large literal-match CLI regression fixture to 2,000 arms while
+  retaining its 25-second check budget, changed-arm finding assertion, and
+  separate arm-scaling and lookup-cancellation controls. Add a deterministic
+  CLI control for the remaining-budget route wrapper (#16613).
+- Hosted gates and test shards withhold their next expensive phase when a complete native queue-ref read proves the current composition obsolete; unavailable metadata retains the existing proof (#16731).
+- Align the hosted VS Code E2E job's Rust dev debug setting with the existing
+  `debug=0` test profile. Dependency reuse and time savings remain to be measured
+  during qualification (#16737).
+- CLI fixture setup and head-advance commits use the existing isolated Git
+  helper, including its maintenance, deadline and commit-reconciliation rules.
+  Full no-write snapshots retain every file and report the failing path when
+  a read fails; fixture copies retain source and destination context (#3742).
+- `docs/RELEASE_TRANSACTION.md` and the 0.11 operator checklists separate finite
+  selection, freeze activation and pre-pin proof, align the staged public
+  return identities, and retain the required alpha-adapter qualification and
+  optional repair-cohort decisions (#3921).
+- The npm install journey checks that the project script reports an empty native executable before reinstalling from the offline lockfile (#4493).
+- The package rehearsal checks each receipt against the selected release version, launcher package and qualified target before accepting its install evidence (#4493).
+- `cargo xtask check-release-targets --live` compares GitHub milestones, issues, and open pull requests against the release manifest and reports incomplete reads (#4781).
+- `docs/MERGE_FLOW.md` distinguishes stale admission output in a Result-only
+  rerun from admission repeated in a later attempt, while retaining the normal
+  review repair and request renewal procedure (#4985).
+- Let hosted gates read the native-qualified landed dependency seed with the same three Cargo build jobs as the shards, bind the consumer workflow to its compatibility generation, and retain actual policy-build freshness observations without weakening required command failures (#7827).
+- Keep hosted Rust gates and shards cache keys stable when unused image compilers roll over by isolating the selected toolchain, while preserving the owned proof rehearsal's scratch compiler selection (#7827).
+- Hosted Rust shards can reuse an immutable dependency-only seed from a successful
+  landed native merge group after exact compatibility, provenance and payload
+  checks, while retaining cold fallback and all required Cargo and test work;
+  only an already required merge-group shard may produce the bounded seed (#7827).
+- Move the canonical product-gate plan and its pure tests into `repo-policy`,
+  preserving the thirteen gate definitions and existing xtask consumers while
+  allowing the plan to compile independently of the RIPR product (#8197, #13514).
+- Require pinned formatting on the admitted integration before allocating hosted product jobs, carry its exact same-run receipt to the gate and Result, and retain mandatory local formatting for legacy callers (#8198).
+- Bind docs qualification to a frozen protected-main and native-event identity, retain the paths from every unlanded queue entry, and use that same inventory for precommit, coverage, Clippy and the selected Markdown and capability checks. Preserve removal, rename and edit/revert obligations without rewriting `origin/main` or dropping the full precommit table (#14488).
+- `cargo xtask publish-dry-run` and `cargo xtask publish-precheck` now print
+  help for `--help`/`-h` and reject unexpected trailing arguments before
+  running their command bodies (#16559).
 
 ### Removed
 
