@@ -18,6 +18,8 @@
 # A unified diff encodes an empty context line as one space.
 # That byte is patch syntax, not source trailing whitespace.
 fixtures/*/diff.patch whitespace=-blank-at-eol
+# A Go hunk context marker precedes tab-indented source.
+fixtures/go_core_module/diff.patch whitespace=-blank-at-eol,-space-before-tab
 
 # Incomplete-diff corpus retains one CRLF-byte control (#4514); -text keeps checkout bytes exact.
 fixtures/incomplete_diff_corpus/diffs/old_side_unfinished_crlf.patch -text whitespace=-blank-at-eol

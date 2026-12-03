@@ -1,0 +1,14 @@
+[
+  {
+    "case": "malformed",
+    "compiled": true,
+    "selected": true,
+    "run": "partial",
+    "changed_files": 1,
+    "partial_files": 1,
+    "damaged_file": "value.go",
+    "rust_changed_files": 1,
+    "rust_findings_min": 1,
+    "go_findings": 0
+  }
+]

@@ -1,0 +1,11 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/go_core_module/input
+
+Summary: 0 changed behaviors checked
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: some files were not fully analyzed during language analysis; affected items: 2; 2 changed file(s) in languages ripr does not analyze (Go: 2) were not analyzed: value.go, value_test.go; recovery: inspect the failure — Not analyzed (Go: 2): value.go, value_test.go. ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews; review these changes with their own tests.
+
+No findings reported: the analysis was incomplete, so this is not a clean result.

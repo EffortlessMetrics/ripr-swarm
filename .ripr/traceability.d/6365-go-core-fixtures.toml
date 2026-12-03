@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+fixtures = [
+  "fixtures/go_core_module/subject.json",
+  "fixtures/go_core_malformed_mixed/subject.json",
+  "fixtures/go_core_valid_zero/subject.json",
+]

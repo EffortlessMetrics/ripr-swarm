@@ -1,0 +1,13 @@
+[
+  {
+    "case": "valid_zero",
+    "compiled": true,
+    "selected": true,
+    "run": "analyzed",
+    "changed_files": 1,
+    "production_files": 1,
+    "parsed_files": 1,
+    "partial_files": 0,
+    "go_findings": 0
+  }
+]

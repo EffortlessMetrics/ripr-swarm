@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod go_core;
 mod observation_tail_return;
 mod preparation;
 mod transitional;
@@ -1394,7 +1395,21 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         return run_fixture_outputs_in(path, None);
     }
     let mut workspace = super::fixture_workspace::FixtureWorkspace::create(path)?;
-    let result = run_fixture_outputs_in(path, Some(workspace.root()));
+    if matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("go_core_module" | "go_core_valid_zero" | "go_core_malformed_mixed")
+    ) {
+        go_core::validate(workspace.root(), path)?;
+    }
+    let result = run_fixture_outputs_in(path, Some(workspace.root())).and_then(|run| {
+        if path
+            .file_name()
+            .is_some_and(|name| name == "go_core_module")
+        {
+            go_core::validate_public_policies(workspace.root(), path)?;
+        }
+        Ok(run)
+    });
     let cleanup = workspace.cleanup();
     match (result, cleanup) {
         (Ok(run), Ok(())) => Ok(run),

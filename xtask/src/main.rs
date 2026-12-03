@@ -23132,6 +23132,17 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if matches!(
+        path,
+        "fixtures/go_core_module/input/value.go"
+            | "fixtures/go_core_module/input/value_test.go"
+            | "fixtures/go_core_valid_zero/input/doc.go"
+            | "fixtures/go_core_malformed_mixed/input/value.go"
+    ) {
+        return Some(
+            "RIPR-SPEC-0414 uses these literal Go files as the core adapter's local fixture subjects (#6365).",
+        );
+    }
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",

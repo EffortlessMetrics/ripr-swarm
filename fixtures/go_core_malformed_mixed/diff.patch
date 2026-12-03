@@ -1,0 +1,18 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1ceb6d7532266ea978de187b19bf7ab80dccc73f..8aca911ac1856a9c430ce91143ce2f02762a8bb2 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn accepts(n: i32) -> bool {
+-    n > 0
++    n > 1
+ }
+diff --git a/value.go b/value.go
+index 55b4e17e8e0d227c9c27d822cb7bc90a09f74da8..61915bc49db40be36865869f9da145aa5a77fe92 100644
+--- a/value.go
++++ b/value.go
+@@ -1,3 +1,3 @@
+ package calc
+ 
+-func Value() int { return 2 }
++func Value() int { return 1 + }
