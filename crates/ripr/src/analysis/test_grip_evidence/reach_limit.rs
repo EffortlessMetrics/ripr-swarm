@@ -115,13 +115,12 @@ impl TypeMentionIndex {
         }
         for test in tests {
             index.add_test_mentions(test);
-            index.add_trait_uses(
-                &test.body,
+            index.add_trait_uses_for(
+                &gated_trait_uses(&test.body, expects_panic(test)),
                 &test.name,
                 &test.file,
                 test.start_line,
-                true,
-                expects_panic(test),
+                &[None],
             );
             test_files.insert(test.file.as_path());
         }
@@ -130,7 +129,13 @@ impl TypeMentionIndex {
         for file in test_files {
             if let Some(facts) = context.index.files().get(file) {
                 let imports = use_items(&facts.data().source);
-                index.add_trait_uses(&imports, "use", file, 1, true, false);
+                index.add_trait_uses_for(
+                    &gated_trait_uses(&imports, false),
+                    "use",
+                    file,
+                    1,
+                    &[None],
+                );
             }
         }
         let reach = &context.transitive_reach;
@@ -264,45 +269,47 @@ impl TypeMentionIndex {
 
     fn add_function_trait_uses(&mut self, function: &FunctionSummary) {
         let test_code = is_test_file(&function.file) || is_generic_signature(&function.body);
-        let failure_paths_run = self.panics_expected;
-        self.add_trait_uses(
-            &function.body,
-            &function.name,
-            &function.file,
-            function.start_line,
-            test_code,
-            failure_paths_run,
-        );
-        if test_code || gated_trait_uses(&function.body, failure_paths_run).is_empty() {
+        let uses = gated_trait_uses(&function.body, self.panics_expected);
+        if uses.is_empty() {
+            return;
+        }
+        if test_code {
+            self.add_trait_uses_for(
+                &uses,
+                &function.name,
+                &function.file,
+                function.start_line,
+                &[None],
+            );
             return;
         }
         // Syntax used on `self`, `Self`, a parameter or a field
         // (`self.to_string()`, `format!("{:?}", self.inner)`,
         // `item.kind.to_string()`) runs it for the types those values
         // hold, which the body never names.
-        let mut roots: Vec<String> = identifiers(&function.body)
+        let mut types: BTreeSet<_> = identifiers(&function.body)
             .into_iter()
             .map(|(token, _)| token)
-            .filter(|token| self.field_types.contains_key(token))
+            .collect();
+        let mut roots: Vec<_> = types
+            .iter()
+            .filter(|token| self.field_types.contains_key(*token))
+            .cloned()
             .collect();
         let words = words(&function.body);
         if words.contains("self") || words.contains("Self") {
             roots.extend(impl_self_type_name(&function.id.0));
         }
-        let held: BTreeSet<String> = roots
-            .iter()
-            .flat_map(|root| self.held_types(root))
-            .collect();
-        if held.is_empty() {
-            return;
+        for root in roots {
+            types.extend(self.held_types(&root));
         }
+        let types: Vec<_> = types.into_iter().map(Some).collect();
         self.add_trait_uses_for(
-            &function.body,
+            &uses,
             &function.name,
             &function.file,
             function.start_line,
-            held.into_iter().map(Some).collect(),
-            failure_paths_run,
+            &types,
         );
     }
 
@@ -324,38 +331,16 @@ impl TypeMentionIndex {
         held
     }
 
-    fn add_trait_uses(
-        &mut self,
-        body: &str,
-        site: &str,
-        file: &std::path::Path,
-        line: usize,
-        test_code: bool,
-        failure_paths_run: bool,
-    ) {
-        let types: Vec<Option<String>> = if test_code {
-            vec![None]
-        } else {
-            identifiers(body)
-                .into_iter()
-                .map(|(token, _)| Some(token))
-                .collect()
-        };
-        self.add_trait_uses_for(body, site, file, line, types, failure_paths_run);
-    }
-
     fn add_trait_uses_for(
         &mut self,
-        body: &str,
+        uses: &[(GatedTrait, &'static str)],
         site: &str,
         file: &std::path::Path,
         line: usize,
-        types: Vec<Option<String>>,
-        failure_paths_run: bool,
+        types: &[Option<String>],
     ) {
-        let uses = gated_trait_uses(body, failure_paths_run);
-        for (gated, syntax) in uses {
-            for type_name in &types {
+        for &(gated, syntax) in uses {
+            for type_name in types {
                 self.trait_uses
                     .entry((gated, type_name.clone()))
                     .or_insert_with(|| TraitUse {
