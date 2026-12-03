@@ -11,6 +11,7 @@ use super::plan::{
 };
 use crate::blind_journey::sha256_hex;
 use crate::run::{self, ByteCaptureBudget};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -177,19 +178,45 @@ pub(crate) fn index_path(name: &str) -> String {
 
 /// What one source says about one exact version.
 enum Listed {
-    Absent,
+    MissingCrate,
+    MissingVersion,
     Present { yanked: bool, checksum: String },
+}
+
+/// The registry distinguishes an unpublished name from an existing crate
+/// without this version. A generic error envelope cannot identify either.
+fn not_found(body: &[u8], package: &PackageNode) -> Option<Listed> {
+    #[derive(Deserialize)]
+    struct Error {
+        detail: String,
+    }
+    #[derive(Deserialize)]
+    struct Errors {
+        errors: [Error; 1],
+    }
+    let Errors { errors: [error] } = serde_json::from_slice(body).ok()?;
+    let detail = error.detail;
+    let name = &package.name;
+    let version = &package.version;
+    if detail == format!("crate `{name}` does not exist") {
+        Some(Listed::MissingCrate)
+    } else if detail == format!("crate `{name}` does not have a version `{version}`") {
+        Some(Listed::MissingVersion)
+    } else {
+        None
+    }
 }
 
 fn api_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Listed, String> {
     let url = format!("{API}/{}/{}", package.name, package.version);
     let response = api.get(&url)?;
-    let body: Value = serde_json::from_slice(&response.body)
-        .map_err(|error| format!("GET {url} answered unparseable JSON: {error}"))?;
     match response.status {
-        // Only the registry's own not-found answer counts, not any 404.
-        404 if body["errors"].as_array().is_some_and(|e| !e.is_empty()) => Ok(Listed::Absent),
+        404 => not_found(&response.body, package).ok_or_else(|| {
+            format!("GET {url} did not identify the requested crate or version as missing")
+        }),
         200 => {
+            let body: Value = serde_json::from_slice(&response.body)
+                .map_err(|error| format!("GET {url} answered unparseable JSON: {error}"))?;
             let version = &body["version"];
             if version["crate"].as_str() != Some(&package.name)
                 || version["num"].as_str() != Some(&package.version)
@@ -215,12 +242,15 @@ fn index_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Liste
     let response = api.get(&url)?;
     match response.status {
         // The index has no file for a crate that was never published.
-        404 => return Ok(Listed::Absent),
+        404 => return Ok(Listed::MissingCrate),
         200 => {}
         status => return Err(format!("GET {url} answered HTTP {status}")),
     }
     let text = std::str::from_utf8(&response.body)
         .map_err(|error| format!("GET {url} answered non-UTF-8: {error}"))?;
+    if text.trim().is_empty() {
+        return Err(format!("GET {url} answered an empty index file"));
+    }
     let mut found = None;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let entry: Value = serde_json::from_str(line)
@@ -243,7 +273,7 @@ fn index_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Liste
         }
     }
     Ok(match found {
-        None => Listed::Absent,
+        None => Listed::MissingVersion,
         Some((yanked, checksum)) => Listed::Present { yanked, checksum },
     })
 }
@@ -255,11 +285,8 @@ fn observe_package(api: &mut dyn RegistryRead, package: &PackageNode) -> Registr
         (Ok(by_api), Ok(by_index)) => (by_api, by_index),
     };
     let (yanked, checksum) = match listed {
-        (Listed::Absent, Listed::Absent) => return RegistryObservation::Absent,
-        // Propagation in either direction: neither absent nor resolvable.
-        (Listed::Absent, Listed::Present { .. }) | (Listed::Present { .. }, Listed::Absent) => {
-            return unavailable("the registry API and the index disagree on presence".to_string());
-        }
+        (Listed::MissingCrate, Listed::MissingCrate)
+        | (Listed::MissingVersion, Listed::MissingVersion) => return RegistryObservation::Absent,
         (
             Listed::Present { yanked, checksum },
             Listed::Present {
@@ -273,6 +300,7 @@ fn observe_package(api: &mut dyn RegistryRead, package: &PackageNode) -> Registr
             // Yanked in either source means a dependent may not resolve it.
             (yanked || index_yanked, checksum)
         }
+        _ => return unavailable("the registry API and the index disagree on presence".to_string()),
     };
     let name = &package.name;
     let url = format!("{ARCHIVES}/{name}/{name}-{}.crate", package.version);

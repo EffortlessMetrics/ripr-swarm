@@ -95,9 +95,12 @@ fn authorization(request: &CratesIoTransactionRequest) -> Result<VerifiedAuthori
     })
 }
 
-fn not_found() -> String {
-    json!({"errors": [{"detail": "crate does not have that version"}]}).to_string()
+fn registry_error(detail: &str) -> String {
+    json!({"errors": [{"detail": detail}]}).to_string()
 }
+
+const MISSING_SUPPORT: &str = "crate `ripr-contract` does not exist";
+const MISSING_FACADE_VERSION: &str = "crate `ripr` does not have a version `0.11.0`";
 
 fn api_version(name: &str, bytes: &[u8], yanked: bool) -> String {
     json!({"version": {"crate": name, "num": "0.11.0", "yanked": yanked,
@@ -114,9 +117,9 @@ fn index_line(name: &str, version: &str, bytes: &[u8], yanked: bool) -> String {
 /// Neither package published; the facade has older versions in the index.
 fn nothing_published() -> Scripted {
     let mut registry = Scripted::default();
-    registry.text(SUPPORT_API, 404, &not_found());
+    registry.text(SUPPORT_API, 404, &registry_error(MISSING_SUPPORT));
     registry.text(SUPPORT_INDEX, 404, "");
-    registry.text(FACADE_API, 404, &not_found());
+    registry.text(FACADE_API, 404, &registry_error(MISSING_FACADE_VERSION));
     registry.text(
         FACADE_INDEX,
         200,
@@ -250,7 +253,7 @@ fn a_disagreement_or_a_non_answer_is_unavailable_never_absent() -> Result<(), St
     );
     cases.push(("sources disagree on bytes", other_bytes));
     let mut rate_limited = nothing_published();
-    rate_limited.text(SUPPORT_API, 429, &not_found());
+    rate_limited.text(SUPPORT_API, 429, &registry_error(MISSING_SUPPORT));
     cases.push(("rate limited", rate_limited));
     let mut plain_404 = nothing_published();
     plain_404.text(SUPPORT_API, 404, "<html>not found</html>");
@@ -301,6 +304,71 @@ fn a_disagreement_or_a_non_answer_is_unavailable_never_absent() -> Result<(), St
             stop_kind(&planned.decision),
             Some(StopKind::RegistryUnavailable),
             "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ambiguous_absence_holds_before_the_first_upload() -> Result<(), String> {
+    let request = request()?;
+    let auth = authorization(&request)?;
+    let cases = [
+        ("duplicate error details", SUPPORT_API, 404, r#"{"errors":[{"detail":"service unavailable","detail":"crate `ripr-contract` does not exist"}]}"#.into()),
+        ("duplicate error arrays", SUPPORT_API, 404, r#"{"errors":[],"errors":[{"detail":"crate `ripr-contract` does not exist"}]}"#.into()),
+        (
+            "null error",
+            SUPPORT_API,
+            404,
+            json!({"errors": [null]}).to_string(),
+        ),
+        (
+            "unrelated error",
+            SUPPORT_API,
+            404,
+            registry_error("service unavailable"),
+        ),
+        (
+            "other crate",
+            SUPPORT_API,
+            404,
+            registry_error("crate `ripr` does not exist"),
+        ),
+        (
+            "other version",
+            FACADE_API,
+            404,
+            registry_error("crate `ripr` does not have a version `0.10.0`"),
+        ),
+        (
+            "ambiguous errors",
+            SUPPORT_API,
+            404,
+            json!({"errors": [{"detail": MISSING_SUPPORT}, {"detail": "service unavailable"}]})
+                .to_string(),
+        ),
+        ("empty index file", FACADE_INDEX, 200, " \n".into()),
+        (
+            "API knows the crate but the index does not",
+            FACADE_INDEX,
+            404,
+            String::new(),
+        ),
+        (
+            "index knows the crate but API does not",
+            FACADE_API,
+            404,
+            registry_error("crate `ripr` does not exist"),
+        ),
+    ];
+    for (label, url, status, body) in cases {
+        let mut registry = nothing_published();
+        registry.text(url, status, &body);
+        let planned = decide(&request, &auth, &observe(&mut registry, &request));
+        assert_eq!(
+            stop_kind(&planned.decision),
+            Some(StopKind::RegistryUnavailable),
+            "{label}"
         );
     }
     Ok(())
