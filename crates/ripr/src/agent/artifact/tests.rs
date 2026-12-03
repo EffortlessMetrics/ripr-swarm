@@ -2185,7 +2185,13 @@ fn repo_exposure_metadata_carries_generated_at_unix_ms() -> Result<(), String> {
             None,
             &crate::config::RiprConfig::default(),
         )?;
+        let before = crate::git::test_process_spawns();
         let metadata = repo_exposure_artifact_metadata(&context, CONTENT_SHA256_PLACEHOLDER)?;
+        assert_eq!(
+            crate::git::test_process_spawns() - before,
+            2,
+            "a clean committed artifact needs one tracked-status/HEAD read and one untracked Rust read",
+        );
         let generated_at = metadata["generated_at"]
             .as_str()
             .ok_or_else(|| "artifact metadata omitted generated_at".to_string())?;

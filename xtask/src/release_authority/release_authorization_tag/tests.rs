@@ -27,14 +27,14 @@ fn locator() -> Locator {
 }
 
 /// A repository with one commit, and an empty bare repository to push to.
-struct Sandbox {
-    git: Git,
+pub(crate) struct Sandbox {
+    pub(crate) git: Git,
     remote: PathBuf,
     commit: String,
     tree: String,
 }
 
-fn sandbox(label: &str) -> Result<Sandbox, String> {
+pub(crate) fn sandbox(label: &str) -> Result<Sandbox, String> {
     let root = crate::tests::temp_dir(label);
     let (work, remote) = (root.join("control"), root.join("remote.git"));
     for dir in [&work, &remote] {
@@ -80,8 +80,16 @@ impl Sandbox {
         self.remote.display().to_string()
     }
 
+    /// Points `full_ref` at `oid` in the control repository.
+    pub(crate) fn point(&self, full_ref: &str, oid: &str) -> Result<(), String> {
+        self.git
+            .text(&["update-ref", full_ref, oid], None)?
+            .map(|_| ())
+            .ok_or_else(|| format!("could not point {full_ref} at {oid}"))
+    }
+
     /// The packet of `kind`, authorized for this sandbox's commit and tree.
-    fn packet(&self, kind: Kind) -> Result<Packet, String> {
+    pub(crate) fn packet(&self, kind: Kind) -> Result<Packet, String> {
         let mut draft = draft(kind);
         draft["source"]["commit"] = Json::String(self.commit.clone());
         draft["source"]["tree"] = Json::String(self.tree.clone());
@@ -254,6 +262,53 @@ fn release_authorization_tag_unreadable_remote_is_not_absent() -> Result<(), Str
             RemoteTag::Unavailable(_)
         ) {
             return Err(format!("`{remote}` was not reported unavailable"));
+        }
+    }
+    Ok(())
+}
+
+// 1: a lightweight tag is not an annotated tag, whatever its name.
+#[test]
+fn release_authorization_tag_lightweight_and_malformed_objects_are_not_tags() -> Result<(), String>
+{
+    let sandbox = sandbox("release-authority-tag-lightweight")?;
+    let name = "refs/tags/v0.11.0";
+    if sandbox.git.read_tag(name) != TagRead::Missing {
+        return Err("an absent ref was read as something".to_string());
+    }
+    sandbox
+        .git
+        .text(&["update-ref", name, &sandbox.commit], None)?
+        .ok_or("could not create the lightweight tag")?;
+    match sandbox.git.read_tag(name) {
+        TagRead::Lightweight(kind) if kind == "commit" => {}
+        other => return Err(format!("a lightweight tag read as {other:?}")),
+    }
+    if sandbox.git.remote_tag("-upload-pack=x", name) == RemoteTag::Absent
+        || sandbox
+            .git
+            .remote_tag(&sandbox.remote.join("missing").display().to_string(), name)
+            == RemoteTag::Absent
+    {
+        return Err("an unreadable remote was reported as an absent tag".to_string());
+    }
+
+    let good = "object 1\ntype commit\ntag v1\ntagger t 1 +0000\n\nmessage\n";
+    parse_tag_object("x", good.as_bytes())?;
+    for (label, bytes) in [
+        (
+            "extra header",
+            good.replacen("tagger", "gpgsig x\ntagger", 1),
+        ),
+        (
+            "repeated header",
+            good.replacen("tag v1", "tag v1\ntag v2", 1),
+        ),
+        ("missing tagger", good.replacen("tagger t 1 +0000\n", "", 1)),
+        ("no message separator", good.replacen("\n\n", "\n", 1)),
+    ] {
+        if parse_tag_object("x", bytes.as_bytes()).is_ok() {
+            return Err(format!("{label}: accepted"));
         }
     }
     Ok(())
@@ -749,4 +804,63 @@ fn release_authorization_tag_push_is_refused_for_replays_and_workflow_runs() {
             "{value:?} {fixture} {workflow_run}: {refused:?}"
         );
     }
+}
+
+// Review repair: the workflow file and the authorizer policy are read from a
+// commit object, so an edited working tree cannot stand in for the commit.
+#[test]
+fn release_authorization_tag_files_are_read_from_the_commit_not_the_checkout() -> Result<(), String>
+{
+    let sandbox = sandbox("release-authorization-commit-read")?;
+    let must = |args: &[&str]| -> Result<String, String> {
+        sandbox
+            .git
+            .text(args, None)?
+            .ok_or_else(|| format!("git {args:?} failed in the sandbox"))
+    };
+    let file = sandbox.git.dir.join("policy.toml");
+    std::fs::write(&file, "committed\n").map_err(|e| e.to_string())?;
+    must(&["add", "policy.toml"])?;
+    must(&[
+        "-c",
+        "user.name=sandbox",
+        "-c",
+        "user.email=sandbox@ripr.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "policy",
+    ])?;
+    let commit = must(&["rev-parse", "HEAD"])?;
+    let committed_blob = must(&["rev-parse", "HEAD:policy.toml"])?;
+
+    // The checkout now disagrees with the commit, staged and unstaged.
+    std::fs::write(&file, "edited in the working tree\n").map_err(|e| e.to_string())?;
+    must(&["add", "policy.toml"])?;
+    assert_eq!(
+        sandbox.git.blob_at(&commit, "policy.toml")?,
+        Some(committed_blob)
+    );
+    assert_eq!(
+        sandbox.git.file_at(&commit, "policy.toml")?,
+        Some(b"committed\n".to_vec())
+    );
+
+    // The earlier commit has no such file; neither does an absent commit, and
+    // nothing but a full object id is resolved.
+    assert_eq!(sandbox.git.blob_at(&sandbox.commit, "policy.toml")?, None);
+    assert_eq!(sandbox.git.file_at(&sandbox.commit, "policy.toml")?, None);
+    assert_eq!(sandbox.git.blob_at(&oid('9'), "policy.toml")?, None);
+    for not_an_id in ["HEAD", "", "--all", &commit[..12]] {
+        assert_eq!(
+            sandbox.git.blob_at(not_an_id, "policy.toml")?,
+            None,
+            "{not_an_id}"
+        );
+    }
+    // A directory in the commit's tree is not a file.
+    assert_eq!(sandbox.git.file_at(&commit, "")?, None);
+    Ok(())
 }

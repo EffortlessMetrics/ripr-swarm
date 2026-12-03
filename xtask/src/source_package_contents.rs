@@ -27,6 +27,9 @@ use std::path::Path;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile};
 
+mod retained;
+pub(crate) use retained::{ClosedCrate, read_closed_crate};
+
 /// Reads every regular member of a `.crate` (gzip tar) below `top_dir/`,
 /// keyed by package-relative path.
 pub(crate) fn read_crate_members(

@@ -419,3 +419,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_sibling_effect_oracle (33)
+
+Reason:
+RIPR-SPEC-0229 #15401: the changed or_default seam sits inside the Ok(mut bytes) match arm of a file read no test input is read as selecting, so activation reads unknown and the missing-value list names a test input that reaches the changed code (human.txt only)
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

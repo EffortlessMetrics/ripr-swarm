@@ -629,3 +629,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — assertion_form_parity_assert_msg (49)
+
+Reason:
+RIPR-SPEC-0443: re-apply the bare-name tail weakly_exposed move on main's human wording
+
+Command:
+`cargo xtask goldens bless assertion_form_parity_assert_msg --reason "..."`
+
+Updated:
+- `expected/human.txt`
