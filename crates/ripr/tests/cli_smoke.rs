@@ -28132,6 +28132,80 @@ fn receipt_check_orphan_exits_nonzero() -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+#[test]
+fn receipt_check_requires_a_nonblank_verify_command() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Map, Value, json};
+
+    let scratch = tempfile::tempdir()?;
+    let receipt_path = scratch.path().join("receipt.json");
+    let path = receipt_path.to_str().ok_or("receipt path is not UTF-8")?;
+    let ledger = workspace_root()
+        .join("fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json");
+    let check = [
+        "receipt",
+        "check",
+        "--path",
+        path,
+        "--json",
+        "--ledger",
+        ledger.to_str().ok_or("ledger path is not UTF-8")?,
+    ];
+    let write = run_ripr(&[
+        "receipt",
+        "write",
+        "--gap",
+        "gap:rust:pricing:discount:threshold-boundary",
+        "--verify-command",
+        "  cargo test  ",
+        "--status",
+        "not_run",
+        "--out",
+        path,
+        "--json",
+    ]);
+    assert_success(&write);
+    let valid: Map<String, Value> = serde_json::from_slice(&write.stdout)?;
+    assert_eq!(valid["verify_command"], "  cargo test  ");
+    let accepted = run_ripr(&check);
+    assert_success(&accepted);
+    let verdict: Value = serde_json::from_slice(&accepted.stdout)?;
+    assert_eq!(verdict["ok"], true);
+    assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+
+    for command in [
+        Some(Value::Null),
+        Some(json!("")),
+        Some(json!(" \t\n")),
+        Some(json!(7)),
+        None,
+    ] {
+        let mut receipt = valid.clone();
+        match &command {
+            Some(value) => {
+                receipt.insert("verify_command".into(), value.clone());
+            }
+            None => {
+                receipt.remove("verify_command");
+            }
+        }
+        std::fs::write(&receipt_path, serde_json::to_vec(&receipt)?)?;
+        let rejected = run_ripr(&check);
+        assert_eq!(
+            rejected.status.code(),
+            Some(2),
+            "verify_command = {command:?}"
+        );
+        let refusal: Value = serde_json::from_slice(&rejected.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("verify_command"))
+        );
+    }
+    Ok(())
+}
+
 /// #8932: a present but invalid `canonical_gap_id` (null, numeric, empty,
 /// blank) must be rejected by `ripr receipt check --json` before any success
 /// output, while the same file recovers after replacing only that identity.
