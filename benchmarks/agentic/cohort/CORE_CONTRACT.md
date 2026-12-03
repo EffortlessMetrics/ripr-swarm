@@ -95,17 +95,36 @@ quality deltas require verified evidence for the whole paired population.
 Even fully matched observations are descriptive, not a significance test or an
 automatic efficiency win. Lower token use with worse quality is a tradeoff.
 
-Each paired comparison also emits `per_task` economics alongside the pooled
-totals (#13517). The pairing stratum is the task within the cohort, model and
-turn-cap group; each entry retains the same pairing rules (same task and
-replicate, agreed task/protocol digests, equal mutant denominators), its own
-arm/control denominators (failures included), measured-pair counts, observed
-token totals and delta mean, and headline token/success/escape deltas that are
-null unless pairing and measurement are complete for that task. Unknown token
-or quality measurements remain null, never zero. `per_task_*_direction_mixed`
-flags when per-task deltas point in opposing directions, so a neutral pooled
-delta cannot silently hide a per-task regression. The Markdown report renders
-the same per-task table; pooled fields are unchanged.
+Every aggregate also emits `per_task` accounting through the same summary
+owner (#13517), including control aggregates. Each task retains all attempts,
+reported and verified quality/success counts, every metric's observed total and
+measured/missing counts, and tokens/SDK cost per verified success. Unmatched
+failed attempts still contribute spend. A control-only task in an arm group
+has zero observed arm attempts and unknown rates/costs, not invented receipts.
+The task counts and observed totals reconcile with the parent aggregate.
+
+Each task's `paired` view and the aggregate's `paired.per_task` view retain the
+same pairing rules: same task and replicate, agreed task/protocol digests and
+equal mutant denominators within a cohort/model/turn-cap group. Paired observed
+totals describe only pairs with both measurements; they do not replace the
+all-attempt totals above. `observed_token_delta_mean` may describe partial data;
+`token_delta_mean` and headline token ratios require complete pairing and usage.
+A zero control total withholds the ratio, not the sign of a fully measured delta.
+
+`per_task_token_direction_mixed` uses complete token deltas, and
+`per_task_escape_direction_mixed` uses complete **reported** escape deltas, not
+verified quality. Each flag is true when known tasks oppose, null when missing
+directions prevent a conclusion, and false only when all task directions are
+known without opposition. The corresponding `*_direction_unknown_tasks` lists
+name incomplete tasks even when two other known tasks establish opposition.
+Task names are not difficulty strata; those remain frozen-experiment metadata.
+
+Markdown keeps attempt totals separate from paired totals, shows measured-pair
+coverage and reported/verified quality separately, and renders the two direction
+flags once per group. Existing pooled fields retain their meanings and values;
+the report adds task summaries, paired observed token totals and explicitly
+named `observed_arm_escape_rate_reported`/`observed_control_escape_rate_reported`
+partial means. No input receipts are migrated or rewritten.
 
 ## Qualification and remaining experiment
 

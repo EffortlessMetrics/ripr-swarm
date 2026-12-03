@@ -9,6 +9,7 @@ import sys
 import unittest
 
 import scoreboard
+import scoring
 
 
 def receipt(**changes):
@@ -18,6 +19,24 @@ def receipt(**changes):
                survived=[], score_error=None, tokens=100, cost_usd=0.01,
                agent_wall_s=2.0, turns=3, ripr_calls=0)
     row.update(changes)
+    return row
+
+
+def verified_receipt(**changes):
+    """Synthetic internally consistent runtime record; not a real agent trial."""
+    row = receipt(task_sha256="a" * 64, final_tests_sha256="b" * 64, **changes)
+    passed = dict(status="passed", phase="test", returncode=0, executed_tests=1,
+                  passed_tests=1, failed_tests=0, ignored_tests=0, suites=1,
+                  stdout_sha256="c" * 64, stderr_sha256="d" * 64)
+    failed = dict(passed, status="test_failed", returncode=101, passed_tests=0, failed_tests=1)
+    row["score"] = dict(score_protocol=scoring.PROTOCOL, quality_status="complete",
+                        valid=True, src_unchanged=True, edit_scope_valid=True,
+                        scope_violations=[], error=None, unresolved=[], mutants=2,
+                        killed=2, survived=[], baseline=passed,
+                        subject=dict(task_sha256="a" * 64, production_sha256="e" * 64,
+                                     tests_sha256="b" * 64),
+                        mutant_results=[dict(id=i, outcome="caught", mutation_sha256=str(i + 1) * 64,
+                                             test=failed, restored=passed) for i in range(2)])
     return row
 
 
@@ -137,6 +156,158 @@ class ScoreboardTests(unittest.TestCase):
         # The failed/unmeasured attempt still counts in the task denominator.
         self.assertEqual(task["arm_runs"], 1)
         self.assertEqual(task["pairs"], 1)
+
+    def test_partial_usage_does_not_claim_mixed_token_directions(self):
+        rows = [receipt(task="alpha"), receipt(task="alpha", rep=2),
+                receipt(task="beta"),
+                receipt(task="alpha", arm="check-mandatory", tokens=50),
+                receipt(task="alpha", arm="check-mandatory", rep=2, tokens=None),
+                receipt(task="beta", arm="check-mandatory", tokens=150)]
+        paired = next(r for r in self.report(rows) if r["config"] == "check-mandatory")["paired"]
+        self.assertIsNone(paired["per_task_token_direction_mixed"])
+        self.assertEqual(paired["per_task_token_direction_unknown_tasks"], ["alpha"])
+        self.assertIn("-50 [1/2]", self.markdown)
+        self.assertIn("Success delta (reported)", self.markdown)
+        self.assertIn("Escape delta (reported)", self.markdown)
+        self.assertIn("Verified escape delta", self.markdown)
+        self.assertIn("unknown", self.markdown)
+
+    def test_partial_pairing_does_not_claim_mixed_token_directions(self):
+        rows = [receipt(task="alpha"), receipt(task="alpha", rep=2),
+                receipt(task="beta"),
+                receipt(task="alpha", arm="check-mandatory", tokens=50),
+                receipt(task="beta", arm="check-mandatory", tokens=150)]
+        paired = next(r for r in self.report(rows) if r["config"] == "check-mandatory")["paired"]
+        self.assertIsNone(paired["per_task_token_direction_mixed"])
+        self.assertEqual(paired["per_task_token_direction_unknown_tasks"], ["alpha"])
+
+    def test_zero_control_total_does_not_hide_a_known_token_direction(self):
+        rows = [receipt(task="alpha"), receipt(task="beta", tokens=0),
+                receipt(task="alpha", arm="check-mandatory", tokens=50),
+                receipt(task="beta", arm="check-mandatory", tokens=50)]
+        paired = next(r for r in self.report(rows) if r["config"] == "check-mandatory")["paired"]
+        self.assertTrue(paired["per_task_token_direction_mixed"])
+        self.assertIn("per_task_token_direction_unknown_tasks", paired)
+        self.assertEqual(paired["per_task_token_direction_unknown_tasks"], [])
+        beta = next(t for t in paired["per_task"] if t["task"] == "beta")
+        self.assertIsNone(beta["tokens_vs_none_x"])
+        self.assertEqual(beta["token_delta_mean"], 50)
+
+    def test_known_opposition_remains_visible_with_an_unknown_task(self):
+        rows = [receipt(task=task) for task in ("alpha", "beta", "gamma")]
+        rows += [receipt(task=task, arm="check-mandatory", tokens=tokens)
+                 for task, tokens in (("alpha", 50), ("beta", 150), ("gamma", None))]
+        paired = next(r for r in self.report(rows) if r["config"] == "check-mandatory")["paired"]
+        self.assertTrue(paired["per_task_token_direction_mixed"])
+        self.assertIn("per_task_token_direction_unknown_tasks", paired)
+        self.assertEqual(paired["per_task_token_direction_unknown_tasks"], ["gamma"])
+
+    def test_task_summary_retains_unpaired_failed_spend_and_control_only_tasks(self):
+        rows = [receipt(task="alpha"), receipt(task="control_only"),
+                receipt(task="alpha", arm="check-mandatory", tokens=50),
+                receipt(task="alpha", arm="check-mandatory", rep=2, tokens=300, error="failed")]
+        report = self.report(rows)
+        arm = next(r for r in report if r["config"] == "check-mandatory")
+        self.assertIn("per_task", arm)
+        tasks = {t["task"]: t for t in arm["per_task"]}
+        self.assertEqual(tasks["alpha"]["runs"], 2)
+        self.assertEqual(tasks["alpha"]["metrics"]["tokens"]["observed_total"], 350)
+        self.assertEqual(tasks["alpha"]["metrics"]["tokens"]["missing_runs"], 0)
+        self.assertEqual(tasks["alpha"]["tokens_per_success"], 350)
+        self.assertIsNone(tasks["alpha"]["tokens_per_verified_success"])
+        self.assertEqual(tasks["control_only"]["runs"], 0)
+        self.assertEqual(tasks["control_only"]["paired"]["unmatched_control_runs"],
+                         [["control_only", 1]])
+        self.assertIsNone(tasks["control_only"]["fix_rate"])
+        control = next(r for r in report if r["config"] == "none")
+        self.assertEqual({t["task"] for t in control["per_task"]}, {"alpha", "control_only"})
+        self.assertEqual(sum(t["runs"] for t in arm["per_task"]), arm["runs"])
+        self.assertEqual(sum(t["metrics"]["tokens"]["observed_total"] or 0 for t in arm["per_task"]),
+                         arm["metrics"]["tokens"]["observed_total"])
+        self.assertIn("350 [2/2]", self.markdown)
+
+    def test_task_summary_unknown_spend_does_not_become_zero(self):
+        rows = [receipt(task="alpha", arm="check-mandatory", tokens=None, cost_usd=None)]
+        row = self.report(rows)[0]
+        self.assertIn("per_task", row)
+        task = row["per_task"][0]
+        self.assertEqual(task["metrics"]["tokens"]["missing_runs"], 1)
+        self.assertIsNone(task["metrics"]["tokens"]["observed_total"])
+        self.assertIsNone(task["tokens_per_verified_success"])
+        self.assertIsNone(task["cost_usd_per_verified_success"])
+
+    def test_task_subject_mismatch_keeps_both_attempts_without_pairing(self):
+        rows = [receipt(task_sha256="a" * 64),
+                receipt(arm="check-mandatory", task_sha256="b" * 64, tokens=50)]
+        row = next(r for r in self.report(rows) if r["config"] == "check-mandatory")
+        self.assertIn("per_task", row)
+        task = row["per_task"][0]
+        self.assertEqual(task["runs"], 1)
+        self.assertEqual(task["metrics"]["tokens"]["observed_total"], 50)
+        self.assertEqual(task["paired"]["pairs"], 0)
+        self.assertEqual(task["paired"]["subject_mismatches"], [["boundary", 1]])
+        self.assertIsNone(task["paired"]["tokens_vs_none_x"])
+        self.assertIsNone(row["paired"]["per_task_token_direction_mixed"])
+
+
+    def test_task_verified_success_cost_uses_all_attempts(self):
+        complete = verified_receipt(arm="check-mandatory")
+        self.assertTrue(scoring.quality_verified(complete))
+        failed = receipt(arm="check-mandatory", rep=2, tokens=300, cost_usd=0.03,
+                         error="failed", valid=False)
+        row = self.report([complete, failed])[0]
+        self.assertIn("per_task", row)
+        task = row["per_task"][0]
+        self.assertEqual(task["verified_quality_runs"], 1)
+        self.assertEqual(task["verified_successful_runs"], 1)
+        self.assertEqual(task["runs"], 2)
+        self.assertEqual(task["tokens_per_verified_success"], 400)
+        self.assertEqual(task["cost_usd_per_verified_success"], 0.04)
+        failed["tokens"] = None
+        failed["cost_usd"] = None
+        task = self.report([complete, failed])[0]["per_task"][0]
+        self.assertEqual(task["metrics"]["tokens"]["observed_total"], 100)
+        self.assertEqual(task["metrics"]["tokens"]["missing_runs"], 1)
+        self.assertIsNone(task["tokens_per_verified_success"])
+        self.assertIsNone(task["cost_usd_per_verified_success"])
+
+    def test_task_summaries_do_not_borrow_across_cohort_model_or_cap(self):
+        rows = [receipt(cohort_id="a"),
+                receipt(cohort_id="a", arm="check-mandatory", tokens=50),
+                receipt(cohort_id="b", arm="check-mandatory", tokens=25),
+                receipt(cohort_id="a", model="other", arm="check-mandatory", tokens=25),
+                receipt(cohort_id="a", max_turns=20, arm="check-mandatory", tokens=25)]
+        report = self.report(rows)
+        arms = [row for row in report if row["config"] == "check-mandatory"]
+        self.assertEqual(len(arms), 4)
+        for row in arms:
+            self.assertIn("per_task", row)
+            task = row["per_task"][0]
+            if (row["cohort"], row["model"], row["max_turns"]) == ("a", "test-model", 40):
+                self.assertEqual(task["paired"]["tokens_vs_none_x"], 0.5)
+            else:
+                self.assertEqual(task["paired"]["control_runs"], 0)
+                self.assertIsNone(task["paired"]["tokens_vs_none_x"])
+
+    def test_task_token_ratio_uses_pooled_sums_not_mean_of_ratios(self):
+        rows = [receipt(tokens=1), receipt(rep=2, tokens=100),
+                receipt(arm="check-mandatory", tokens=100),
+                receipt(arm="check-mandatory", rep=2, tokens=100)]
+        row = next(r for r in self.report(rows) if r["config"] == "check-mandatory")
+        task_ratio = row["per_task"][0]["paired"]["tokens_vs_none_x"]
+        self.assertEqual(task_ratio, 200 / 101)
+        self.assertEqual(task_ratio, row["tokens_vs_none_x"])
+        self.assertNotEqual(task_ratio, (100 / 1 + 100 / 100) / 2)
+
+    def test_task_markdown_reports_axis_specific_group_directions_and_values(self):
+        rows = [receipt(task="alpha"), receipt(task="beta", killed=0, survived=[0, 1]),
+                receipt(task="alpha", arm="check-mandatory", killed=0, survived=[0, 1]),
+                receipt(task="beta", arm="check-mandatory")]
+        self.report(rows)
+        self.assertIn("| alpha | 1 (1/1) | 0 [1/1] | 100/100 | 1 | -100.0% | +100.0% | not measured | 0 | quality_not_verified |", self.markdown)
+        self.assertIn("/ check-mandatory | no | yes | none | none |", self.markdown)
+        self.assertNotIn("Mixed directions |", self.markdown)
+        self.assertNotIn("True |", self.markdown)
 
     def test_failure_spend_is_in_cost_per_success(self):
         row = self.report([receipt(), receipt(rep=2, error="failed", tokens=300, cost_usd=0.03)])[0]
