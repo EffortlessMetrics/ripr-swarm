@@ -10057,6 +10057,7 @@ id = "RIPR-SPEC-0108"
 name = "evidence-promotion honesty meta-gate"
 spec = "docs/specs/RIPR-SPEC-0108-evidence-promotion-honesty-meta-gate.md"
 tests = [
+  "xtask/src/evidence_promotion/pre_label.rs::tests::local_preflight_checks_unpublished_head_against_advertised_target",
   "xtask/src/evidence_promotion/pre_label.rs::tests::pre_label_requires_exact_ordered_published_parents",
   "xtask/src/evidence_promotion/pre_label.rs::tests::published_composition_checks_all_reports_and_reasoned_pins",
   "xtask/src/evidence_promotion/pre_label.rs::tests::batch_binds_each_record_even_for_repeated_oids_and_embedded_newlines",
@@ -10273,6 +10274,7 @@ fixtures = [
 ]
 code = [
   "xtask/src/evidence_promotion/pre_label.rs::check",
+  "xtask/src/evidence_promotion/pre_label.rs::check_preflight_composition",
   "crates/ripr/src/analysis/classify/reveal.rs",
   "crates/ripr/src/analysis/pipeline.rs",
   "crates/ripr/src/analysis/probes/diff.rs",
