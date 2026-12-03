@@ -501,7 +501,7 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
             result["reason"] = json!(reason);
         }
     }
-    if result["regressed"] == true && base == current {
+    if result["regressed"] == true && old["value"] == new["value"] {
         // The gate judged exact counts. Publishing these rounded rates as a
         // numeric regression would make a genuine change look like equality.
         result["reason"] = json!(format!(
