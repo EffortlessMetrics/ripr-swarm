@@ -30,7 +30,7 @@ pub(crate) fn extract_assertions_in(
     // #14810: a local the body binds only to an unfilled placeholder macro
     // (`let expected: i32 = todo!(..)`) pins no expected value, so an
     // assertion compared with it earns no strong credit.
-    let placeholder_vars = placeholder_bound_variables(body);
+    let scope = super::PlaceholderScope::from_body(body);
     // #3709: the dedicated guarded-Result-match scanner owns every recognized
     // `match <direct-call> { Ok.. Err.. }` statement. Skipping its start lines
     // keeps the generic statement joiner from swallowing the whole match block
@@ -54,6 +54,11 @@ pub(crate) fn extract_assertions_in(
         if guarded.match_start_lines.contains(&(start_line + offset)) {
             continue;
         }
+        // #7878: a row wholly inside a block comment or string literal opened
+        // on an earlier row is not live code, though alone it reads as Rust.
+        if !row_tables.is_live(offset) {
+            continue;
+        }
         // Give the existing terminal-failure authority first refusal before
         // generic name admission can join or misclassify a matcher guard.
         // #3284: peek without consuming the block, preserving assertions
@@ -63,7 +68,7 @@ pub(crate) fn extract_assertions_in(
                 &trimmed,
                 lines.clone(),
                 start_line + offset,
-                &placeholder_vars,
+                &scope.on_line(body, offset, &trimmed),
             )
         {
             out.push(oracle);
@@ -93,7 +98,8 @@ pub(crate) fn extract_assertions_in(
             }
             match leftover {
                 Some(rest)
-                    if is_assertion_line(&rest) || starts_discarded_matcher_computation(&rest) =>
+                    if may_start_assertion(&rest)
+                        || starts_discarded_matcher_computation(&rest) =>
                 {
                     trimmed = rest;
                     fact_offset = offset + extra_lines;
@@ -101,13 +107,30 @@ pub(crate) fn extract_assertions_in(
                 _ => continue,
             }
         }
-        if is_assertion_line(&trimmed) || starts_discarded_matcher_computation(&trimmed) {
-            let admitted = is_assertion_line(&trimmed);
+        join_wrapped_expect_comparison(&mut trimmed, &mut lines);
+        if may_start_assertion(&trimmed) || starts_discarded_matcher_computation(&trimmed) {
+            let admitted = may_start_assertion(&trimmed);
             if !collect_owned_observer_statement(&mut trimmed, &mut lines, admitted) {
                 continue;
             }
             trimmed = without_discarded_matcher_computations(&trimmed);
-            if !is_assertion_line(&mask_comments_and_strings(&trimmed)) {
+            // #7878: the statement is parsed alone, so read an expect-test
+            // comparison in the body's lexical context: drop the first row's
+            // part still inside an earlier comment or string, and refuse a
+            // comparison whose receiver is not live code or sits in a closure.
+            let mut expect_comparison = false;
+            if has_expect_receiver_macro(&without_whitespace(&trimmed)) {
+                trimmed = row_tables.without_dead_prefix(body, &trimmed, fact_offset);
+                if crate::analysis::syntax::ra::is_expect_test_comparison_line(&trimmed) {
+                    if !row_tables.admits_expect_receiver(body, &trimmed, fact_offset) {
+                        continue;
+                    }
+                    expect_comparison = true;
+                }
+            }
+            // The expect-test parse reads comments and strings structurally;
+            // masking would blank string arguments into unparsable text (#7878).
+            if !is_assertion_line(&mask_comments_and_strings(&trimmed)) && !expect_comparison {
                 continue;
             }
             if has_unasserted_matcher(&trimmed) {
@@ -133,8 +156,11 @@ pub(crate) fn extract_assertions_in(
                 classification.kind = OracleKind::ExactErrorVariant;
                 classification.strength = OracleStrength::Strong;
             }
-            let classification =
-                without_unfilled_expected(classification, &trimmed, &placeholder_vars);
+            let classification = without_unfilled_expected(
+                classification,
+                &trimmed,
+                &scope.on_line(body, fact_offset + preceding_lines, &trimmed),
+            );
             let observed_tokens = extract_identifier_tokens(&trimmed);
             out.push(OracleFact {
                 line: start_line + fact_offset + preceding_lines,
@@ -161,7 +187,7 @@ pub(crate) fn extract_assertions_in(
 pub(crate) fn err_return_guard_oracles(
     body: &str,
     start_line: usize,
-    placeholders: &std::collections::BTreeSet<String>,
+    scope: &super::PlaceholderScope,
 ) -> Vec<OracleFact> {
     let mut out = Vec::new();
     let mut lines = body.lines().enumerate().peekable();
@@ -169,8 +195,12 @@ pub(crate) fn err_return_guard_oracles(
         let mut trimmed = line.trim().to_string();
         let guard_line = trimmed.starts_with("if ") || trimmed.starts_with("if(");
         if guard_line
-            && let Some(oracle) =
-                err_return_guard_oracle(&mut trimmed, &mut lines, start_line + offset, placeholders)
+            && let Some(oracle) = err_return_guard_oracle(
+                &mut trimmed,
+                &mut lines,
+                start_line + offset,
+                &scope.on_line(body, offset, line.trim()),
+            )
         {
             out.push(oracle);
         }
@@ -2372,6 +2402,47 @@ where
     }
 }
 
+/// #7878: rustfmt wraps `.assert_eq(..)` below an `expect![..]` receiver
+/// that already balances, where ordinary collection stops. Commit the cloned
+/// lookahead only when the joined statement parses as an expect-test
+/// comparison, so an unrelated next statement keeps its own row.
+fn join_wrapped_expect_comparison<'a, I>(statement: &mut String, lines: &mut std::iter::Peekable<I>)
+where
+    I: Iterator<Item = (usize, &'a str)> + Clone,
+{
+    let compact = without_whitespace(statement);
+    if !has_expect_receiver_macro(&compact) || has_expect_comparison_method(&compact) {
+        return;
+    }
+    let mut candidate = statement.clone();
+    let mut lookahead = lines.clone();
+    collect_multiline_assertion(&mut candidate, &mut lookahead);
+    // `expect![[` / `"w12"` / `]].assert_eq(..)` is complete once collected.
+    if crate::analysis::syntax::ra::is_expect_test_comparison_line(&candidate) {
+        *statement = candidate;
+        *lines = lookahead;
+        return;
+    }
+    let Some((_, next)) = lookahead.peek() else {
+        return;
+    };
+    let next = next.trim();
+    if !EXPECT_COMPARISON_METHODS
+        .iter()
+        .any(|method| without_whitespace(next).starts_with(method))
+    {
+        return;
+    }
+    candidate.push('\n');
+    candidate.push_str(next);
+    let _ = lookahead.next();
+    collect_multiline_assertion(&mut candidate, &mut lookahead);
+    if crate::analysis::syntax::ra::is_expect_test_comparison_line(&candidate) {
+        *statement = candidate;
+        *lines = lookahead;
+    }
+}
+
 /// An opening block is only a collection hint. Commit cloned lookahead after
 /// establishing that the first complete statement owns a discarded matcher;
 /// unrelated block observers must retain the original row traversal.
@@ -3160,9 +3231,9 @@ fn is_unwrap_err_statement_continuation(joined_so_far: &str, next: &str) -> bool
     let depth = masked_group_depth(&masked);
     if depth == 0 {
         let incomplete_let = masked.trim_start().starts_with("let ") && masked.contains('=');
-        return incomplete_let && !is_assertion_line(next) && !next.starts_with("let ");
+        return incomplete_let && !may_start_assertion(next) && !next.starts_with("let ");
     }
-    !is_assertion_line(next) && !is_control_or_block_start(next) && !next.starts_with("let ")
+    !may_start_assertion(next) && !is_control_or_block_start(next) && !next.starts_with("let ")
 }
 
 /// Per-row facts about a body, computed once per scan. Asking each row
@@ -3178,6 +3249,17 @@ struct RowTables {
     /// `err_rows_before[i]` counts rows before `i` mentioning `unwrap_err`
     /// or `expect_err`.
     err_rows_before: Vec<usize>,
+    /// Whether each row holds code outside comments and string literals, or
+    /// is blank. A row wholly inside a block comment or string opened on an
+    /// earlier row is not live (#7878).
+    live: Vec<bool>,
+    /// The whole body with comments and strings blanked, byte-aligned.
+    masked: String,
+    /// Byte offset where each body row starts.
+    row_starts: Vec<usize>,
+    /// Byte ranges `(open, close)` of each closure body brace in the masked
+    /// body; an unclosed one runs to the end (#7878).
+    closure_bodies: Vec<(usize, usize)>,
 }
 
 impl RowTables {
@@ -3195,10 +3277,107 @@ impl RowTables {
             err_rows_before
                 .push(err_rows_before.last().copied().unwrap_or(0) + usize::from(mentions));
         }
+        let masked = mask_comments_and_strings(body);
+        let live = body
+            .lines()
+            .zip(masked.lines())
+            .map(|(row, masked_row)| row.trim().is_empty() || !masked_row.trim().is_empty())
+            .collect();
+        let mut row_starts = vec![0];
+        row_starts.extend(
+            body.match_indices('\n')
+                .map(|(index, _)| index + 1)
+                .filter(|start| *start < body.len()),
+        );
+        let closure_bodies = closure_body_spans(&masked);
         Self {
             starts_statement,
             err_rows_before,
+            live,
+            masked,
+            row_starts,
+            closure_bodies,
         }
+    }
+
+    /// The body byte where column `column` of the trimmed statement row `text`
+    /// sits, when `text` is the trailing part of body row `row`.
+    fn body_byte(&self, body: &str, row: usize, text: &str, column: usize) -> Option<usize> {
+        let start = *self.row_starts.get(row)?;
+        let end = body[start..].find('\n').map_or(body.len(), |at| start + at);
+        let row_text = body[start..end].trim_end();
+        let text = text.trim_end();
+        if !row_text.ends_with(text) || column >= text.len() {
+            return None;
+        }
+        Some(start + row_text.len() - text.len() + column)
+    }
+
+    /// Whether body byte `at` is code: the whole-body mask kept it.
+    fn is_live_byte(&self, body: &str, at: usize) -> bool {
+        let byte = body.as_bytes().get(at).copied();
+        byte.is_some_and(|byte| !byte.is_ascii_whitespace())
+            && self.masked.as_bytes().get(at).copied() == byte
+    }
+
+    /// `statement` (whose first row is body row `first_row`) without the part
+    /// of that first row that a block comment or string opened on an earlier
+    /// row still covers: `*/ expect![..].assert_eq(..)` reads from `expect`, and
+    /// a comparison before `// */ code` drops out (#7878).
+    fn without_dead_prefix(&self, body: &str, statement: &str, first_row: usize) -> String {
+        let (head, tail) = statement.split_once('\n').unwrap_or((statement, ""));
+        let Some(start) = self.body_byte(body, first_row, head, 0) else {
+            return statement.to_string();
+        };
+        if head.is_empty() || self.is_live_byte(body, start) {
+            return statement.to_string();
+        }
+        let cut = (0..head.len())
+            .find(|column| {
+                head.is_char_boundary(*column) && self.is_live_byte(body, start + column)
+            })
+            .unwrap_or(head.len());
+        let mut live = head[cut..].to_string();
+        if statement.contains('\n') {
+            live.push('\n');
+            live.push_str(tail);
+        }
+        live
+    }
+
+    /// Whether some expect-test comparison `statement` holds (first row at
+    /// body row `first_row`) has a receiver that is live code outside any
+    /// closure, including a closure body opened on an earlier row (#7878).
+    /// A receiver that cannot be placed in the body is refused.
+    fn admits_expect_receiver(&self, body: &str, statement: &str, first_row: usize) -> bool {
+        crate::analysis::syntax::ra::expect_test_comparison_receiver_offsets(statement)
+            .into_iter()
+            .any(|offset| {
+                let row = statement[..offset].matches('\n').count();
+                let row_start = statement[..offset].rfind('\n').map_or(0, |at| at + 1);
+                let row_end = statement[row_start..]
+                    .find('\n')
+                    .map_or(statement.len(), |at| row_start + at);
+                let Some(at) = self.body_byte(
+                    body,
+                    first_row + row,
+                    &statement[row_start..row_end],
+                    offset - row_start,
+                ) else {
+                    return false;
+                };
+                self.is_live_byte(body, at)
+                    && !closure_head_precedes(&self.masked[..at])
+                    && !self
+                        .closure_bodies
+                        .iter()
+                        .any(|(open, close)| *open < at && at < *close)
+            })
+    }
+
+    /// Whether body line `offset` holds live code (true past the table).
+    fn is_live(&self, offset: usize) -> bool {
+        self.live.get(offset).copied().unwrap_or(true)
     }
 
     /// Whether body line `offset` starts a statement.
@@ -3214,6 +3393,45 @@ impl RowTables {
         let end = offset.saturating_add(UNWRAP_ERR_JOIN_LIMIT).min(rows);
         self.err_rows_before[end] > self.err_rows_before[start]
     }
+}
+
+/// Whether masked text ending at a brace or expression ends a closure head:
+/// `|..|` or `|..| -> Type`. A `||` boolean operator before a block also
+/// matches, which only withholds credit.
+fn closure_head_precedes(masked_before: &str) -> bool {
+    let before = masked_before.trim_end();
+    if before.ends_with('|') {
+        return true;
+    }
+    before.rfind("->").is_some_and(|arrow| {
+        !before[arrow + 2..].contains([';', '{', '}', '|'])
+            && before[..arrow].trim_end().ends_with('|')
+    })
+}
+
+/// The `(open, close)` byte ranges of closure body braces in `masked`; an
+/// unclosed closure brace runs to the end of the text (#7878).
+fn closure_body_spans(masked: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut open_braces: Vec<Option<usize>> = Vec::new();
+    for (index, byte) in masked.bytes().enumerate() {
+        match byte {
+            b'{' => open_braces.push(closure_head_precedes(&masked[..index]).then_some(index)),
+            b'}' => {
+                if let Some(Some(open)) = open_braces.pop() {
+                    spans.push((open, index));
+                }
+            }
+            _ => {}
+        }
+    }
+    spans.extend(
+        open_braces
+            .into_iter()
+            .flatten()
+            .map(|open| (open, masked.len())),
+    );
+    spans
 }
 
 /// RIPR-SPEC-0227 decision 2: a semicolon-terminated statement whose value
@@ -3582,6 +3800,32 @@ fn append_matcher_free_statement(statement: &str, output: &mut String, depth: us
     output.extend(std::iter::repeat_n('\n', remaining_lines));
 }
 
+const EXPECT_COMPARISON_METHODS: [&str; 3] =
+    [".assert_eq(", ".assert_debug_eq(", ".assert_json_eq("];
+
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+fn has_expect_receiver_macro(compact: &str) -> bool {
+    compact.contains("expect![") || compact.contains("expect_file![")
+}
+
+fn has_expect_comparison_method(compact: &str) -> bool {
+    EXPECT_COMPARISON_METHODS
+        .iter()
+        .any(|method| compact.contains(method))
+}
+
+fn may_start_assertion(line: &str) -> bool {
+    // Admission may see only the first line of a comparison. The snapshot
+    // classifier checks the complete joined statement and its receiver.
+    let compact = without_whitespace(line);
+    let expect_comparison_start =
+        has_expect_receiver_macro(&compact) && has_expect_comparison_method(&compact);
+    expect_comparison_start || is_assertion_line(line)
+}
+
 fn is_assertion_line(line: &str) -> bool {
     line.contains("assert!")
         || line.contains("assert_eq!")
@@ -3613,3067 +3857,32 @@ fn is_function_signature(line: &str) -> bool {
 }
 
 #[cfg(test)]
-mod spec_0106_scan_tests {
-    use super::*;
-    use crate::domain::OracleKind;
-
-    #[test]
-    fn line_scanner_collects_multiline_exact_fallible_oracle() -> Result<(), String> {
-        let facts = extract_line_scanned_oracles(
-            r#"
-                ensure!(
-                    state == TerminalState::Pass,
-                    "terminal state must match"
-                );
-            "#,
-            10,
-        );
-        let fact = facts
-            .first()
-            .ok_or_else(|| "expected multiline ensure oracle".to_string())?;
-        if facts.len() != 1
-            || fact.kind != OracleKind::ExactValue
-            || fact.strength != crate::domain::OracleStrength::Strong
-        {
-            return Err(format!("unexpected multiline ensure oracle: {facts:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn line_scanner_does_not_consume_expect_named_function_body() -> Result<(), String> {
-        let facts = extract_line_scanned_oracles(
-            r#"fn expect_metric_recorded() {
-    ensure!(
-        state == TerminalState::Pass,
-        "terminal state must match"
-    );
-}"#,
-            10,
-        );
-        let fact = facts
-            .first()
-            .ok_or_else(|| "expected nested ensure oracle".to_string())?;
-        if facts.len() != 1
-            || fact.line != 11
-            || fact.kind != OracleKind::ExactValue
-            || fact.strength != crate::domain::OracleStrength::Strong
-            || fact.text.contains("fn expect_metric_recorded")
-        {
-            return Err(format!("unexpected expect-named scan result: {facts:?}"));
-        }
-        Ok(())
-    }
-
-    // Control 1 (POSITIVE): unwrap_err_bound_variables collects the variable name.
-    #[test]
-    fn unwrap_err_binding_recognized_and_variable_collected() {
-        let body = r"
-            let err = compute(-1).unwrap_err();
-            assert_eq!(err, CalcError::Negative);
-        ";
-        let vars = unwrap_err_bound_variables(body);
-        assert!(
-            vars.contains("err"),
-            "bound variable 'err' must be collected from unwrap_err() binding"
-        );
-    }
-
-    #[test]
-    fn unwrap_err_binding_survives_a_semicolon_inside_an_array_argument() {
-        // #14810 round 3: the statement split is depth-aware, so the `;` in
-        // `&[1; 3]` does not cut the binding in half.
-        let body = r"
-            let err = compute(&[1; 3]).unwrap_err();
-            assert_eq!(err, CalcError::Negative);
-        ";
-        let vars = unwrap_err_bound_variables(body);
-        assert!(
-            vars.contains("err"),
-            "a `;` inside an array argument must not hide the unwrap_err binding: {vars:?}"
-        );
-    }
-
-    #[test]
-    fn unwrap_err_binding_survives_a_bracket_inside_a_string() {
-        // #14810 round 3: a `(` or `)` inside a string literal must not raise
-        // the depth and swallow the assertion that follows the `;`.
-        for arg in [r#""(""#, r#"")""#] {
-            let body = format!(
-                "\n            let err = parse({arg}).unwrap_err();\n            assert_eq!(err, E::Unclosed);\n        "
-            );
-            let vars = unwrap_err_bound_variables(&body);
-            assert!(
-                vars.contains("err"),
-                "a bracket inside a string argument must not hide the unwrap_err binding: {vars:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn extract_assertions_keeps_the_discriminator_after_a_bracket_in_a_string() {
-        // End-to-end shape of the same defect: the unit test above pins the
-        // collected name, this pins what the consumer does with it. Without the
-        // binding the assertion is still reported, but as a plain value instead
-        // of an error-variant oracle, so the seam claims a missing
-        // discriminator it has.
-        let body = r#"
-            let err = parse("(").unwrap_err();
-            assert_eq!(err, E::Unclosed);
-        "#;
-        let facts = extract_assertions(body, 1);
-        let got = facts.iter().find(|f| f.text.contains("assert_eq!"));
-        assert!(got.is_some(), "must find the assert_eq! fact");
-        assert_eq!(
-            got.map(|f| f.kind.clone()),
-            Some(OracleKind::ExactErrorVariant),
-            "assert_eq!(err, E::Unclosed) on an unwrap_err binding must be \
-             ExactErrorVariant even when an argument holds an unmatched bracket"
-        );
-    }
-
-    #[test]
-    fn unwrap_err_binding_survives_an_unbalanced_angle_in_a_comment() {
-        // #14810 round 3: the comment's `<` must not leave the angle depth
-        // open and hide the binding `=`.
-        let body = r"
-            let err: MyErr /* Array<T */ = compute(-1).unwrap_err();
-            assert_eq!(err, CalcError::Negative);
-        ";
-        let vars = unwrap_err_bound_variables(body);
-        assert!(
-            vars.contains("err"),
-            "an unbalanced `<` in a comment must not hide the unwrap_err binding: {vars:?}"
-        );
-    }
-
-    #[test]
-    fn expect_err_binding_also_recognized() {
-        let body = r#"
-            let err = compute(-1).expect_err("should fail");
-            assert_eq!(err, CalcError::Negative);
-        "#;
-        let vars = unwrap_err_bound_variables(body);
-        assert!(
-            vars.contains("err"),
-            "bound variable from expect_err() must also be collected"
-        );
-    }
-
-    // Control 1 end-to-end: extract_assertions upgrades the oracle kind to ExactErrorVariant.
-    #[test]
-    fn extract_assertions_upgrades_unwrap_err_variant_to_exact_error_variant() {
-        let body = r"
-            let err = compute(-1).unwrap_err();
-            assert_eq!(err, CalcError::Negative);
-        ";
-        let facts = extract_assertions(body, 1);
-        let got = facts.iter().find(|f| f.text.contains("assert_eq!"));
-        assert!(got.is_some(), "must find the assert_eq! fact");
-        assert_eq!(
-            got.map(|f| f.kind.clone()),
-            Some(OracleKind::ExactErrorVariant),
-            "assert_eq!(err, CalcError::Negative) on unwrap_err binding must be ExactErrorVariant"
-        );
-    }
-
-    #[test]
-    fn extract_assertions_upgrades_inline_unwrap_err_variant_to_exact_error_variant() {
-        let body = r"
-            assert_eq!(compute(-1).unwrap_err(), CalcError::Negative);
-        ";
-        let facts = extract_assertions(body, 1);
-        let got = facts.iter().find(|f| f.text.contains("assert_eq!"));
-        assert!(got.is_some(), "must find the inline assert_eq! fact");
-        assert_eq!(
-            got.map(|f| f.kind.clone()),
-            Some(OracleKind::ExactErrorVariant),
-            "inline unwrap_err variant equality must be ExactErrorVariant"
-        );
-    }
-
-    #[test]
-    fn extract_assertions_inline_non_variant_unwrap_err_stays_exact_value() -> Result<(), String> {
-        let body = r"
-            assert_eq!(compute(-1).unwrap_err(), err);
-        ";
-        let facts = extract_assertions(body, 1);
-        let got = facts
-            .iter()
-            .find(|f| f.text.contains("assert_eq!"))
-            .ok_or_else(|| "must find the inline assert_eq! fact".to_string())?;
-        if got.kind != OracleKind::ExactValue {
-            return Err(format!(
-                "inline unwrap_err compared with a non-variant must stay ExactValue, got {:?}",
-                got.kind
-            ));
-        }
-        if got.strength != crate::domain::OracleStrength::Strong {
-            return Err("non-variant inline control stays strong ExactValue".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn extract_assertions_upgrades_expect_err_constructor_payload_equality_to_exact_error_variant()
-    -> Result<(), String> {
-        let body = r#"
-            let duplicate_id = "duplicate";
-            let err = validate(duplicate_id)
-                .expect_err("duplicate should fail");
-            assert_eq!(
-                err,
-                CargoAllowError::new(format!("duplicate allow id `{}`", duplicate_id))
-            );
-        "#;
-        let facts = extract_assertions(body, 1);
-        let got = facts
-            .iter()
-            .find(|fact| fact.text.contains("CargoAllowError::new"))
-            .ok_or_else(|| "must find constructor-payload equality assertion".to_string())?;
-        if got.kind != OracleKind::ExactErrorVariant {
-            return Err(format!(
-                "constructor-payload equality on expect_err binding must be ExactErrorVariant, got {:?}",
-                got.kind
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn extract_assertions_does_not_collect_after_line_comment_delimiter() -> Result<(), String> {
-        let body = r#"
-            assert!(first_observed); // (
-            assert!(second_observed);
-        "#;
-        let facts = extract_assertions(body, 1);
-        if facts.len() != 2 {
-            return Err(format!(
-                "line comment delimiter should not join assertions: {facts:?}"
-            ));
-        }
-        if facts[0].text.contains("second_observed") {
-            return Err(format!(
-                "first assertion should not consume the second assertion: {:?}",
-                facts[0]
-            ));
-        }
-        Ok(())
-    }
-
-    // Formatting robustness: a single-line test body (`let` not at the start of
-    // a source line, sitting mid-line after `{`) must still expose the binding.
-    // Without statement-wise splitting the binding is hidden, the assertion is
-    // never upgraded, and a discriminated error_path seam carries a
-    // contradictory `missing_discriminators` line.
-    #[test]
-    fn unwrap_err_binding_detected_in_single_line_body() {
-        let body =
-            "fn t() { let err = compute(-1).unwrap_err(); assert_eq!(err, CalcError::Negative); }";
-        let vars = unwrap_err_bound_variables(body);
-        assert!(
-            vars.contains("err"),
-            "binding in a single-line body must be collected, not only `let`-at-line-start"
-        );
-    }
-
-    // End-to-end (lexical path): a brace-prefixed binding (`let` sharing the
-    // opening line of the fn body) is now detected, so the own-line assertion
-    // upgrades to ExactErrorVariant. Isolates the binding-detection fix from the
-    // separate line-classifier `{`-confusion that a fully single-line body trips.
-    #[test]
-    fn extract_assertions_upgrades_brace_prefixed_unwrap_err_variant() {
-        let body = "fn t() { let err = compute(-1).unwrap_err();\n            assert_eq!(err, CalcError::Negative);\n}";
-        let facts = extract_assertions(body, 1);
-        let got = facts.iter().find(|f| f.text.contains("assert_eq!"));
-        assert_eq!(
-            got.map(|f| f.kind.clone()),
-            Some(OracleKind::ExactErrorVariant),
-            "brace-prefixed unwrap_err variant assertion must upgrade to ExactErrorVariant"
-        );
-    }
-
-    #[test]
-    fn multiple_bindings_separated_by_braces_all_collected() {
-        let body = "fn t() { if c { let a = f().unwrap_err(); } let b = g().expect_err(\"x\"); }";
-        let vars = unwrap_err_bound_variables(body);
-        assert!(vars.contains("a") && vars.contains("b"), "got {vars:?}");
-    }
-
-    // Control 3 (GENERIC): generic assertion stays at its original classification.
-    #[test]
-    fn generic_assertion_on_unwrap_err_var_not_upgraded() {
-        let body = r#"
-            let err = compute(-1).unwrap_err();
-            assert!(err.to_string().contains("error"));
-        "#;
-        let facts = extract_assertions(body, 1);
-        let got = facts.iter().find(|f| f.text.contains("assert!"));
-        assert!(got.is_some(), "must find the assert! fact");
-        assert_ne!(
-            got.map(|f| f.kind.clone()),
-            Some(OracleKind::ExactErrorVariant),
-            "generic assertion without variant token must not be upgraded to ExactErrorVariant"
-        );
-    }
-}
+mod spec_0106_scan_tests;
 
 #[cfg(test)]
-mod guarded_result_match_tests {
-    use super::{
-        downcast_invocations, downcast_statement_is_observed, guarded_result_match_scan,
-        mask_comments_and_strings, matches_guard_patterns, statement_window_start,
-    };
-    use crate::domain::{OracleKind, OracleStrength};
-
-    /// The byte offset of the first downcast invocation in a (masked)
-    /// body, the way the scanner locates one, so the unit tests below bind
-    /// through the same position-aware rule the production path uses.
-    fn first_downcast(body: &str) -> Result<(usize, String), String> {
-        downcast_invocations(body)
-            .into_iter()
-            .next()
-            .ok_or_else(|| "test body must contain a downcast invocation".to_string())
-    }
-
-    const POSITIVE: &str = r#"
-#[test]
-fn validates_ready_response() {
-    let mut cursor = std::io::Cursor::new("ready");
-    match expect_response(&mut cursor, "ready") {
-        Ok(response) => {
-            assert_eq!(response.id, "ready");
-            assert_eq!(response.body, "payload");
-        }
-        Err(error) => {
-            if !matches!(
-                error.downcast_ref::<ParseError>(),
-                Some(ParseError::InvalidData { .. })
-            ) {
-                panic!("unexpected error variant: {error}");
-            }
-        }
-    }
-}
-"#;
-
-    #[test]
-    fn positive_shape_credits_strong_variant_pin_with_callee_binding() {
-        let scan = guarded_result_match_scan(POSITIVE, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        let fact = &scan.oracles[0];
-        assert_eq!(fact.kind, OracleKind::GuardedResultMatch);
-        assert_eq!(fact.strength, OracleStrength::Strong);
-        assert_eq!(fact.line, 5, "the match statement's own line");
-        assert!(
-            fact.text.contains("match expect_response(..)"),
-            "the scrutinee callee is the binding token: {}",
-            fact.text
-        );
-        assert!(
-            fact.text.contains("Some(ParseError::InvalidData{..})")
-                || fact.text.contains("Some(ParseError::InvalidData { .. })"),
-            "the Err-arm variant pin is named: {}",
-            fact.text
-        );
-        assert!(
-            scan.match_start_lines.contains(&5),
-            "the match start line is suppressed for the generic joiners"
-        );
-        // RIPR-SPEC-0175: the Ok arm asserts the unwrapped response, so the
-        // fact reports the success value as observed.
-        assert_eq!(fact.ok_value_observed, Some(true));
-    }
-
-    #[test]
-    fn downcast_without_variant_credits_medium_type_pin() {
-        let body = r#"
-#[test]
-fn checks_error_type() {
-    match parse(input) {
-        Ok(value) => { assert_eq!(value, 1); }
-        Err(error) => {
-            if error.downcast_ref::<ParseError>().is_none() {
-                panic!("wrong error type: {error}");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].kind, OracleKind::GuardedResultMatch);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Medium);
-        assert!(scan.oracles[0].text.contains(".downcast_ref::<ParseError>"));
-    }
-
-    // #3731 review round 3 (devin): a downcast whose result is discarded
-    // computes without discriminating — the arm must OBSERVE the cast for
-    // it to pin. Pre-fix, `let _ = ..downcast::<T>()..;` granted the pin
-    // and the arm's terminating panic produced a Medium oracle.
-    #[test]
-    fn discarded_downcast_does_not_pin() {
-        let body = r#"
-#[test]
-fn swallows_with_discarded_cast() {
-    match parse(input) {
-        Ok(value) => { assert_eq!(value, 1); }
-        Err(error) => {
-            let _ = error.downcast_ref::<ParseError>();
-            panic!("any error surfaced: {error}");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a discarded downcast must not pin: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn err_pattern_pin_credits_without_matches_macro() {
-        let body = r#"
-#[test]
-fn pattern_pin() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData { .. }) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    #[test]
-    fn wildcard_or_noop_err_arms_never_credit() {
-        let wildcard = r#"
-#[test]
-fn swallows_wildcard() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(_) => panic!("failed"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(wildcard, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a wildcard Err arm has no discriminator: {:?}",
-            scan.oracles
-        );
-        let noop = r#"
-#[test]
-fn swallows_error() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            let _typed = error.downcast_ref::<ParseError>();
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(noop, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a non-terminal Err arm never credits: {:?}",
-            scan.oracles
-        );
-        // The shape is still owned by the scanner (suppressed), even without a fact.
-        assert!(!scan.match_start_lines.is_empty());
-    }
-
-    #[test]
-    fn wrong_error_predicate_and_message_only_diagnostics_do_not_pin() {
-        let opaque = r#"
-#[test]
-fn opaque_predicate() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if !error.to_string().contains("ParseError::InvalidData") {
-                panic!("bad error");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(opaque, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a message-only variant mention never pins: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn non_direct_scrutinees_are_not_guarded_result_matches() {
-        let let_binding = r#"
-#[test]
-fn different_result_binding() {
-    let result = expect_response(&mut cursor, "ready");
-    match result {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("bad error"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(let_binding, 1);
-        assert!(
-            scan.oracles.is_empty() && scan.match_start_lines.is_empty(),
-            "a variable scrutinee is not a direct callee result: {:?}",
-            scan.oracles
-        );
-        let method_call = r#"
-#[test]
-fn method_scrutinee() {
-    match client.expect_response(&mut cursor) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("bad error"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(method_call, 1);
-        assert!(scan.oracles.is_empty(), "{:?}", scan.oracles);
-        let bare_question = r#"
-#[test]
-fn propagation_scrutinee() -> Result<(), Box<dyn std::error::Error>> {
-    match expect_response(&mut cursor, "ready")? {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("bad error"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(bare_question, 1);
-        assert!(scan.oracles.is_empty(), "{:?}", scan.oracles);
-        let chained = r#"
-#[test]
-fn chained_scrutinee() {
-    match expect_response(&mut cursor).map(into_response) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("bad error"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(chained, 1);
-        assert!(scan.oracles.is_empty(), "{:?}", scan.oracles);
-    }
-
-    #[test]
-    fn shadowed_callee_does_not_credit() {
-        let body = r#"
-#[test]
-fn local_shadow() {
-    fn expect_response(reader: &mut Cursor, id: &str) -> Result<u32, ParseError> {
-        Ok(1)
-    }
-    match expect_response(&mut cursor, "ready") {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("{}", error),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a local fn shadowing the callee must not credit: {:?}",
-            scan.oracles
-        );
-        let let_shadow = r#"
-#[test]
-fn let_shadow() {
-    let expect_response = read_only_expect_response;
-    match expect_response(&mut cursor, "ready") {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => panic!("{}", error),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(let_shadow, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a let binding shadowing the callee must not credit: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn option_and_single_arm_matches_are_not_guarded_result_matches() {
-        let option_match = r#"
-#[test]
-fn option_match() {
-    match parse(input) {
-        Some(value) => assert_eq!(value, 1),
-        None => panic!("none"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(option_match, 1);
-        assert!(scan.oracles.is_empty() && scan.match_start_lines.is_empty());
-    }
-
-    #[test]
-    fn commented_out_match_and_string_mentions_never_credit() {
-        let commented = r#"
-#[test]
-fn commented_out() {
-    // match expect_response(&mut cursor) {
-    //     Ok(v) => assert_eq!(v, 1),
-    //     Err(e) => panic!("{}", e),
-    // }
-    let note = "match expect_response(x) { Ok(..) => .., Err(..) => panic!(x) }";
-    assert_eq!(parse(input), 1);
-}
-"#;
-        let scan = guarded_result_match_scan(commented, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "comment/string mentions never become evidence: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn qualified_path_scrutinee_binds_the_final_segment() {
-        let body = r#"
-#[test]
-fn qualified_path() {
-    match helpers::expect_response(&mut cursor, "ready") {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert!(
-            scan.oracles[0]
-                .text
-                .contains("match helpers::expect_response(..)")
-        );
-    }
-
-    // The historical `expect_response` harness shape (#13162/#3709): a
-    // guarded accept arm routes to a loud catch-all; there is no `Ok` arm.
-    #[test]
-    fn guarded_routing_form_without_ok_arm_credits_strong() {
-        let body = r#"
-#[test]
-fn fixture_requires_exact_response_identity() {
-    match expect_response(&invalid, &id, "workspace/configuration") {
-        Err(error)
-            if error.kind() == io::ErrorKind::InvalidData
-                && error.to_string().contains("workspace/configuration") => {}
-        result => bail!(
-            "fixture accepted an invalid response or lost method context: {result:?}"
-        ),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let fact = &scan.oracles[0];
-        assert_eq!(fact.kind, OracleKind::GuardedResultMatch);
-        assert_eq!(fact.strength, OracleStrength::Strong);
-        assert!(
-            fact.text.contains("io::ErrorKind::InvalidData"),
-            "the guard equality pin is named: {}",
-            fact.text
-        );
-        assert!(
-            fact.text.contains("_ => .."),
-            "the routing form is disclosed without a fabricated Ok arm: {}",
-            fact.text
-        );
-        assert!(
-            scan.match_start_lines.contains(&4),
-            "the routing match start line is suppressed for the generic joiners"
-        );
-        // RIPR-SPEC-0175 observation authority: with no Ok arm the success
-        // value flows into the catch-all unobserved, so the fact reports
-        // the decision the reveal/repo gates read for return-value seams.
-        assert_eq!(
-            fact.ok_value_observed,
-            Some(false),
-            "a routing form never observes the success value"
-        );
-    }
-
-    // --- #3731 observation authority (RIPR-SPEC-0175): Ok-arm observation ---
-
-    /// A payload-ignoring Ok arm (`Ok(_) => {}`) still lets the oracle
-    /// exist (the Err guard is the error-side discriminator), but the fact
-    /// reports the success value as unobserved: a test that never looks at
-    /// the Ok payload cannot discriminate a change to it.
-    #[test]
-    fn payload_ignoring_ok_arm_reports_unobserved_ok_value() {
-        let body = r#"
-#[test]
-fn accepts_any_payload() {
-    match parse(input) {
-        Ok(_) => {}
-        Err(ParseError::InvalidData { .. }) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].kind, OracleKind::GuardedResultMatch);
-        assert_eq!(
-            scan.oracles[0].ok_value_observed,
-            Some(false),
-            "an Ok arm that ignores the payload observes nothing"
-        );
-    }
-
-    /// An Ok arm asserting the unwrapped value reports the observation.
-    #[test]
-    fn observing_ok_arm_reports_observed_ok_value() {
-        let body = r#"
-#[test]
-fn asserts_the_payload() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 3),
-        Err(ParseError::InvalidData { .. }) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].ok_value_observed, Some(true));
-    }
-
-    /// The observation decision reads the MASKED arm bodies: an assertion
-    /// marker inside a string or comment never counts as observing.
-    #[test]
-    fn string_or_comment_markers_never_observe_the_ok_value() {
-        let string_marker = r#"
-#[test]
-fn mentions_but_never_observes() {
-    match parse(input) {
-        Ok(value) => {
-            let label = "assert nothing";
-            let _ = (value, label);
-        }
-        Err(ParseError::InvalidData { .. }) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(string_marker, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(
-            scan.oracles[0].ok_value_observed,
-            Some(false),
-            "a string-embedded marker is not an observation"
-        );
-    }
-
-    /// Bounded-grammar residual, pinned so the boundary stays visible: the
-    /// decision reads ONLY the Ok-arm bodies, so a payload that flows out
-    /// through an assignment and is asserted AFTER the match is not
-    /// credited here (under-credit residual; parser-backed arm observation
-    /// rides #3727).
-    #[test]
-    fn observation_after_the_match_is_outside_the_bounded_grammar() {
-        let body = r#"
-#[test]
-fn observes_outside_the_arm() {
-    let parsed;
-    match parse(input) {
-        Ok(value) => parsed = value,
-        Err(ParseError::InvalidData { .. }) => panic!("invalid data"),
-    }
-    assert_eq!(parsed, 3);
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "got {:?}", scan.oracles);
-        assert_eq!(
-            scan.oracles[0].ok_value_observed,
-            Some(false),
-            "an assertion after the match is invisible to the arm-body rule"
-        );
-    }
-
-    #[test]
-    fn routing_form_falsifiers_stay_non_crediting() {
-        // A silent catch-all cannot observe a guard miss: routing to it
-        // swallows the failure.
-        let silent_catch_all = r#"
-#[test]
-fn routes_to_silence() {
-    match expect_response(&invalid, &id, "m") {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
-        result => {
-            eprintln!("ignored: {result:?}");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(silent_catch_all, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a silent catch-all routing target never credits: {:?}",
-            scan.oracles
-        );
-        // A trivial Err body without a guard does not route (the arm ends
-        // the match) — the swallowed error is never observed.
-        let unguarded_trivial = r#"
-#[test]
-fn unguarded_trivial() {
-    match expect_response(&invalid, &id, "m") {
-        Err(error) => {}
-        result => bail!("unexpected result: {result:?}"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(unguarded_trivial, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an unguarded trivial Err arm never credits: {:?}",
-            scan.oracles
-        );
-        // A guard equality against a message token (masked) or a plain
-        // binding never pins, even when the shape is otherwise loud.
-        let message_equality = r#"
-#[test]
-fn message_only_equality() {
-    match expect_response(&invalid, &id, "m") {
-        Err(error) if error.to_string() == "ParseError::InvalidData" => {}
-        result => bail!("unexpected result: {result:?}"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(message_equality, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an equality against a string literal never pins: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn loud_body_err_arm_with_neighbor_pollution_stays_honest() {
-        // The loud catch-all text belongs to the catch-all arm only: a
-        // silent Err arm must not inherit its `bail!` as a failure action.
-        let silent_err_loud_neighbor = r#"
-#[test]
-fn silent_err_loud_neighbor() {
-    match expect_response(&invalid, &id, "m") {
-        Err(error) => {
-            log_failure(error);
-        }
-        result => bail!("unexpected result: {result:?}"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(silent_err_loud_neighbor, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a silent Err arm next to a loud catch-all never credits: {:?}",
-            scan.oracles
-        );
-    }
-
-    #[test]
-    fn multi_err_arm_requires_every_arm_pinned_and_terminal() {
-        let mixed = r#"
-#[test]
-fn one_pin_one_wildcard() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-        Err(other) => panic!("other: {other}"),
-    }
-}
-"#;
-        // The wildcard arm is loud but unpinned: the shape stays
-        // unrecognized (every Err arm must pin), fail-closed.
-        let scan = guarded_result_match_scan(mixed, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an unpinned (wildcard-headed) Err arm blocks the oracle: {:?}",
-            scan.oracles
-        );
-    }
-
-    // --- #3731 review: first top-level comma ends the matches! scrutinee ---
-
-    /// F1: `assert_matches!(expr, Pattern, "message")` — the pattern slice
-    /// must start at the FIRST post-comma argument, not the message. (The
-    /// scanner double-scans the `matches!(` substring inside
-    /// `assert_matches!(`, so both candidates carry the pattern; every
-    /// slice must start at the pattern, never at the message.)
-    #[test]
-    fn assert_matches_pattern_slice_starts_after_the_first_top_level_comma() {
-        let body = r#"assert_matches!(expr, ParseError::InvalidData, "custom message")"#;
-        let masked = mask_comments_and_strings(body);
-        let patterns = matches_guard_patterns(&masked);
-        assert!(!patterns.is_empty(), "{patterns:?}");
-        for pattern in &patterns {
-            assert!(
-                pattern.starts_with("ParseError::InvalidData"),
-                "the pattern slice must start at the pattern, not the message: {patterns:?}"
-            );
-        }
-    }
-
-    /// F1 end-to-end: a three-argument `assert_matches!` in the Err body
-    /// still pins the variant and credits the strong oracle.
-    #[test]
-    fn three_argument_assert_matches_body_still_pins_the_variant() {
-        let body = r#"
-#[test]
-fn three_arg_body() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if !assert_matches!(
-                error.downcast_ref::<ParseError>(),
-                Some(ParseError::InvalidData),
-                "custom message"
-            ) {
-                panic!("invalid data");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-        assert!(
-            scan.oracles[0].text.contains("ParseError::InvalidData"),
-            "the variant pin survives the extra message argument: {}",
-            scan.oracles[0].text
-        );
-    }
-
-    // --- #3731 review: bounded depth-0 terminal-statement grammar ---
-
-    /// F4: a `panic!` nested behind an unrelated condition never makes the
-    /// arm terminal — even a pinned arm stays unrecognized (fail-closed).
-    #[test]
-    fn conditional_panic_err_arm_is_not_terminal() {
-        let body = r#"
-#[test]
-fn conditional_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            if diagnostics_enabled() {
-                panic!("debug");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a conditional panic swallows the error when diagnostics are off: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F4: a conditional `return` is equally non-terminal.
-    #[test]
-    fn conditional_return_err_arm_is_not_terminal() {
-        let body = r#"
-#[test]
-fn conditional_return() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            if retriable() {
-                return;
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a conditional return lets the arm fall through: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F4: an `.unwrap()` on an unrelated value is not a failure action.
-    #[test]
-    fn unrelated_unwrap_err_arm_is_not_terminal() {
-        let body = r#"
-#[test]
-fn unrelated_unwrap() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            config.unwrap();
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an unrelated unwrap must not read as a loud failure: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F4: a `panic!` inside a nested closure block is not a depth-0
-    /// failure action.
-    #[test]
-    fn nested_closure_panic_err_arm_is_not_terminal() {
-        let body = r#"
-#[test]
-fn nested_closure() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            let loud = || panic!("x");
-            loud();
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "closure-nested panic markers never terminate the arm: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F4: an expression statement that IS the diverging macro terminates;
-    /// a trailing `;` and sibling statements change nothing.
-    #[test]
-    fn unconditional_failure_statements_terminate() {
-        let bare_panic = r#"
-#[test]
-fn bare_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(bare_panic, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let semicolon_panic = r#"
-#[test]
-fn semicolon_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data");
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(semicolon_panic, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let bail_after_log = r#"
-#[test]
-fn bail_after_log() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            log(err);
-            bail!("bad")
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(bail_after_log, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let process_exit = r#"
-#[test]
-fn exits_process() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => std::process::exit(1),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(process_exit, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-    }
-
-    /// F4: the body-predicate failure form with a `!matches!` condition
-    /// stays terminal — the negated pin condition IS the discriminator
-    /// (the fixture-positive shape, also credited through the body
-    /// `matches!` pin).
-    #[test]
-    fn negated_matches_condition_with_panic_body_stays_terminal() {
-        let body = r#"
-#[test]
-fn pin_conditioned_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if !matches!(
-                error.downcast_ref::<ParseError>(),
-                Some(ParseError::InvalidData)
-            ) {
-                panic!("unexpected error: {error}");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    /// F4 residual (fail-closed under-credit, documented): a bare
-    /// `if error != Type::Variant { panic!(..) }` body terminates under
-    /// the depth-0 grammar, but the pin authority reads only the arm
-    /// pattern, `matches!`-family patterns, arm-guard equalities, and
-    /// downcasts as exact pins — a body inequality is not one, so the
-    /// shape stays unrecognized rather than guessing an exact variant
-    /// from an inequality. Extending the pin authority to body
-    /// inequality forms is future work, not part of this fix.
-    #[test]
-    fn bare_inequality_condition_terminates_but_does_not_pin() {
-        let body = r#"
-#[test]
-fn inequality_conditioned_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if error.kind() != io::ErrorKind::InvalidData {
-                panic!("unexpected kind: {error}");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a body inequality never establishes an exact variant pin: {:?}",
-            scan.oracles
-        );
-        assert!(
-            !scan.match_start_lines.is_empty(),
-            "the shape is still owned (suppressed) by the scanner"
-        );
-    }
-
-    // --- #3731 review: the shadow defeat applies only to bare scrutinees ---
-
-    /// F7: a qualified scrutinee is not shadowed by a same-named local
-    /// binding — `let parse = ..` never shadows `real_helpers::parse`.
-    #[test]
-    fn qualified_scrutinee_with_same_named_local_binding_still_credits() {
-        let body = r#"
-#[test]
-fn qualified_not_shadowed() {
-    let parse = fake_parse;
-    match real_helpers::parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(
-            scan.oracles.len(),
-            1,
-            "a local binding cannot shadow a qualified path: {:?}",
-            scan.oracles
-        );
-        assert!(
-            scan.oracles[0]
-                .text
-                .contains("match real_helpers::parse(..)")
-        );
-    }
-
-    /// F7 control: the same local binding still defeats a BARE scrutinee.
-    #[test]
-    fn bare_scrutinee_with_same_named_local_binding_is_defeated() {
-        let body = r#"
-#[test]
-fn bare_shadowed() {
-    let parse = fake_parse;
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a bare scrutinee named by a local binding stays defeated: {:?}",
-            scan.oracles
-        );
-    }
-
-    // --- #3731 review round 4: successful exits are not loud failures ---
-
-    /// F9: a bare `return`, a successful `return Ok(())`, and
-    /// `process::exit(0)` end the arm without failing the test, so a
-    /// pinned arm built on them stays unrecognized. Pre-fix these shapes
-    /// credited Strong.
-    #[test]
-    fn successful_exits_are_not_terminal() {
-        let cases = [
-            "return Ok(())",
-            "return",
-            "return ()",
-            "std::process::exit(0)",
-            "::std::process::exit(0)",
-            "process::exit(0)",
-            "std::process::exit(code)",
-        ];
-        for failure_action in cases {
-            let body = format!(
-                r#"
-#[test]
-fn swallows_through_successful_exit() {{
-    match parse(input) {{
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {failure_action},
-    }}
-}}
-"#
-            );
-            let scan = guarded_result_match_scan(&body, 1);
-            assert!(
-                scan.oracles.is_empty(),
-                "a successful exit is not a loud failure: {failure_action:?} -> {:?}",
-                scan.oracles
-            );
-        }
-    }
-
-    /// F9 positive controls: `return Err(..)` fails a Result-returning
-    /// test and a nonzero `process::exit` literal is a loud failure —
-    /// both keep crediting the pinned arm.
-    #[test]
-    fn failure_returns_and_nonzero_exits_stay_terminal() {
-        let return_err = r#"
-#[test]
-fn fails_the_result_test() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => return Err(anyhow!("mismatch")),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(return_err, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-        let exit_two = r#"
-#[test]
-fn exits_failing() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => std::process::exit(2),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(exit_two, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    /// F21 (#3731 review): the arm's outcome is decided by its FIRST
-    /// control transfer in depth-0 statement order. A successful
-    /// `return Ok(())` ahead of a later `panic!` ends the arm without
-    /// failing the test, so the arm does not terminate even though a
-    /// diverging statement follows it.
-    #[test]
-    fn successful_return_ahead_of_a_later_panic_is_not_terminal() {
-        let body = r#"
-#[test]
-fn returns_ok_then_panics() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            return Ok(());
-            panic!("unreachable after the successful return");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a successful first transfer swallows the later panic: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F21 ordering control: when the diverging statement comes FIRST, the
-    /// arm still terminates (the first transfer diverges).
-    #[test]
-    fn panic_ahead_of_a_later_return_stays_terminal() {
-        let body = r#"
-#[test]
-fn panics_then_returns() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => {
-            panic!("invalid data");
-            return Ok(());
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(
-            scan.oracles.len(),
-            1,
-            "the first transfer diverges, so the arm terminates: {:?}",
-            scan.oracles
-        );
-    }
-
-    // --- #3731 review (F19): guard equalities must reference the binding ---
-
-    /// F19: a guard equality on an UNRELATED value
-    /// (`config.mode == ParseError::Bad`) never pins the matched error —
-    /// neither operand is rooted at the arm's error binding, so the
-    /// otherwise-loud routing shape stays unrecognized.
-    #[test]
-    fn guard_equality_on_an_unrelated_value_does_not_pin() {
-        let body = r#"
-#[test]
-fn unrelated_guard_equality() {
-    match parse(input) {
-        Err(other) if config.mode == ParseError::Bad => {}
-        result => bail!("unexpected result: {result:?}"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an equality against an unrelated value must not pin: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// F19 positive: the guard equality compares a value rooted at the
-    /// arm's error binding (`e`) with the variant path — an exact pin.
-    #[test]
-    fn guard_equality_on_the_error_binding_pins() {
-        let direct = r#"
-#[test]
-fn binding_equality() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(e) if e == ParseError::InvalidData => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(direct, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-        let mirrored = r#"
-#[test]
-fn mirrored_binding_equality() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(e) if ParseError::InvalidData == e => panic!("invalid data"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(mirrored, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    // --- #3731 review (F24): every Err arm's pin is collected ---
-
-    /// F24: two Err arms pinning two variants carry BOTH pins in the
-    /// synthesized text, so either variant's seam can confirm. Pre-fix the
-    /// second arm's pin disappeared behind the first arm's.
-    #[test]
-    fn every_err_arm_pin_is_collected() {
-        let body = r#"
-#[test]
-fn two_variant_arms() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-        Err(ParseError::UnexpectedEof) => panic!("unexpected eof"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-        assert!(
-            scan.oracles[0].text.contains("ParseError::InvalidData"),
-            "the first arm's pin is named: {}",
-            scan.oracles[0].text
-        );
-        assert!(
-            scan.oracles[0].text.contains("ParseError::UnexpectedEof"),
-            "the later arm's pin must not disappear: {}",
-            scan.oracles[0].text
-        );
-    }
-
-    /// F24 control: an unpinned Err arm beside a pinned one still blocks
-    /// the oracle (every arm must pin) — collection does not weaken the
-    /// fail-closed gate. (`multi_err_arm_requires_every_arm_pinned_and_
-    /// terminal` pins the classic form; this pins the routing form.)
-    #[test]
-    fn unpinned_second_arm_still_blocks_collection() {
-        let body = r#"
-#[test]
-fn pinned_then_wildcard() {
-    match parse(input) {
-        Err(ParseError::InvalidData) => panic!("invalid data"),
-        Err(other) => bail!("other: {other}"),
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an unpinned Err arm blocks the oracle regardless of collection: {:?}",
-            scan.oracles
-        );
-    }
-
-    // --- #3731 review round 4: every downcast invocation participates ---
-
-    /// F12: a discarded first cast must not hide a later OBSERVED one —
-    /// the match still pins Medium, with the observed cast's type text.
-    #[test]
-    fn later_observed_downcast_pins_after_a_discarded_first_cast() {
-        let body = r#"
-#[test]
-fn discards_then_observes() {
-    match parse(input) {
-        Ok(value) => { assert_eq!(value, 1); }
-        Err(error) => {
-            let _ = error.downcast_ref::<Alpha>();
-            if error.downcast_ref::<Beta>().is_none() {
-                panic!("wrong error type: {error}");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Medium);
-        assert!(
-            scan.oracles[0].text.contains(".downcast_ref::<Beta>"),
-            "the pin text is the observed cast, not the discarded one: {}",
-            scan.oracles[0].text
-        );
-        assert!(
-            !scan.oracles[0].text.contains("Alpha"),
-            "the discarded cast contributes no pin text: {}",
-            scan.oracles[0].text
-        );
-    }
-
-    // --- #3731 review round 4: expect/unwrap observe the cast ---
-
-    /// F13: `.expect(` on the downcast panics on the wrong type, so it
-    /// observes the cast and pins Medium. The terminal grammar is
-    /// unchanged: the arm terminates through the negated `is_none`
-    /// predicate, not through the expect.
-    #[test]
-    fn expected_downcast_observes_and_pins_medium() {
-        let body = r#"
-#[test]
-fn expects_the_parse_error_type() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if error.downcast_ref::<ParseError>().is_none() {
-                panic!("expected a parse error: {error}");
-            }
-            let parse_error = error.downcast_ref::<ParseError>().expect("parse error");
-            assert_eq!(parse_error.kind, 1);
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Medium);
-        assert!(
-            scan.oracles[0].text.contains(".downcast_ref::<ParseError>"),
-            "{}",
-            scan.oracles[0].text
-        );
-    }
-
-    // --- #3731 review round 4: the observer binds to the invocation ---
-
-    /// F8: an observer for ANOTHER value does not pin the cast. The
-    /// `debug_assert!` records `other`, while the downcast result is only
-    /// formatted into the message and discarded.
-    #[test]
-    fn observer_for_another_value_does_not_pin_the_cast() -> Result<(), String> {
-        let body = r#"debug_assert!(other.is_ok(), "{:?}", e.downcast::<T>());"#;
-        let masked = mask_comments_and_strings(body);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "an observer of another value must not pin this cast"
-        );
-        Ok(())
-    }
-
-    /// F8 positive control: the same shape observing the CAST's own result
-    /// does pin.
-    #[test]
-    fn observer_of_the_cast_result_pins() -> Result<(), String> {
-        let body = r#"assert!(e.downcast::<T>().is_ok(), "wrong type");"#;
-        let masked = mask_comments_and_strings(body);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(downcast_statement_is_observed(&masked, start, &invocation));
-        Ok(())
-    }
-
-    /// F8: `matches!`/`assert*!` wrappers observe only as whole words —
-    /// `debug_assert!(` is not `assert!(`, and `assert_matches!(` is not
-    /// `matches!(`.
-    #[test]
-    fn wrapper_prefix_names_do_not_count_as_wrappers() -> Result<(), String> {
-        let debug_assert = r#"debug_assert!(ready, "{:?}", e.downcast::<T>());"#;
-        let masked = mask_comments_and_strings(debug_assert);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "debug_assert! must not read as an assert! wrapper"
-        );
-        let assert_matches = r#"if !assert_matches!(e.downcast::<T>(), Ok(_)) { }"#;
-        let masked = mask_comments_and_strings(assert_matches);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "assert_matches! is not a whole-word matches! wrapper (its pattern \
-             pinning goes through the matches-guard authority instead)"
-        );
-        Ok(())
-    }
-
-    /// F8: `.map(`/`.map_err(` convert the cast result without inspecting
-    /// it, so they do not observe; a discard binding observes nothing even
-    /// when a boolean inspection follows the invocation.
-    #[test]
-    fn conversions_and_discard_bindings_do_not_observe() -> Result<(), String> {
-        let map_err = r#"let _ = e.downcast::<T>().map_err(|x| x.to_string())?;"#;
-        let masked = mask_comments_and_strings(map_err);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "map_err converts, it does not observe"
-        );
-        let map = r#"let width = e.downcast::<T>().map(|x| x.len()).unwrap_or(0);"#;
-        let masked = mask_comments_and_strings(map);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "map converts the cast; the later unwrap_or observes a WIDTH, not \
-             the cast result"
-        );
-        let discarded_boolean = r#"let _ = e.downcast::<T>().is_ok();"#;
-        let masked = mask_comments_and_strings(discarded_boolean);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "a discard binding observes nothing, even with .is_ok() appended"
-        );
-        Ok(())
-    }
-
-    /// F14: a downcast nested inside a closure argument keeps its own
-    /// statement window — the observer after the call close still pins,
-    /// and an unobserved closure result does not.
-    #[test]
-    fn closure_argument_windows_do_not_mis_slice() -> Result<(), String> {
-        let observed = r#"with_default(|| e.downcast::<T>().is_ok(), fallback);"#;
-        let masked = mask_comments_and_strings(observed);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(downcast_statement_is_observed(&masked, start, &invocation));
-        let unobserved = r#"with_default(|| e.downcast::<T>(), fallback);"#;
-        let masked = mask_comments_and_strings(unobserved);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "the closure result is passed on, not inspected"
-        );
-        Ok(())
-    }
-
-    /// F14: brackets and nested calls before the invocation must not
-    /// mis-slice the window — and a PRECEDING statement's observer must
-    /// not leak into this statement's.
-    #[test]
-    fn nested_brackets_before_the_invocation_keep_the_window_honest() -> Result<(), String> {
-        let nested = r#"results[config.index].push(format!("{}", e.downcast::<T>().is_ok()));"#;
-        let masked = mask_comments_and_strings(nested);
-        let (start, invocation) = first_downcast(&masked)?;
-        assert!(downcast_statement_is_observed(&masked, start, &invocation));
-        // The statement window starts after the previous statement's `;`,
-        // so the earlier `assert!(` cannot wrap this invocation.
-        let leak = r#"assert!(ready); sink(e.downcast::<T>());"#;
-        let masked = mask_comments_and_strings(leak);
-        let (start, invocation) = first_downcast(&masked)?;
-        let window_start = statement_window_start(&masked, start);
-        assert!(
-            !masked[window_start..start].contains("assert!("),
-            "the previous statement's observer must be outside the window"
-        );
-        assert!(
-            !downcast_statement_is_observed(&masked, start, &invocation),
-            "a preceding statement's assert! must not wrap this invocation"
-        );
-        Ok(())
-    }
-
-    /// F14: a string literal containing `; .is_ok()` hides no real
-    /// statement boundary — masked string content cannot mis-slice the
-    /// window, and the cast's own observer still pins.
-    #[test]
-    fn string_literal_observer_text_before_the_cast_does_not_mis_slice() -> Result<(), String> {
-        let body = r#"log("x; .is_ok()"); e.downcast::<T>().is_ok();"#;
-        let masked = mask_comments_and_strings(body);
-        let (start, invocation) = first_downcast(&masked)?;
-        let window_start = statement_window_start(&masked, start);
-        assert!(
-            !masked[window_start..start].contains(".is_ok()"),
-            "the masked string's observer text must not leak into the window: {}",
-            &masked[window_start..start]
-        );
-        assert!(downcast_statement_is_observed(&masked, start, &invocation));
-        Ok(())
-    }
-
-    // --- #3731 review (G2): a body pin must participate in the divergence ---
-
-    /// G2 falsifier: a `matches!` pin computed into an unconsumed `let`
-    /// binding does not gate the unconditional panic — the arm diverges
-    /// regardless of the changed variant, so the pin must not credit.
-    /// Pre-fix this shape credited Strong.
-    #[test]
-    fn computed_but_unconsumed_matches_pin_does_not_pin() {
-        let body = r#"
-#[test]
-fn computed_then_any_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            let matched = matches!(error, ParseError::InvalidData);
-            panic!("any error surfaced: {error}");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a computed-but-unconsumed pin must not credit: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// G2 falsifier (downcast family): an observed cast computed into an
-    /// unconsumed binding is dead computation, not a pin. Pre-fix this
-    /// shape credited Medium.
-    #[test]
-    fn computed_but_unconsumed_downcast_does_not_pin() {
-        let body = r#"
-#[test]
-fn observed_then_discarded_binding() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            let is_parse = error.downcast_ref::<ParseError>().is_ok();
-            panic!("any error surfaced: {error}");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "an unconsumed observed cast must not pin: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// G2 clause (b) control: when the arm's FIRST control transfer — the
-    /// statement deciding the arm's outcome — references the pin's binding
-    /// variable in its own (non-string) code, the computed pin
-    /// participates. The reference must sit outside a string literal:
-    /// masked string content is erased before the scan.
-    #[test]
-    fn computed_pin_consumed_by_the_decisive_statement_pins() {
-        let body = r#"
-#[test]
-fn computed_and_consumed() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            let matched = matches!(error, ParseError::InvalidData);
-            panic!("{}", matched);
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(
-            scan.oracles.len(),
-            1,
-            "a pin the decisive statement consumes participates: {:?}",
-            scan.oracles
-        );
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    /// G2 positive control (clause a): the computed pin feeding a
-    /// body-predicate `if` condition through the same pattern stays
-    /// credited — the diverging if's condition carries the pin.
-    #[test]
-    fn computed_pin_also_in_a_diverging_if_condition_pins() {
-        let body = r#"
-#[test]
-fn computed_and_conditioned() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            let matched = matches!(error, ParseError::InvalidData);
-            if !matches!(error, ParseError::InvalidData) {
-                panic!("unexpected variant: {error}");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    // --- #3731 review (G3): successful returns inside the if-form ---
-
-    /// G3 falsifier (negated form): a successful `return Ok(())` beside the
-    /// panic inside the body-predicate `if` is an escape path — the first
-    /// depth-0 statement does not diverge, so the form is not terminal.
-    /// Pre-fix the block's `.any()` rule credited the later panic.
-    #[test]
-    fn successful_return_beside_the_panic_disqualifies_the_if_form() {
-        let body = r#"
-#[test]
-fn escapes_through_the_branch() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if !matches!(error, ParseError::InvalidData) {
-                return Ok(());
-                panic!("unreachable after the successful return");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a successful return inside the if-form swallows the error: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// G3 falsifier (the finding's shape): a pin-conditioned `if` whose
-    /// branch returns successfully swallows the matched variant; the
-    /// condition's pin must not credit even though a trailing unconditional
-    /// panic terminates the arm.
-    #[test]
-    fn successful_return_in_branch_blocks_the_condition_pin() {
-        let body = r#"
-#[test]
-fn branch_returns_ok_then_any_panic() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if matches!(error, ParseError::InvalidData) {
-                return Ok(());
-            }
-            panic!("any error surfaced: {error}");
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert!(
-            scan.oracles.is_empty(),
-            "a branch that returns successfully must not credit its pin: {:?}",
-            scan.oracles
-        );
-    }
-
-    /// G3 positive control: a negated body-predicate form whose block holds
-    /// only diverging statements stays terminal.
-    #[test]
-    fn all_diverging_branch_keeps_the_if_form_terminal() {
-        let body = r#"
-#[test]
-fn loud_branch() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(error) => {
-            if !matches!(error, ParseError::InvalidData) {
-                panic!("wrong variant");
-                unreachable!("never reached");
-            }
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(
-            scan.oracles.len(),
-            1,
-            "an all-diverging branch terminates: {:?}",
-            scan.oracles
-        );
-        assert_eq!(scan.oracles[0].strength, OracleStrength::Strong);
-    }
-
-    // --- #3731 review (G4): per-pin truncation ---
-
-    /// G4 falsifier: two long variant pins whose JOIN exceeds the pre-fix
-    /// 120-character overall cap both survive into the synthesized text
-    /// whole — each pin is capped individually and the join is not
-    /// truncated — so a changed seam matching either variant still finds
-    /// its pin in the text reveal and repo grading parse. (Confirmation
-    /// through any collected pin is pinned by
-    /// `every_err_arm_pin_is_collected` on the reveal side.)
-    #[test]
-    fn two_long_pins_both_survive_into_the_oracle_text() {
-        let body = r#"
-#[test]
-fn two_long_variant_arms() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidPayloadChecksumDetectedInResponseBodyPayload) => {
-            panic!("checksum")
-        }
-        Err(ParseError::UnexpectedEofDetectedInResponseBodyPayloadSection) => {
-            panic!("eof")
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let text = &scan.oracles[0].text;
-        assert!(
-            text.contains("Err(ParseError::InvalidPayloadChecksumDetectedInResponseBodyPayload)"),
-            "the first long pin survives whole: {text}"
-        );
-        assert!(
-            text.contains("Err(ParseError::UnexpectedEofDetectedInResponseBodyPayloadSection)"),
-            "the later long pin must not disappear behind an overall cap: {text}"
-        );
-        assert!(!text.contains("..."), "no overall truncation: {text}");
-    }
-
-    /// G4 control: a single pin over the documented per-pin cap is
-    /// truncated at that boundary, so one pathological pin stays bounded.
-    #[test]
-    fn a_single_pin_over_the_per_pin_cap_truncates_alone() {
-        let body = r#"
-#[test]
-fn one_pathological_variant_arm() {
-    match parse(input) {
-        Ok(value) => assert_eq!(value, 1),
-        Err(ParseError::InvalidPayloadChecksumDetectedInResponseBodyPayloadSectionMarker) => {
-            panic!("checksum")
-        }
-    }
-}
-"#;
-        let scan = guarded_result_match_scan(body, 1);
-        assert_eq!(scan.oracles.len(), 1, "{:?}", scan.oracles);
-        let text = &scan.oracles[0].text;
-        // The pin (81 chars) caps at the 80-character per-pin boundary: the
-        // truncated slice plus the marker appears, the closed whole pin
-        // does not.
-        assert!(
-            text.contains("Err(ParseError::InvalidPayloadChecksumDetectedInResponseBodyPayloadSectionMarker..."),
-            "the pin is truncated at the per-pin cap: {text}"
-        );
-        assert!(
-            !text.contains("SectionMarker)"),
-            "the over-cap pin carries the truncation marker, not its closed \
-             form: {text}"
-        );
-    }
-}
+mod guarded_result_match_tests;
 
 #[cfg(test)]
-mod err_guard_parity_tests {
-    use super::{err_return_guard_assertion, extract_assertions, terminal_err_return_guard_oracle};
-    use crate::domain::{OracleKind, OracleStrength};
-
-    #[test]
-    fn terminal_guard_keeps_balanced_argument_groups_and_original_operands() -> Result<(), String> {
-        for (condition, kind, strength) in [
-            (
-                "matches!({ score() }, 2)",
-                OracleKind::ExactValue,
-                OracleStrength::Strong,
-            ),
-            (
-                "matches! { packet, Packet { field: 2 } }",
-                OracleKind::ExactValue,
-                OracleStrength::Strong,
-            ),
-            (
-                "matches![score(r#\"{ raw \" && }\"#), _]",
-                OracleKind::RelationalCheck,
-                OracleStrength::Weak,
-            ),
-            (
-                "matches!(score(\"{ literal space }\"), _)",
-                OracleKind::RelationalCheck,
-                OracleStrength::Weak,
-            ),
-        ] {
-            let assertion = format!("assert!({condition});");
-            let genuine = super::classify_assertion(&assertion);
-            assert_eq!(genuine.kind, kind, "{assertion}");
-            assert_eq!(genuine.strength, strength, "{assertion}");
-            let guard = format!("if !{condition} {{ return Err(()); }}");
-            let twin =
-                err_return_guard_assertion(&guard).ok_or("balanced guard has no assertion twin")?;
-            assert!(twin.contains(condition), "operand text changed: {twin}");
-            let fact =
-                terminal_err_return_guard_oracle(&guard, 6, &std::collections::BTreeSet::new())
-                    .ok_or("balanced guard has no oracle")?;
-            assert_eq!(fact.line, 6);
-            assert_eq!(fact.kind, kind, "{guard}");
-            assert_eq!(fact.strength, strength, "{guard}");
-            assert!(
-                fact.text.contains(condition),
-                "operand text changed: {}",
-                fact.text
-            );
-        }
-        let ordinary_call = "if !matches!(value, 2) { returnErr(()); }";
-        assert!(err_return_guard_assertion(ordinary_call).is_none());
-        assert!(
-            terminal_err_return_guard_oracle(ordinary_call, 6, &std::collections::BTreeSet::new())
-                .is_none()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn recovered_err_return_is_not_a_failure_oracle() -> Result<(), String> {
-        let recovered_body = |value: i32| -> Result<(), ()> {
-            if !matches!(value, 2) {
-                return Err(()).or(Ok(()));
-            }
-            Ok(())
-        };
-        // Execute the actual Rust recovery operation before asking the source
-        // recognizers: both original and wrong values succeed independently.
-        for value in [2, 3] {
-            if recovered_body(value).is_err() {
-                return Err(format!("recovered Err unexpectedly failed for {value}"));
-            }
-        }
-        for statement in [
-            "if !matches!(value, 2) { return Err(()).or(Ok(())); }",
-            "if !matches!(value, 2) { return Err(()).or(Ok(())) }",
-        ] {
-            assert!(
-                err_return_guard_assertion(statement).is_none(),
-                "{statement}"
-            );
-            assert!(
-                terminal_err_return_guard_oracle(statement, 6, &std::collections::BTreeSet::new())
-                    .is_none(),
-                "{statement}"
-            );
-            assert!(extract_assertions(statement, 6).is_empty(), "{statement}");
-        }
-        // The new expression boundary still permits a genuine terminal return
-        // with either Rust terminator, including comments before that token.
-        for statement in [
-            "if !matches!(value, 2) { return Err(()) /* failure */; }",
-            "if !matches!(value, 2) { return Err(()) /* failure */ }",
-        ] {
-            let fact =
-                terminal_err_return_guard_oracle(statement, 6, &std::collections::BTreeSet::new())
-                    .ok_or("genuine terminal Err rejected")?;
-            assert_eq!(fact.kind, OracleKind::ExactValue, "{statement}");
-            assert_eq!(fact.strength, OracleStrength::Strong, "{statement}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn quoted_return_text_and_prior_statements_are_not_terminal_failure_prefixes()
-    -> Result<(), String> {
-        let quoted_body = |value: i32| -> Result<(), ()> {
-            if !matches!(value, 2) {
-                let message = "{returnErr(";
-                let _ = message;
-            }
-            Ok(())
-        };
-        // This independent executed-Rust control establishes that the quoted
-        // text cannot distinguish the original and wrong values.
-        for value in [2, 3] {
-            match quoted_body(value) {
-                Ok(()) => {}
-                Err(()) => {
-                    return Err(format!("quoted diagnostic unexpectedly failed for {value}"));
-                }
-            }
-        }
-        for statement in [
-            "if !matches!(value, 2) { let message = \"{returnErr(\"; let _ = message; }",
-            "if !matches!(value, 2) { /* {returnErr( */ }",
-            "if !matches!(value, 2) { let _prior = (); return Err(()); }",
-        ] {
-            assert!(
-                terminal_err_return_guard_oracle(statement, 10, &std::collections::BTreeSet::new())
-                    .is_none(),
-                "{statement}"
-            );
-            assert!(
-                err_return_guard_assertion(statement).is_none(),
-                "quoted or unsupported body credited: {statement}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn err_return_guard_is_an_oracle_equal_to_its_assert_twin() {
-        // #3284: `if actual != expected { return Err(...) }` in a test body
-        // is the manual expansion of a message-carrying assertion; leaving
-        // it unrecognized made equivalent harness forms change the
-        // credited oracle and, through it, the production gap accounting.
-        let guard = extract_assertions(
-            "if actual != expected {\n    return Err(anyhow!(\"actual={actual:?}\"));\n}\nOk(())\n",
-            3,
-        );
-        assert!(
-            guard
-                .iter()
-                .any(|fact| fact.kind == OracleKind::RelationalCheck),
-            "the Err-return guard must be recognized: {guard:?}"
-        );
-        let twin = extract_assertions("assert!(actual == expected, \"actual={actual:?}\");\n", 3);
-        let guard_best = guard
-            .iter()
-            .find(|fact| fact.kind == OracleKind::RelationalCheck)
-            .map(|fact| (fact.kind.clone(), fact.strength.clone()));
-        let twin_best = twin
-            .iter()
-            .find(|fact| fact.kind == OracleKind::RelationalCheck)
-            .map(|fact| (fact.kind.clone(), fact.strength.clone()));
-        assert_eq!(
-            guard_best, twin_best,
-            "the guard and its assert! twin must carry identical oracle meaning"
-        );
-        assert_eq!(
-            guard_best.map(|(_, strength)| strength),
-            Some(OracleStrength::Weak)
-        );
-    }
-
-    #[test]
-    fn comment_only_or_compound_guards_never_credit() {
-        // #3284 fail-closed gates: an Err return that is not the body's
-        // first statement (commented out or in a string), and compound
-        // conditions whose negation is not a single assert twin, produce
-        // no oracle.
-        let commented = extract_assertions(
-            "if actual != expected { /* previously: return Err(\"m\") */ eprintln!(\"m\"); }
-",
-            3,
-        );
-        assert!(
-            commented.is_empty(),
-            "commented-out Err must not credit: {commented:?}"
-        );
-        let compound = extract_assertions(
-            "if a != b || c != d { return Err(\"x\"); }
-",
-            3,
-        );
-        assert!(
-            compound.is_empty(),
-            "compound guard must stay unrecognized: {compound:?}"
-        );
-    }
-
-    #[test]
-    fn negated_matcher_err_return_guard_is_an_oracle_equal_to_its_assert_twin() {
-        // A negated matcher is structurally equivalent to its assertion
-        // twin. Classify the condition, without importing Err or diagnostics
-        // from the failure body as error-variant evidence.
-        let guard = extract_assertions(
-            "if !matches!(result, Expected::Good(_)) {\n    return Err(anyhow!(\"bad\"));\n}\n",
-            3,
-        );
-        let twin = extract_assertions("assert!(matches!(result, Expected::Good(_)));", 3);
-        assert_eq!(guard.len(), 1, "expected one consumed guard: {guard:?}");
-        assert_eq!(twin.len(), 1, "expected one assertion twin: {twin:?}");
-        let meaning = |facts: &[crate::analysis::facts::OracleFact]| {
-            facts
-                .first()
-                .map(|fact| (fact.kind.clone(), fact.strength.clone()))
-        };
-        assert_eq!(meaning(&guard), meaning(&twin), "matcher twin parity");
-        assert_eq!(
-            meaning(&guard),
-            Some((OracleKind::ExactValue, OracleStrength::Strong)),
-            "the failure body's Err must not change the matcher oracle"
-        );
-    }
-
-    #[test]
-    fn guard_conditions_without_structural_equivalence_stay_unrecognized() {
-        // No inference from messages or opaque conditions: a guard whose
-        // condition cannot be structurally negated into an assertion
-        // contributes no oracle fact.
-        for body in [
-            "if opaque(result) {\n    return Err(anyhow!(\"bad\"));\n}\n",
-            "if opaque(result) {\n    return Err(anyhow!(\"assert_eq!(actual, expected); matches!(result, Expected::Good(_))\"));\n}\n",
-            "if matches!(result, Expected::Good(_)) {\n    return Err(anyhow!(\"bad\"));\n}\n",
-        ] {
-            let opaque = extract_assertions(body, 3);
-            assert!(
-                opaque.is_empty(),
-                "opaque guard conditions must contribute zero facts: {body}: {opaque:?}"
-            );
-        }
-    }
-}
+mod err_guard_parity_tests;
 
 #[cfg(test)]
-mod multibyte_guard_tests {
-    use super::{extract_assertions, references_whole_word};
-    use crate::domain::OracleKind;
-
-    #[test]
-    fn multibyte_comparison_operands_do_not_panic() {
-        // #3284: the Linux CI panic — a guard comparing a multibyte
-        // operand must classify (or reject) without byte-slicing inside
-        // a character boundary.
-        let guard = extract_assertions(
-            "if actual != \"\u{2713}\" {\n    return Err(\"mismatch\");\n}\n",
-            3,
-        );
-        assert!(
-            guard
-                .iter()
-                .any(|fact| fact.kind == OracleKind::RelationalCheck),
-            "multibyte guard must credit: {guard:?}"
-        );
-    }
-
-    #[test]
-    fn whole_word_reference_steps_past_non_ascii_token_without_panicking() {
-        // A rejected first occurrence of a binding that starts with a
-        // multibyte char must advance by that char's width, not one byte.
-        assert!(!references_whole_word("return new_заказ;", "заказ"));
-        assert!(references_whole_word("return new_заказ + заказ;", "заказ"));
-    }
-}
+mod multibyte_guard_tests;
 
 /// RIPR-SPEC-0175 asserted-Err form (#6673): an exhaustive two-arm Result
 /// match whose Ok arm diverges and whose Err arm exactly pins its binding.
 #[cfg(test)]
-mod asserted_err_arm_tests {
-    use super::guarded_result_match_scan;
-    use crate::analysis::facts::OracleFact;
-    use crate::domain::{OracleKind, OracleStrength};
-
-    fn scan_one(arms: &str) -> Vec<OracleFact> {
-        let body =
-            format!("#[test]\nfn routes() {{\n    match withdraw(10, 20) {{\n{arms}\n    }}\n}}\n");
-        guarded_result_match_scan(&body, 1).oracles
-    }
-
-    #[test]
-    fn diverging_ok_arm_and_assert_eq_err_arm_pin_the_variant() {
-        let oracles = scan_one(
-            "        Ok(left) => panic!(\"overdraw left {left}\"),\n        Err(e) => assert_eq!(e, PayError::Insufficient),",
-        );
-        assert_eq!(oracles.len(), 1, "{oracles:?}");
-        assert_eq!(oracles[0].kind, OracleKind::GuardedResultMatch);
-        assert_eq!(oracles[0].strength, OracleStrength::Strong);
-        assert_eq!(
-            oracles[0].text,
-            "match withdraw(..) { Ok(..) => .., Err(..) => PayError::Insufficient }"
-        );
-    }
-
-    #[test]
-    fn mirrored_operands_braced_bodies_and_matches_form_also_pin() {
-        let mirrored = scan_one(
-            "        Ok(_) => { unreachable!(); }\n        Err(error) => { assert_eq!(PayError::Limit, error, \"wrong error\"); }",
-        );
-        assert_eq!(mirrored.len(), 1, "{mirrored:?}");
-        assert!(mirrored[0].text.ends_with("Err(..) => PayError::Limit }"));
-        let matches_form = scan_one(
-            "        Ok(v) => panic!(\"{v}\"),\n        Err(e) => assert!(matches!(e, PayError::Wrap(_))),",
-        );
-        assert_eq!(matches_form.len(), 1, "{matches_form:?}");
-        assert!(
-            matches_form[0]
-                .text
-                .ends_with("Err(..) => PayError::Wrap(_) }"),
-            "{}",
-            matches_form[0].text
-        );
-    }
-
-    #[test]
-    fn quiet_or_guarded_ok_arms_never_pin() {
-        for arms in [
-            // A quiet Ok arm accepts success: the error is not required.
-            "        Ok(_) => {}\n        Err(e) => assert_eq!(e, PayError::Insufficient),",
-            // An Ok arm that asserts its payload does not diverge.
-            "        Ok(left) => assert_eq!(left, 0),\n        Err(e) => assert_eq!(e, PayError::Insufficient),",
-            // A guarded Ok arm is not the whole success side.
-            "        Ok(left) if left > 0 => panic!(\"left\"),\n        Ok(_) => {}\n        Err(e) => assert_eq!(e, PayError::Insufficient),",
-        ] {
-            assert!(scan_one(arms).is_empty(), "must not pin: {arms}");
-        }
-    }
-
-    #[test]
-    fn catch_all_guards_and_loose_err_bodies_never_pin() {
-        for arms in [
-            // A quiet catch-all swallows whatever it matches.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert_eq!(e, PayError::Insufficient),\n        _ => {}",
-            // A catch-all in place of the Ok arm.
-            "        Err(e) => assert_eq!(e, PayError::Insufficient),\n        _ => {}",
-            // A guarded Err arm.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) if flag => assert_eq!(e, PayError::Insufficient),",
-            // The assertion compares another value.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert_eq!(other, PayError::Insufficient),",
-            // assert_ne! does not pin.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert_ne!(e, PayError::Insufficient),",
-            // A second statement in the Err arm.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => { log(&e); assert_eq!(e, PayError::Insufficient); }",
-            // matches! alternation and guards are not one exact variant.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert!(matches!(e, PayError::Limit | PayError::Insufficient)),",
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert!(matches!(e, PayError::Wrap(n) if n > 1)),",
-            // A wildcard Err binding has nothing to compare.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(_) => assert_eq!(e, PayError::Insufficient),",
-            // A payload variant compared by value is not a unit-variant pin.
-            "        Ok(left) => panic!(\"{left}\"),\n        Err(e) => assert_eq!(e, PayError::Wrap(1)),",
-        ] {
-            assert!(scan_one(arms).is_empty(), "must not pin: {arms}");
-        }
-    }
-}
+mod asserted_err_arm_tests;
 
 /// RIPR-SPEC-0175 accepted-Err form: one quiet `Err(Type::Variant) => {}`
 /// arm with every other arm failing loudly.
 #[cfg(test)]
-mod accepted_err_arm_tests {
-    use super::guarded_result_match_scan;
-    use crate::analysis::facts::OracleFact;
-    use crate::domain::{OracleKind, OracleStrength};
-
-    fn scan_one(arms: &str) -> Vec<OracleFact> {
-        let body = format!(
-            "#[test]\nfn overdraws() {{\n    match withdraw(&mut wallet, 20) {{\n{arms}\n    }}\n}}\n"
-        );
-        guarded_result_match_scan(&body, 1).oracles
-    }
-
-    #[test]
-    fn quiet_variant_arm_beside_loud_arms_pins_the_variant() {
-        let oracles = scan_one(
-            "        Ok(_) => panic!(\"overdraw succeeded\"),\n        Err(PayError::Insufficient) => {}\n        Err(other) => panic!(\"wrong error {other:?}\"),",
-        );
-        assert_eq!(oracles.len(), 1, "{oracles:?}");
-        assert_eq!(oracles[0].kind, OracleKind::GuardedResultMatch);
-        assert_eq!(oracles[0].strength, OracleStrength::Strong);
-        assert_eq!(
-            oracles[0].text,
-            "match withdraw(..) { Ok(..) => .., Err(..) => PayError::Insufficient }"
-        );
-        assert_eq!(oracles[0].ok_value_observed, Some(false));
-    }
-
-    #[test]
-    fn arm_order_catch_all_and_braced_bodies_also_pin() {
-        for arms in [
-            // The accept arm first, a loud catch-all in place of `Err(other)`.
-            "        Err(PayError::Insufficient) => {}\n        Ok(left) => { panic!(\"left {left}\"); }\n        _ => unreachable!(),",
-            // No Ok arm: a loud catch-all routes success and other errors.
-            "        Err(PayError::Insufficient) => {}\n        other => panic!(\"{other:?}\"),",
-        ] {
-            let oracles = scan_one(arms);
-            assert_eq!(oracles.len(), 1, "must pin: {arms}");
-            assert!(
-                oracles[0].text.contains("=> PayError::Insufficient"),
-                "{}",
-                oracles[0].text
-            );
-        }
-    }
-
-    #[test]
-    fn a_second_quiet_arm_or_a_loose_accept_arm_never_pins() {
-        for arms in [
-            // A quiet Ok arm lets success pass.
-            "        Ok(_) => {}\n        Err(PayError::Insufficient) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            // A quiet second error lets the sibling variant pass.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(PayError::Limit) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            // A quiet catch-all swallows whatever reaches it.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        _ => {}",
-            // A binding or wildcard accept arm names no variant.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(e) => {}",
-            "        Ok(_) => panic!(\"ok\"),\n        Err(_) => {}",
-            // A guarded accept arm belongs to the routing form, not this one.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) if strict => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            // A payload pattern is not a unit-variant pin.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Wrap(_)) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            // An accept arm that acts is not trivial.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => log(\"fine\"),\n        Err(other) => panic!(\"{other:?}\"),",
-            // A catch-all whose failure is conditional can return quietly.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(other) => { if strict { panic!(\"{other:?}\"); } }",
-            // A pinned-predicate arm is quiet when its own pin hits: a
-            // `Limit` error or an `Ok(Balance::Empty)` would pass the test.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(other) => if !matches!(other, PayError::Limit) { panic!(\"{other:?}\") },",
-            "        Ok(state) => { if state != Balance::Empty { panic!(\"ok\"); } }\n        Err(PayError::Insufficient) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            "        Err(PayError::Insufficient) => {}\n        other => { if !matches!(other, Err(PayError::Limit)) { panic!(\"{other:?}\"); } }",
-            // An earlier conditional exit ends the arm before its failure.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(other) => { if skip { return Ok(()); } panic!(\"{other:?}\") }",
-            "        Ok(_) => { if skip { return Ok(()); } panic!(\"ok\"); }\n        Err(PayError::Insufficient) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(_) => { if skip { return Ok(()); }; panic!(\"wrong\") }",
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(_) => { let _ = skip.then(|| ()); panic!(\"wrong\") }",
-            // A nested block hides the same early exit behind one statement.
-            "        Ok(_) => panic!(\"ok\"),\n        Err(PayError::Insufficient) => {}\n        Err(_) => { { if skip { return Ok(()); } panic!(\"wrong\") } }",
-            "        Ok(_) => { { if skip { return Ok(()); }; panic!(\"ok\"); } }\n        Err(PayError::Insufficient) => {}\n        Err(other) => panic!(\"{other:?}\"),",
-        ] {
-            assert!(scan_one(arms).is_empty(), "must not pin: {arms}");
-        }
-    }
-
-    #[test]
-    fn nested_block_holding_one_failure_still_pins() {
-        let arms = "        Ok(_) => { { panic!(\"ok\"); } }\n        Err(PayError::Insufficient) => {}\n        Err(other) => { { panic!(\"{other:?}\") } }";
-        assert_eq!(scan_one(arms).len(), 1, "must pin: {arms}");
-    }
-}
+mod accepted_err_arm_tests;
 
 #[cfg(test)]
-mod call_path_tests {
-    use super::is_call_path;
-
-    #[test]
-    fn raw_identifier_prefix_must_name_a_segment() {
-        for callee in [
-            "r#check",
-            "svc.r#match",
-            "Api::<A, B>::check",
-            "check::<u8>",
-            "parse::<Vec<&'static str>>",
-        ] {
-            assert!(is_call_path(callee), "{callee}");
-        }
-        for callee in [
-            "r#",
-            "r#123",
-            "#check",
-            "r#.check",
-            "br#check",
-            "a < check",
-            "a..check",
-            "x::<A> < y, check",
-            "f::<A>> check",
-        ] {
-            assert!(!is_call_path(callee), "{callee}");
-        }
-    }
-
-    #[test]
-    fn grouping_is_read_through_eight_deep_and_refused_past_it() {
-        let grouped = |depth: usize| {
-            format!(
-                "{}check(300){}.unwrap_err()",
-                "(".repeat(depth),
-                ")".repeat(depth)
-            )
-        };
-        assert!(super::receiver_keeps_call_error(&grouped(8)));
-        assert!(!super::receiver_keeps_call_error(&grouped(9)));
-    }
-
-    #[test]
-    fn a_stray_brace_in_the_receiver_refuses_the_uncompared_unwrap_err() {
-        // The shared walker counts braces (#7860), so a `}` the line cannot
-        // pair, as on a line inside a multi-line string, refuses the read
-        // instead of crediting a weak oracle.
-        assert_eq!(
-            super::uncompared_unwrap_err("let _ = f(a }).unwrap_err();", ""),
-            None
-        );
-        assert_eq!(
-            super::uncompared_unwrap_err("let _ = f(a).unwrap_err();", ""),
-            Some("f(a).unwrap_err()".to_string())
-        );
-    }
-}
+mod call_path_tests;
 
 #[cfg(test)]
-mod row_tables_tests {
-    use super::RowTables;
-
-    /// #11895: the per-row tables answer exactly what re-walking the body
-    /// from its top answered, without the quadratic walk.
-    #[test]
-    fn row_tables_match_the_previous_non_empty_line_and_window_reading() -> Result<(), String> {
-        let body = "let e =\n    f().unwrap_err();\n\n// note\nlet x = 1;\nfoo()\n{\n}\nbar();\n";
-        let tables = RowTables::new(body);
-        let rows: Vec<&str> = body.lines().collect();
-        for offset in 0..rows.len() {
-            let expected = rows[..offset]
-                .iter()
-                .map(|row| row.trim())
-                .rfind(|row| !row.is_empty())
-                .is_none_or(|previous| previous.ends_with([';', '{', '}']));
-            if tables.starts_statement(offset) != expected {
-                return Err(format!("row {offset} starts_statement != {expected}"));
-            }
-            let window = rows
-                .iter()
-                .skip(offset)
-                .take(super::UNWRAP_ERR_JOIN_LIMIT)
-                .any(|row| row.contains("unwrap_err") || row.contains("expect_err"));
-            if tables.window_mentions_err_unwrap(offset) != window {
-                return Err(format!("row {offset} window mention != {window}"));
-            }
-        }
-        // `after let e =` the next row is the value, not a statement start.
-        if tables.starts_statement(1) {
-            return Err("the row after `let e =` must not start a statement".to_string());
-        }
-        // The window is bounded: a mention beyond the join limit is not seen.
-        let far = format!(
-            "{}x.unwrap_err();\n",
-            "a;\n".repeat(super::UNWRAP_ERR_JOIN_LIMIT)
-        );
-        if RowTables::new(&far).window_mentions_err_unwrap(0) {
-            return Err("a mention past the join limit must not open the window".to_string());
-        }
-        // The last row inside the window is seen, and an offset past the end
-        // sees nothing.
-        let edge = format!(
-            "{}x.unwrap_err();\n",
-            "a;\n".repeat(super::UNWRAP_ERR_JOIN_LIMIT - 1)
-        );
-        let edge_tables = RowTables::new(&edge);
-        if !edge_tables.window_mentions_err_unwrap(0) {
-            return Err("a mention on the last windowed row must open the window".to_string());
-        }
-        if edge_tables.window_mentions_err_unwrap(1_000) {
-            return Err("an offset past the end must not open the window".to_string());
-        }
-        Ok(())
-    }
-}
+mod row_tables_tests;
 
 #[cfg(test)]
-mod unfilled_expected_tests {
-    use super::*;
-    use crate::domain::{OracleKind, OracleStrength};
-
-    /// The `ripr agent stub --write` template: the expected value is still a
-    /// `todo!()`, so the assertion cannot fail for a wrong result (#14810).
-    const STUB_BODY: &str = r#"
-fn price_boundary_discriminator() {
-    use super::*;
-    let amount: u32 = 100;
-    let threshold: u32 = 100;
-    let expected: u32 = todo!("ripr: write the value `price` should return");
-    assert_eq!(price(amount, threshold), expected);
-}
-"#;
-
-    fn only_fact(body: &str) -> Result<OracleFact, String> {
-        let facts = extract_assertions(body, 1);
-        if facts.len() != 1 {
-            return Err(format!("expected one oracle, got {facts:?}"));
-        }
-        facts
-            .into_iter()
-            .next()
-            .ok_or_else(|| "expected one oracle".to_string())
-    }
-
-    #[test]
-    fn an_unfilled_stub_expected_value_earns_no_strong_credit() -> Result<(), String> {
-        let fact = only_fact(STUB_BODY)?;
-        if fact.kind != OracleKind::Unknown || fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "an unfilled todo!() expected value must not read as a discriminator: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_message_word_that_matches_the_placeholder_keeps_its_credit() -> Result<(), String> {
-        // #14810 round 3: the token scan must not read the assertion message.
-        // `expected` here is a word in the message, not a read of the local.
-        let body = r#"
-fn price_boundary_discriminator() {
-    use super::*;
-    let expected: u32 = todo!("x");
-    assert_eq!(price(10), 7, "expected total");
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a message word must not lower a concrete assertion: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_placeholder_read_through_a_format_interpolation_still_lowers() -> Result<(), String> {
-        // #14810 round 3: `format!("{expected}")` reads the placeholder, so
-        // masking the literal must not hide it.
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("x");
-    assert_eq!(format!("{expected}"), "9_990");
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a format interpolation reads the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_semicolon_inside_the_type_does_not_hide_the_placeholder() -> Result<(), String> {
-        // #14810 round 3: the statement split must not break on the `;` in
-        // `[i32; 3]`, or the initializer is never seen.
-        let body = r#"
-fn t() {
-    let expected: [i32; 3] = todo!("x");
-    assert_eq!(price(10), expected);
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a `;` inside the type must not hide the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_equals_inside_the_generic_does_not_hide_the_placeholder() -> Result<(), String> {
-        // #14810 round 3: the binding `=` must be the one at bracket depth 0,
-        // not the `=` in `Item = u8`.
-        let body = r#"
-fn t() {
-    let expected: Box<dyn Iterator<Item = u8>> = todo!("x");
-    assert_eq!(price(10), expected);
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "an `=` inside the generic must not hide the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_semicolon_inside_an_array_length_does_not_hide_the_placeholder() -> Result<(), String> {
-        // #14810 round 3: `[u8; 32]` is a shape `agent stub --write` can
-        // actually emit (`u8` is std, `32` is a digit), so the depth-aware
-        // split must keep it one statement.
-        let body = r#"
-fn t() {
-    let expected: [u8; 32] = todo!("x");
-    assert_eq!(price(10), expected);
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a `;` inside the array length must not hide the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_equality_operator_in_the_initializer_is_not_the_binding() -> Result<(), String> {
-        // #14810 round 3: the binding `=` is the first at depth 0, so the
-        // `==` in the initializer is never mistaken for it. The placeholder
-        // must survive that split: reading the last `=` instead would leave
-        // `price(10)` as the initializer and wrongly keep a strong exact credit.
-        let body = r#"
-fn t() {
-    let expected: bool = todo!("x") == price(10);
-    assert_eq!(flag(), expected);
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.kind != OracleKind::Unknown || fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a misplaced `=` split must not hide the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_string_literal_operand_is_not_a_read() -> Result<(), String> {
-        // #14810 round 3: `"expected"` is text, not a read of the local.
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("x");
-    assert_eq!(result(), "expected");
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a string literal operand must not lower the assertion: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_comment_inside_an_operand_is_not_a_read() -> Result<(), String> {
-        // #14810 round 3: a comment is not a read of the local.
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("x");
-    assert_eq!(result(), 7 /* expected */);
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a comment inside an operand must not lower the assertion: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_escaped_brace_in_a_format_string_is_not_a_read() -> Result<(), String> {
-        // #14810 round 3: `{{expected}}` is the literal text `{expected}`.
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("x");
-    assert_eq!(result(), format!("{{expected}}"));
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "an escaped brace must not lower the assertion: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_format_spec_interpolation_is_a_read() -> Result<(), String> {
-        // #14810 round 3: `{expected:?}` still reads the local.
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("x");
-    assert_eq!(result(), format!("{expected:?}"));
-}
-"#;
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a format-spec interpolation reads the placeholder: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_filled_expected_value_keeps_its_strong_credit() -> Result<(), String> {
-        let filled = STUB_BODY.replace(
-            r#"let expected: u32 = todo!("ripr: write the value `price` should return");"#,
-            "let expected: u32 = 9_990;",
-        );
-        let fact = only_fact(&filled)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a filled expected value must keep its exact credit: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_real_expression_expected_value_keeps_its_strong_credit() -> Result<(), String> {
-        let computed = STUB_BODY.replace(
-            r#"let expected: u32 = todo!("ripr: write the value `price` should return");"#,
-            "let expected: u32 = price(amount, threshold);",
-        );
-        let fact = only_fact(&computed)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a real expression expected value must keep its exact credit: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn every_diverging_placeholder_macro_is_read() -> Result<(), String> {
-        for macro_name in ["todo!", "unimplemented!", "unreachable!", "panic!"] {
-            let body = STUB_BODY.replace(
-                r#"todo!("ripr: write the value `price` should return")"#,
-                &format!(r#"{macro_name}("ripr: write the value")"#),
-            );
-            let fact = only_fact(&body)?;
-            if fact.strength != OracleStrength::Unknown {
-                return Err(format!(
-                    "`{macro_name}` must not earn strong credit: {fact:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_assertion_that_does_not_read_the_placeholder_keeps_its_credit() -> Result<(), String> {
-        let body = STUB_BODY.replace(
-            "assert_eq!(price(amount, threshold), expected);",
-            "assert_eq!(price(amount, threshold), 9_990);",
-        );
-        let fact = only_fact(&body)?;
-        if fact.kind != OracleKind::ExactValue || fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "an assertion that never reads the placeholder must keep its credit: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_placeholder_bound_name_is_collected_from_a_single_line_body() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: u32 = todo!(\"x\"); assert_eq!(price(1), expected); }",
-        );
-        assert!(vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn a_second_binding_of_the_same_name_drops_it() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: u32 = todo!(\"x\"); let expected: u32 = 9_990; }",
-        );
-        assert!(vars.is_empty(), "{vars:?}");
-    }
-
-    #[test]
-    fn a_placeholder_in_a_comment_or_string_is_not_a_binding() {
-        let vars = placeholder_bound_variables(
-            "fn t() { // let expected: u32 = todo!(\"x\");\n let note = \"let expected = todo!()\"; }",
-        );
-        assert!(vars.is_empty(), "{vars:?}");
-    }
-
-    /// #14810 round 2: a non-`let` binding of the same name holds a real value
-    /// at the assertion, so the name must not be lowered.
-    #[test]
-    fn a_closure_parameter_of_the_same_name_drops_the_lowering() -> Result<(), String> {
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("ripr: write the value");
-    let check = |expected: i32| assert_eq!(price(10_000), expected);
-    check(9_990);
-}
-"#;
-        let vars = placeholder_bound_variables(body);
-        if vars.contains("expected") {
-            return Err(format!(
-                "a closure parameter must drop the lowering: {vars:?}"
-            ));
-        }
-        let fact = only_fact(body)?;
-        if fact.strength != OracleStrength::Strong {
-            return Err(format!(
-                "a closure parameter keeps today's credit: {fact:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_match_arm_binding_of_the_same_name_drops_the_lowering() {
-        let body = r#"
-fn t() {
-    let expected: i32 = todo!("ripr: write the value");
-    match price(10_000) {
-        expected => assert_eq!(expected, 9_990),
-    }
-}
-"#;
-        let vars = placeholder_bound_variables(body);
-        assert!(!vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn a_function_parameter_of_the_same_name_drops_the_lowering() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: i32 = todo!(\"x\"); } fn helper(expected: i32) -> i32 { expected }",
-        );
-        assert!(!vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn a_for_pattern_of_the_same_name_drops_the_lowering() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: i32 = todo!(\"x\"); for expected in [1, 2] { assert_eq!(expected, 1); } }",
-        );
-        assert!(!vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn an_if_let_pattern_of_the_same_name_drops_the_lowering() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: i32 = todo!(\"x\"); if let Some(expected) = f() { assert_eq!(expected, 1); } }",
-        );
-        assert!(!vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn a_destructuring_let_of_the_same_name_drops_the_lowering() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: i32 = todo!(\"x\"); let (expected, other) = pair(); }",
-        );
-        assert!(!vars.contains("expected"), "{vars:?}");
-    }
-
-    #[test]
-    fn a_placeholder_with_no_other_binding_still_lowers() {
-        let vars = placeholder_bound_variables(
-            "fn t() { let expected: i32 = todo!(\"x\"); assert_eq!(price(1), expected); }",
-        );
-        assert!(vars.contains("expected"), "{vars:?}");
-    }
-
-    /// #14882: a terminal `Err` guard stands for `assert!(price(..) ==
-    /// expected)`, so an unfilled `expected` pins nothing on either adapter
-    /// path, while a real value keeps the twin's `relational_check` reading,
-    /// which the owner return pin may raise.
-    fn guard_body(initializer: &str) -> String {
-        format!(
-            "
-fn boundary() -> Result<(), String> {{
-    let expected: i32 = {initializer};
-    if price(100, 100) != expected {{
-        return Err(\"wrong\".into());
-    }}
-    Ok(())
-}}
-"
-        )
-    }
-
-    fn guard_readings(body: &str) -> Result<[(OracleKind, OracleStrength); 2], String> {
-        let lexical = only_fact(body)?;
-        let parser = err_return_guard_oracles(body, 1, &placeholder_bound_variables(body));
-        let [parser] = parser.as_slice() else {
-            return Err(format!(
-                "expected one parser-path guard oracle, got {parser:?}"
-            ));
-        };
-        if !lexical.text.starts_with("if price(100, 100) != expected") {
-            return Err(format!(
-                "premise: the lexical oracle is the guard, got {lexical:?}"
-            ));
-        }
-        Ok([
-            (lexical.kind, lexical.strength),
-            (parser.kind.clone(), parser.strength.clone()),
-        ])
-    }
-
-    #[test]
-    fn a_terminal_guard_on_an_unfilled_expected_value_earns_no_strong_credit() -> Result<(), String>
-    {
-        for placeholder in ["todo!(\"write the value\")", "unimplemented!()"] {
-            let body = guard_body(placeholder);
-            for reading in guard_readings(&body)? {
-                if reading != (OracleKind::Unknown, OracleStrength::Unknown) {
-                    return Err(format!(
-                        "a guard on an unfilled {placeholder} must not read as a discriminator: {reading:?}"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_terminal_guard_on_a_real_expected_value_keeps_its_reading() -> Result<(), String> {
-        let body = guard_body("90");
-        for reading in guard_readings(&body)? {
-            if reading != (OracleKind::RelationalCheck, OracleStrength::Weak) {
-                return Err(format!(
-                    "a guard on a real expected value keeps its twin's reading: {reading:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// #14882: the weak `assert!(a == expected)` reading is lowered too,
-    /// because the owner return pin raises it to strong for the probe.
-    #[test]
-    fn a_weak_equality_on_an_unfilled_expected_value_is_lowered() -> Result<(), String> {
-        let lowered = only_fact(
-            "
-fn t() {
-    let expected: i32 = todo!(\"x\");
-    assert!(price(100) == expected);
-}
-",
-        )?;
-        if lowered.kind != OracleKind::Unknown || lowered.strength != OracleStrength::Unknown {
-            return Err(format!(
-                "a weak read of a placeholder pins nothing: {lowered:?}"
-            ));
-        }
-        let kept = only_fact(
-            "
-fn t() {
-    let expected: i32 = 90;
-    assert!(price(100) == expected);
-}
-",
-        )?;
-        if kept.kind != OracleKind::RelationalCheck {
-            return Err(format!(
-                "a filled value keeps its relational reading: {kept:?}"
-            ));
-        }
-        // A placeholder the assertion never reads lowers nothing.
-        let unrelated = only_fact(
-            "
-fn t() {
-    let later: i32 = todo!(\"x\");
-    assert!(price(100) == 90);
-}
-",
-        )?;
-        if unrelated.kind != OracleKind::RelationalCheck {
-            return Err(format!(
-                "an unread placeholder keeps the relational reading: {unrelated:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #14882 review: a member or path segment that shares the placeholder's
-    /// name is not a read of the local, and neither is the brace text of an
-    /// ordinary string literal. A root read through a field is still a read.
-    #[test]
-    fn only_a_real_read_of_the_placeholder_lowers() -> Result<(), String> {
-        let reading = |statement: &str| -> Result<(OracleKind, OracleStrength), String> {
-            let body = format!(
-                "fn t() -> Result<(), String> {{\n    let expected: i32 = todo!(\"x\");\n    {statement}\n    Ok(())\n}}\n"
-            );
-            let lexical = only_fact(&body)?;
-            let parser = err_return_guard_oracles(&body, 1, &placeholder_bound_variables(&body));
-            if statement.starts_with("if ") {
-                let [parser] = parser.as_slice() else {
-                    return Err(format!(
-                        "expected one guard oracle for {statement}: {parser:?}"
-                    ));
-                };
-                if (parser.kind.clone(), parser.strength.clone())
-                    != (lexical.kind.clone(), lexical.strength.clone())
-                {
-                    return Err(format!(
-                        "lexical and parser guard readings disagree for {statement}: {lexical:?} vs {parser:?}"
-                    ));
-                }
-            }
-            Ok((lexical.kind, lexical.strength))
-        };
-        for kept in [
-            "assert!(price(100) == fixture.expected);",
-            "assert!(price(100) == Self::expected);",
-            "assert!(render() == \"{expected}\");",
-            "if render() != \"{expected}\" { return Err(\"wrong\".into()); }",
-            "if price(100) != fixture.expected { return Err(\"wrong\".into()); }",
-        ] {
-            let got = reading(kept)?;
-            if got.1 == OracleStrength::Unknown {
-                return Err(format!("{kept} does not read the placeholder: {got:?}"));
-            }
-        }
-        for lowered in [
-            "assert!(price(100) == expected.value);",
-            "assert!(render() == format!(\"{expected}\"));",
-            "if price(100) != expected.value { return Err(\"wrong\".into()); }",
-        ] {
-            let got = reading(lowered)?;
-            if got != (OracleKind::Unknown, OracleStrength::Unknown) {
-                return Err(format!("{lowered} reads the placeholder: {got:?}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// A smoke reading claims no comparison and keeps its kind.
-    #[test]
-    fn a_smoke_reading_of_a_placeholder_keeps_its_kind() -> Result<(), String> {
-        let fact = only_fact(
-            "
-fn t() {
-    let expected: Option<i32> = todo!(\"x\");
-    assert!(expected.is_some());
-}
-",
-        )?;
-        if fact.kind == OracleKind::Unknown {
-            return Err(format!("a smoke reading is not lowered: {fact:?}"));
-        }
-        Ok(())
-    }
-}
+mod unfilled_expected_tests;

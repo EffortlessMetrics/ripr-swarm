@@ -70,18 +70,6 @@ pub fn check(value: &Value, schema: &Value, root: &Value, location: &str) -> Res
     {
         check(value, branch, root, location)?;
     }
-    if let Some(branches) = schema.get("anyOf").and_then(Value::as_array)
-        && !branches
-            .iter()
-            .any(|branch| check(value, branch, root, location).is_ok())
-    {
-        return Err(format!("{location}: no anyOf branch matched"));
-    }
-    if let Some(negated) = schema.get("not")
-        && check(value, negated, root, location).is_ok()
-    {
-        return Err(format!("{location}: matched a forbidden schema"));
-    }
     if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
         let matched = branches
             .iter()
@@ -93,6 +81,21 @@ pub fn check(value: &Value, schema: &Value, root: &Value, location: &str) -> Res
                 branches.len()
             ));
         }
+    }
+    if let Some(branches) = schema.get("anyOf").and_then(Value::as_array)
+        && !branches
+            .iter()
+            .any(|branch| check(value, branch, root, location).is_ok())
+    {
+        return Err(format!(
+            "{location}: matched none of {} anyOf branches",
+            branches.len()
+        ));
+    }
+    if let Some(negated) = schema.get("not")
+        && check(value, negated, root, location).is_ok()
+    {
+        return Err(format!("{location}: matched a `not` schema {negated}"));
     }
     if let Some(condition) = schema.get("if") {
         let branch = if check(value, condition, root, location).is_ok() {
@@ -249,16 +252,34 @@ fn check_object(
             }
         }
     }
-    for (field, emitted) in object {
-        if let Some(declared) = properties.get(field) {
-            check(emitted, declared, root, &format!("{location}.{field}"))?;
-        } else if let Some(additional) = schema.get("additionalProperties") {
-            if additional == &Value::Bool(false) {
-                return Err(format!(
-                    "{location}: emitted `{field}`, which the published schema does not declare"
-                ));
+    match schema.get("additionalProperties") {
+        None => {}
+        Some(Value::Bool(false)) => {
+            for field in object.keys() {
+                if !properties.contains_key(field) {
+                    return Err(format!(
+                        "{location}: emitted `{field}`, which the published schema does not declare"
+                    ));
+                }
             }
-            check(emitted, additional, root, &format!("{location}.{field}"))?;
+        }
+        Some(Value::Bool(true)) => {}
+        Some(extra) if extra.is_object() => {
+            for (field, emitted) in object {
+                if !properties.contains_key(field) {
+                    check(emitted, extra, root, &format!("{location}.{field}"))?;
+                }
+            }
+        }
+        Some(other) => {
+            return Err(format!(
+                "{location}: unsupported `additionalProperties` value {other}"
+            ));
+        }
+    }
+    for (field, declared) in properties {
+        if let Some(emitted) = object.get(field) {
+            check(emitted, declared, root, &format!("{location}.{field}"))?;
         }
     }
     Ok(())
@@ -270,8 +291,22 @@ fn check_array(
     root: &Value,
     location: &str,
 ) -> Result<(), String> {
+    // Draft 2020-12: `prefixItems` binds a schema to each leading position,
+    // and `items` then applies only to the positions after the prefix.
+    let prefix = schema
+        .get("prefixItems")
+        .map(|prefix| {
+            prefix
+                .as_array()
+                .ok_or_else(|| format!("{location}: unsupported `prefixItems` value {prefix}"))
+        })
+        .transpose()?
+        .map_or(&[][..], Vec::as_slice);
+    for (index, (item, item_schema)) in items.iter().zip(prefix).enumerate() {
+        check(item, item_schema, root, &format!("{location}[{index}]"))?;
+    }
     if let Some(item_schema) = schema.get("items") {
-        for (index, item) in items.iter().enumerate() {
+        for (index, item) in items.iter().enumerate().skip(prefix.len()) {
             check(item, item_schema, root, &format!("{location}[{index}]"))?;
         }
     }
@@ -306,10 +341,19 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
     {
         return Err(format!("{location}: shorter than minLength {minimum}"));
     }
+    if let Some(maximum) = schema.get("maxLength").and_then(Value::as_u64)
+        && (text.chars().count() as u64) > maximum
+    {
+        return Err(format!("{location}: longer than maxLength {maximum}"));
+    }
     if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
         match pattern {
-            SHA256_DIGEST_PATTERN => {
-                let hex = text.strip_prefix("sha256:").unwrap_or("");
+            SHA256_DIGEST_PATTERN | HEX_DIGEST_PATTERN => {
+                let hex = if pattern == SHA256_DIGEST_PATTERN {
+                    text.strip_prefix("sha256:").unwrap_or("")
+                } else {
+                    text
+                };
                 let lowercase_hex = hex
                     .chars()
                     .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
@@ -323,9 +367,14 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            RELATIVE_WORKDIR_PATTERN => {
+                if !is_relative_working_directory(text) {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?} and {LONG_FLAG_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?} and {RELATIVE_WORKDIR_PATTERN:?}"
                 ));
             }
         }
@@ -336,9 +385,30 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
 /// The regular expressions this checker evaluates. Any other `pattern` is an
 /// error at check time, never an assumed match.
 pub const SHA256_DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
+/// A bare lowercase-hex SHA-256 digest.
+pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 /// Unanchored at the end: a long flag is `--` then a lowercase letter, then
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
+/// A relative working directory, as `repair-assurance.schema.json` publishes
+/// it, read with ECMAScript regex semantics (the JSON Schema dialect): `.`
+/// matches no line terminator (LF, CR, U+2028, U+2029); `[^\\/]+:` needs at
+/// least one character before the colon, so a first segment such as
+/// `:literal` passes while `c:` or `https:` does not; no leading `/` or `\\`;
+/// and no `..` segment.
+pub const RELATIVE_WORKDIR_PATTERN: &str =
+    r"^(?![^\\/]+:)(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$";
+
+fn is_relative_working_directory(text: &str) -> bool {
+    let is_separator = |c: char| c == '/' || c == '\\';
+    let first_segment = text.split(is_separator).next().unwrap_or("");
+    let line_terminator = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    !text.is_empty()
+        && !text.contains(line_terminator)
+        && !first_segment.chars().skip(1).any(|c| c == ':')
+        && !text.starts_with(is_separator)
+        && !text.split(is_separator).any(|segment| segment == "..")
+}
 
 const SUPPORTED_KEYWORDS: &[&str] = &[
     "$defs",
@@ -348,22 +418,24 @@ const SUPPORTED_KEYWORDS: &[&str] = &[
     "additionalProperties",
     "allOf",
     "anyOf",
-    "dependentRequired",
     "const",
+    "dependentRequired",
     "description",
     "else",
     "enum",
     "if",
     "items",
     "maxItems",
+    "maxLength",
     "maximum",
     "minItems",
     "minLength",
     "minProperties",
-    "not",
     "minimum",
+    "not",
     "oneOf",
     "pattern",
+    "prefixItems",
     "properties",
     "required",
     "then",
@@ -395,7 +467,7 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
             "items" | "if" | "then" | "else" | "not" | "additionalProperties" => {
                 collect_unsupported(nested, found)
             }
-            "allOf" | "oneOf" | "anyOf" => {
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
                 for member in nested.as_array().into_iter().flatten() {
                     collect_unsupported(member, found);
                 }
@@ -403,7 +475,12 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
             "pattern"
                 if !matches!(
                     nested.as_str(),
-                    Some(SHA256_DIGEST_PATTERN | LONG_FLAG_PATTERN)
+                    Some(
+                        SHA256_DIGEST_PATTERN
+                            | HEX_DIGEST_PATTERN
+                            | LONG_FLAG_PATTERN
+                            | RELATIVE_WORKDIR_PATTERN
+                    )
                 ) =>
             {
                 found.push(format!("pattern {nested}"));

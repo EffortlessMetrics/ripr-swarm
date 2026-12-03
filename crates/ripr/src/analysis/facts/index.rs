@@ -133,6 +133,9 @@ pub struct RustIndex {
     /// `package_names` plus the crate names of every workspace member, indexed
     /// or not (#10061). Not serialized, like `macro_owned_crates`.
     pub(crate) workspace_crates: BTreeSet<String>,
+    /// Crate roots the owning manifests name with `path = ...` (#10298),
+    /// workspace-relative. Not serialized, like `macro_owned_crates`.
+    pub(crate) declared_crate_roots: BTreeSet<PathBuf>,
     /// The directories of the workspace members (as read from the root
     /// manifest), so a trait declared in a member the index does not hold can
     /// be resolved on demand (#10061). Not serialized.
@@ -189,6 +192,10 @@ pub struct RustIndex {
     /// own crate: its scopes come from this text, not from the file that
     /// holds the comment.
     pub(super) doctest_sources: BTreeMap<(PathBuf, usize), (String, std::sync::Arc<str>)>,
+    /// Per doctested library root, the cfg atoms of attributes that kept a
+    /// fenced doc example from being registered (#14935). Rebuilt with the
+    /// doctests on every registration pass.
+    pub(super) refused_doctest_gate_atoms: BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a

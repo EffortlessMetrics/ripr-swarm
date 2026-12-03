@@ -5,6 +5,10 @@ const STAGED: &str = include_str!("../../.github/workflows/windows-subset-qualif
 const PRECHECK: &str =
     "      - name: Verify admitted integration source before product execution\n";
 
+const TARGET_EXPORT: &str = r#"          "CARGO_TARGET_DIR=$($owner.target)" >> $env:GITHUB_ENV"#;
+const OWNED_EXPORTS: &str = r#"          "CARGO_TARGET_DIR=$($owner.target)" >> $env:GITHUB_ENV
+          "CARGO_BUILD_BUILD_DIR=$($owner.target)" >> $env:GITHUB_ENV"#;
+
 fn evidence_step(source: &str) -> Result<&str, String> {
     let (_, step) = source
         .split_once("      - name: Fail on missing or empty subset evidence\n")
@@ -72,12 +76,13 @@ fn normalized_job(source: &str) -> Result<String, String> {
     Ok(job)
 }
 
-// Keep the prototype frozen and forward only the reviewed quotation repair.
+// Forward the recovery quotation and Cargo ownership changes on the frozen prototype.
 // Expected literals are pinned here; they are never read from STAGED at runtime.
 // The native Windows replay separately confirms the producer's double quotes.
-fn expected_job_with_recovery_quote_repair() -> Result<String, String> {
+fn expected_production_job() -> Result<String, String> {
     let mut expected = normalized_job(LEGACY)?;
     for (before, after) in [
+        (TARGET_EXPORT, OWNED_EXPORTS),
         (
             r###"              def test_windows_recovery_matches_published_slashes_and_keeps_literal(self):
                   # Inert Windows-shaped sentinels: no real drive or directory is accessed.
@@ -117,7 +122,7 @@ fn expected_job_with_recovery_quote_repair() -> Result<String, String> {
         assert_eq!(
             expected.matches(before).count(),
             1,
-            "frozen quotation anchor drift"
+            "frozen producer anchor drift"
         );
         expected = expected.replacen(before, after, 1);
     }
@@ -179,7 +184,7 @@ fn production_producer_preserves_all_native_commands_oracles_and_cleanup() -> Re
     // workflow for the pinned `uses:` spelling and so carry the commit with no
     // trailing comment.
     let unpinned = apply_pin_normalization(normalized_job(STAGED)?)?;
-    assert_eq!(unpinned, expected_job_with_recovery_quote_repair()?);
+    assert_eq!(unpinned, expected_production_job()?);
     Ok(())
 }
 
@@ -191,16 +196,21 @@ fn subset_command_removal_is_detected() -> Result<(), String> {
     );
     assert_ne!(bad, STAGED);
     assert_ne!(
-        normalized_job(&bad)?,
-        expected_job_with_recovery_quote_repair()?
+        apply_pin_normalization(normalized_job(&bad)?)?,
+        expected_production_job()?
     );
     Ok(())
 }
 
 #[test]
-fn recovery_quote_scope_and_cleanup_drift_still_break_preservation() -> Result<(), String> {
-    let expected = expected_job_with_recovery_quote_repair()?;
+fn changes_to_storage_recovery_and_cleanup_still_break_preservation() -> Result<(), String> {
+    let expected = expected_production_job()?;
     for (before, after) in [
+        (OWNED_EXPORTS, TARGET_EXPORT),
+        (
+            "CARGO_BUILD_BUILD_DIR=$($owner.target)",
+            "CARGO_BUILD_BUILD_DIR=shared",
+        ),
         (r###"quote = '"' if windows else "'""###, "quote = chr(39)"),
         (
             "expected.replace('--json', '--no-cache')",
@@ -214,7 +224,30 @@ fn recovery_quote_scope_and_cleanup_drift_still_break_preservation() -> Result<(
         assert_eq!(STAGED.matches(before).count(), 1, "control anchor drift");
         let changed = STAGED.replacen(before, after, 1);
         assert_ne!(changed, STAGED);
-        assert_ne!(normalized_job(&changed)?, expected);
+        assert_ne!(
+            apply_pin_normalization(normalized_job(&changed)?)?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn both_selectors_export_the_owned_cargo_directories_during_acquisition() -> Result<(), String> {
+    for workflow in [
+        STAGED,
+        include_str!("../../.github/workflows/windows-advisory.yml"),
+    ] {
+        let (_, step) = workflow.split_once(
+            "\n      - name: Own stable same-volume Cargo target before cache and subset builds\n",
+        ).ok_or("missing target acquisition step")?;
+        let (setup, _) = step
+            .split_once("\n      - ")
+            .ok_or("missing step after acquisition")?;
+        assert!(
+            setup.contains(OWNED_EXPORTS),
+            "missing owned Cargo output directories"
+        );
     }
     Ok(())
 }
