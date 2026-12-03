@@ -27,6 +27,8 @@
 //! The strip is fail-closed: a file that does not parse before or after the
 //! edit stops the stage, and the rehearsal then compiles the packaged crate.
 
+mod clone_path;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -105,8 +107,8 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
         ));
     }
     let commit = git_output(workspace, &["rev-parse", "--verify", "HEAD"])?;
-    let workspace_arg = workspace.to_string_lossy().into_owned();
-    let stage_arg = stage.to_string_lossy().into_owned();
+    let workspace_arg = clone_path::argument(workspace)?;
+    let stage_arg = clone_path::argument(stage)?;
     let parent = stage
         .parent()
         .ok_or_else(|| format!("publish stage {} has no parent", stage.display()))?;
@@ -127,8 +129,8 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
             "core.eol=lf",
             "--shared",
             "--no-checkout",
-            workspace_arg.as_str(),
-            stage_arg.as_str(),
+            workspace_arg,
+            stage_arg,
         ],
     )?;
     // Git 2.34 treats `--cone` on `sparse-checkout set` as a path.
