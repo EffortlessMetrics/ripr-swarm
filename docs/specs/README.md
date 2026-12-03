@@ -23,7 +23,7 @@ and `check-doc-index` read both places. Rows below predate that convention.
 | --- | --- | --- |
 | [RIPR-SPEC-0001](RIPR-SPEC-0001-static-exposure-loop.md) | accepted | Static exposure loop |
 | [RIPR-SPEC-0002](RIPR-SPEC-0002-fixture-laboratory.md) | accepted | Fixture laboratory |
-| [RIPR-SPEC-0003](RIPR-SPEC-0003-agent-context.md) | planned | Agent context packet |
+| [RIPR-SPEC-0003](RIPR-SPEC-0003-agent-context.md) | accepted | Agent context packet |
 | [RIPR-SPEC-0004](RIPR-SPEC-0004-test-efficiency.md) | planned | Test efficiency and vacuity signals |
 | [RIPR-SPEC-0005](RIPR-SPEC-0005-repo-seam-inventory.md) | proposed | Repo seam inventory and test grip |
 | [RIPR-SPEC-0006](RIPR-SPEC-0006-mutation-calibration.md) | proposed | Mutation calibration reports |
@@ -48,7 +48,7 @@ and `check-doc-index` read both places. Rows below predate that convention.
 | [RIPR-SPEC-0025](RIPR-SPEC-0025-pr-inline-comment-publisher.md) | proposed | PR inline comment publisher |
 | [RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md) | accepted | Language adapter contract |
 | [RIPR-SPEC-0027](RIPR-SPEC-0027-typescript-preview-static-facts.md) | accepted | TypeScript preview static facts |
-| [RIPR-SPEC-0028](RIPR-SPEC-0028-python-preview-static-facts.md) | proposed | Python preview static facts |
+| [RIPR-SPEC-0028](RIPR-SPEC-0028-python-preview-static-facts.md) | accepted | Python preview static facts |
 | [RIPR-SPEC-0029](RIPR-SPEC-0029-policy-readiness-report.md) | proposed | Policy readiness report |
 | [RIPR-SPEC-0030](RIPR-SPEC-0030-preview-evidence-policy-boundary.md) | proposed | Preview evidence policy boundary |
 | [RIPR-SPEC-0031](RIPR-SPEC-0031-lane1-evidence-quality-audit.md) | proposed | Lane 1 evidence quality audit |
@@ -181,7 +181,7 @@ and `check-doc-index` read both places. Rows below predate that convention.
 | [RIPR-SPEC-0168](RIPR-SPEC-0168-unsafe-boundary-probes.md) | proposed | Parser-backed unsafe execution boundary probes: one static_unknown unsafe_boundary probe at a changed line inside an unsafe boundary (#3536) |
 | [RIPR-SPEC-0169](RIPR-SPEC-0169-contextual-source-role-composition.md) | proposed | Contextual source-role composition across include and module edges: evidence-only CfgTestModule grants, fail-closed unresolved chains with provenance reasons and disclosure, crate-root-anchored default module resolution (#3533) |
 | [RIPR-SPEC-0170](RIPR-SPEC-0170-stable-cross-platform-path-text.md) | proposed | Stable textual path identity escapes literal percent signs consistently across platforms while preserving Unix invalid-byte `%XX` handling (#3609) |
-| [RIPR-SPEC-0140](RIPR-SPEC-0140-check-artifact-reuse.md) | accepted | Check-artifact reuse: explicit `check --write-artifact` / `explain\|context --from` pair with a full-fidelity `CheckArtifactV1` envelope, atomic writes, a fail-closed identity gate (diff bytes, root, mode, languages, analysis options, versioned config identity, analyzer version), and byte-identical reused rendering (#2107) |
+| [RIPR-SPEC-0140](RIPR-SPEC-0140-check-artifact-reuse.md) | accepted | Check-artifact reuse: explicit `check --write-artifact` / `explain\|context --from` pair with a full-fidelity `CheckArtifactV2` envelope, atomic writes, a fail-closed identity gate (diff bytes, root, mode, languages, analysis options, versioned config identity, analyzer version), and replay of recorded findings. Human replay shows only the withholding statement for an owner opt-out (#2107, #14133) |
 | [RIPR-SPEC-0141](RIPR-SPEC-0141-lsp-typed-component-degradation.md) | accepted | LSP typed component-outcome degradation model: bounded per-component outcomes on the snapshot, one shared run-status aggregation, deduplicated `window/logMessage` warnings with recovery routes, and no hidden-stderr degradation reporting (#1997) |
 | [RIPR-SPEC-0142](RIPR-SPEC-0142-lsp-git-input-authority.md) | accepted | LSP Git input authority: one typed request-local `ResolvedGitInputs` resolution per accepted refresh shared by input identity, dedup, snapshot, and status, with episode-bounded reuse, explicit invalidation, and fail-closed unresolved/loader-default states (#2000) |
 | [RIPR-SPEC-0143](RIPR-SPEC-0143-lsp-client-feature-profile.md) | accepted | LSP client feature profile: one immutable typed `ClientFeatureProfile` parsed once at initialize as the capability authority for standard and RIPR experimental blocks, fail-closed on malformed experimental fields, with a bounded status/receipt projection and no client-name inference (#1987) |
@@ -342,3 +342,5 @@ and `check-doc-index` read both places. Rows below predate that convention.
 | [RIPR-SPEC-0437](RIPR-SPEC-0437-managed-server-archive-inspection.md) | accepted | The VS Code managed server download lists every archive member before extraction and refuses the archive on unsafe names, symlink/hard-link/reparse members, member-count overflow, or a malformed directory, for both the tar and zip paths (#13640, #13904) |
 | [RIPR-SPEC-0438](RIPR-SPEC-0438-long-flag-equals-value.md) | accepted | Every command accepts `--name=value` as `--name value` through one argv owner; documented switches, global switches, value-position tokens, top-level flags before the command and tokens after `--` stay as typed (#14292) |
 | [RIPR-SPEC-0440](RIPR-SPEC-0440-output-never-replaces-own-input.md) | accepted | Artifact-report commands refuse, before writing, an output path that names the same file as one of their own inputs (by filesystem identity, including symlinks and directory members), keeping the documented in-place and dry-run flows (#14312) |
+| [RIPR-SPEC-0450](RIPR-SPEC-0450-owner-opt-out-enclosing-scopes.md) | accepted | A finding whose owner sits inside a `#[mutants::skip]` fn, impl, trait, inline module or `#![mutants::skip]` file is withheld and disclosed with that scope, as cargo-mutants skips it; parser-backed and fail closed, and `ripr explain` names the withholding (#14135, #14133) |
+| [RIPR-SPEC-0451](RIPR-SPEC-0451-managed-download-proxy.md) | accepted | The VS Code managed server download goes through VS Code's own proxy support (`http.proxy`, `http.noProxy`) with no extension-owned proxy client, and its network-failure hint names those settings (#15317) |

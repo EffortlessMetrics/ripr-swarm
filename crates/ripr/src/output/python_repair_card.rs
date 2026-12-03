@@ -8,8 +8,13 @@ use std::path::{Component, Path};
 struct NativePytestRoute<'a> {
     program: &'static str,
     args: [&'a str; 3],
-    cwd: &'static str,
+    /// Root-relative project directory the route runs in (`.` for the root).
+    cwd: &'a str,
 }
+
+/// Evidence line the Python producer writes when a nested project owns the
+/// test file (#15302); its pytest route is relative to that directory.
+const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 
 /// Build only from the producer's declared file and pytest node, never by
 /// parsing an arbitrary user-authored shell command.
@@ -34,9 +39,15 @@ fn native_pytest_route(finding: &Finding) -> Option<NativePytestRoute<'_>> {
     let node = unique("suggested_test_node_id: ")?;
     let raw = unique("suggested_verify_command: ")?;
     let selected = crate::domain::python_suggested_related_test(finding)?;
-    native_pytest_route_parts(file, node, raw, &selected.name, cfg!(windows), false)
+    let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
+        unique(VERIFY_CWD)?
+    } else {
+        "."
+    };
+    native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, cfg!(windows), false)
 }
 
+#[cfg(test)]
 fn native_pytest_route_parts<'a>(
     file: &str,
     node: &'a str,
@@ -45,6 +56,34 @@ fn native_pytest_route_parts<'a>(
     windows: bool,
     allow_qualified: bool,
 ) -> Option<NativePytestRoute<'a>> {
+    native_pytest_route_parts_in(".", file, node, raw, selected, windows, allow_qualified)
+}
+
+/// `cwd` is the root-relative project directory (`.` for the root). The
+/// producer's `raw` command and the route arguments name `file` and `node`
+/// relative to it.
+fn native_pytest_route_parts_in<'a>(
+    cwd: &'a str,
+    file: &str,
+    node: &'a str,
+    raw: &str,
+    selected: &str,
+    windows: bool,
+    allow_qualified: bool,
+) -> Option<NativePytestRoute<'a>> {
+    let (relative_file, relative_node) = if cwd == "." {
+        (file, node)
+    } else {
+        if cwd.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || cwd.chars().any(char::is_control)
+        {
+            return None;
+        }
+        (
+            file.strip_prefix(cwd)?.strip_prefix('/')?,
+            node.strip_prefix(cwd)?.strip_prefix('/')?,
+        )
+    };
     let name = node.strip_prefix(file)?.strip_prefix("::")?;
     // The producer chose the interpreter once (#13801): PATH `python`, or a
     // project venv interpreter it found statically. The route repeats that
@@ -53,7 +92,8 @@ fn native_pytest_route_parts<'a>(
     if !safe_qualified_name(&name.replace("::", "."))
         || (!allow_qualified && name.contains("::"))
         || name.rsplit("::").next()? != selected
-        || crate::domain::python_pytest_verify_display_for(program, file, name, windows).as_deref()
+        || crate::domain::python_pytest_verify_display_for(program, relative_file, name, windows)
+            .as_deref()
             != Some(raw)
         || file.chars().chain(node.chars()).any(char::is_control)
         || Path::new(file)
@@ -64,8 +104,8 @@ fn native_pytest_route_parts<'a>(
     }
     Some(NativePytestRoute {
         program,
-        args: ["-m", "pytest", node],
-        cwd: ".",
+        args: ["-m", "pytest", relative_node],
+        cwd,
     })
 }
 
@@ -113,7 +153,7 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
         return None;
     }
     if let Some(node) = unique("suggested_test_node_id: ") {
-        native_pytest_route_parts(file, node, raw, &selected.name, cfg!(windows), true)?;
+        native_pytest_route_parts_in(".", file, node, raw, &selected.name, cfg!(windows), true)?;
         let name = node.strip_prefix(file)?.strip_prefix("::")?;
         if name.contains("::") {
             let qualified = unique("suggested_test_qualified_name: ")?;
@@ -190,6 +230,9 @@ pub(crate) struct PythonRepairCard {
     pub(crate) suggested_test_name: String,
     pub(crate) suggested_test_node_id: Option<String>,
     pub(crate) verify_command: String,
+    /// Root-relative directory the verify command runs from; `None` runs it
+    /// from the selected root (#15302).
+    pub(crate) verify_cwd: Option<String>,
     pub(crate) verify_command_confidence: String,
     pub(crate) receipt_command: Option<String>,
     pub(crate) receipt_status: String,
@@ -244,6 +287,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     let verify_command = evidence_value(finding, "suggested_verify_command: ")?.to_string();
     let verify_command_confidence =
         evidence_value(finding, "suggested_verify_command_confidence: ")?.to_string();
+    let verify_cwd = evidence_value(finding, VERIFY_CWD).map(ToString::to_string);
     let stop_conditions = stop_conditions(&repair_family, &missing_discriminator, &verify_command);
     let repair_action = evidence_value(finding, "suggested_repair_action: ")
         .unwrap_or("add_or_strengthen_test")
@@ -270,15 +314,19 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &verify_command,
             &repair_action,
         ),
-        suggested_assertion: suggested_assertion(
-            &repair_family,
+        suggested_assertion: unread_owner_result_field_assertion(
+            finding,
+            &suggested_test_name,
             &missing_discriminator,
-            &verify_command,
-        ),
+        )
+        .unwrap_or_else(|| {
+            suggested_assertion(&repair_family, &missing_discriminator, &verify_command)
+        }),
         suggested_test_file,
         suggested_test_name,
         suggested_test_node_id,
         verify_command,
+        verify_cwd,
         verify_command_confidence,
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -286,6 +334,26 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         stop_conditions,
         limits: limits(),
     })
+}
+
+/// The verify command as a person or agent runs it from the selected root: a
+/// nested project's command (#15302) is wrapped in `(cd -- <dir> && ...)`;
+/// a root-level command is returned unchanged.
+pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String {
+    match cwd {
+        Some(dir) => format!(
+            "(cd -- {} && {command})",
+            crate::agent::loop_commands::shell_arg(dir)
+        ),
+        None => command.to_string(),
+    }
+}
+
+impl PythonRepairCard {
+    /// [`rooted_verify_display`] for this card.
+    pub(crate) fn verify_display(&self) -> String {
+        rooted_verify_display(self.verify_cwd.as_deref(), &self.verify_command)
+    }
 }
 
 pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
@@ -302,6 +370,16 @@ pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
         suggested_location.insert("pytest_node_id".to_string(), json!(node_id));
     }
 
+    let mut verify = Map::new();
+    verify.insert("command".to_string(), json!(card.verify_command.as_str()));
+    if let Some(cwd) = &card.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+    verify.insert(
+        "confidence".to_string(),
+        json!(card.verify_command_confidence.as_str()),
+    );
+
     json!({
         "card_version": card.card_version.as_str(),
         "source": card.source.as_str(),
@@ -317,10 +395,7 @@ pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
         "recommended_test_shape": card.recommended_test_shape.as_str(),
         "suggested_assertion": card.suggested_assertion.as_str(),
         "suggested_location": Value::Object(suggested_location),
-        "verify": {
-            "command": card.verify_command.as_str(),
-            "confidence": card.verify_command_confidence.as_str()
-        },
+        "verify": Value::Object(verify),
         "receipt": {
             "command": card.receipt_command.as_deref(),
             "status": card.receipt_status.as_str(),
@@ -518,6 +593,25 @@ fn field_assertion(missing_discriminator: &str) -> String {
     format!("Assert the returned object or field satisfies `{missing_discriminator}`.")
 }
 
+/// The assertion on the test's own binding of the owner's returned instance,
+/// only when the analyzer established that the selected test binds it once
+/// and never reads the changed field.
+fn unread_owner_result_field_assertion(
+    finding: &Finding,
+    test_name: &str,
+    missing_discriminator: &str,
+) -> Option<String> {
+    let (binding, field) = crate::domain::python_unread_owner_result_field(
+        finding.evidence.iter().map(String::as_str),
+        test_name,
+        missing_discriminator,
+    )?;
+    let (_, rhs) = split_equality_discriminator(missing_discriminator)?;
+    Some(format!(
+        "Assert the field on the owner result the test already binds: `assert {binding}.{field} == {rhs}`."
+    ))
+}
+
 fn pytest_exception_assertion(missing_discriminator: &str) -> String {
     if let Some((exception, message)) = parse_exception_discriminator(missing_discriminator) {
         return format!("with pytest.raises({exception}, match={message:?}): ...");
@@ -674,419 +768,4 @@ fn is_python_identifier(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn editor_plain_stop_condition_rewrites_exactly_one_producer_entry() {
-        // The LSP renders the producer's stop conditions through
-        // `plain_stop_condition` (#12214). If the producer wording drifts, the
-        // rewrite silently stops applying; this pins the pair.
-        let produced = stop_conditions(
-            &ProbeFamily::Predicate,
-            "amount == threshold",
-            "python -m pytest tests/test_pricing.py::test_boundary",
-        );
-        let rendered: Vec<String> = produced
-            .iter()
-            .map(|text| crate::output::human::plain_stop_condition(text))
-            .collect();
-        let changed: Vec<&String> = produced
-            .iter()
-            .zip(&rendered)
-            .filter(|(before, after)| before != after)
-            .map(|(before, _)| before)
-            .collect();
-        assert_eq!(changed.len(), 1, "changed entries: {changed:?}");
-        assert!(changed[0].contains("discriminator"));
-        assert!(rendered.iter().all(|text| !text.contains("discriminator")));
-    }
-
-    use super::{
-        parse_exception_discriminator, pytest_boundary_parametrization, pytest_exception_assertion,
-        recommended_test_shape, stop_conditions, suggested_assertion,
-    };
-    use crate::domain::ProbeFamily;
-
-    #[test]
-    fn native_route_refuses_disagreeing_or_escaping_test_identity() {
-        let route = super::native_pytest_route_parts;
-        let file = "tests/test_order.py";
-        let node = "tests/test_order.py::test_total";
-        let raw = "python -m pytest tests/test_order.py::test_total";
-        #[cfg(any(feature = "lang-python", feature = "lang-rust"))]
-        assert!(
-            route(
-                "tests/test_order.py",
-                "tests/test_order.py::test_café",
-                "python -m pytest tests/test_order.py::test_café",
-                "test_café",
-                false,
-                false
-            )
-            .is_some()
-        );
-        #[cfg(not(any(feature = "lang-python", feature = "lang-rust")))]
-        assert!(
-            route(
-                "tests/test_order.py",
-                "tests/test_order.py::test_café",
-                "python -m pytest tests/test_order.py::test_café",
-                "test_café",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                file,
-                "tests/test_order.py::$(touch x)::test_total",
-                "python -m pytest tests/test_order.py::$(touch x)::test_total",
-                "test_total",
-                false,
-                true
-            )
-            .is_none()
-        );
-        assert!(route(file, node, raw, "test_total", false, false).is_some());
-        assert!(route(file, node, raw, "test_other", false, false).is_none());
-        assert!(
-            route(
-                file,
-                node,
-                "python -m pytest tests/test_order.py::test_other",
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                file,
-                "tests/test_other.py::test_total",
-                raw,
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                "../test_order.py",
-                "../test_order.py::test_total",
-                "python -m pytest ../test_order.py::test_total",
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        let class_node = "tests/test_order.py::TestOther::test_total";
-        let class_raw = "python -m pytest tests/test_order.py::TestOther::test_total";
-        assert!(route(file, class_node, class_raw, "test_total", false, false).is_none());
-        assert!(route(file, class_node, class_raw, "test_total", false, true).is_some());
-        assert!(
-            route(
-                "tests/my file.py",
-                "tests/my file.py::test_total",
-                r#"python -m pytest "tests/my file.py::test_total""#,
-                "test_total",
-                true,
-                true
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn native_route_runs_the_producer_selected_interpreter_only() -> Result<(), String> {
-        let route = super::native_pytest_route_parts;
-        let file = "tests/test_order.py";
-        let node = "tests/test_order.py::test_total";
-        for program in ["python", ".venv/bin/python", "venv/bin/python"] {
-            let raw = format!("{program} -m pytest {node}");
-            let parts = route(file, node, &raw, "test_total", false, false)
-                .ok_or_else(|| format!("`{raw}` must give a native route"))?;
-            assert_eq!(parts.program, program);
-            assert_eq!(parts.args, ["-m", "pytest", node]);
-        }
-        for raw in [
-            "python3 -m pytest tests/test_order.py::test_total",
-            "/tmp/evil/bin/python -m pytest tests/test_order.py::test_total",
-            "../.venv/bin/python -m pytest tests/test_order.py::test_total",
-        ] {
-            assert!(
-                route(file, node, raw, "test_total", false, false).is_none(),
-                "{raw}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn exception_assertion_uses_matching_message_when_available() {
-        assert_eq!(
-            pytest_exception_assertion("raises ValueError matching \"positive required\""),
-            "with pytest.raises(ValueError, match=\"positive required\"): ..."
-        );
-    }
-
-    #[test]
-    fn exception_discriminator_parse_rejects_non_exception_text() {
-        assert!(parse_exception_discriminator("amount == threshold").is_none());
-    }
-
-    #[test]
-    fn side_effect_test_shape_specializes_cli_exit_and_output_cards() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::SideEffect,
-                "exit_code == 2",
-                "pytest tests/test_cli.py::test_cli_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest CLI exit-code assertion for `exit_code == 2`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::SideEffect,
-                "output contains \"shipment queued\"",
-                "pytest tests/test_cli.py::test_cli_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest CLI output assertion for `output contains \"shipment queued\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::CallDeletion,
-                "log contains \"shipment queued\"",
-                "python -m unittest tests.test_cli.TestCli.test_cli_smoke",
-                "add_or_strengthen_test",
-            ),
-            "Add or strengthen a unittest output/log/call-effect assertion for `log contains \"shipment queued\"`."
-        );
-    }
-
-    #[test]
-    fn field_cards_suggest_direct_assertion_shapes() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "status == \"paid\"",
-                "pytest tests/test_invoice.py::test_invoice_payload_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest returned mapping field assertion for `status == \"paid\"`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "status == \"paid\"",
-                "pytest tests/test_invoice.py::test_invoice_payload_smoke",
-            ),
-            "Assert the returned mapping field directly, e.g. `assert result[\"status\"] == \"paid\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest returned object field assertion for `result.active == True`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-            ),
-            "Assert the object field directly: `assert result.active == True`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "response.json()[\"detail\"] == \"coupon expired\"",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest response JSON field assertion for `response.json()[\"detail\"] == \"coupon expired\"`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "response.status_code == 422",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-            ),
-            "Assert the response field directly: `assert response.status_code == 422`."
-        );
-    }
-
-    #[test]
-    fn field_cards_cover_response_object_and_fallback_assertion_shapes() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "response.status_code == 422",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest response status-code assertion for `response.status_code == 422`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "response.json()[\"detail\"] == \"coupon expired\"",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-            ),
-            "Assert the response field directly: `assert response.json()[\"detail\"] == \"coupon expired\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "order.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest object field assertion for `order.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "self.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the observed instance field directly, e.g. `assert <instance>.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "order.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the object field directly: `assert order.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "payload contains expected detail",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the returned object or field satisfies `payload contains expected detail`."
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_cards_suggest_parametrized_rows_without_expected_values() {
-        let candidate = pytest_boundary_parametrization(
-            "amount == threshold",
-            "pytest tests/test_discount.py::test_apply_discount_smoke",
-        );
-        assert_eq!(
-            candidate
-                .as_ref()
-                .map(|candidate| candidate.input_name.as_str()),
-            Some("amount")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.below.as_str()),
-            Some("threshold - 1")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.equal.as_str()),
-            Some("amount == threshold")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.above.as_str()),
-            Some("threshold + 1")
-        );
-
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest boundary assertion for `amount == threshold`. Keep the equality case as the minimum repair; optional pytest parameterization can add `threshold - 1`, `threshold`, and `threshold + 1` rows when expected values are clear."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            ),
-            "Assert the owner result or effect at `amount == threshold` first. Optional pytest shape: @pytest.mark.parametrize(\"amount, expected\", [(threshold - 1, ...), (threshold, ...), (threshold + 1, ...)]); fill expected values from domain behavior only."
-        );
-        assert!(
-            stop_conditions(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            )
-            .iter()
-            .any(|condition| condition.contains("below/above rows"))
-        );
-        assert!(
-            stop_conditions(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-            )
-            .iter()
-            .any(|condition| condition.contains("constructor keyword"))
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_parametrization_fails_closed_for_unclear_values() {
-        assert!(
-            pytest_boundary_parametrization(
-                "amount == calculate_threshold()",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            )
-            .is_none()
-        );
-        assert!(
-            pytest_boundary_parametrization(
-                "amount == threshold",
-                "python -m unittest tests.test_discount.TestDiscount.test_boundary",
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_rows_remain_distinct_at_i64_limits() -> Result<(), String> {
-        for (boundary, below, above) in [
-            ("20", "19", "21"),
-            (
-                "9223372036854775807",
-                "9223372036854775806",
-                "9223372036854775808",
-            ),
-            (
-                "-9223372036854775808",
-                "-9223372036854775809",
-                "-9223372036854775807",
-            ),
-        ] {
-            let discriminator = format!("units == {boundary}");
-            let command = "python -m pytest tests/test_pricing.py::test_price";
-            let candidate = pytest_boundary_parametrization(&discriminator, command)
-                .ok_or_else(|| format!("no pytest guidance for {discriminator}"))?;
-            assert_eq!(candidate.below, below);
-            assert_eq!(candidate.equal_value, boundary);
-            assert_eq!(candidate.above, above);
-            let rendered = suggested_assertion(&ProbeFamily::Predicate, &discriminator, command);
-            assert!(
-                rendered.contains(&format!(
-                    "[({below}, ...), ({boundary}, ...), ({above}, ...)]"
-                )),
-                "{rendered}"
-            );
-        }
-        Ok(())
-    }
-}
+mod tests;

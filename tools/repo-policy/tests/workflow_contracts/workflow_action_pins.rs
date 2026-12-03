@@ -114,7 +114,7 @@ const PINS: &[Pin] = &[
         "1.95",
         "035fceb3c12fb0c6a9461b52775e16473133e591",
         None,
-        1,
+        2,
     ),
     (
         "pilot-ranking.yml",
@@ -178,7 +178,7 @@ const PINS: &[Pin] = &[
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.95.0"),
-        1,
+        2, // Docs gate and qualification-only admission formatting.
     ),
     (
         "rust-corpus.yml",
@@ -215,8 +215,8 @@ const PINS: &[Pin] = &[
     (
         "rust-gates.yml",
         "taiki-e/install-action",
-        "v2.87.31",
-        "1e29709c0ec63babbe8f266397a465f29a825f91",
+        "v2.90.3",
+        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
         Some("tool: ${{ inputs.use-scratch && 'sccache,nextest' || 'nextest' }}"),
         1,
     ),
@@ -231,8 +231,8 @@ const PINS: &[Pin] = &[
     (
         "security.yml",
         "taiki-e/install-action",
-        "v2.87.30",
-        "a4d3f3f761dcd95cce1b72cb61cb6d1963438177",
+        "v2.90.3",
+        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
         Some("tool: cargo-deny"),
         1,
     ),
@@ -250,7 +250,7 @@ const PINS: &[Pin] = &[
         "v2",
         "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         None,
-        2,
+        3,
     ),
     (
         "windows-advisory.yml",
@@ -258,7 +258,7 @@ const PINS: &[Pin] = &[
         "1.95",
         "035fceb3c12fb0c6a9461b52775e16473133e591",
         None,
-        2,
+        3,
     ),
     (
         "zed-extension.yml",
@@ -340,8 +340,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 39,
-        "38 burn-down pins plus the inherited #9527 cache pin"
+        total, 43,
+        "38 burn-down pins, the inherited #9527 cache pin, and the two pins the Windows integration job reuses, and the toolchain pin the macOS library test job reuses, plus qualification-only admission formatting"
     );
     Ok(())
 }
@@ -368,6 +368,32 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
     }
     let wrong_revision = text.replace(pin.3, "0000000000000000000000000000000000000000");
     assert_eq!(verify(&wrong_revision, pin)?, 0);
+
+    let routed_pin = PINS
+        .iter()
+        .find(|pin| pin.0 == "routed-rust.yml" && pin.1 == "dtolnay/rust-toolchain")
+        .ok_or("missing routed toolchain control")?;
+    let routed = source(routed_pin.0)?;
+    let header = format!("uses: {}@{} # {}", routed_pin.1, routed_pin.3, routed_pin.2);
+    let steps = routed
+        .split("\n      - ")
+        .filter(|step| step.lines().any(|line| line.trim() == header))
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        for replacement in [
+            step.replace("          toolchain: 1.95.0", ""),
+            step.replace("toolchain: 1.95.0", "toolchain: stable"),
+        ] {
+            let selected = format!("\n      - {step}\n      - ");
+            let changed_step = format!("\n      - {replacement}\n      - ");
+            assert_eq!(routed.matches(selected.as_str()).count(), 1);
+            let wrong = routed.replacen(selected.as_str(), changed_step.as_str(), 1);
+            assert_ne!(wrong, routed, "mutation must change one routed step");
+            let expected = format!("{header} lost its step-local toolchain: 1.95.0");
+            assert_eq!(verify(&wrong, routed_pin), Err(expected));
+        }
+    }
     Ok(())
 }
 
@@ -399,15 +425,15 @@ fn pin_contract_rejects_inputs_in_other_step_mappings() -> Result<(), String> {
 
 #[test]
 fn pin_contract_rejects_uses_headers_in_step_data() -> Result<(), String> {
-    for (action, reference) in [
-        ("dtolnay/rust-toolchain", "1.95.0"),
-        ("Swatinem/rust-cache", "v2"),
-        ("taiki-e/install-action", "v2.87.31"),
-        ("taiki-e/install-action", "v2.87.30"),
+    for (file, action, reference) in [
+        ("ci.yml", "dtolnay/rust-toolchain", "1.95.0"),
+        ("ci.yml", "Swatinem/rust-cache", "v2"),
+        ("rust-gates.yml", "taiki-e/install-action", "v2.90.3"),
+        ("security.yml", "taiki-e/install-action", "v2.90.3"),
     ] {
         let pin = PINS
             .iter()
-            .find(|pin| pin.1 == action && pin.2 == reference)
+            .find(|pin| pin.0 == file && pin.1 == action && pin.2 == reference)
             .ok_or("missing header control")?;
         let header = format!("uses: {}@{} # {}", pin.1, pin.3, pin.2);
         let wrong = format!(

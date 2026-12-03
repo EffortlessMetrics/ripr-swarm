@@ -59,3 +59,6 @@ pub fn python_headline_related_test(finding: &Finding) -> Option<&RelatedTest> {
         })
         .or(Some(first))
 }
+
+#[cfg(test)]
+mod tests;

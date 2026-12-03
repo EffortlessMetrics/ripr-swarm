@@ -2,7 +2,7 @@
 //!
 //! Draft, Ready, push and ordinary-label activity must not create the required
 //! `Ripr Rust Small Result` check. An explicit `merge-ready` label event is the
-//! only pull-request admission event; main and explicit manual authorities remain separate. The PR
+//! only pull-request admission event; queue and explicit manual authorities remain separate. The PR
 //! staleness watchdog is alert-only: it must never qualify a Ready head by
 //! dispatching the protected workflow on its branch (#4986).
 
@@ -16,15 +16,13 @@ const EXPECTED_EVENT_DECLARATIONS: &[&str] = &[
     "    types: [labeled]",
     "  merge_group:",
     "    types: [checks_requested]",
-    "  push:",
-    "    branches: [main, master]",
     "  workflow_dispatch:",
 ];
 const EXPECTED_CONCURRENCY_GROUP: &str = "  group: ${{ github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
 const EXPECTED_CANCEL_IN_PROGRESS: &str =
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
 const REQUIRED_CONTEXT: &str = "Ripr Rust Small Result";
-/// The only name expression that can post the required context: main/manual
+/// The only name expression that can post the required context: queue/manual
 /// runs and an explicit merge-ready request. Every other label event posts a
 /// different name; a skipped job would report success for a static name.
 const EXPECTED_RESULT_NAME: &str = "${{ (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready') && 'Ripr Rust Small Result' || 'Merge-ready Nonrequest' }}";
@@ -142,7 +140,7 @@ fn required_pr_context_is_withheld_until_merge_ready() -> Result<(), String> {
     assert_eq!(
         event_declarations(&source)?,
         EXPECTED_EVENT_DECLARATIONS,
-        "protected workflow must expose only the label-request PR, main push, and manual authorities",
+        "protected workflow must expose only the retained label request, native queue, and manual authorities",
     );
     assert!(source.contains(EXPECTED_CONCURRENCY_GROUP));
     assert!(source.contains(EXPECTED_CANCEL_IN_PROGRESS));
@@ -186,7 +184,7 @@ fn contract_rejects_a_noncanonical_terminal_context() -> Result<(), String> {
     let source = workflow_source()?;
     // A static required name would be skipped-as-success on ordinary labels.
     let changed = source.replace(
-        &format!("  result:\n    # Static `Ripr Rust Small Result` only for main/manual runs and an explicit\n    # merge-ready request. Any other pull_request label event is a nonrequest\n    # under a different name so the required context is never satisfied by it.\n    name: {EXPECTED_RESULT_NAME}"),
+        &format!("  result:\n    # Static `Ripr Rust Small Result` only for queue/manual runs and an explicit\n    # merge-ready request. Any other pull_request label event is a nonrequest\n    # under a different name so the required context is never satisfied by it.\n    name: {EXPECTED_RESULT_NAME}"),
         "  result:\n    name: Ripr Rust Small Result",
     );
     assert_ne!(changed, source, "result-name mutation must engage");
@@ -225,23 +223,25 @@ fn staleness_watchdog_reports_without_dispatching() -> Result<(), String> {
     Ok(())
 }
 
-/// The required check run appears only when `result` starts, so a head whose
-/// Ready-triggered run is still queued or running has no required check yet.
-/// Calling that head dark tells the author to re-toggle Draft -> Ready, which
+/// The required check run appears only when `result` starts, so a queued or
+/// running merge-ready request can have no required check yet.
+/// Calling that head dark tells the author to re-apply merge-ready, which
 /// cancels the real run (`cancel-in-progress` for pull_request).
 const WATCHDOG_IN_FLIGHT_QUERY: &str =
-    "actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=$head_sha";
+    "actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=$2";
+const WATCHDOG_IN_FLIGHT_LOOKUP: &str = r#"request="$(routed_result "$number" "$head_sha")""#;
 
 fn watchdog_reports_in_flight_before_dark(source: &str) -> bool {
-    let Some(query) = source.find(WATCHDOG_IN_FLIGHT_QUERY) else {
+    let Some(lookup) = source.find(WATCHDOG_IN_FLIGHT_LOOKUP) else {
         return false;
     };
     let Some(dark) = source.find("dark=$((dark + 1))") else {
         return false;
     };
-    source.contains("select(.status != \"completed\")")
+    source.contains(WATCHDOG_IN_FLIGHT_QUERY)
+        && source.contains("select(.status != \"completed\")")
         && source.contains("  actions: read\n")
-        && query < dark
+        && lookup < dark
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn staleness_watchdog_does_not_call_an_in_flight_run_dark() -> Result<(), String
     let source = repo_file(WATCHDOG)?;
     assert!(
         watchdog_reports_in_flight_before_dark(&source),
-        "watchdog must look for a queued or in-progress Ready-triggered run before reporting DARK",
+        "watchdog must look for a queued or in-progress merge-ready request before reporting DARK",
     );
     Ok(())
 }
@@ -257,7 +257,7 @@ fn staleness_watchdog_does_not_call_an_in_flight_run_dark() -> Result<(), String
 #[test]
 fn contract_rejects_a_watchdog_without_the_in_flight_check() -> Result<(), String> {
     let source = repo_file(WATCHDOG)?;
-    let changed = source.replace(WATCHDOG_IN_FLIGHT_QUERY, "actions/runs?head_sha=$head_sha");
+    let changed = source.replace(WATCHDOG_IN_FLIGHT_LOOKUP, r#"request="missing""#);
     assert_ne!(changed, source, "in-flight mutation must engage");
     assert!(
         !watchdog_reports_in_flight_before_dark(&changed),

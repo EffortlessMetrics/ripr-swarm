@@ -30,6 +30,7 @@ mod python;
 mod read_limit_disclosure;
 mod router;
 mod rust;
+pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 #[cfg(feature = "lang-typescript")]
@@ -38,9 +39,10 @@ mod typescript;
 pub(crate) use typescript::TypeScriptFileFactStore;
 
 pub(crate) use adapter::{
-    LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats, RepoCapFired,
-    RepoFileAccounting, RepoLimitingStage,
+    LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
 };
+#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{
@@ -87,66 +89,4 @@ pub(crate) use typescript::{
 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn rust_adapter_accepts_rs_extension_only() {
-        let adapter = RustAdapter;
-        assert!(adapter.accepts_path(Path::new("src/lib.rs")));
-        assert!(adapter.accepts_path(Path::new("crates/ripr/src/main.rs")));
-        assert!(!adapter.accepts_path(Path::new("README.md")));
-        assert!(!adapter.accepts_path(Path::new("src/index.ts")));
-        assert!(!adapter.accepts_path(Path::new("src/index.tsx")));
-        assert!(!adapter.accepts_path(Path::new("scripts/run.py")));
-        assert!(!adapter.accepts_path(Path::new("no-extension")));
-    }
-
-    #[test]
-    fn router_dispatches_known_extensions() {
-        assert_eq!(route(Path::new("src/lib.rs")), Some(LanguageId::Rust));
-        assert_eq!(
-            route(Path::new("src/index.ts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.tsx")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.js")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.jsx")),
-            Some(LanguageId::TypeScript)
-        );
-        // Modern ESM/CJS extensions route to the TypeScript adapter.
-        assert_eq!(
-            route(Path::new("src/index.mts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.cts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.mjs")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.cjs")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(route(Path::new("scripts/run.py")), Some(LanguageId::Python));
-    }
-
-    #[test]
-    fn router_returns_none_for_unhandled_paths() {
-        assert!(route(Path::new("docs/README.md")).is_none());
-        assert!(route(Path::new("Cargo.toml")).is_none());
-        assert!(route(Path::new("no-extension")).is_none());
-        assert!(route(Path::new("src/lib.Rs")).is_none());
-    }
-}
+mod tests;

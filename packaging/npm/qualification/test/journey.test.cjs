@@ -15,7 +15,7 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const { RegistryError, readTarball, startRegistry } = require("../lib/registry.cjs");
-const { Journey, buildReceipt, main, npmCliPath, parseArgs, splitCommand, stagedIdentities } = require("../lib/journey.cjs");
+const { Journey, buildReceipt, main, npmCliPath, parseArgs, splitCommand, stagedIdentities, which } = require("../lib/journey.cjs");
 
 // Test-only staging: packs the launcher with real `npm pack` and wraps an
 // executable in a native package tarball with the same manifest shape the
@@ -298,7 +298,7 @@ test("live journey installs the real ripr payload through the isolated registry"
   const checkNames = log.checks.map((item) => item.name);
   for (const required of ["typescript_check_nonzero_subject", "continuation_new_process_foreign_cwd_offline",
     "control_missing_optional_package", "control_wrong_native_version", "control_foreign_target_native",
-    "reinstall_from_lockfile_offline", "registry_teardown", "tool_identities"]) {
+    "control_empty_native_executable", "reinstall_from_lockfile_offline", "registry_teardown", "tool_identities"]) {
     assert.ok(checkNames.includes(required), `${required} must run`);
   }
 });
@@ -335,6 +335,32 @@ test("continuation commands split exactly as ripr quotes them on both hosts", ()
   assert.throws(() => splitCommand("ripr x 'open"), /unterminated/);
 });
 
+test("the consumer PATH keeps git but not a toolchain that shares its directory", (t) => {
+  if (!POSIX) {
+    t.skip("the linked tools directory is POSIX");
+    return;
+  }
+  // Homebrew-style layout: git, rustup, cargo and rustc in one directory.
+  const shared = tempDir("shared-bin");
+  for (const name of ["git", "rustup", "cargo", "rustc"]) {
+    fs.writeFileSync(path.join(shared, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  const saved = process.env.PATH;
+  const journey = new Journey({});
+  try {
+    process.env.PATH = `${shared}:${saved}`;
+    const scrubbed = journey.scrubbedPath();
+    for (const tool of ["rustup", "cargo", "rustc"]) {
+      assert.equal(which(tool, scrubbed), null, `${tool} leaked into ${scrubbed}`);
+    }
+    assert.equal(fs.realpathSync(which("git", scrubbed)), fs.realpathSync(path.join(shared, "git")));
+    assert.ok(which("node", scrubbed), "node must stay reachable for npm scripts");
+  } finally {
+    process.env.PATH = saved;
+    journey.cleanup();
+  }
+});
+
 test("a step timeout takes down the whole process group", (t) => {
   if (!POSIX) {
     t.skip("process-group teardown is POSIX");
@@ -360,6 +386,31 @@ test("a step timeout takes down the whole process group", (t) => {
   } finally {
     journey.cleanup();
   }
+});
+
+test("cleanup reaps a descendant that outlived a step that exited normally", (t) => {
+  if (!POSIX) {
+    t.skip("process-group reaping is POSIX");
+    return;
+  }
+  const journey = new Journey({});
+  journey.childPath = "/usr/bin:/bin";
+  const result = journey.run("leaves a child", "/bin/sh", ["-c", "sleep 30 >/dev/null 2>&1 & echo $!"], journey.root);
+  assert.equal(result.status, 0);
+  const grandchild = Number.parseInt(String(result.stdout).trim(), 10);
+  assert.ok(grandchild > 0, `expected a grandchild pid, got ${JSON.stringify(result.stdout)}`);
+  assert.doesNotThrow(() => process.kill(grandchild, 0), "the grandchild should still be running before cleanup");
+  assert.equal(journey.cleanup(), "passed");
+  let alive = true;
+  for (let attempt = 0; attempt < 50 && alive; attempt += 1) {
+    try {
+      process.kill(grandchild, 0);
+      spawnSync("/bin/sleep", ["0.1"]);
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, "cleanup left the step's descendant running");
 });
 
 test("a Windows step timeout fails cleanup closed because descendant teardown is not owned there", () => {
@@ -402,4 +453,44 @@ test("journey fails closed when the emitted continuation is unusable", async (t)
   assert.equal(receipt.rows[0].status, "failed");
   const failures = failedChecks(log);
   assert.deepEqual(failures, ["continuation_new_process_foreign_cwd_offline"], JSON.stringify(failures));
+});
+
+test("the entrypoint reports its code through ordinary teardown, not process.exit", () => {
+  // process.exit() from the entrypoint deadlocked on aarch64-apple-darwin
+  // after a passed journey (main thread joining a V8 worker that awaited a
+  // main-thread collection). A preload records any process.exit call and,
+  // for the settled-journey rows, replaces lib main with a fixed outcome so
+  // the passed, failed and rejected exits are each exercised.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ripr-journey-exit-"));
+  try {
+    const marker = path.join(dir, "exit-called");
+    const lib = path.resolve(__dirname, "..", "lib", "journey.cjs");
+    const rows = [
+      { name: "passed journey", main: "async () => 0", status: 0, stderr: /^$/ },
+      { name: "failed journey", main: "async () => 1", status: 1, stderr: /^$/ },
+      { name: "rejected journey", main: "async () => { throw new Error('boom'); }", status: 2, stderr: /ripr npm journey: boom/ },
+      { name: "real usage failure", main: null, status: 2, stderr: /--packages is required/ },
+    ];
+    for (const row of rows) {
+      const preload = path.join(dir, "preload.cjs");
+      fs.writeFileSync(preload, [
+        "const fs = require('node:fs');",
+        "const exit = process.exit;",
+        `process.exit = (code) => { fs.writeFileSync(${JSON.stringify(marker)}, String(code)); exit(code); };`,
+        row.main ? `require.cache[${JSON.stringify(lib)}] = { id: ${JSON.stringify(lib)}, filename: ${JSON.stringify(lib)}, loaded: true, exports: { main: ${row.main} } };` : "",
+        "",
+      ].join("\n"));
+      fs.rmSync(marker, { force: true });
+      const result = spawnSync(process.execPath, ["--require", preload, path.resolve(__dirname, "..", "bin", "journey.cjs")], {
+        encoding: "utf8",
+        timeout: 8000,
+      });
+      assert.equal(result.error, undefined, row.name);
+      assert.equal(result.status, row.status, row.name);
+      assert.match(result.stderr, row.stderr, row.name);
+      assert.equal(fs.existsSync(marker), false, `${row.name}: the entrypoint called process.exit`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -16,11 +16,13 @@ node packaging/npm/qualification/bin/journey.cjs \
   --source-commit <sha> --source-tree <tree> \
   --expected-version-line "ripr 0.11.0 (<sha>)"
 cargo xtask package-qualification-gate --receipt receipt.json \
-  --expected-commit <sha> --expected-payload-hash <sha256:...>
+  --expected-version 0.11.0 --expected-target x86_64-unknown-linux-gnu \
+  --expected-package-name @effortlessmetrics/ripr --expected-commit <sha> \
+  --expected-tree <tree> --expected-package-hash <sha256:...> --expected-payload-hash <sha256:...>
 ```
 
 The receipt binds the identities the journey itself observed. It binds the
-release rehearsal only when the gate gets the expected flags:
+release rehearsal only when the gate gets the independently verified version, target and package name,
 `--expected-commit`, `--expected-tree`, `--expected-package-hash` (the launcher
 tarball) and `--expected-payload-hash` (the qualified payload identity's
 executable). `--source-commit` and `--source-tree` are required. A `--work`
@@ -35,8 +37,9 @@ receipt.
    refuses any tarball that declares an install-time lifecycle script. The
    staged set must hold every native the launcher pins, as a real registry
    does: npm 11's `npm ci` refuses a lockfile that is missing one.
-2. Builds a consumer `PATH` from the planted decoy `ripr`, Node, git and the OS
-   system directories, then checks that `cargo`, `rustc` and `rustup` can't be
+2. Builds a consumer `PATH` from the planted decoy `ripr`, a private directory
+   linking only Node and git (on POSIX; their own directories can hold a Rust
+   toolchain) and the OS system directories, then checks that `cargo`, `rustc` and `rustup` can't be
    found and that `ripr` resolves only to the decoy.
 3. Installs `@effortlessmetrics/ripr@<version>` with `--ignore-scripts` into a
    TypeScript project. Its path contains spaces and non-ASCII characters, it
@@ -61,7 +64,9 @@ receipt.
 7. Controls: after an `--omit=optional` install, launching must fail with the
    exact package name, version and reinstall advice. A tampered native version
    must be refused, and so must a native whose metadata names another
-   target. `npm ci` from the lockfile must restore identical bytes. `npm
+   target. Truncating the installed executable must make the project version
+   script exit 1 with empty stdout and recovery advice for the selected package.
+   Offline `npm ci` from the lockfile must restore identical bytes. `npm
    uninstall` must remove the launcher, the payload and the bin shim. The
    decoy must never run.
 
@@ -69,7 +74,7 @@ The receipt is a typed `package_qualification_receipt`. Any failed step fails
 the row, and a row without an executed payload hash can't pass. The log keeps
 bounded stdout and stderr tails for each command. On POSIX each command runs in
 its own process group, so a step that times out takes its descendants down
-with it. Windows has no owned descendant teardown yet: a step that times out
+with it, and cleanup kills anything a finished step left running. Windows has no owned descendant teardown yet: a step that times out
 there fails cleanup, so the gate refuses the receipt.
 
 Limits: only the recorded Node and npm versions and package manager are

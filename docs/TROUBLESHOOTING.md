@@ -84,13 +84,13 @@ action is needed.
 
 ```text
 The Python adapter is preview and not enabled, so these files were not analyzed
-To enable, add to ripr.toml:
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
 Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+`[languages]` block to add when it does not. Apply it and run `ripr check`
+again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`
@@ -115,10 +115,11 @@ about them, so the analysis is reported as incomplete.
 ### Findings exist but are withheld
 
 ```text
-Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
+Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner or a scope enclosing it carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
 ```
 
-`ripr` honors `#[mutants::skip]` on a changed function. The summary line also
+`ripr` honors `#[mutants::skip]` on a changed function and on an enclosing
+`impl`, `trait`, inline module or file. The summary line also
 counts findings hidden by a suppression file as `suppressed by your settings`.
 Remove the attribute or the suppression entry to see them again. See
 [Coming from cargo-mutants](FROM_CARGO_MUTANTS.md).
@@ -144,6 +145,14 @@ does not resolve to a commit (the analysis did not run)
 Exit code `2`. The message names the ref. Check its spelling with
 `git branch --list`, fetch it, or pass `--base <ref>` for a ref the
 repository has.
+
+With a resolved default base, doctor reports `git_base` and names the ref.
+A shared ancestor with HEAD passes. If none is available, a shallow clone gets
+the `git fetch --unshallow` and Actions `fetch-depth: 0` repairs. For unrelated
+histories in a full clone, choose a `--base` on HEAD's history. These advisories
+keep exit 0 when other checks pass. For an origin without a default-branch
+pointer, doctor suggests `git remote set-head origin --auto`. Doctor leaves
+fetching and ref changes to the user.
 
 In CI the usual cause is a shallow clone. A `--depth` clone also tracks only
 the branch it cloned, so ripr asks you to widen `origin` before fetching:
@@ -276,10 +285,16 @@ exists, but this run has no finding anywhere in it
 - The second means the text is not a file path from the analyzed root. Give
   the path from that root (`src/lib.rs:12`, not `lib.rs:12`), check the
   spelling, or pass `--root`.
-- The third means the file exists and this run reported nothing in it.
-  Findings attach only to changed lines whose behavior `ripr` checks, so an
-  unchanged file has none. When the analysis was incomplete, the message says
-  so, because the file may not have been analyzed at all.
+- The third means the file exists and this run reported nothing in it. The
+  next sentence says which reason applies to the line you named: a pattern in
+  `ripr.toml` (`generated_file_patterns` or `excluded_file_patterns`) left
+  the file out, so it was not analyzed (removing or narrowing the pattern
+  lifts that exclusion, though a built-in generated-file rule can still
+  apply); the
+  diff changes no text line of the file; the line is not one the diff changed
+  (the changed lines are listed); or the line changed and has no finding, as
+  a comment or test code does. When the analysis was incomplete, the message
+  says so instead, because the file may not have been analyzed at all.
 
 ## The editor shows nothing
 

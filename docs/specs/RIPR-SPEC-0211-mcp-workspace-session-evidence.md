@@ -75,7 +75,7 @@ official SDK transport:
   be a string when present; `ripr_list_gaps`'s `offset` and `limit` must
   be integers within their advertised ranges. Explicit null returns a
   correlated `-32602` Invalid Params error naming the field before session
-  lookup. Omitted fields retain their defaults, valid values reach session
+  lookup, and the refusal says to omit the field. Omitted fields retain their defaults, valid values reach session
   lookup, and a subsequent request can recover on the same connection.
 - The `tools/call` `arguments` member is also omittable, but when present
   must be an object. Explicit null is Invalid Params (`-32602`), including
@@ -272,12 +272,30 @@ official SDK transport:
     and a failed committed request never relabels a retained worktree one.
     Callers that pass no `source` on a clean tree see the unchanged v1
     shapes.
-  - A committed zero-item empty-scope snapshot (`no_scope`,
+  - A zero-item empty-scope snapshot (`no_scope`,
     `no_changed_lines`, `no_behavioral_candidates`) examined no behavior, so
     its `last_completed_snapshot` summary adds `analysis_status:
     "not_analyzed"` and `clean: false` beside `finding_count: 0`, using the
-    same predicate as `ripr_refresh` and `ripr_list_gaps`. Complete runs omit
-    both fields.
+    same predicate as `ripr_refresh` and `ripr_list_gaps`. The fields
+    describe the outcome kind, not the capture source, so a worktree-source
+    snapshot carries them too (#13096 worktree leg); only the
+    committed-specific `empty_scope_hint` below stays committed-only.
+    Complete runs omit both fields.
+  - `worktree_base_hint` (#13096 worktree leg) is the worktree-source
+    counterpart for one state: a zero-item `no_behavioral_candidates`
+    snapshot, whose diff by definition has changed lines. That is most often a
+    tests-only saved edit after the production change was committed onto the
+    base, and without a route the agent reads `not_analyzed` and stops. The
+    object carries `why` (the shared saved-worktree cause sentence) and
+    `pass_base` (retry `ripr_refresh` with `base` set to a commit before the
+    production change and the worktree source kept, for example
+    `{"source": "worktree", "base": "HEAD~1"}`; an omitted `source` could
+    select committed input on a checkout with no tracked edits). It is omitted for a
+    committed-source snapshot, for `no_scope` and `no_changed_lines`, and for
+    any snapshot with items. Like the committed hint it
+    is a named suggestion: the server does not detect which commit holds the
+    production change and never widens the base. It changes no outcome kind,
+    verdict or identity.
   - `empty_scope_hint.pass_base_last_commit` (#13096) names the concrete
     last-commit retry (`{"source": "committed", "base": "HEAD~1"}`) beside `pass_base` and
     `pass_source`. It is present only when the committed zero-item snapshot
@@ -438,6 +456,10 @@ official SDK transport:
   the stored selection by conjunction before paging; they never re-run
   analysis or widen the shared budget. File matching removes a leading `./`
   and accepts exact paths, segment-bounded prefixes, and trailing segments.
+  An absolute `file` under the workspace root is applied as its
+  root-relative form and echoed that way; any other absolute path is
+  refused as an invalid argument without echoing the host path, never
+  answered with an empty page.
   Class/language are exact wire tokens. An unknown `class` is Invalid
   Params (`-32602`) naming the seven exposure-class tokens, with the echoed
   token truncated so the error stays bounded; an unknown `language` is
@@ -561,8 +583,9 @@ official SDK transport:
   root, so a file under the root never appears as an absolute host path
   and the snapshot identity stays portable across checkouts (#5254
   item 6). Finding locations (list summaries, gap locations) render
-  through the shared finding-location owner (#5996) with its `./`
-  prefix, matching the check, context, and LSP surfaces; related-test
+  through the shared finding-location owner (#5996). For a matched
+  path they use the bare workspace-relative spelling in the canonical
+  ID (#15645). Check, context and LSP keep their existing spelling. Related-test
   files and fix sites render through the repository-relative renderer,
   which additionally tolerates producer spelling drift (canonicalized
   `\\?\` prefixes, mixed separators, Windows case drift). A file the
@@ -591,8 +614,13 @@ official SDK transport:
   is computed: identical eight-row windows with totals 12 and 13 must have
   distinct evidence and snapshot identities. Retained rows and repair-readiness
   decisions remain unchanged; one-row and empty findings disclose 1/1 and 0/0.
-- Reads may bind an explicit `snapshot_id`; a mismatch fails closed with
-  `stale_snapshot` and the current identity. Snapshot-dependent reads on
+- Reads may bind an explicit `snapshot_id`. A tool argument that is not of
+  the issued form `snapshot:sha256:<64 lowercase hex>` can never name a
+  snapshot and fails closed with `invalid_argument`, naming that form before
+  the escaped echo of the value. A well-formed identity that is not current
+  fails closed with `stale_snapshot` and the current identity (`no_snapshot`
+  before the first successful refresh); resource reads keep their stale
+  handling. Snapshot-dependent reads on
   a root resolved unavailable at startup fail closed with
   `workspace_unavailable` and the same restart-with-root recovery as
   `ripr_refresh`; the adapter does not discover or recheck the root again.
@@ -604,7 +632,13 @@ official SDK transport:
   `workspace_unavailable` replies still arrive.
   On a usable root, reads before the first successful refresh fail closed
   with `no_snapshot`; reads during an
-  attempt report `analysis_in_flight`; unknown item ids fail closed with
+  attempt report `analysis_in_flight` (over stdio a snapshot or repair read
+  written during a refresh is instead held until the refresh reply is
+  flushed, while workspace status, `ping`, the catalog listings and a
+  repeated `ripr_refresh`, which is refused `analysis_in_flight`, are
+  answered beside the running refresh, one at a time; after a typed
+  `notifications/cancelled` for that refresh nothing is held and such a read
+  reports `analysis_in_flight` until the attempt ends; #15983); unknown item ids fail closed with
   `item_not_found`; a document whose complete tool envelope cannot fit the
   128-KiB response bound fails closed with `result_too_large` — for tool
   and resource responses the envelope is measured in its final form
@@ -625,6 +659,26 @@ official SDK transport:
   configuration loading, no model provider, and no repair-ready claim
   anywhere. MCP does not call the LSP server, parse LSP diagnostics, or
   read VS Code artifacts as authority.
+
+### Owner opt-out withholding (#14138)
+
+- A finding `ripr check` withholds because its changed owner carries
+  `#[mutants::skip]` is not a canonical item. Snapshot binding filters on the
+  shared `CheckOutput::withheld_finding_ids()` owner; no attribute is read
+  under `mcp/`, and the adapter stays read-only (ADR 0022).
+- The gap list and the snapshot resource carry the additive
+  `owner_opt_outs: {"withheld": N, "reason": "owner_mutants_skip"}`; the
+  refresh `snapshot` summary and the status `last_completed_snapshot` carry
+  the same object. When no item is left it adds `"all_withheld": true` and the
+  outcome or summary carries `clean: false`. Absent when nothing is withheld.
+  Each advertised output schema declares it as an optional closed object.
+- The `brief` text of a gap list names the withheld count and reason, and
+  says an all-withheld list is not clean.
+- `ripr_get_gap`, `ripr_get_top_limitation`, `ripr_get_repair_card`,
+  `ripr_prepare_repair` and their resources refuse a withheld canonical or
+  finding id with the typed `owner_opt_out` failure (`data.reason`
+  `owner_mutants_skip`); no document and no transaction. The withheld set
+  rides the snapshot identity.
 
 ### Unknown-resource recovery (#7767)
 
@@ -790,9 +844,22 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
    status URI and every template in both prose and structured arrays. A
    recognized snapshot read before refresh still reports `no_snapshot`,
    and the same connection can subsequently read the valid status resource.
+7. Over a workspace with one changed `#[mutants::skip]` function and one
+   changed plain function, `ripr_list_gaps` serves only the plain function and
+   discloses `owner_opt_outs` with the withheld count and `owner_mutants_skip`;
+   the withheld set equals `ripr check`'s for the same input, and a card,
+   limitation, gap or repair start for the withheld id refuses with
+   `owner_opt_out`. The plain function's documents are unchanged, and a
+   snapshot whose every finding is withheld says so instead of reading clean
+   (#14138).
 
 ## Test Mapping
 
+- `crates/ripr/src/mcp/owner_opt_out_tests.rs::gap_list_serves_only_the_plain_function_and_discloses_the_opt_out` — real Git fixture: the withheld set equals `CheckOutput::withheld_finding_ids()` for the same input, the list, snapshot index, refresh and status disclose the count and reason, and every single-item read refuses the withheld id with `owner_opt_out` (#14138).
+- `crates/ripr/src/mcp/owner_opt_out_tests.rs::plain_function_gap_and_card_are_unchanged_by_a_sibling_opt_out` — negative: the plain function's gap, limitation and card outcome match a same-length control with no opt-out (#14138).
+- `crates/ripr/src/mcp/owner_opt_out_tests.rs::all_withheld_snapshot_reports_that_state_not_a_clean_empty_list` — negative: an all-withheld snapshot says `all_withheld` and `clean: false` on the list, snapshot resource, refresh and status (#14138).
+- `crates/ripr/src/mcp/owner_opt_out_tests.rs::owner_opt_out_results_validate_against_the_advertised_output_schemas` — mixed and all-withheld list, refresh, status and `owner_opt_out` refusals validate against the full advertised output schemas; malformed or undeclared disclosures fail the same oracle (#14138).
+- `crates/ripr/src/mcp/owner_opt_out_tests.rs::brief_gap_list_text_names_the_owner_opt_out` — the brief gap-list text names the withheld count and reason, says all-withheld is not clean, and adds nothing without an opt-out (#14138).
 - `crates/ripr/src/mcp/workspace.rs::tests::independent_continuations_cover_both_axes_without_replay` — pinned filtered walks cover the stored selected and omitted identities once, avoid other-axis replay, and reject a stale snapshot.
 - `crates/ripr/src/mcp/workspace.rs::tests::independent_omission_route_uses_filtered_end_and_respects_envelope` — a strict filtered subset binds the opposite-axis end and checks the envelope boundary.
 - `crates/ripr/tests/mcp_stdio.rs::independent_gap_pages_walk_both_axes_over_stdio` — a refreshed real workspace follows both opt-in routes in full, summary and brief modes, preserves structured output, and checks default and explicit-false compatibility.
@@ -859,6 +926,13 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   `-32602` naming the vocabulary; valid classes after a real refresh return
   exactly their filtered gaps; near-cap, escape-heavy and multibyte tokens
   yield a bounded, id-correlated `-32602`, not `-32603`.
+- `crates/ripr/tests/mcp_stdio.rs::error_text_names_the_fix_for_lifecycle_params_snapshot_and_limit_errors`
+  — over real stdio, malformed `snapshot_id` values (including an escaped
+  preview larger than the detail bound) are `invalid_argument` naming the
+  issued form and the omit option, while a well-formed non-current identity
+  reaches `no_snapshot`; lifecycle, `initialize` (before and after a legacy
+  handshake), non-object params, `tools/call`, `resources/read` and oversize
+  errors name what to send with their codes unchanged.
 - `crates/ripr/tests/mcp_stdio.rs::empty_gap_pages_keep_structured_outcomes_at_the_response_bound`
   — real committed analysis with nonempty subjects before filtering, fitting
   empty pages, independently sized structured-envelope overflow below the
@@ -912,6 +986,16 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::optional_tool_arguments_reject_null_and_recover_over_stdio`
   — the #7314 schema/dispatch contract for all six optional argument
   positions, with omission, valid-type, wrong-type and recovery controls.
+- `crates/ripr/tests/mcp_stdio.rs::running_refresh_answers_status_and_orders_snapshot_reads`
+  (Unix) — #15983 over real stdio with the refresh held inside its own
+  `git diff`: status (tool and resource) and `tools/list` answer during the
+  attempt, a repeated refresh is refused `analysis_in_flight`, and a held
+  `ripr_list_gaps` plus the status written behind it are answered after the
+  refresh, in order, bound to its snapshot. Slot accounting, cancellation
+  release and end of input are in
+  `crates/ripr/src/mcp/transport_backpressure_tests.rs`; the refusal of a
+  repeat whose first attempt has already committed is
+  `crates/ripr/src/mcp/server_tests.rs::refresh_admitted_beside_a_running_one_is_refused_after_it_commits`.
 - `crates/ripr/tests/mcp_interrupts.rs::cooperative_interrupt_lifecycle`
   (Linux) — real stdio and gated git children cover SIGINT, SIGTERM,
   early-primary pipe holders, typed failure, last-good retention, same-session

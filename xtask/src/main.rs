@@ -48,6 +48,11 @@ mod generation_pins;
 mod kani_lane;
 mod public_proof;
 mod publish_rehearsal;
+mod publish_stage;
+mod release_authority;
+mod release_crates_io_transaction;
+mod release_github_transaction;
+mod source_package_contents;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -73,6 +78,7 @@ mod package_qualification;
 mod packaged_repair_receipt;
 mod policy;
 mod policy_root;
+pub(crate) use policy::parse_clippy_lints_ledger;
 #[cfg(test)]
 pub(crate) use policy::parse_workspace_lints_section;
 pub(crate) use policy_root::{
@@ -120,6 +126,7 @@ mod work_result_identity;
 mod work_selection_identity;
 mod work_synthesis_identity;
 mod work_wave_identity;
+mod workspace_format;
 pub(crate) use types::*;
 mod exact_schema_json;
 mod reports;
@@ -159,27 +166,27 @@ pub(crate) use dogfood::{
     DogfoodReportPacketIndexRun, DogfoodRun, DogfoodSurfaceProjectionAlignmentRun,
     DogfoodTypescriptPreviewRepairLoopRun, DogfoodTypescriptPreviewRepairLoopScenario,
     DogfoodUserSurfaceProjectionRun, GENERATED_CI_COCKPIT_COMMAND,
-    GENERATED_CI_FIRST_ACTION_REPAIR, GENERATED_CI_FIRST_PR_REPAIR,
-    GENERATED_CI_FRONT_PANEL_REPAIR, GENERATED_CI_PACKET_INDEX_REPAIR,
-    TypeScriptBunUbCalibrationCase, artifact_router_path_violation,
-    bun_ub_calibration_report_markdown, bun_ub_calibration_report_value,
-    bun_ub_preview_summary_markdown, bun_ub_preview_summary_report_value,
-    configured_bridge_inventory_markdown, configured_bridge_inventory_report_value,
-    cross_language_oracle_graph_cases, cross_language_oracle_graph_corpus_path,
-    dogfood_bun_ub_cross_language_scenarios, dogfood_class_counts,
-    dogfood_editor_first_pr_bridge_run, dogfood_editor_first_pr_bridge_scenarios,
-    dogfood_editor_gap_cockpit_run, dogfood_editor_gap_cockpit_scenarios, dogfood_failed_families,
-    dogfood_first_action_run, dogfood_first_action_scenarios, dogfood_first_pr_metrics,
-    dogfood_first_pr_run, dogfood_first_pr_scenarios, dogfood_gate_adoption_run,
-    dogfood_gate_adoption_scenarios, dogfood_gate_result,
-    dogfood_generated_ci_cockpit_run_from_surfaces, dogfood_language_preview_run,
-    dogfood_language_preview_scenarios, dogfood_pr_inline_comment_run,
-    dogfood_pr_inline_comment_scenarios, dogfood_pr_review_front_panel_run,
-    dogfood_pr_review_front_panel_scenarios, dogfood_push_python_quality_ratio_json,
-    dogfood_push_python_ranked_findings_json, dogfood_python_no_action_eval_scenarios,
-    dogfood_python_ranked_findings, dogfood_python_real_repo_eval_scenarios,
-    dogfood_python_static_limit_eval_scenarios, dogfood_report_json, dogfood_report_markdown,
-    dogfood_report_packet_index_run, dogfood_report_packet_index_scenarios, dogfood_report_status,
+    GENERATED_CI_FIRST_ACTION_REPAIR, GENERATED_CI_FRONT_PANEL_REPAIR,
+    GENERATED_CI_PACKET_INDEX_REPAIR, TypeScriptBunUbCalibrationCase,
+    artifact_router_path_violation, bun_ub_calibration_report_markdown,
+    bun_ub_calibration_report_value, bun_ub_preview_summary_markdown,
+    bun_ub_preview_summary_report_value, configured_bridge_inventory_markdown,
+    configured_bridge_inventory_report_value, cross_language_oracle_graph_cases,
+    cross_language_oracle_graph_corpus_path, dogfood_bun_ub_cross_language_scenarios,
+    dogfood_class_counts, dogfood_editor_first_pr_bridge_run,
+    dogfood_editor_first_pr_bridge_scenarios, dogfood_editor_gap_cockpit_run,
+    dogfood_editor_gap_cockpit_scenarios, dogfood_failed_families, dogfood_first_action_run,
+    dogfood_first_action_scenarios, dogfood_first_pr_metrics, dogfood_first_pr_run,
+    dogfood_first_pr_scenarios, dogfood_gate_adoption_run, dogfood_gate_adoption_scenarios,
+    dogfood_gate_result, dogfood_generated_ci_cockpit_run_from_surfaces,
+    dogfood_language_preview_run, dogfood_language_preview_scenarios,
+    dogfood_pr_inline_comment_run, dogfood_pr_inline_comment_scenarios,
+    dogfood_pr_review_front_panel_run, dogfood_pr_review_front_panel_scenarios,
+    dogfood_push_python_quality_ratio_json, dogfood_push_python_ranked_findings_json,
+    dogfood_python_no_action_eval_scenarios, dogfood_python_ranked_findings,
+    dogfood_python_real_repo_eval_scenarios, dogfood_python_static_limit_eval_scenarios,
+    dogfood_report_json, dogfood_report_markdown, dogfood_report_packet_index_run,
+    dogfood_report_packet_index_scenarios, dogfood_report_status,
     dogfood_typescript_false_actionable_audit_summary,
     dogfood_typescript_preview_repair_loop_scenarios, finding_alignment_verify_command_is_missing,
     front_panel_case_inputs, json_number_after, parse_bun_ub_preview_summary_args,
@@ -334,9 +341,10 @@ use policy::{
     check_allow_attributes, check_changelog_fragments, check_ci_lane_whitelist,
     check_cli_exit_contract, check_covered_by, check_doc_roles, check_droid_review_config,
     check_executable_files, check_file_policy, check_local_context, check_network_policy,
-    check_no_panic_family, check_packaged_readme, check_positioning_language, check_process_policy,
-    check_product_copy, check_proof_packs, check_release_targets, check_static_language,
-    check_text_encoding, check_user_text, check_workflows, qualify_python_wheelhouse,
+    check_no_panic_family, check_package_content, check_packaged_readme,
+    check_positioning_language, check_process_policy, check_product_copy, check_proof_packs,
+    check_release_targets, check_static_language, check_text_encoding, check_user_text,
+    check_workflows, qualify_python_wheelhouse,
 };
 use public_api_surface::public_api_surface;
 #[cfg(test)]
@@ -606,7 +614,11 @@ fn ci_fast() -> Result<(), String> {
 }
 
 fn ci_fast_with_envs(envs: &[(&str, &str)]) -> Result<(), String> {
-    run_with_envs("cargo", &["fmt", "--check"], envs)?;
+    workspace_format::run(workspace_format::FormatStep {
+        check: true,
+        envs,
+        diagnostics: None,
+    })?;
     run_with_envs("cargo", &["check", "--workspace", "--all-targets"], envs)?;
     run_with_envs("cargo", &["test", "--workspace"], envs)?;
     run_policy_checks()
@@ -660,6 +672,7 @@ const PRECOMMIT_GATE_COMMANDS: &[&str] = &[
     "check-ripr-agent-disposition",
     "check-proof-packs",
     "check-release-targets",
+    "check-package-content",
     "check-dependencies",
     "check-process-policy",
     "check-network-policy",
@@ -694,7 +707,7 @@ fn precommit_policy(
         repo_policy::verify_preflight(Path::new(path))?;
     }
     precommit_formatting::run(collect_all, || {
-        run("cargo", &["fmt", "--check"]).map(|_| ())
+        workspace_format::run(workspace_format::FormatStep::new(true))
     })?;
     if collect_all {
         policy::check_policy_all()?;
@@ -804,6 +817,7 @@ fn precommit_policy_remaining(
     check_ripr_agent_disposition()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     if !collect_all {
         check_process_policy()?;
@@ -827,10 +841,12 @@ fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
     let Some(trigger) = golden_staleness_trigger(&changed) else {
-        println!("goldens check: skipped, no output-surface or golden file changed vs origin/main");
+        println!(
+            "goldens check: skipped, no output-surface or golden file in the selected change set"
+        );
         return schema_producer_sweep::precommit_schema_sweep(&changed);
     };
-    println!("goldens check: running because `{trigger}` changed vs origin/main");
+    println!("goldens check: running because `{trigger}` is in the selected change set");
     match goldens_check_for_precommit()? {
         PrecommitGoldens::Verified => {
             println!("goldens check: pass");
@@ -918,7 +934,7 @@ fn check_fast_in(repository_root: &Path) -> Result<(), String> {
     }
 
     let body = format!(
-        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: not run by check-fast (neither workspace nor impacted-package tests); an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
+        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: see Ran for targeted contract cases. Workspace and impacted-package suites are outside this command; an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
         selection.diagnostic(),
         ran.iter()
             .map(|g| format!("- {g}"))
@@ -950,8 +966,19 @@ fn check_fast_gates(
     child_diagnostics: &mut Vec<run::CommandDiagnostic>,
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
+    if check_fast_cli::selects_docs_history(changed) {
+        check_fast_cli::docs_history(child_diagnostics)?;
+        ran.push(check_fast_cli::DOCS_GATE);
+    } else {
+        skipped
+            .push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
+    }
     // Always run: these are cheap and catch cross-cutting drift.
-    run::run_diagnostic("cargo", &["fmt", "--check"], child_diagnostics)?;
+    workspace_format::run(workspace_format::FormatStep {
+        check: true,
+        envs: &[],
+        diagnostics: Some(&mut *child_diagnostics),
+    })?;
     ran.push("fmt --check");
     check_static_language()?;
     ran.push("check-static-language");
@@ -970,10 +997,10 @@ fn check_fast_gates(
     // #8631: keep the existing cross-file help/parser validator in the
     // focused path, before the broader compilation-bearing Rust gates.
     if categories.cli_help {
-        check_fast_cli::run(child_diagnostics)?;
-        ran.push(check_fast_cli::GATE);
+        check_fast_cli::cli_help(child_diagnostics)?;
+        ran.push(check_fast_cli::CLI_GATE);
     } else {
-        skipped.push(check_fast_cli::GATE);
+        skipped.push(check_fast_cli::CLI_GATE);
     }
 
     // Conditional gates based on changed file categories.
@@ -1158,11 +1185,18 @@ fn categorize_changed_files(files: &[String]) -> ChangedFileCategories {
         policy: files
             .iter()
             .any(|f| f.starts_with("policy/") || f.starts_with(".ripr/")),
-        fixture: files.iter().any(|f| f.starts_with("fixtures/")),
+        // The floor is the fixture gates' denominator: an edit that removes a
+        // line from it must meet the gate that reads it (#15925).
+        fixture: files.iter().any(|f| {
+            f.starts_with("fixtures/") || f == fixture_contracts::FIXTURE_DENOMINATOR_FLOOR_PATH
+        }),
     }
 }
 
 fn changed_files_vs_base(root: &Path) -> Result<Vec<String>, String> {
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(root)? {
+        return Ok(scope.paths());
+    }
     git_changed_files(root, "origin/main...HEAD")
 }
 
@@ -1323,6 +1357,10 @@ mod check_fast_selector_tests {
             assert!(!categories.rust_src, "{path}");
             assert_eq!(categories.fixture, path.starts_with("fixtures/"), "{path}");
         }
+        // #15925: a floor-only edit selects the gate that reads the floor.
+        let floor = categorize_changed_files(&["policy/fixture-denominator-floor.txt".to_string()]);
+        assert!(floor.fixture && floor.policy);
+        assert!(!categorize_changed_files(&["policy/other.txt".to_string()]).fixture);
     }
 
     fn run_fixture_git(root: &std::path::Path, args: &[&str]) -> Result<(), String> {
@@ -1870,6 +1908,7 @@ fn run_policy_checks() -> Result<(), String> {
     check_generated_clean()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     check_process_policy()?;
     check_network_policy()?;
@@ -2128,6 +2167,19 @@ fn check_vsix_inventory(
             shown.join(", ")
         ));
     }
+    let test_input: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .filter(|name| is_extension_test_input(name))
+        .collect();
+    if !test_input.is_empty() {
+        let shown: Vec<&str> = test_input.iter().take(5).copied().collect();
+        return Err(format!(
+            "carries {} extension test entries (first: {}); compiled tests, test fixtures and test build configs stay out of the shipped extension (#15216)",
+            test_input.len(),
+            shown.join(", ")
+        ));
+    }
     if entries.len() > max_entries {
         return Err(format!(
             "carries {} entries, above the {max_entries}-entry bound",
@@ -2154,6 +2206,41 @@ fn is_workspace_build_output(name: &str) -> bool {
         return true;
     }
     name.ends_with(".rlib") || name.ends_with(".rmeta")
+}
+
+/// Rejects the extension's own development tests in the packaged extension
+/// (#15216). `tsc -p editors/vscode` compiles `test/**` beside `src/**` into
+/// `out/`, so only `.vscodeignore` keeps `out/test/**` out; this reads the
+/// real archive members instead. Production dependencies under
+/// `extension/node_modules/` are their authors' layout and are not judged.
+fn is_extension_test_input(name: &str) -> bool {
+    let Some(own) = name.strip_prefix("extension/") else {
+        return false;
+    };
+    if own.starts_with("node_modules/") {
+        return false;
+    }
+    match own.rsplit_once('/') {
+        Some((dir, file)) => {
+            if dir.split('/').any(|segment| {
+                matches!(
+                    segment,
+                    "test" | "tests" | "__tests__" | "test-fixtures" | "fixtures"
+                )
+            }) {
+                return true;
+            }
+            [".test.", ".spec."]
+                .iter()
+                .any(|marker| file.contains(marker))
+        }
+        None => {
+            (own.starts_with("tsconfig") && own.ends_with(".json"))
+                || [".test.", ".spec."]
+                    .iter()
+                    .any(|marker| own.contains(marker))
+        }
+    }
 }
 
 /// `vsce package` ships `editors/vscode/LICENSE` as this archive member.
@@ -2705,7 +2792,7 @@ fn make_hook_executable(path: &Path) -> Result<(), String> {
 
 fn shape() -> Result<(), String> {
     ensure_reports_dir()?;
-    run("cargo", &["fmt"])?;
+    workspace_format::run(workspace_format::FormatStep::new(false))?;
     let sorted = sort_allowlist_files()?;
     // Surface the tracked-file rewrites before the contributor commits: a
     // silent `policy/*.txt` / `.ripr/*.txt` rewrite is a surprising diff in
@@ -3131,8 +3218,17 @@ fn flush_workflow_step_invocations(
 fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> {
     // The maintained preflight discharges this existing command obligation
     // through the same implementation; no second command catalogue is added.
-    if line == "cargo policy preflight" {
+    if matches!(
+        line,
+        "cargo policy preflight"
+            | "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"
+    ) {
         return Some(("check-agent-skills".to_string(), String::new()));
+    }
+    // The measured gate expands only this alias to capture Cargo's real unit
+    // records; its workflow contract still pins the native failure exit.
+    if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
+        return Some(("ci-policy".to_string(), String::new()));
     }
     if line.contains("|| true") {
         return None;
@@ -5911,7 +6007,7 @@ fn receipts_report_markdown(
 }
 
 fn precommit_report_body() -> String {
-    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
+    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
 }
 
 /// Compose the check-pr report for either terminal state (#3036). One
@@ -6089,6 +6185,7 @@ fn check_allow_attributes_impl() -> Result<(), String> {
     let guarded = guarded_allow_attribute_lints();
     let mut counts = BTreeMap::<(String, String), Vec<usize>>::new();
 
+    let mut violations = Vec::new();
     for path in tracked_files()? {
         if !path.ends_with(".rs") {
             continue;
@@ -6098,6 +6195,17 @@ fn check_allow_attributes_impl() -> Result<(), String> {
             continue;
         }
         let text = read_text_lossy(file_path)?;
+        // Fixture inputs model other crates and do not inherit the workspace lints.
+        if !is_fixture_path(&path)
+            && !path.starts_with("crates/ripr/tests/fixtures/")
+            && !path.starts_with("tools/repo-policy/tests/fixtures/")
+        {
+            for (line, lint) in unguarded_allows_without_reason(&text, &guarded) {
+                violations.push(format!(
+                    "{path}:{line} allow({lint}) needs a written reason"
+                ));
+            }
+        }
         for (line, attribute) in guarded_allow_attributes_in_text(&text, &guarded) {
             counts
                 .entry((path.clone(), attribute))
@@ -6106,7 +6214,9 @@ fn check_allow_attributes_impl() -> Result<(), String> {
         }
     }
 
-    let violations = allow_attribute_budget_violations(&allowlist, &counts, &guarded);
+    violations.extend(allow_attribute_budget_violations(
+        &allowlist, &counts, &guarded,
+    ));
 
     finish_policy_report(
         PolicyReportSpec {
@@ -7217,6 +7327,16 @@ fn validate_trace_behavior(
         }
     };
 
+    if let Some(spec) = behavior.spec.as_deref().filter(|_| spec_status.is_some()) {
+        validate_semantic_intent(
+            behavior,
+            id,
+            &read_text_lossy(Path::new(spec))?,
+            violations,
+            advisories,
+        );
+    }
+
     validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
     validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
     validate_trace_paths(id, "code", &behavior.code, violations, advisories);
@@ -7254,12 +7374,144 @@ fn validate_trace_behavior(
     Ok(())
 }
 
-fn has_explicit_planned_test_mapping(text: &str) -> bool {
-    let mut in_mapping = false;
-    let mut planned_list = false;
+/// Match registration rows to the declared controls in the spec's acceptance section.
+/// The stable identity is the behavior ID plus the HTML anchor, independent of its path.
+fn validate_semantic_intent(
+    behavior: &TraceBehavior,
+    id: &str,
+    spec: &str,
+    violations: &mut Vec<String>,
+    advisories: &mut Vec<String>,
+) {
+    // Pilot membership is independent of authored anchors: removing every anchor
+    // and mapping must not silently return a migrated spec to legacy validation.
+    let pilot = matches!(id, "RIPR-SPEC-0395" | "RIPR-SPEC-0397");
+    if !pilot
+        && !spec.contains("<a id=\"intent-")
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+    let mut expected = BTreeSet::new();
+    let mut preceding_anchor = false;
+    for line in visible_spec_lines(spec)
+        .skip_while(|line| line.trim_end() != "## Acceptance Examples")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter(|line| !line.trim().is_empty())
+    {
+        // Up to three leading spaces are allowed on Markdown list markers and
+        // ATX headings. Four spaces (or a leading tab) can introduce code.
+        let start = line.trim_start_matches(' ');
+        if line.len() - start.len() > 3 || start.starts_with('\t') {
+            preceding_anchor = false;
+            continue;
+        }
+        let list_item = acceptance_list_item(start);
+        let example = list_item.unwrap_or(start);
+        let marker = example
+            .strip_prefix("<a id=\"")
+            .and_then(|tail| tail.split_once("\"></a>"))
+            .filter(|(anchor, _)| anchor.starts_with("intent-"));
+        if pilot
+            && ((list_item.is_some() && marker.is_none())
+                || (start.starts_with("### ") && !preceding_anchor))
+        {
+            violations.push(format!(
+                "{id} acceptance example is missing its semantic anchor: {line}"
+            ));
+        }
+        preceding_anchor =
+            list_item.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
+        if let Some((anchor, _)) = marker
+            && !expected.insert(anchor.to_owned())
+        {
+            violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
+        }
+    }
+    if !pilot
+        && expected.is_empty()
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+
+    if expected.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration has no acceptance anchors"
+        ));
+    }
+    let mut registered = BTreeSet::new();
+    let mut planned_rows = Vec::new();
+    for row in &behavior.semantic_intent {
+        let (anchor, state) = row.split_once(' ').unwrap_or((row, ""));
+        if !expected.contains(anchor) {
+            violations.push(format!("{id} stale semantic intent {anchor}"));
+        }
+        if !registered.insert(anchor) {
+            violations.push(format!("{id} duplicate semantic intent {anchor}"));
+        }
+        let intended = if anchor.starts_with("intent-non-claim-") {
+            "not_proven"
+        } else if anchor.starts_with("intent-not-applicable-") {
+            "not_applicable"
+        } else if anchor.starts_with("intent-positive-") || anchor.starts_with("intent-negative-") {
+            "planned_fixture"
+        } else {
+            violations.push(format!("{id} invalid semantic control {anchor}"));
+            continue;
+        };
+        if state != intended {
+            violations.push(format!("{id} {anchor}: expected {intended}, found {state}"));
+        } else {
+            planned_rows.push(format!("{id} #{anchor} {state}"));
+        }
+    }
+    planned_rows.sort();
+    advisories.extend(planned_rows);
+    for anchor in expected
+        .iter()
+        .filter(|anchor| !registered.contains(anchor.as_str()))
+    {
+        violations.push(format!("{id} missing semantic intent {anchor}"));
+    }
+    if !behavior.fixtures.is_empty() || !behavior.code.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration cannot claim implemented fixtures or code"
+        ));
+    }
+    let tests: BTreeSet<_> = behavior.tests.iter().collect();
+    let format_only: BTreeSet<_> = behavior.spec_format_only.iter().collect();
+    if tests != format_only {
+        violations.push(format!(
+            "{id} spec-only tests must be explicitly classified spec_format_only"
+        ));
+    }
+    for reference in format_only {
+        advisories.push(format!("{id} {reference} spec_format_only"));
+    }
+}
+
+fn acceptance_list_item(line: &str) -> Option<&str> {
+    let rest = if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        rest
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        line[digits..].strip_prefix(['.', ')'])?
+    };
+    rest.starts_with([' ', '\t'])
+        .then(|| rest.trim_start_matches([' ', '\t']))
+}
+
+fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
-    for line in text.lines() {
+    text.lines().filter_map(move |line| {
         let fence_text = line.trim_start_matches(' ');
         let fence_indent = line.len() - fence_text.len();
         if let Some((delimiter, length)) = fence {
@@ -7272,7 +7524,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
             {
                 fence = None;
             }
-            continue;
+            return None;
         }
         if !comment
             && fence_indent <= 3
@@ -7287,7 +7539,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 delimiter,
                 fence_text.chars().take_while(|ch| *ch == delimiter).count(),
             ));
-            continue;
+            return None;
         }
         let mut visible = String::new();
         let mut remainder = line;
@@ -7307,6 +7559,14 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 break;
             }
         }
+        Some(visible)
+    })
+}
+
+fn has_explicit_planned_test_mapping(text: &str) -> bool {
+    let mut in_mapping = false;
+    let mut planned_list = false;
+    for visible in visible_spec_lines(text) {
         let trimmed = visible.trim();
         if trimmed.is_empty() {
             continue;
@@ -7613,6 +7873,8 @@ fn load_traceability_behaviors(
         base.code.extend(extend.code);
         base.outputs.extend(extend.outputs);
         base.metrics.extend(extend.metrics);
+        base.semantic_intent.extend(extend.semantic_intent);
+        base.spec_format_only.extend(extend.spec_format_only);
     }
     Ok((merged, violations))
 }
@@ -7754,6 +8016,8 @@ fn assign_trace_array(
         "code" => behavior.code = values,
         "outputs" => behavior.outputs = values,
         "metrics" => behavior.metrics = values,
+        "semantic_intent" => behavior.semantic_intent = values,
+        "spec_format_only" => behavior.spec_format_only = values,
         _ => violations.push(format!(
             "traceability line {line_number} uses unsupported array field `{key}`"
         )),
@@ -14590,6 +14854,9 @@ fn check_architecture() -> Result<(), String> {
     // #2958: ratchet against new inline consumer evidence-state literals.
     violations.extend(policy::evidence_state_literals::violations(&files)?);
 
+    // #15193: ratchet against new inline test modules in the published crates.
+    violations.extend(policy::inline_test_modules::violations(&files)?);
+
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
         if !file.starts_with("crates/ripr/src/") || !file.ends_with(".rs") {
@@ -14625,7 +14892,7 @@ fn check_architecture() -> Result<(), String> {
             ],
             rerun_command: "cargo xtask check-architecture",
             exception_template: Some(
-                "glob|forbidden_pattern|reason\n!path|forbidden_pattern|reason (scoped exception: a literal tracked-file path, never a glob; suppresses only the exact pattern in exactly that path; an exception that matches no current violation fails the gate as stale)",
+                "glob|forbidden_pattern|reason\n!path|forbidden_pattern|reason (scoped exception: a literal tracked-file path, never a glob; suppresses only the exact pattern in exactly that path; an exception that matches no current violation fails the gate as stale)\n!cfg(test):path|forbidden_pattern|reason (only inside top-level #[cfg(test)] items)",
             ),
         },
         &violations,
@@ -14642,7 +14909,8 @@ fn check_architecture() -> Result<(), String> {
 /// (#4146). An exception that suppresses nothing is itself a violation,
 /// mirroring the count-policy stale/orphan convention (#2413): exception
 /// budget that matches nothing is invisible slack, so the entry must be
-/// removed or the denied usage restored.
+/// removed or the denied usage restored. The `!cfg(test):path` form counts
+/// only occurrences inside parser-identified top-level test items.
 fn architecture_rule_violations(
     records: &[Vec<String>],
     file_texts: &[(String, String)],
@@ -14663,18 +14931,26 @@ fn architecture_rule_violations(
             if !glob_matches(glob, path) || !text.contains(forbidden) {
                 continue;
             }
-            let exception_index =
-                exceptions
-                    .iter()
-                    .position(|(exception_path, exception_pattern, _)| {
-                        exception_pattern == forbidden && exception_path == path
-                    });
-            match exception_index {
-                Some(index) => suppressed[index] = true,
-                None => violations.push(format!(
-                    "{path} contains forbidden architecture pattern `{forbidden}`\n  reason: {reason}"
-                )),
+            if let Some(index) = exceptions.iter().position(|(selector, pattern, _)| {
+                pattern == forbidden
+                    && selector.strip_prefix("cfg(test):").unwrap_or(selector) == path
+            }) {
+                if !exceptions[index].0.starts_with("cfg(test):") {
+                    suppressed[index] = true;
+                    continue;
+                }
+                // The parser scans malformed source verbatim. A production match
+                // still fails even when another match uses the test exception.
+                let production = rust_region_scan::production_text_regions(text);
+                let production_count = production.text.matches(forbidden).count();
+                suppressed[index] = production_count < text.matches(forbidden).count();
+                if production_count == 0 {
+                    continue;
+                }
             }
+            violations.push(format!(
+                "{path} contains forbidden architecture pattern `{forbidden}`\n  reason: {reason}"
+            ));
         }
     }
 
@@ -14850,48 +15126,153 @@ mod architecture_rule_tests {
     }
 
     #[test]
-    fn output_cli_back_edge_rule_rejects_a_production_import_and_allows_only_the_scoped_test_path()
+    fn cli_exceptions_allow_test_fixtures_and_imports_but_reject_production_imports()
     -> Result<(), String> {
         let policy_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/architecture.txt");
         let records =
             super::read_pipe_records(super::path_to_utf8(&policy_path, "architecture policy")?, 3)?;
-        let required_paths = [
-            "crates/ripr/src/output/**",
-            "!crates/ripr/src/output/first_pr.rs",
+        let paths = [
+            "crates/ripr/src/app/impacted_evidence.rs",
+            "crates/ripr/src/app/pr_evidence.rs",
+            "crates/ripr/src/app/pr_summary/mod.rs",
+            "crates/ripr/src/app/ripr_plus.rs",
+            "crates/ripr/src/output/first_pr.rs",
         ];
+        // #15193 moves each owner's tests to its owner-local `tests.rs`, and
+        // the exception follows them there as a plain `!` row. Either layout
+        // keeps the exception off the production owner.
+        let test_file = |path: &str| match path.strip_suffix("/mod.rs") {
+            Some(dir) => format!("{dir}/tests.rs"),
+            None => format!("{}/tests.rs", path.trim_end_matches(".rs")),
+        };
         let records = records
             .into_iter()
             .filter(|record| {
-                required_paths.contains(&record[0].as_str()) && record[1] == "crate::cli"
+                let selector = record[0].as_str();
+                record[1] == "crate::cli"
+                    && (matches!(
+                        selector,
+                        "crates/ripr/src/app/**" | "crates/ripr/src/output/**"
+                    ) || selector
+                        .strip_prefix("!cfg(test):")
+                        .or_else(|| selector.strip_prefix('!'))
+                        .is_some_and(|path| {
+                            paths.contains(&path)
+                                || paths.iter().any(|owner| test_file(owner) == path)
+                        }))
             })
             .collect::<Vec<_>>();
-        for path in required_paths {
+        for path in paths {
             assert!(
-                records.iter().any(|record| record[0] == path),
-                "policy/architecture.txt must retain {path}|crate::cli"
+                !records.iter().any(|record| record[0] == format!("!{path}")),
+                "{path} must not hold a whole-file crate::cli exception"
             );
         }
-        let violations = architecture_rule_violations(
-            &records,
-            &[
-                (
-                    "crates/ripr/src/output/first_pr/options.rs".to_string(),
-                    "use crate::cli::unknown_argument;".to_string(),
-                ),
-                (
-                    "crates/ripr/src/output/first_pr.rs".to_string(),
-                    "crate::cli::commands::first_pr::first_pr(args)".to_string(),
-                ),
-            ],
+        let inline = r#"#[cfg(test)] mod tests {
+            const FIXTURE: &str = "use crate::cli::parse_options;";
+            use crate::cli::parse_options;
+        }"#;
+        let moved = "const FIXTURE: &str = \"use crate::cli::parse_options;\";\nuse crate::cli::parse_options;\n";
+        let mut files = Vec::new();
+        for path in paths {
+            let scoped = records
+                .iter()
+                .any(|record| record[0] == format!("!cfg(test):{path}"));
+            let relocated = records
+                .iter()
+                .any(|record| record[0] == format!("!{}", test_file(path)));
+            assert!(
+                scoped != relocated,
+                "{path}: expected exactly one crate::cli test exception"
+            );
+            if scoped {
+                files.push((path.to_owned(), inline.to_owned()));
+            } else {
+                files.push((path.to_owned(), "#[cfg(test)]\nmod tests;\n".to_owned()));
+                files.push((test_file(path), moved.to_owned()));
+            }
+        }
+        assert_eq!(
+            architecture_rule_violations(&records, &files),
+            Vec::<String>::new()
         );
+
+        // A production import in the owner itself stays denied.
+        for path in paths {
+            let mut mixed = files.clone();
+            let owner = mixed
+                .iter_mut()
+                .find(|(file, _)| file == path)
+                .ok_or_else(|| format!("{path} missing from the fixture"))?;
+            owner.1.push_str(" use crate::cli::parse_options;");
+            let violations = architecture_rule_violations(&records, &mixed);
+            assert_eq!(violations.len(), 1, "{path}: {violations:?}");
+            assert!(
+                violations[0].starts_with(&format!(
+                    "{path} contains forbidden architecture pattern `crate::cli`"
+                )),
+                "{violations:?}"
+            );
+        }
+
+        let mut with_sibling = files.clone();
+        let sibling = "crates/ripr/src/output/first_pr/options.rs";
+        with_sibling.push((sibling.to_owned(), inline.to_owned()));
+        let violations = architecture_rule_violations(&records, &with_sibling);
         assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(
-            violations[0].contains("first_pr/options.rs"),
-            "{violations:?}"
-        );
+        assert!(violations[0].contains(sibling), "{violations:?}");
         Ok(())
     }
+
+    #[test]
+    fn test_exception_requires_a_match_in_a_parsed_test_item() {
+        let records = [
+            record(BROAD_RULE),
+            record(&format!(
+                "!cfg(test):{RUNNER_TESTS_PATH}|crate::output|test fixture"
+            )),
+        ];
+        for source in [
+            "// #[cfg(test)]\nuse crate::output;",
+            "#[cfg(any(test, unix))] use crate::output;",
+            "#[cfg(test)] mod broken { use crate::output;",
+        ] {
+            let violations = architecture_rule_violations(
+                &records,
+                &[(RUNNER_TESTS_PATH.to_owned(), source.to_owned())],
+            );
+            assert_eq!(violations.len(), 2, "{source}: {violations:?}");
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("forbidden architecture pattern")),
+                "{violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("is stale")),
+                "{violations:?}"
+            );
+        }
+    }
+}
+
+/// Reads every Rust file under `scan_root` and returns the out-of-line test
+/// files and directories `rust_region_scan::out_of_line_test_exemptions`
+/// derives from their module declarations (#15193).
+fn out_of_line_test_files(
+    files: &[String],
+    scan_root: &str,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let mut sources = Vec::new();
+    for file in files {
+        if file.starts_with(scan_root) && file.ends_with(".rs") {
+            sources.push((file.clone(), read_text_lossy(Path::new(file))?));
+        }
+    }
+    Ok(rust_region_scan::out_of_line_test_exemptions(
+        files, &sources,
+    ))
 }
 
 /// #3534: Rust source-role authority. Producer modules derive source role
@@ -14924,12 +15305,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// the reason it is not a role authority. New entries need the reason in
     /// the surrounding code and a review that the check stays display- or
     /// identity-scoped.
-    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 9] = [
-        (
-            "crates/ripr/src/output/related_test_role_tests.rs",
-            "\"#[cfg(test)]\"",
-            "#5563 source-text guard strips test modules from production text it scans for miss-based eligibility; it decides no analysis role",
-        ),
+    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 6] = [
         (
             "crates/ripr/src/output/review_comments/placement.rs",
             "starts_with(\"tests",
@@ -14959,16 +15335,6 @@ fn check_rust_source_role_authority() -> Result<(), String> {
             "crates/ripr/src/analysis/classify/related_tests.rs",
             "starts_with(\"tests",
             "package_prefix/package_scope derive package identity from paths, which the source-role contract explicitly permits; they do not classify role",
-        ),
-        (
-            "crates/ripr/src/analysis/classify/owner_pin/tests.rs",
-            "\"#[cfg(test)]\"",
-            "owner-pin collectability preservation fixture in the cfg(test)-gated tests module; source spelling is input data, while cfg_predicates owns the production availability decision (#4478)",
-        ),
-        (
-            "crates/ripr/src/lsp/tests.rs",
-            "\"#[cfg(test)]\"",
-            "LSP test fixtures split source text on the attribute spelling; the string is test data, not a role decision",
         ),
     ];
     /// Rules: (pattern, owner guidance). Patterns are matched as plain
@@ -15039,10 +15405,17 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     ];
 
     let files = tracked_files()?;
+    // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
+    // Such a file is test code as a whole, exactly like the interior of the
+    // inline module it replaces, so it gets the same exemption.
+    let (test_files, test_dirs) = out_of_line_test_files(&files, SCAN_ROOT)?;
     let mut violations = Vec::new();
     let mut fallbacks = Vec::new();
     for file in &files {
         if !file.starts_with(SCAN_ROOT) || !file.ends_with(".rs") {
+            continue;
+        }
+        if test_files.contains(file) || test_dirs.iter().any(|dir| file.starts_with(dir.as_str())) {
             continue;
         }
         if OUT_OF_SCOPE_PREFIXES
@@ -15137,9 +15510,12 @@ const REPAIR_PACKET_AUTHORITY_PATH: &str = "crates/ripr/src/analysis/repair_rout
 /// Declared compatibility consumers that legitimately read readiness
 /// internals: the evidence-record renderer (the PR 1 re-export site for the
 /// cross-language helpers) and the targeted-rerun parity comparison, which
-/// diffs producer readiness structs field by field.
-const REPAIR_PACKET_AUTHORITY_COMPAT_PATHS: [&str; 2] = [
+/// diffs producer readiness structs field by field. The evidence-record
+/// renderer's owner-local test module (#15193) asserts against the same
+/// internals.
+const REPAIR_PACKET_AUTHORITY_COMPAT_PATHS: [&str; 3] = [
     "crates/ripr/src/output/evidence_record.rs",
+    "crates/ripr/src/output/evidence_record/tests.rs",
     "crates/ripr/src/cli/rerun.rs",
 ];
 const REPAIR_PACKET_AUTHORITY_FORBIDDEN_CALLS: [&str; 2] =
@@ -15360,6 +15736,10 @@ fn read_pipe_records(path: &str, field_count: usize) -> Result<Vec<Vec<String>>,
     Ok(records)
 }
 
+/// The producer of `pilot-summary.json`'s `next.repair_start_premise.state`
+/// (#16409).
+const PILOT_COMPLETE_RENDER: &str = "crates/ripr/src/output/pilot/render/complete.rs";
+
 fn check_output_contracts() -> Result<(), String> {
     let records = read_pipe_records("policy/output_contracts.txt", 3)?;
     let mut domain = String::new();
@@ -15386,6 +15766,7 @@ fn check_output_contracts() -> Result<(), String> {
     let mutation_calibration =
         read_text_lossy(Path::new("crates/ripr/src/output/mutation_calibration.rs"))?;
     let swarm_ingest = read_text_lossy(Path::new("crates/ripr/src/output/swarm_ingest.rs"))?;
+    let pilot_complete = read_text_lossy(Path::new(PILOT_COMPLETE_RENDER))?;
     let mut json_output = String::new();
     for path in [
         "crates/ripr/src/output/json/mod.rs",
@@ -15526,6 +15907,22 @@ fn check_output_contracts() -> Result<(), String> {
                 require_contract_value(
                     "domain (crates/ripr-contract/src/domain + crates/ripr/src/domain)",
                     &domain,
+                    value,
+                    kind,
+                    &mut violations,
+                );
+                require_contract_value(
+                    "docs/OUTPUT_SCHEMA.md",
+                    &schema,
+                    value,
+                    kind,
+                    &mut violations,
+                );
+            }
+            "pilot_repair_start_state" => {
+                require_contract_value(
+                    PILOT_COMPLETE_RENDER,
+                    &pilot_complete,
                     value,
                     kind,
                     &mut violations,
@@ -17419,77 +17816,9 @@ fn missing_anchor_violation(
     ))
 }
 
-/// The anchor GitHub gives a heading whose text is `text`.
-///
-/// GitHub lowercases the text, turns each space into `-`, and drops every other
-/// character that is not a letter, digit, `_` or `-`. Dropping rather than
-/// collapsing is load-bearing: an em-dash or a slash surrounded by spaces
-/// leaves both of those spaces behind and so produces a doubled dash, which
-/// links into this repository's own headings depend on.
-fn heading_slug(text: &str) -> String {
-    let mut slug = String::new();
-    for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
-            slug.extend(ch.to_lowercase());
-        } else if ch == ' ' {
-            slug.push('-');
-        }
-    }
-    slug
-}
-
-/// Every anchor the headings of `text` offer.
-///
-/// Headings that slugify the same way are numbered the way GitHub numbers them:
-/// the first keeps the bare slug and later ones gain `-1`, `-2`, and so on.
-fn heading_slugs(text: &str) -> BTreeSet<String> {
-    let mut slugs = BTreeSet::new();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut in_fence = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let Some(title) = atx_heading_title(trimmed) else {
-            continue;
-        };
-        let base = heading_slug(title);
-        let count = seen.entry(base.clone()).or_insert(0);
-        let slug = if *count == 0 {
-            base
-        } else {
-            format!("{base}-{count}")
-        };
-        *count += 1;
-        slugs.insert(slug);
-    }
-    slugs
-}
-
-/// The heading text of an ATX heading line, or `None` when `trimmed` is not one.
-fn atx_heading_title(trimmed: &str) -> Option<&str> {
-    let rest = trimmed.trim_start_matches('#');
-    let level = trimmed.len() - rest.len();
-    if level == 0 || level > 6 {
-        return None;
-    }
-    if !rest.is_empty() && !rest.starts_with(' ') {
-        // `#hashtag` is body text, not a heading.
-        return None;
-    }
-    let title = rest.trim();
-    // A closing sequence of hashes is decoration when a space precedes it.
-    let without_closing = title.trim_end_matches('#');
-    if without_closing.len() < title.len() && without_closing.ends_with(' ') {
-        return Some(without_closing.trim_end());
-    }
-    Some(title)
-}
+#[cfg(test)]
+use repo_policy::markdown_headings::heading_slug;
+use repo_policy::markdown_headings::heading_slugs;
 
 fn next_checkpoints_from_capabilities(text: &str) -> Result<Vec<String>, String> {
     let mut checkpoints = Vec::new();
@@ -18218,123 +18547,6 @@ fn is_deletion_only(change: &ChangedPath) -> bool {
             .statuses
             .iter()
             .all(|status| status.chars().all(|character| character == 'D'))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LedgerLintEntry {
-    name: String,
-    level: String,
-    activate_when_msrv: Option<String>,
-    reason: Option<String>,
-    blocked_by: Option<String>,
-    block_line: usize,
-    is_planned: bool,
-}
-
-/// Parse `[[active.<group>]]` and `[[planned]]` blocks out of
-/// `policy/clippy-lints.toml`. Returns the entries in source order.
-fn parse_clippy_lints_ledger(text: &str) -> (Vec<LedgerLintEntry>, Vec<String>) {
-    let mut entries = Vec::new();
-    let mut violations = Vec::new();
-    let mut current: Option<LedgerLintEntry> = None;
-
-    fn flush(
-        current: &mut Option<LedgerLintEntry>,
-        entries: &mut Vec<LedgerLintEntry>,
-        violations: &mut Vec<String>,
-    ) {
-        if let Some(entry) = current.take() {
-            if entry.name.is_empty() {
-                violations.push(format!(
-                    "policy/clippy-lints.toml:{} entry missing required `name`",
-                    entry.block_line
-                ));
-                return;
-            }
-            if entry.level.is_empty() {
-                violations.push(format!(
-                    "policy/clippy-lints.toml:{} entry `{}` missing required `level`",
-                    entry.block_line, entry.name
-                ));
-                return;
-            }
-            entries.push(entry);
-        }
-    }
-
-    for (index, raw) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("[[") {
-            let header = rest.trim_end_matches(']').trim_end_matches('[').trim();
-            // Only reset when we cross into a new array-of-tables that
-            // matters to the lint policy. Other top-level tables (like
-            // `[policy]`) are flushed too so the next array-of-tables starts
-            // clean.
-            flush(&mut current, &mut entries, &mut violations);
-            let is_active = header.starts_with("active.");
-            let is_planned = header == "planned";
-            if is_active || is_planned {
-                current = Some(LedgerLintEntry {
-                    name: String::new(),
-                    level: String::new(),
-                    activate_when_msrv: None,
-                    reason: None,
-                    blocked_by: None,
-                    block_line: line_number,
-                    is_planned,
-                });
-            }
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            // Plain table header (e.g. `[policy]`); not a lint entry.
-            flush(&mut current, &mut entries, &mut violations);
-            continue;
-        }
-        let Some(entry) = current.as_mut() else {
-            continue;
-        };
-        let Some((key, raw_value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = raw_value.trim();
-        let unquoted = unquote_toml_basic_string(value);
-        match key {
-            "name" => {
-                if let Some(name) = unquoted {
-                    entry.name = name;
-                }
-            }
-            "level" => {
-                if let Some(level) = unquoted {
-                    entry.level = level;
-                }
-            }
-            "activate_when_msrv" => {
-                if let Some(msrv) = unquoted {
-                    entry.activate_when_msrv = Some(msrv);
-                }
-            }
-            "reason" => {
-                if let Some(reason) = unquoted {
-                    entry.reason = Some(reason);
-                }
-            }
-            "blocked_by" => {
-                if let Some(blocked_by) = unquoted {
-                    entry.blocked_by = Some(blocked_by);
-                }
-            }
-            _ => {}
-        }
-    }
-    flush(&mut current, &mut entries, &mut violations);
-    (entries, violations)
 }
 
 /// Strip the `clippy::` prefix from a ledger-style lint name so it can be
@@ -19791,6 +20003,18 @@ fn collect_pr_changes() -> Result<Vec<ChangedPath>, String> {
     // here. The advisory-packet contract is unchanged (path plus status
     // set); only identity handling is exact now.
     let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
+
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(Path::new("."))? {
+        for entry in scope.entries {
+            for change in entry.changes {
+                add_changed_path(&mut changes, &change.path, &change.status);
+            }
+        }
+        return Ok(changes
+            .into_iter()
+            .map(|(path, statuses)| ChangedPath { path, statuses })
+            .collect());
+    }
 
     add_name_status_bytes(
         &mut changes,
@@ -21805,6 +22029,8 @@ pub(crate) fn read_file_policy_test_commands(
             (None, entry.covered_by),
             (Some(FilePolicyHost::Unix), entry.covered_by_unix),
             (Some(FilePolicyHost::Windows), entry.covered_by_windows),
+            (Some(FilePolicyHost::Linux), entry.covered_by_linux),
+            (Some(FilePolicyHost::Macos), entry.covered_by_macos),
         ] {
             for command in values.unwrap_or_default() {
                 if is_cargo_test_command(&command) {
@@ -21824,18 +22050,31 @@ impl FilePolicyHost {
     fn parse(family: &str) -> Result<Self, String> {
         match family {
             "unix" => Ok(Self::Unix),
+            "linux" => Ok(Self::Linux),
+            "macos" => Ok(Self::Macos),
             "windows" => Ok(Self::Windows),
             _ => Err(format!("unsupported file-policy host family `{family}`")),
         }
     }
 
     fn current() -> Result<Self, String> {
-        Self::parse(std::env::consts::FAMILY)
+        Self::parse(match std::env::consts::OS {
+            "linux" => "linux",
+            "macos" => "macos",
+            _ => std::env::consts::FAMILY,
+        })
+    }
+
+    /// Whether this declared scope includes the executing host.
+    fn applies_to(self, host: Self) -> bool {
+        self == host || (self == Self::Unix && matches!(host, Self::Linux | Self::Macos))
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Unix => "unix",
+            Self::Linux => "linux",
+            Self::Macos => "macos",
             Self::Windows => "windows",
         }
     }
@@ -21923,7 +22162,8 @@ fn parse_file_policy_allowlist(path: &str) -> Result<Vec<FilePolicyAllowEntry>, 
                     "classification" => entry.classification = Some(scalar()?),
                     "reason" => entry.reason = Some(scalar()?),
                     "generated_by" => entry.generated_by = Some(scalar()?),
-                    "covered_by" | "covered_by_unix" | "covered_by_windows" => {
+                    "covered_by" | "covered_by_unix" | "covered_by_windows"
+                    | "covered_by_linux" | "covered_by_macos" => {
                         let array_error = || {
                             format!(
                                 "{path}:{field_line} non-Rust allowlist `{key}` requires a string array"
@@ -21944,6 +22184,8 @@ fn parse_file_policy_allowlist(path: &str) -> Result<Vec<FilePolicyAllowEntry>, 
                         match key {
                             "covered_by_unix" => entry.covered_by_unix = Some(commands),
                             "covered_by_windows" => entry.covered_by_windows = Some(commands),
+                            "covered_by_linux" => entry.covered_by_linux = Some(commands),
+                            "covered_by_macos" => entry.covered_by_macos = Some(commands),
                             _ => entry.covered_by = Some(commands),
                         }
                     }
@@ -22028,6 +22270,8 @@ fn validate_file_policy_allow_entry(
     for (field, commands) in [
         ("covered_by_unix", &entry.covered_by_unix),
         ("covered_by_windows", &entry.covered_by_windows),
+        ("covered_by_linux", &entry.covered_by_linux),
+        ("covered_by_macos", &entry.covered_by_macos),
     ] {
         if let Some(commands) = commands
             && (commands.is_empty() || commands.iter().any(|value| !is_cargo_test_command(value)))
@@ -22124,6 +22368,85 @@ fn guarded_allow_attribute_lints() -> BTreeSet<&'static str> {
     ]
     .into_iter()
     .collect()
+}
+
+/// Inspect actual Rust attributes, including each suppression inside cfg_attr.
+/// Comments, example source strings and sibling attributes cannot supply a reason.
+fn unguarded_allows_without_reason(
+    text: &str,
+    guarded: &BTreeSet<&'static str>,
+) -> Vec<(usize, String)> {
+    let mut findings = Vec::new();
+    if !text.contains("allow") {
+        return findings;
+    }
+    let parsed = SourceFile::parse(text, Edition::CURRENT);
+    for meta in parsed
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::TokenTreeMeta::cast)
+    {
+        if let (Some(path), Some(args)) = (meta.path(), meta.token_tree()) {
+            inspect_allow_arguments(&path.to_string(), &args, text, guarded, &mut findings);
+        }
+    }
+    findings
+}
+
+fn inspect_allow_arguments(
+    name: &str,
+    args: &ast::TokenTree,
+    text: &str,
+    guarded: &BTreeSet<&'static str>,
+    findings: &mut Vec<(usize, String)>,
+) {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    if !matches!(name, "allow" | "cfg_attr") {
+        return;
+    }
+    let tokens: Vec<_> = args
+        .syntax()
+        .children_with_tokens()
+        .filter(|token| {
+            !token.kind().is_trivia()
+                && !matches!(token.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)
+        })
+        .collect();
+    let parts = tokens.split(|token| token.kind() == SyntaxKind::COMMA);
+    // The parser exposes a raw-identifier cfg_attr as an ordinary token tree.
+    // Its first argument is a predicate. Each remaining argument is a separate attribute.
+    if name == "cfg_attr" {
+        for part in parts.skip(1) {
+            if let [key, tree] = part
+                && let Some(group) = tree.as_node().cloned().and_then(ast::TokenTree::cast)
+            {
+                inspect_allow_arguments(&key.to_string(), &group, text, guarded, findings);
+            }
+        }
+        return;
+    }
+    if parts.clone().any(|part| matches!(part, [key, eq, value]
+            if matches!(key.to_string().as_str(), "reason" | "r#reason") && eq.kind() == SyntaxKind::EQ && value.kind() == SyntaxKind::STRING)) {
+            return;
+        }
+    for part in parts {
+        if part.is_empty()
+            || !part.iter().all(|t| {
+                matches!(
+                    t.kind(),
+                    SyntaxKind::IDENT | SyntaxKind::COLON | SyntaxKind::COLON2
+                )
+            })
+        {
+            continue;
+        }
+        let lint: String = part.iter().map(ToString::to_string).collect();
+        if !guarded.contains(lint.as_str()) {
+            let offset = usize::from(args.syntax().text_range().start());
+            findings.push((byte_line_number(text, offset), lint));
+        }
+    }
 }
 
 fn guarded_allow_attributes_in_text(
@@ -22816,6 +23139,35 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if path == "tools/ci/test_queue_group_current.py" {
+        return Some(
+            "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
+    ) {
+        return Some(
+            "#13906: runner-provided stdlib Python freezes the existing native CLI and validates current source, Cargo artifact identity and private bytes for closed guide-help probes without another Cargo producer. The Rust-owned ripr_help_process_contract target executes the isolated Git/Cargo controls; package and portable proof retain normal Cargo.",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/dependency-seed.py" | "tools/ci/test_dependency_seed.py"
+    ) {
+        return Some(
+            "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"
+    ) {
+        return Some(
+            "The advisory sentinel reads landed GitHub qualification with runner-provided stdlib Python and gh, without building Rust or executing product code; its API and tracker-shell controls run on Linux through the Rust-owned main_health_sentinel_contract target (#14500).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/shard-verifier-artifact.py" | "tools/ci/test_shard_verifier_artifact.py"
@@ -22889,6 +23241,26 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("benchmarks/agentic/cohort/harness/") && path.ends_with(".py") {
         return Some(
             "Opt-in agent cohort harness drives headless `claude -p` sessions and scores hidden mutants with stdlib Python; it is never on the default CI path (#12902).",
+        );
+    }
+
+    if matches!(
+        path,
+        "benchmarks/mutation_spot_check/run_python_calibration.py"
+            | "benchmarks/mutation_spot_check/test_run_python_calibration.py"
+    ) {
+        return Some(
+            "Bounded Python real-mutant calibration must run the authored subjects' own pytest suites with the subject interpreter and drive ripr check --diff per mutant; it is stdlib-only, never on the default CI path, and its receipt is re-derived by the Rust-owned python_calibration tests (#12901).",
+        );
+    }
+
+    if matches!(
+        path,
+        "tools/python/installed-wheel-identity/verify_installed_wheel.py"
+            | "tools/python/installed-wheel-identity/test_verify.py"
+    ) {
+        return Some(
+            "The package smoke checks the pip environment's own scripts directory without a checkout or xtask; its stdlib verifier and substitution controls run on the existing release rehearsal (#4624).",
         );
     }
 

@@ -1,3 +1,7 @@
+//! Probes for changed behavior and the static facts recorded about them:
+//! probe family, delta kind, flow sinks, value facts and missing
+//! discriminators.
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -5,16 +9,29 @@ use super::{
     ExposureClass, OracleKind, OracleStrength, ProbeId, RiprEvidence, SourceLocation, SymbolId,
 };
 
+/// The shape of changed behavior a probe stands for. Serialized as the
+/// snake_case `family` token in JSON output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeFamily {
+    /// `predicate`: a changed condition or comparison that decides a branch.
     Predicate,
+    /// `return_value`: a changed value the function returns or computes.
     ReturnValue,
+    /// `error_path`: a changed error path, such as an error return or raise.
     ErrorPath,
+    /// `call_deletion`: a call site the diff removed.
     CallDeletion,
+    /// `field_construction`: a changed field value in a constructed struct
+    /// or object.
     FieldConstruction,
+    /// `side_effect`: a changed effect outside the return value, such as a
+    /// call made for its effect or a process exit code.
     SideEffect,
+    /// `match_arm`: a changed match arm.
     MatchArm,
+    /// `static_unknown`: a changed line whose behavior shape `ripr` could not
+    /// classify.
     StaticUnknown,
 }
 
@@ -42,6 +59,7 @@ impl ProbeFamily {
         })
     }
 
+    /// The snake_case wire token, as serialized in JSON output.
     pub fn as_str(&self) -> &'static str {
         match self {
             ProbeFamily::Predicate => "predicate",
@@ -56,16 +74,23 @@ impl ProbeFamily {
     }
 }
 
+/// What kind of difference a probe's change makes. Serialized as the
+/// snake_case `delta` token in JSON output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeltaKind {
+    /// `value`: a different value is produced.
     Value,
+    /// `control`: a different branch or path is taken.
     Control,
+    /// `effect`: a different effect happens outside the returned value.
     Effect,
+    /// `unknown`: the kind of difference is not known.
     Unknown,
 }
 
 impl DeltaKind {
+    /// The snake_case wire token, as serialized in JSON output.
     pub fn as_str(&self) -> &'static str {
         match self {
             DeltaKind::Value => "value",
@@ -76,19 +101,44 @@ impl DeltaKind {
     }
 }
 
+/// Why static analysis stopped short for a finding. Serialized as snake_case
+/// tokens in `stop_reasons`. RIPR-SPEC-0411 lists each value's role and
+/// current producer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
+    /// `max_depth_reached`: reserved wire value; not emitted today.
     MaxDepthReached,
+    /// `external_crate_boundary`: reserved wire value; not emitted today.
     ExternalCrateBoundary,
+    /// `dynamic_dispatch_unresolved`: the path goes through a dynamic call
+    /// `ripr` cannot resolve statically.
     DynamicDispatchUnresolved,
+    /// `proc_macro_opaque`: heuristic annotation. The changed expression
+    /// contains a macro call (`name!(`) whose expansion `ripr` does not see.
     ProcMacroOpaque,
+    /// `fixture_opaque`: heuristic annotation. A related test mentions a
+    /// fixture, builder, or generator, so its inputs may come from values
+    /// `ripr` does not evaluate.
     FixtureOpaque,
+    /// `feature_unknown`: reserved wire value; not emitted today.
     FeatureUnknown,
+    /// `async_boundary_opaque`: heuristic annotation. The changed expression
+    /// names `async`, `spawn`, or `await`, so the path may cross a task
+    /// boundary `ripr` does not follow. A name match alone does not mean a
+    /// boundary is crossed.
     AsyncBoundaryOpaque,
+    /// `no_changed_rust_line`: heuristic annotation. `ripr` could not place
+    /// the changed line inside a Rust function it analyzes.
     NoChangedRustLine,
+    /// `infection_evidence_unknown`: added when a finding is
+    /// `infection_unknown` and has no more specific reason.
     InfectionEvidenceUnknown,
+    /// `propagation_evidence_unknown`: added when a finding is
+    /// `propagation_unknown` and has no more specific reason.
     PropagationEvidenceUnknown,
+    /// `static_probe_unknown`: added when a finding is `static_unknown` and
+    /// has no more specific reason.
     StaticProbeUnknown,
     /// Reach through internal calls is unresolved. A bounded walk may retain
     /// a candidate path (RIPR-SPEC-0114), but an unmodeled private-member
@@ -117,12 +167,15 @@ pub enum StopReason {
     /// The changed code states an unsafe contract the compiler does not
     /// check: an `unsafe fn` (callers now carry a safety obligation) or an
     /// unchecked assumption (`unreachable_unchecked`, `assert_unchecked`).
-    /// A safe-code test cannot discharge it. Classification stays
-    /// `static_unknown`, never `exposed` (#11549).
+    /// A safe-code test cannot discharge it. The boundary's own finding
+    /// stays `static_unknown`, never `exposed` (#11549). A classified finding
+    /// that replaced that boundary on its line carries the reason as a note,
+    /// with the class its own evidence gives (#16302).
     UnsafeObligation,
 }
 
 impl StopReason {
+    /// The snake_case wire token, as serialized in JSON output.
     pub fn as_str(&self) -> &'static str {
         match self {
             StopReason::MaxDepthReached => "max_depth_reached",
@@ -214,6 +267,11 @@ impl StopReason {
         }
     }
 
+    /// The generic stop reason for an unknown class: `infection_evidence_unknown`,
+    /// `propagation_evidence_unknown` or `static_probe_unknown` for the
+    /// matching `*_unknown` class, and `None` for every other class. The
+    /// classifier adds it when an unknown finding has no more specific stop
+    /// reason.
     pub fn for_unknown_class(class: &ExposureClass) -> Option<Self> {
         match class {
             ExposureClass::InfectionUnknown => Some(StopReason::InfectionEvidenceUnknown),
@@ -224,17 +282,56 @@ impl StopReason {
     }
 }
 
+/// One behavior that ripr checks the tests against: a source location, the
+/// family of behavior there, and what a test would need to observe to notice
+/// a change in it.
+///
+/// Most diff probes sit on a changed line. Some sit on an unchanged use of a
+/// changed value, such as a predicate that reads a changed binding, and
+/// repo-mode probes cover existing code with no diff at all.
+///
+/// A probe is static evidence. It names where the behavior is and what kind
+/// of oracle could discriminate it; it makes no claim about any runtime
+/// mutation outcome for the line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Probe {
+    /// Identifier for this probe within one run. A [`Finding`] built from the
+    /// probe reuses it as the finding id.
     pub id: ProbeId,
+    /// Where the probed source is. For a diff probe the line is the new-file
+    /// (head-side) coordinate, also for a removed line.
     pub location: SourceLocation,
+    /// The function or other owner that contains the probed source, when one
+    /// was found. `None` otherwise, including for a line of a function the
+    /// diff removed entirely.
     pub owner: Option<SymbolId>,
+    /// What kind of behavior this probe is about.
     pub family: ProbeFamily,
+    /// What kind of program delta the family implies.
     pub delta: DeltaKind,
+    /// Base-side text of the change, when the producer has one. `None` for a
+    /// purely added line and for probes with no base side, such as repo-mode
+    /// probes.
     pub before: Option<String>,
+    /// Head-side text of the change or of the probed source, when the
+    /// producer has one. `None` for a removed-only line.
     pub after: Option<String>,
+    /// The old line's `if`/`while` condition, when `before` is the whole old
+    /// line and `after` is the condition of the same head on the new line
+    /// (#15420). The producer sets it from both lines; `None` whenever that
+    /// pairing is not established. Display evidence only: `before` is
+    /// unchanged and no classifier reads this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_condition: Option<String>,
+    /// The source expression the probe is about, as the producer read it. For
+    /// a probe on a changed line this is the trimmed line; a probe placed on
+    /// another site carries that site's expression.
     pub expression: String,
+    /// Places a test could observe this change, such as `return value` or
+    /// `field:<name>`. Empty when none are named.
     pub expected_sinks: Vec<String>,
+    /// Oracle shapes that would discriminate this change, such as
+    /// `exact error variant assertion`. Empty when none are named.
     pub required_oracles: Vec<String>,
 }
 
@@ -286,23 +383,42 @@ pub fn declared_const_name(expression: &str) -> Option<&str> {
     named_item.then_some(name)
 }
 
+/// Where a changed value appears to become observable. Serialized as the
+/// snake_case token that [`FlowSinkKind::as_str`] returns.
+///
+/// The side-effect kinds (`event_call`, `state_write`, `persistence`,
+/// `log_message`, `config_change`) refine the generic `call_effect` when
+/// syntax-first analysis can name them; `call_effect` stays the fallback for
+/// other observable calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowSinkKind {
+    /// `return_value`: the value the owner returns.
     ReturnValue,
+    /// `error_variant`: an error the owner returns or constructs.
     ErrorVariant,
+    /// `struct_field`: a field of a constructed value.
     StructField,
+    /// `event_call`: an event or outbound call.
     EventCall,
+    /// `state_write`: a write to state outside the expression.
     StateWrite,
+    /// `persistence`: a persistence write.
     Persistence,
+    /// `log_message`: a log message.
     LogMessage,
+    /// `config_change`: a configuration change.
     ConfigChange,
+    /// `call_effect`: some other observable call.
     CallEffect,
+    /// `match_arm`: the result of a match arm.
     MatchArm,
+    /// `unknown`: no sink was identified.
     Unknown,
 }
 
 impl FlowSinkKind {
+    /// The snake_case wire token for this kind.
     pub fn as_str(&self) -> &'static str {
         match self {
             FlowSinkKind::ReturnValue => "return_value",
@@ -319,6 +435,7 @@ impl FlowSinkKind {
         }
     }
 
+    /// A short human-readable name for this kind, such as `returned value`.
     pub fn label(&self) -> &'static str {
         match self {
             FlowSinkKind::ReturnValue => "returned value",
@@ -336,30 +453,48 @@ impl FlowSinkKind {
     }
 }
 
+/// One place a changed value appears to flow to, read statically from the
+/// changed source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowSinkFact {
+    /// What kind of sink this is.
     pub kind: FlowSinkKind,
+    /// The source text of the sink, such as the returned expression.
     pub text: String,
+    /// The source line of the sink.
     pub line: usize,
+    /// The owner whose sink this is, when the producer named one.
     pub owner: Option<SymbolId>,
 }
 
+/// Where in test source a [`ValueFact`] value was found. Serialized as the
+/// snake_case token that [`ValueContext::as_str`] returns. It records the
+/// value's origin, not an execution state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueContext {
+    /// `function_argument`: an argument to a call.
     FunctionArgument,
+    /// `assertion_argument`: an argument to an assertion.
     AssertionArgument,
+    /// `builder_method`: an argument to a builder-style method.
     BuilderMethod,
+    /// `table_row`: a row of a table-driven test.
     TableRow,
+    /// `enum_variant`: an enum variant path. Ambiguous all-caps paths also
+    /// stay here rather than in `constant`.
     EnumVariant,
     /// A qualified path whose spelling establishes a constant (`u64::MAX`,
     /// `crate::KIB`), not an enum variant (#5357).
     Constant,
+    /// `return_value`: a value in a return position.
     ReturnValue,
+    /// `unknown`: the origin was not identified.
     Unknown,
 }
 
 impl ValueContext {
+    /// The snake_case wire token for this context.
     pub fn as_str(&self) -> &'static str {
         match self {
             ValueContext::FunctionArgument => "function_argument",
@@ -388,9 +523,13 @@ impl ValueContext {
 /// consumers recover it via `finding.assertion_texts[line.to_string()]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValueFact {
+    /// The test source line the value was read from.
     pub line: usize,
+    /// Retained source or value-transfer provenance for the value.
     pub text: String,
+    /// The value itself, such as `amount = 50`.
     pub value: String,
+    /// Where in test source the value was found.
     pub context: ValueContext,
 }
 
@@ -415,10 +554,17 @@ pub enum DiscriminatorShape {
     Other,
 }
 
+/// A discriminating input or check that no related test was seen to supply,
+/// such as an equality boundary value. Static evidence only: it names what
+/// the analysis did not find, not a runtime result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissingDiscriminatorFact {
+    /// The missing discriminator, such as `amount == discount_threshold`.
     pub value: String,
+    /// Why the analysis reports it missing.
     pub reason: String,
+    /// The sink the missing discriminator would be observed through, when
+    /// known.
     pub flow_sink: Option<FlowSinkFact>,
     /// The concrete drafted boundary call for the equality boundary this
     /// fact names, when the analyzer's static model can pin the boundary
@@ -444,7 +590,9 @@ pub struct MissingDiscriminatorFact {
 /// behavior, not an observed or verified result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftedBoundaryAssertion {
+    /// The owner-call argument texts, as plain integer literals.
     pub arguments: Vec<String>,
+    /// The statically folded expected value, when the fold derives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
 }
@@ -572,22 +720,46 @@ pub fn exact_assertion_fact<'a>(
 /// constant here would publish the exact wording as library API.
 pub const MISSING_DISCRIMINATOR_VALUE_PREFIX: &str = "Missing check value: ";
 
+/// Reach-summary suffix for an owner no source, test or doc in the workspace
+/// names (RIPR-SPEC-0219). The verdict corpus keys on this wording, and
+/// [`Finding::is_unreferenced_no_static_path`] reads it back (#14820).
+pub const UNREFERENCED_IN_WORKSPACE: &str = "(unreferenced in workspace)";
+
+/// The identity parts behind a finding's `canonical_gap_id`: a stable,
+/// language-qualified name for a behavioral gap that does not rely on line
+/// numbers alone. The parts are an identity, not a claim that the gap is
+/// established. Producers fill some parts in their own way; for example the
+/// Perl projection stores the selected assertion shape as `probe_kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingCanonicalGap {
+    /// The canonical gap id. Its shape depends on the producer: Rust and
+    /// Python spell the parts out
+    /// (`gap:<language>:<path>:<owner>:<behavior_kind>:<probe_kind>:<normalized_discriminator>`),
+    /// while Perl uses a hash of them (`gap:perl:<hash>`).
     pub id: String,
+    /// The language token in the id, such as `rust` or `python`.
     pub language: String,
+    /// The file the gap is in.
     pub file: String,
+    /// The owner the gap belongs to.
     pub owner: String,
+    /// The kind of behavior the gap is about.
     pub behavior_kind: String,
+    /// The probe-kind part of the identity, as the producer fills it.
     pub probe_kind: String,
+    /// The discriminator the gap is keyed on, in normalized form.
     pub normalized_discriminator: String,
 }
 
+/// Values that related tests were seen to use, as call inputs or assertion
+/// arguments, and discriminators that no related test was seen to supply.
+/// Static evidence read from test source, not execution.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivationEvidence {
     /// Historical field name for source values; see ValueFact's non-execution
     /// contract. Oracle observation remains a separate admitted stage.
     pub observed_values: Vec<ValueFact>,
+    /// Discriminating values or checks no related test was seen to supply.
     pub missing_discriminators: Vec<MissingDiscriminatorFact>,
 }
 
@@ -596,13 +768,24 @@ pub struct ActivationEvidence {
 /// and the preview card reads it, so both stay in step (#12463).
 pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
 
+/// One test related by ripr to a finding's changed behavior, with the
+/// assertion it uses. Relating a test is static evidence; it does not mean the test runs
+/// the changed code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedTest {
+    /// The test's name.
     pub name: String,
+    /// The file the test is in.
     pub file: PathBuf,
+    /// The line the test starts on.
     pub line: usize,
+    /// Assertion text from this test, when ripr kept one. For a row listed
+    /// only to show an examined test, it is the first assertion, kept so a
+    /// reader can check the claim even though it supplies no oracle.
     pub oracle: Option<String>,
+    /// What kind of oracle the assertion is.
     pub oracle_kind: OracleKind,
+    /// How strongly the oracle could discriminate the change.
     pub oracle_strength: OracleStrength,
     /// Why this test was related to the probe. `None` when the match origin
     /// is unknown (legacy callers). `Some` for all diff-check findings that
@@ -629,7 +812,9 @@ pub struct RelatedTest {
     #[serde(default, skip_serializing_if = "RelatedTestRole::is_contributing")]
     pub role: RelatedTestRole,
     /// The one typed fact the producer established for **this row** that
-    /// backs a `missing_input` or `missing_exact_assertion` miss (#5564).
+    /// backs a `missing_input` or `missing_exact_assertion` miss (#5564), or
+    /// the conditional construct every refusal of an `assertion_inert` row
+    /// names (#15337).
     /// `None` when the producer could not establish row ownership; renderers
     /// then use generic wording and never borrow a finding-wide
     /// `missing_discriminators` entry. Evidence only: no decision reads it
@@ -679,6 +864,7 @@ pub enum RelatedTestRole {
 }
 
 impl RelatedTestRole {
+    /// The snake_case wire token for this role.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Contributing => "contributing",
@@ -797,6 +983,7 @@ pub enum RelatedTestMiss {
 }
 
 impl RelatedTestMiss {
+    /// The snake_case wire token for this miss.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NoCallPath => "no_call_path",
@@ -821,23 +1008,49 @@ impl RelatedTestMiss {
     }
 }
 
+/// ripr's static verdict on one [`Probe`]: whether the related tests appear
+/// to contain a discriminator that would notice the changed behavior, with
+/// the evidence and gaps behind that verdict.
+///
+/// The class is static exposure evidence. It is not a runtime mutation
+/// outcome and does not establish that the tests are sufficient.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
+    /// Finding identifier. The classifiers set it to the probe id.
     pub id: String,
+    /// Identity parts of the canonical gap this finding belongs to, when a
+    /// producer assigned one. `None` means no canonical gap identity was
+    /// assigned.
     pub canonical_gap: Option<FindingCanonicalGap>,
+    /// The changed behavior this finding is about.
     pub probe: Probe,
+    /// The exposure classification, such as `exposed` or
+    /// `reachable_unrevealed`.
     pub class: ExposureClass,
+    /// Per-stage evidence for reach, infect, propagate and reveal.
     pub ripr: RiprEvidence,
+    /// Headline confidence in the classification, between 0 and 1. For Rust
+    /// it is derived from the stage evidence and capped by the weakest stage;
+    /// preview adapters use a per-class constant that is not on the same
+    /// scale (see `confidence_basis`).
     pub confidence: f32,
     /// Why `confidence` is held at its value, for preview-adapter findings
     /// (#10700). Empty for Rust, whose score is not a per-class constant.
     /// Explains the number only; no decision helper reads it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confidence_basis: Vec<crate::domain::ConfidenceCap>,
+    /// Human-readable lines naming the evidence the analysis found.
     pub evidence: Vec<String>,
+    /// Human-readable lines naming evidence the analysis looked for and did
+    /// not find.
     pub missing: Vec<String>,
+    /// Where the changed value appears to flow, such as a return value.
     pub flow_sinks: Vec<FlowSinkFact>,
+    /// Values related tests were seen to use, and discriminating values no
+    /// related test was seen to use.
     pub activation: ActivationEvidence,
+    /// Why the static analysis stopped short of a firmer verdict. Empty when
+    /// nothing stopped it.
     pub stop_reasons: Vec<StopReason>,
     /// Number of matched related-test/oracle rows after the existing dedup,
     /// before bounded unique-first packing. Metadata only: the retained
@@ -846,7 +1059,12 @@ pub struct Finding {
     /// vector count; absence cannot establish how many rows were discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_tests_matched_total: Option<usize>,
+    /// Tests ripr related to this change, with the oracle each one uses.
+    /// Bounded: see `related_tests_matched_total` for the count before
+    /// packing.
     pub related_tests: Vec<RelatedTest>,
+    /// One suggested next action for a person or agent, when the producer
+    /// named one.
     pub recommended_next_step: Option<String>,
     /// Source language the adapter that produced this finding identifies as.
     /// Additive optional per RIPR-SPEC-0026; populated by the per-language
@@ -890,6 +1108,17 @@ pub struct Finding {
     /// Neither is a candidate edit target.
     #[serde(default)]
     pub source_currentness: SourceCurrentness,
+    /// Old-file (base revision) line number of the source this finding is
+    /// about, for a finding on code the diff removed (#15335). The producer
+    /// sets it from the diff's removed line when it can name exactly one;
+    /// `None` for a candidate-side finding, and for a removed line whose old
+    /// position the producer could not single out. `probe.location` stays the
+    /// current-file position for every finding, because editor and SARIF
+    /// consumers need a line that exists in the candidate.
+    /// Omitted from serialized `Finding` when `None`; a missing field in an
+    /// older artifact deserializes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_line: Option<usize>,
     /// Typed analysis scope of the run that produced this finding (#5531).
     /// Required in every construction (no `Default` is applied by struct
     /// literals), so a producer must state its scope; repo-mode producers
@@ -1024,7 +1253,9 @@ pub const ORACLE_ALIGNMENT_VALUES: [&str; 5] = [
 /// weak (not a pairing, refusal or unverified-observation limitation), no
 /// related row credits a strong or medium oracle (an exact assertion that is
 /// not paired with the boundary call is a different gap), and no stop reason
-/// says the call may not run.
+/// says the call may not run. `unsafe_obligation` carried onto a classified
+/// finding (#16302) is a note about the unsafe contract, not a reach limit, so
+/// it does not withdraw the flag.
 pub fn boundary_input_observed_with_weak_oracle(
     class: &ExposureClass,
     family: &ProbeFamily,
@@ -1040,7 +1271,9 @@ pub fn boundary_input_observed_with_weak_oracle(
         && discriminate.state == crate::domain::StageState::Weak
         && discriminate.summary.starts_with("Only ")
         && discriminate.summary.contains(" oracle found")
-        && stop_reasons.is_empty()
+        && stop_reasons
+            .iter()
+            .all(|reason| *reason == StopReason::UnsafeObligation)
         && related_tests
             .iter()
             .any(|test| test.oracle_strength == crate::domain::OracleStrength::Weak)
@@ -1099,10 +1332,16 @@ impl Finding {
             .max(self.related_tests.len())
     }
 
+    /// Whether this finding meets the stop-reason rule: true when its class
+    /// needs no stop reason (only the `*_unknown` classes do), or when at
+    /// least one stop reason is recorded.
     pub fn unknown_has_stop_reason(&self) -> bool {
         !self.class.requires_stop_reason() || !self.stop_reasons.is_empty()
     }
 
+    /// The stop reasons to report: the recorded ones, or the generic reason
+    /// from [`StopReason::for_unknown_class`] when an unknown-class finding
+    /// has none recorded.
     pub fn effective_stop_reasons(&self) -> Vec<StopReason> {
         if self.unknown_has_stop_reason() {
             return self.stop_reasons.clone();
@@ -1126,6 +1365,23 @@ impl Finding {
         self.source_currentness.permits_candidate_action()
     }
 
+    /// Whether the producer established that nothing in the workspace calls
+    /// the changed owner (#14820): a candidate-current `no_static_path`
+    /// finding with no static limit, reach ruled out, and the RIPR-SPEC-0219
+    /// [`UNREFERENCED_IN_WORKSPACE`] marker, which the producer sets only
+    /// when the owner's name occurs nowhere outside its own definition in a
+    /// fully indexed workspace and the owner is not an entry point. That is
+    /// a test-side gap (write a test that calls it), not an analysis limit.
+    /// Any other `no_static_path` finding, including an owner some non-test
+    /// code calls on a path ripr cannot trace, stays fail-closed.
+    pub fn is_unreferenced_no_static_path(&self) -> bool {
+        self.is_candidate_actionable()
+            && self.class == ExposureClass::NoStaticPath
+            && self.static_limit_kind.is_none()
+            && self.ripr.reach.state == crate::domain::StageState::No
+            && self.ripr.reach.summary.ends_with(UNREFERENCED_IN_WORKSPACE)
+    }
+
     /// Whether the only thing between this finding and a test path is a proof
     /// harness ripr does not evaluate (#12921, RIPR-SPEC-0367). The single
     /// authority every count and surface reads: it separates "no guard found"
@@ -1140,7 +1396,10 @@ impl Finding {
     /// The one sentence every surface uses to say a finding is not a
     /// candidate edit target (#11905). `None` for a candidate-current finding.
     /// Human, hover and any later renderer take the wording from here so a
-    /// base-side finding reads the same on every surface.
+    /// base-side finding reads the same on every surface. When the producer
+    /// named the old-file line (`base_line`, #15335) the sentence ends with
+    /// it, because the location beside it is a current-file position that
+    /// every line of one removed run shares.
     pub fn source_currentness_disclosure(&self) -> Option<String> {
         if self.is_candidate_actionable() {
             return None;
@@ -1152,8 +1411,12 @@ impl Finding {
         } else {
             "source currentness not established, not a candidate edit target"
         };
+        let old_line = self
+            .base_line
+            .map(|line| format!(" (old line {line})"))
+            .unwrap_or_default();
         Some(format!(
-            "{} \u{2014} {reason}",
+            "{} \u{2014} {reason}{old_line}",
             self.source_currentness.as_str()
         ))
     }
@@ -1193,232 +1456,13 @@ impl Finding {
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::{Probe, ProbeFamily};
-    use crate::domain::{DeltaKind, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    fn probe_over(family: ProbeFamily, expression: &str) -> Probe {
-        Probe {
-            id: ProbeId("probe:src_lib_rs:2:static_unknown".to_string()),
-            location: SourceLocation {
-                file: PathBuf::from("src/lib.rs"),
-                line: 2,
-                column: 1,
-            },
-            owner: None,
-            family,
-            delta: DeltaKind::Unknown,
-            before: None,
-            after: None,
-            expression: expression.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn changed_const_name_reads_only_const_and_static_items() {
-        let name = |expression: &str| {
-            probe_over(ProbeFamily::StaticUnknown, expression)
-                .changed_const_name()
-                .map(str::to_string)
-        };
-        for (expression, expected) in [
-            ("const CAP: u64 = 5_000;", "CAP"),
-            ("pub const CAP: u64 = 5;", "CAP"),
-            ("pub(crate) const CAP_2: u64 = 5;", "CAP_2"),
-            ("static LIMIT: u32 = 3;", "LIMIT"),
-            ("pub static mut LIMIT: u32 = 3;", "LIMIT"),
-        ] {
-            assert_eq!(name(expression).as_deref(), Some(expected), "{expression}");
-        }
-        for expression in [
-            "const fn cap() -> u64 { 5 }",
-            "let const_limit = 3;",
-            "const _: () = ();",
-            "pub const",
-            "x = 1;",
-            "const N: usize,",
-        ] {
-            assert_eq!(name(expression), None, "{expression}");
-        }
-        assert_eq!(
-            probe_over(ProbeFamily::Predicate, "const CAP: u64 = 5;").changed_const_name(),
-            None,
-            "only a static_unknown probe names a changed constant"
-        );
-    }
-
-    #[test]
-    fn a_changed_constant_offers_a_stub_route_but_other_static_unknown_probes_do_not() {
-        assert!(probe_over(ProbeFamily::StaticUnknown, "const CAP: u64 = 5;").offers_stub_route());
-        assert!(!probe_over(ProbeFamily::StaticUnknown, "mystery!();").offers_stub_route());
-        assert!(probe_over(ProbeFamily::Predicate, "a > b").offers_stub_route());
-    }
-
-    /// #4323: every stop-reason gloss is one clean clause (no whitespace runs
-    /// from broken literal continuations) and differs from its token.
-    #[test]
-    fn stop_reason_glosses_are_clean_prose() {
-        for reason in [
-            StopReason::MaxDepthReached,
-            StopReason::ExternalCrateBoundary,
-            StopReason::DynamicDispatchUnresolved,
-            StopReason::ProcMacroOpaque,
-            StopReason::FixtureOpaque,
-            StopReason::FeatureUnknown,
-            StopReason::AsyncBoundaryOpaque,
-            StopReason::NoChangedRustLine,
-            StopReason::InfectionEvidenceUnknown,
-            StopReason::PropagationEvidenceUnknown,
-            StopReason::StaticProbeUnknown,
-            StopReason::TransitiveReachUnresolved,
-            StopReason::MacroReachUnresolved,
-            StopReason::GapEvidenceUnresolved,
-            StopReason::HelperIdentityUnresolved,
-            StopReason::CompileTimeInvariant,
-            StopReason::UnsafeObligation,
-        ] {
-            let gloss = reason.describe();
-            assert!(!gloss.contains("  "), "{}: {gloss}", reason.as_str());
-            assert!(!gloss.contains('_'), "{}: {gloss}", reason.as_str());
-            assert!(!gloss.ends_with('.'), "{}: {gloss}", reason.as_str());
-        }
-    }
-    use super::{FlowSinkKind, StopReason, ValueContext};
-    use crate::domain::ExposureClass;
-
-    #[test]
-    fn flow_sink_kind_labels_are_stable_contract_terms() {
-        let cases = [
-            (FlowSinkKind::ReturnValue, "return_value", "returned value"),
-            (FlowSinkKind::ErrorVariant, "error_variant", "error variant"),
-            (
-                FlowSinkKind::StructField,
-                "struct_field",
-                "constructed field",
-            ),
-            (
-                FlowSinkKind::EventCall,
-                "event_call",
-                "event or outbound call",
-            ),
-            (FlowSinkKind::StateWrite, "state_write", "state write"),
-            (
-                FlowSinkKind::Persistence,
-                "persistence",
-                "persistence write",
-            ),
-            (FlowSinkKind::LogMessage, "log_message", "log message"),
-            (
-                FlowSinkKind::ConfigChange,
-                "config_change",
-                "configuration change",
-            ),
-            (FlowSinkKind::CallEffect, "call_effect", "call effect"),
-            (FlowSinkKind::MatchArm, "match_arm", "match arm result"),
-            (FlowSinkKind::Unknown, "unknown", "unknown sink"),
-        ];
-
-        for (kind, value, label) in cases {
-            assert_eq!(kind.as_str(), value);
-            assert_eq!(kind.label(), label);
-        }
-    }
-
-    #[test]
-    fn stop_reason_for_unknown_class_matches_contract() {
-        assert_eq!(
-            StopReason::for_unknown_class(&ExposureClass::PropagationUnknown)
-                .map(|reason| reason.as_str()),
-            Some("propagation_evidence_unknown")
-        );
-        assert_eq!(StopReason::for_unknown_class(&ExposureClass::Exposed), None);
-    }
-
-    #[test]
-    fn value_context_labels_are_stable_contract_terms() {
-        let cases = [
-            (ValueContext::FunctionArgument, "function_argument"),
-            (ValueContext::AssertionArgument, "assertion_argument"),
-            (ValueContext::BuilderMethod, "builder_method"),
-            (ValueContext::TableRow, "table_row"),
-            (ValueContext::EnumVariant, "enum_variant"),
-            (ValueContext::Constant, "constant"),
-            (ValueContext::ReturnValue, "return_value"),
-            (ValueContext::Unknown, "unknown"),
-        ];
-
-        for (context, value) in cases {
-            assert_eq!(context.as_str(), value);
-        }
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod source_currentness_tests {
-    use super::{SOURCE_CURRENTNESS_VALUES, SourceCurrentness};
-
-    #[test]
-    fn source_currentness_labels_are_the_controlled_vocabulary() {
-        // The wire form is pinned where JSON is allowed to be known
-        // (`app::check_artifact` tests); here the stable labels themselves
-        // are the contract.
-        for (value, label) in [
-            (SourceCurrentness::CandidateCurrent, "candidate_current"),
-            (SourceCurrentness::BaseDeleted, "base_deleted"),
-            (SourceCurrentness::MovedOrRenamed, "moved_or_renamed"),
-            (SourceCurrentness::UnresolvedSubject, "unresolved_subject"),
-        ] {
-            assert_eq!(value.as_str(), label);
-            assert!(SOURCE_CURRENTNESS_VALUES.contains(&label));
-        }
-    }
-}
+mod source_currentness_tests;
 
 #[cfg(test)]
-mod candidate_actionable_predicate_tests {
-    use super::SourceCurrentness;
+mod candidate_actionable_predicate_tests;
 
-    #[test]
-    fn only_proven_candidate_currentness_permits_action() {
-        // RIPR-SPEC-0152: the single eligibility authority. Class and
-        // severity never upgrade a non-current finding.
-        for (value, eligible) in [
-            (SourceCurrentness::CandidateCurrent, true),
-            (SourceCurrentness::BaseDeleted, false),
-            (SourceCurrentness::MovedOrRenamed, false),
-            (SourceCurrentness::UnresolvedSubject, false),
-        ] {
-            assert_eq!(value.permits_candidate_action(), eligible, "{value:?}");
-        }
-    }
-
-    #[test]
-    fn delta_rule_resolves_head_side_probes_only() {
-        use SourceCurrentness::{BaseDeleted, CandidateCurrent, UnresolvedSubject};
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(None, Some("head text")),
-            CandidateCurrent
-        );
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(Some("base"), Some("head")),
-            CandidateCurrent
-        );
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(None, None),
-            UnresolvedSubject
-        );
-        // The delta-only helper never claims base_deleted: removed-only
-        // probes need the diff-level resolver with movement evidence.
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(Some("base"), None),
-            UnresolvedSubject
-        );
-        assert_ne!(
-            SourceCurrentness::from_probe_delta(Some("base"), None),
-            BaseDeleted
-        );
-    }
-}
+#[cfg(test)]
+mod decision_helper_tests;

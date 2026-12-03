@@ -61,10 +61,77 @@ Updated:
 ## Pending — manual_let_else_pairing (6)
 
 Reason:
-RIPR-SPEC-0122: a Hidden row whose long reason repeats the row above prints same as above (#14308)
+RIPR-SPEC-0122: a grouped Hidden row names its members' line runs (#14682) instead of a covering range; a Hidden row whose long reason repeats the row above prints same as above (#14308)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (7)
+
+Reason:
+RIPR-SPEC-0122: one blank line, not two, separates the More block from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (8)
+
+Reason:
+RIPR-SPEC-0001: #7807 a removed line read as static_unknown only for lack of context is not reported again when its block replacement's modeled probe carries the whole removed text as before
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (9)
+
+Reason:
+RIPR-SPEC-0115: plain-words next step drops the internal analyzer route name (#15309)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — manual_let_else_pairing (10)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (11)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (12)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`

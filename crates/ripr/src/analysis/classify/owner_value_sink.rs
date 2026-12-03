@@ -186,6 +186,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         owner,
         kept_field,
         credit: false,
+        strict: false,
     };
     let mut flow = OwnerValueFlow::Absent;
     for operand in &operands {
@@ -196,6 +197,59 @@ pub(in crate::analysis) fn owner_field_value_flow(
         }
     }
     flow
+}
+
+/// #14726: whether any part of `assertion_text`'s compared operands reads
+/// the owner's returned record other than through `kept_field`, read as
+/// [`owner_field_value_flow`] reads it but with a masked part masking the
+/// whole operand and an unfollowed `let` local counting as masked. Same-test
+/// boundary pairing for a predicate on that field refuses such an
+/// assertion: `assert_eq!((boundary.retries, opts("-v").verbose), (3, true))`
+/// mentions the boundary binding, yet the field it reads there is another
+/// one. Fail-closed: text the reader cannot parse masks when it names the
+/// owner.
+pub(in crate::analysis) fn owner_record_read_masked_anywhere(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: &str,
+) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(operands) = assertion_oracle_text(assertion_text) else {
+        return true;
+    };
+    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
+        return true;
+    };
+    let Some(operands) = invocation
+        .macro_call()
+        .and_then(|call| macro_arguments(&call))
+    else {
+        return true;
+    };
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: Some(kept_field),
+        credit: false,
+        strict: true,
+    };
+    // A sub-expression the operand's own reading never visits (a closure
+    // argument, an `if` branch, a method argument of the owner's value:
+    // `over(9).big.then(|| b.retries)`) can still read another field, so
+    // every expression inside the operand is read too.
+    operands
+        .iter()
+        .any(|operand| match parse_expression(operand) {
+            Some(parsed) => parsed
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .any(|expr| reader.sink(&expr, 0) == Sink::Masked),
+            None => reader.mentions(operand),
+        })
 }
 
 /// #14701: whether `assertion_text` is a plain `assert!(owner(..).field)` or
@@ -271,6 +325,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         owner,
         kept_field: Some(field),
         credit: true,
+        strict: false,
     };
     reader.inner(read.expr(), 0) == Sink::Record
 }
@@ -537,6 +592,11 @@ struct Reader<'a> {
     /// function) and a followed binding must be immutable (a `mut` local
     /// may be overwritten, `o.big = true`, before the read).
     credit: bool,
+    /// #14726: a masked reading anywhere masks the whole operand, so one
+    /// reaching part cannot hide a sibling-field read beside it
+    /// (`(boundary.retries, opts("-v").verbose)`), and a local this module
+    /// cannot follow to one `let` is not read as unrelated.
+    strict: bool,
 }
 
 impl Reader<'_> {
@@ -586,6 +646,10 @@ impl Reader<'_> {
     /// The strongest reading among `parts` when any one of them decides the
     /// result (operands of a comparison or arithmetic operator).
     fn any_value(&self, parts: impl IntoIterator<Item = Sink>) -> Sink {
+        let parts = parts.into_iter().collect::<Vec<_>>();
+        if self.strict && parts.contains(&Sink::Masked) {
+            return Sink::Masked;
+        }
         let mut result = Sink::Absent;
         for part in parts {
             if part.reaches() {
@@ -640,7 +704,9 @@ impl Reader<'_> {
             ast::Expr::IndexExpr(index) => {
                 let base = self.inner(index.base(), depth);
                 let position = self.inner(index.index(), depth);
-                if base == Sink::Value || position.reaches() {
+                if self.strict && (base == Sink::Masked || position == Sink::Masked) {
+                    Sink::Masked
+                } else if base == Sink::Value || position.reaches() {
                     Sink::Value
                 } else {
                     // An element of a test-built array is not followed.
@@ -785,6 +851,7 @@ impl Reader<'_> {
         // argument whatever the receiver is.
         if ARGUMENT_COMPARING_METHODS.contains(&name.as_str())
             && receiver != Sink::Absent
+            && !(self.strict && receiver == Sink::Masked)
             && call.arg_list().is_some_and(|list| {
                 list.args()
                     .any(|argument| self.sink(&argument, depth).reaches())
@@ -940,19 +1007,24 @@ impl Reader<'_> {
         else {
             return Sink::Absent;
         };
-        if depth >= LET_DEPTH
-            || self
-                .test
-                .let_bindings
-                .iter()
-                .filter(|binding| binding.name == name)
-                .count()
-                != 1
-        {
-            return Sink::Absent;
+        let lets = self
+            .test
+            .let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+            .count();
+        // #14726: under `strict`, a local bound by a `let` this module
+        // cannot follow may hold the owner's record, so it masks.
+        let unfollowed_local = if self.strict && lets > 0 {
+            Sink::Masked
+        } else {
+            Sink::Absent
+        };
+        if depth >= LET_DEPTH || lets != 1 {
+            return unfollowed_local;
         }
         let Some(parse) = parse_body(&self.test.body) else {
-            return Sink::Absent;
+            return unfollowed_local;
         };
         let mut initializers = parse
             .tree()
@@ -968,7 +1040,7 @@ impl Reader<'_> {
                 )
             });
         let (Some(statement), None) = (initializers.next(), initializers.next()) else {
-            return Sink::Absent;
+            return unfollowed_local;
         };
         if self.credit
             && matches!(
@@ -1049,415 +1121,4 @@ fn parse_body(body: &str) -> Option<ra_ap_syntax::Parse<ra_ap_syntax::SourceFile
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::syntax::ra::shadow_facts_for_body_text;
-
-    fn flow(body: &str, assertion: &str) -> OwnerValueFlow {
-        kept_flow(body, assertion, None)
-    }
-
-    fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValueFlow {
-        let (_, let_bindings) = shadow_facts_for_body_text(body);
-        let test = TestSummary {
-            name: "t".to_string(),
-            body: body.to_string().into(),
-            assertions: Vec::new(),
-            file: "src/lib.rs".into(),
-            start_line: 1,
-            end_line: 1,
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
-            generated: None,
-        };
-        owner_field_value_flow(&test, assertion, "over", kept_field)
-    }
-
-    /// #14701: only a plain `assert!` whose whole condition is the kept field
-    /// read off the owner's record (optionally negated once) is a field pin.
-    #[test]
-    fn a_bare_assert_on_the_kept_field_is_a_field_pin() {
-        let pins = |body: &str, assertion: &str| {
-            let (_, let_bindings) = shadow_facts_for_body_text(body);
-            let test = TestSummary {
-                name: "t".to_string(),
-                body: body.to_string().into(),
-                assertions: Vec::new(),
-                file: "src/lib.rs".into(),
-                start_line: 1,
-                end_line: 1,
-                calls: crate::analysis::facts::SharedFactSlice::empty(),
-                literals: crate::analysis::facts::SharedFactSlice::empty(),
-                attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
-                generated: None,
-            };
-            bool_field_assertion(&test, assertion, "over", "big")
-        };
-        for assertion in [
-            "assert!(over(10).big);",
-            "assert!(!over(9).big);",
-            "assert!(over(10).big, \"big at ten\");",
-            "assert!((over(10).big));",
-            "assert!(!(over(9).big));",
-            "assert!(over(10).clone().big);",
-            "assert!(over(10).unwrap().big);",
-        ] {
-            assert!(pins(assertion, assertion), "{assertion}");
-        }
-        let body = "let o = over(10);\nassert!(o.big);";
-        assert!(pins(body, "assert!(o.big);"));
-        for assertion in [
-            "assert!(over(10).retries);",
-            "assert!(over(10).big && ok);",
-            "assert!(over(10).big || true);",
-            "assert!(!!over(10).big);",
-            "assert!(over(10).big == true);",
-            "assert!(over(10).inner.big);",
-            "assert!(wrap(over(10)).big);",
-            "assert!(other(10).big);",
-            "assert!(over(10).big());",
-            "debug_assert!(over(10).big);",
-            "assert_eq!(over(10).big, true);",
-            "assert!(matches!(over(10), Opts { big: true, .. }));",
-            "my::assert!(over(10).big);",
-            // A namesake path or a method of the same name may be another
-            // function.
-            "assert!(rival::over(10).big);",
-            "assert!(crate::over(10).big);",
-            "assert!(over::<u8>(10).big);",
-            "assert!(cfg.over(10).big);",
-        ] {
-            assert!(!pins(assertion, assertion), "{assertion}");
-        }
-        // A nested `fn over` or a local `over` shadows the owner.
-        for body in [
-            "fn over(_: u32) -> Opts { Opts { big: true } }\nassert!(over(10).big);",
-            "let over = |_: u32| Opts { big: true };\nassert!(over(10).big);",
-        ] {
-            assert!(!pins(body, "assert!(over(10).big);"), "{body}");
-        }
-        // A `mut` or `ref` local may be overwritten before the read.
-        for body in [
-            "let mut o = over(10);\no.big = true;\nassert!(o.big);",
-            "let ref o = over(10);\nassert!(o.big);",
-            // Another pattern binds the same name.
-            "let o = over(10);\nif let Some(o) = other() {\n assert!(o.big);\n}",
-            "let o = over(10);\nfor o in list {\n assert!(o.big);\n}",
-            "let o = over(10);\nlet f = |o: Opts| assert!(o.big);",
-            // A write-capable initializer or a write through the name.
-            "let o = &mut over(10);\no.big = true;\nassert!(o.big);",
-            "let o = over(10).as_mut();\nassert!(o.big);",
-            "let o = & mut over(10);\nlet alias = &mut *o;\nalias.big = true;\nassert!(o.big);",
-            "let o = &\tmut over(10);\nassert!(o.big);",
-            "let o = over(10);\n*o = other();\nassert!(o.big);",
-        ] {
-            assert!(!pins(body, "assert!(o.big);"), "{body}");
-        }
-    }
-
-    #[test]
-    fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
-        let root = std::path::Path::new("src/lib.rs");
-        let nested = std::path::Path::new("src/opts.rs");
-        let deeper = std::path::Path::new("src/a/b.rs");
-        for source in [
-            "fn opts() {}\nmod tests {\n use super::*;\n fn t() {}\n}",
-            "fn opts() {}\nmod tests {\n use super::opts;\n fn t() {}\n}",
-            "use crate::opts;\nfn t() {}",
-            "use demo::opts;\nfn t() {}",
-            "use demo::{opts, Opts};\nfn t() {}",
-            "use demo::*;\nfn t() {}",
-            "use crate::rival::other;\nfn t() {}",
-        ] {
-            assert!(
-                !use_may_rebind_owner(source, "opts", root, 1, root),
-                "{source}"
-            );
-        }
-        for source in [
-            "use crate::rival::opts;\nfn t() {}",
-            "use rival::nested::opts;\nfn t() {}",
-            "use crate::rival::*;\nfn t() {}",
-            "use crate::{rival::{opts}};\nfn t() {}",
-            "use crate::make as opts;\nfn t() {}",
-            "fn t() { use crate::rival::opts; }",
-        ] {
-            assert!(
-                use_may_rebind_owner(source, "opts", root, 1, root),
-                "{source}"
-            );
-        }
-        assert!(use_may_rebind_owner(
-            "use crate::opts;",
-            "opts",
-            nested,
-            1,
-            nested
-        ));
-        // A crate-root glob reaches a rival when the owner is not at the root.
-        assert!(use_may_rebind_owner(
-            "use crate::*;",
-            "opts",
-            nested,
-            1,
-            root
-        ));
-        assert!(use_may_rebind_owner(
-            "use demo::*;",
-            "opts",
-            nested,
-            1,
-            root
-        ));
-        let inline = "fn opts() {}\nmod tests {\n use super::*;\n fn t() {}\n}";
-        assert!(!use_may_rebind_owner(inline, "opts", nested, 1, nested));
-        // The owner in an inline module: `super::*` reads the file-level
-        // namesake instead.
-        let rival =
-            "fn opts() {}\nmod inner {\n pub fn opts() {}\n}\nmod tests {\n use super::*;\n}";
-        assert!(use_may_rebind_owner(rival, "opts", nested, 3, nested));
-        assert!(!use_may_rebind_owner(rival, "opts", nested, 1, nested));
-        // `super` names a module this reader can place only in the owner's
-        // own file, and only at the depth of the `use`: from a test file
-        // elsewhere (`crate::a::b`) or from a nested inline module it names
-        // a parent module that may define a rival of the same name.
-        for (source, test_file) in [
-            ("use super::*;\nfn t() {}", deeper),
-            ("use super::opts;\nfn t() {}", deeper),
-            ("mod tests {\n use super::*;\n fn t() {}\n}", deeper),
-            ("mod tests {\n use super::opts;\n fn t() {}\n}", deeper),
-            ("use super::*;\nfn t() {}", root),
-            ("mod outer {\n mod tests {\n  use super::*;\n }\n}", root),
-            ("mod outer {\n mod tests {\n  use super::opts;\n }\n}", root),
-            ("mod tests {\n use self::opts;\n}", root),
-            ("mod tests {\n use super::super::*;\n}", root),
-            // A local module named like a crate.
-            (
-                "mod tests {\n use super::rival;\n use rival::opts;\n}",
-                root,
-            ),
-            ("mod rival {}\nuse rival::opts;", root),
-        ] {
-            assert!(
-                use_may_rebind_owner(source, "opts", root, 1, test_file),
-                "{source} in {test_file:?}"
-            );
-        }
-    }
-
-    /// #14562: with the changed field `big` kept, the owner's record reaches
-    /// the compared operand whole or through `big` only.
-    #[test]
-    fn a_kept_field_is_read_only_whole_or_through_that_field() {
-        for assertion in [
-            "assert_eq!(over(10).big, true);",
-            "assert!(over(10).big);",
-            "assert!(!over(10).big);",
-            "assert_eq!(over(10), Opts { retries: 3, big: true });",
-            "assert_eq!(over(10).clone().big, true);",
-            "assert_eq!(over(10).unwrap().big, true);",
-            "assert_eq!(over(10).big.to_string(), \"true\");",
-            "assert!(over(10).eq(&want));",
-            "assert!(matches!(over(10), Opts { big: true, .. }));",
-            "assert_eq!(over(10).borrow().big, true);",
-            "assert_eq!(wrap(over(10)).inner.big, true);",
-        ] {
-            assert_eq!(
-                kept_flow(assertion, assertion, Some("big")),
-                OwnerValueFlow::Reaches,
-                "{assertion}"
-            );
-        }
-        for assertion in [
-            "assert_eq!(over(10).retries, 3);",
-            "assert_eq!(over(10).unwrap().retries, 3);",
-            "assert_eq!(over(10).summary(), \"x\");",
-            "assert_eq!(over(10).retries.big, 3);",
-            "assert_eq!(Some(over(10).retries).unwrap(), 3);",
-            "assert_eq!(assert_ok!(over(10)).retries, 3);",
-            "assert_eq!(over(10).0, 3);",
-            "assert_eq!(match over(10) { Opts { retries, .. } => retries }, 3);",
-            "assert!(matches!(over(10), Opts { retries: 3, .. }));",
-        ] {
-            assert_eq!(
-                kept_flow(assertion, assertion, Some("big")),
-                OwnerValueFlow::Masked,
-                "{assertion}"
-            );
-            // Without a kept field the same assertion reads the owner's value.
-            assert_eq!(
-                kept_flow(assertion, assertion, None),
-                OwnerValueFlow::Reaches,
-                "{assertion}"
-            );
-        }
-        let body = "let o = over(10);\nassert_eq!(o.retries, 3);";
-        assert_eq!(
-            kept_flow(body, "assert_eq!(o.retries, 3);", Some("big")),
-            OwnerValueFlow::Masked
-        );
-        let body = "let o = over(10);\nassert_eq!(o.big, true);";
-        assert_eq!(
-            kept_flow(body, "assert_eq!(o.big, true);", Some("big")),
-            OwnerValueFlow::Reaches
-        );
-    }
-
-    fn one(assertion: &str) -> OwnerValueFlow {
-        flow(assertion, assertion)
-    }
-
-    #[test]
-    fn value_reaching_shapes_read_reaches() {
-        for assertion in [
-            "assert_eq!(over(10), true);",
-            "assert!(over(10));",
-            "assert!(!over(9));",
-            "assert!(over(10) == true);",
-            "assert_eq!(over(10) as u8, 1);",
-            "assert_eq!((over(10), over(9)), (true, false));",
-            "assert_eq!(Some(over(10)), Some(true));",
-            "assert_eq!(!over(10), false);",
-            "assert_eq!(over(10).then_some(1), Some(1));",
-            "assert_eq!(if over(10) { 1 } else { 2 }, 1);",
-            "assert_eq!(match over(10) { true => 'y', false => 'n' }, 'y');",
-            "assert_eq!((over(10), 1).0, true);",
-            "assert_eq!(Some(over(10)).unwrap(), true);",
-            "assert_eq!(vec![over(10), over(9)], vec![true, false]);",
-            "assert_eq!(format!(\"{}, {}\", 1, over(10)), \"1, true\");",
-            "assert!(matches!(over(10), true));",
-            "assert_eq!(u8::from(over(10)), 1);",
-            "assert_eq!(cart.over(10), true);",
-            "assert_eq!(Cart::over(&cart, 10), true);",
-            "assert!(ready && over(10));",
-            "assert!(true.eq(&over(10)));",
-            "assert!(Some(over(10)).eq(&Some(true)));",
-            "assert!(vec![over(10)].contains(&true));",
-            "assert_eq!(Some(over(10)).unwrap_or(false), true);",
-            "assert_eq!([over(10)].first(), Some(&true));",
-            "assert_eq!(vec![over(10)].pop(), Some(true));",
-            "assert_eq!(format!(\"a, b ({})\", over(10)), \"a, b (true)\");",
-            "assert_eq!(match over(10) { true => ',', false => 'n' }, ',');",
-            "assert_eq!(over(10), true, \"got {}\", Some(over(10)).is_some());",
-            // #14276 review: a turbofish comma does not split the operand,
-            // and a comparing method reads its argument past a masked receiver.
-            "assert_eq!(over::<u8, u16>(10), true);",
-            "assert!(Some(over(9)).is_some().eq(&over(10)));",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Reaches, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn discarded_or_masked_owner_values_read_masked() {
-        for assertion in [
-            "assert_eq!(Some(over(10)).is_some(), true);",
-            "assert_eq!(vec![over(10)].len(), 1);",
-            "assert_eq!((over(10), 1).1, 1);",
-            "assert_eq!({ over(10); true }, true);",
-            "assert_eq!(first(true, over(10)), true);",
-            "assert_eq!(Some(true).unwrap_or(over(10)), true);",
-            "assert_eq!(Some(true).unwrap_or_else(|| over(10)), true);",
-            "assert_eq!(r.unwrap_or_else(|_| over(10)), true);",
-            "assert_eq!(false.then(|| over(10)), None);",
-            "assert_eq!(o.map(|_| over(10)), None);",
-            "assert_eq!(None::<u32>.map_or(true, |_| over(10)), true);",
-            "assert_eq!(if true { true } else { over(10) }, true);",
-            "assert_eq!(std::iter::repeat_with(|| over(10)).take(0).count(), 0);",
-            "assert!(true || over(10));",
-            "assert_eq!([over(10)].len(), 1);",
-            "assert_eq!(Some(over(10)).iter().count(), 1);",
-            "assert_eq!([over(10)].first().is_some(), true);",
-            "assert_eq!(Some(over(10)).map(|_| 1), Some(1));",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Masked, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn an_assertion_without_an_owner_call_reads_absent() {
-        for assertion in [
-            "assert_eq!(label(10), \"big\");",
-            "assert_eq!(true, true);",
-            "assert_eq!(1, 1, \"over(10) was {}\", over(10));",
-            "assert_eq!(recover(10), true);",
-            "assert_that!(over(10)).is_true();",
-            "assert_eq!(first(true, over), true);",
-            "assert_eq!(first(config.over, 1), true);",
-            "assert_eq!(first(\"over(10)\", 1), true);",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Absent, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn a_single_let_binding_is_followed_to_its_initializer() {
-        assert_eq!(
-            flow(
-                "let a = over(10); assert_eq!(a, true);",
-                "assert_eq!(a, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        assert_eq!(
-            flow(
-                "let v = match Some(1) { Some(_) => true, None => over(10) }; assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Masked
-        );
-        assert_eq!(
-            flow(
-                "let a = over(10); let b = Some(a); assert_eq!(b.is_some(), true);",
-                "assert_eq!(b.is_some(), true);"
-            ),
-            OwnerValueFlow::Masked
-        );
-        // A `claims` extraction returns the payload it asserted on.
-        assert_eq!(
-            flow(
-                "let v = assert_ok!(over(10)); assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        assert_eq!(
-            flow(
-                "let v = assert_some!(Some(over(10))); assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        // Control: a macro outside the list keeps the masked reading.
-        assert_eq!(
-            flow(
-                "let v = assert_matches!(over(10), true); assert_eq!(v, ());",
-                "assert_eq!(v, ());"
-            ),
-            OwnerValueFlow::Masked
-        );
-    }
-
-    #[test]
-    fn a_name_bound_more_than_once_or_by_a_pattern_is_not_followed() {
-        assert_eq!(
-            flow(
-                "let v = Some(over(10)).is_some();\nlet v = true;\nassert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Absent
-        );
-        assert_eq!(
-            flow(
-                "let (a, _b) = (over(10), 1); assert_eq!(a, true);",
-                "assert_eq!(a, true);"
-            ),
-            OwnerValueFlow::Absent
-        );
-    }
-}
+mod tests;
