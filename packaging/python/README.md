@@ -25,9 +25,10 @@ your shell's PATH. In a POSIX shell, run these from the project you want to chec
 "$(uv tool dir --bin)/ripr" check
 ```
 
-In PowerShell, use `& (Join-Path (uv tool dir --bin) 'ripr.exe')` on Windows
-with the same arguments. In a fresh shell, use the same executable path for
-follow-up commands such as `ripr explain`.
+For a printed follow-up, use `"$(uv tool dir --bin)/ripr" explain` with the
+arguments shown by `check`, including when you open a fresh shell.
+On Windows, invoke `& (Join-Path (uv tool dir --bin) 'ripr.exe')` in PowerShell
+with the same arguments.
 
 One-shot execution with the distribution named explicitly:
 
