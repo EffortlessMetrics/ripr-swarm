@@ -2582,6 +2582,7 @@ fn first_pr_language_is_supported(record: &Value) -> bool {
         (Some("rust"), Some("stable"))
             | (Some("python"), Some("preview"))
             | (Some("typescript"), Some("preview"))
+            | (Some("javascript"), Some("preview"))
     )
 }
 
@@ -2790,7 +2791,16 @@ fn recommended_gap_repair_command(
     ))
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn current_evidence_strength_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return current_evidence_strength_for_gap_inner(kind, Some("typescript"))
+            .replace("TypeScript", "JavaScript");
+    }
+    current_evidence_strength_for_gap_inner(kind, language)
+}
+
+fn current_evidence_strength_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion")
         | (Some("python"), "MissingValueAssertion")
@@ -2884,7 +2894,15 @@ fn focused_proof_intent(
     }
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn why_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return why_for_gap_inner(kind, Some("typescript")).replace("TypeScript", "JavaScript");
+    }
+    why_for_gap_inner(kind, language)
+}
+
+fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion") => {
             "A related Python test reaches this change, but no boundary discriminator was found for the changed behavior.".to_string()

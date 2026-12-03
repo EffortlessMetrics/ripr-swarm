@@ -2383,15 +2383,23 @@ fn typescript_review_verify_uses_the_confined_package_root() -> Result<(), Strin
         .map_err(|err| err.to_string())?;
     let raw = "npx --no-install vitest run test/price.test.ts";
     let nested = "(cd -- './web/price app' && npx --no-install vitest run test/price.test.ts)";
-    for (package, expected) in [
-        ("web/price app", Some(nested)),
-        (".", Some(raw)),
-        ("web/missing", None),
-        ("../outside", None),
-        ("linked", None),
-    ] {
+    // #16581: JavaScript records carry the same package root and confinement.
+    for (language, (package, expected)) in
+        ["typescript", "javascript"]
+            .into_iter()
+            .flat_map(|language| {
+                [
+                    ("web/price app", Some(nested)),
+                    (".", Some(raw)),
+                    ("web/missing", None),
+                    ("../outside", None),
+                    ("linked", None),
+                ]
+                .map(move |case| (language, case))
+            })
+    {
         let mut record = eligible_gap_record_json("gap:ts", "dedupe:ts");
-        record["language"] = json!("typescript");
+        record["language"] = json!(language);
         record["typescript_package_root"] = json!(package);
         record["verification_commands"] = json!([raw]);
         let records = crate::output::gap_decision_ledger::parse_gap_records_json(
