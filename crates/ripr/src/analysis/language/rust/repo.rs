@@ -208,6 +208,7 @@ impl RustAdapter {
         );
 
         Ok(LanguageRepoResult {
+            limitations: Vec::new(),
             value_origins: value_origins.into_inner().unwrap_or_default(),
             findings,
             harness_projections: harness_projection::projections_from_index(

@@ -5,11 +5,13 @@ use std::{collections::BTreeMap, fs::File, io::Read};
 
 // Open each descendant relative to its already-open parent. Never follow a
 // replaced directory or a symlink leaf. A replaced FIFO cannot block open.
-pub(super) fn read(
+pub(crate) fn read(
     root: &Path,
     limits: Limits,
     generation_bytes: usize,
+    checkpoint: impl Fn() -> Result<(), SelectionError>,
 ) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
+    checkpoint()?;
     let io_error =
         |errno: rustix::io::Errno| SelectionError::Io(std::io::Error::from(errno).kind());
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -22,6 +24,7 @@ pub(super) fn read(
         .ok_or(SelectionError::DiscoveryLimit)?;
     let mut files = BTreeMap::new();
     while let Some((directory, stream)) = stack.last_mut() {
+        checkpoint()?;
         let Some(entry) = stream.read() else {
             stack.pop();
             continue;

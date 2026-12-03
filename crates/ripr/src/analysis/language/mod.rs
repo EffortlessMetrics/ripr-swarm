@@ -23,6 +23,22 @@
 pub(crate) mod adapter;
 #[cfg(feature = "lang-go")]
 mod go;
+/// Explicit preview dispatch before public path/config activation (#6358).
+#[cfg(feature = "lang-go")]
+pub(crate) fn preview_adapter(
+    id: crate::domain::PreviewLanguageId,
+) -> Option<&'static dyn LanguageAdapter> {
+    match id {
+        crate::domain::PreviewLanguageId::Go => Some(&go::GoAdapter),
+        _ => None,
+    }
+}
+
+// Keep the dormant constructor compile-checked in shipping opt-in builds.
+#[cfg(feature = "lang-go")]
+const _: fn(crate::domain::PreviewLanguageId) -> Option<&'static dyn LanguageAdapter> =
+    preview_adapter;
+
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
