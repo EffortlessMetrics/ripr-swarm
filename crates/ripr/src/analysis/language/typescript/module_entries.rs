@@ -689,6 +689,11 @@ fn record_commonjs_exports<'a>(
             continue;
         }
         let whole = export.property.is_none();
+        // A named export references a module binding, while this key belongs
+        // to the inline whole-export expression.
+        if !whole && inline_key == Some(export.local) {
+            continue;
+        }
         if whole && inline.is_some() && inline_key != Some(export.local) {
             continue;
         }
@@ -1353,7 +1358,9 @@ fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
 fn function_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
     match unwrap_type_wrappers(expression) {
         Expression::ArrowFunctionExpression(arrow) => Some(arrow.span),
-        Expression::FunctionExpression(func) => Some(func.span),
+        // A returned generator runs none of its body when the product is
+        // called (#16249).
+        Expression::FunctionExpression(func) if !func.generator => Some(func.span),
         _ => None,
     }
 }

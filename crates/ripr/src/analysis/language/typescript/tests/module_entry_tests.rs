@@ -309,6 +309,14 @@ fn factory_product_reaches_only_what_the_returned_function_calls() {
 }
 
 #[test]
+fn a_factory_returning_a_generator_gives_its_product_no_call_edge() {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nfunction build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const stream = build();\n";
+    let plain = generator.replace("function* (x", "function (x");
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(&plain, "helper"), ["stream"]);
+}
+
+#[test]
 fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     let three_hops = "function _merge(a: any): any {\n  return a;\n}\nfunction one(a: any) {\n  return _merge(a);\n}\nfunction two(a: any) {\n  return one(a);\n}\nexport function three(a: any) {\n  return two(a);\n}\n";
     assert_eq!(entry_names(three_hops, "_merge"), ["three"]);

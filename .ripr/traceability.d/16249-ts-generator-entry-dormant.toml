@@ -1,0 +1,11 @@
+# Registers the generator module-entry controls (#16249) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_generator_entry_gives_no_call_edge_from_its_dormant_body",
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_factory_returning_a_generator_gives_its_product_no_call_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_helper_reach_tests.rs::named_export_uses_its_module_binding_when_the_whole_export_has_the_same_name",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs",
+]

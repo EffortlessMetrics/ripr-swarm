@@ -984,7 +984,10 @@ Candidates come from the first non-empty tier:
    outside it still counts; a
    function whose parameters are followed by a return type annotation, or a
    nested `class`, drops the method), a generator function or method (neither
-   caller nor callee; calling it advances no body code, #16249), a class name
+   caller nor callee; calling it advances no body code, #16249; a factory's
+   returned generator gives its product no edge either, and a named CommonJS
+   export binds its module binding, never the inline whole-export function that
+   shares its name), a class name
    the file declares more than once, and static methods
    contribute no edge. A test that replaces the changed method or a method on
    the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
