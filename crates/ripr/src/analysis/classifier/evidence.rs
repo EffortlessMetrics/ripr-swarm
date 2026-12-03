@@ -2404,6 +2404,7 @@ impl ClassifiedProbeEvidence {
                     &input.activation,
                     input.unresolved_boundary.as_deref(),
                     OwnerInputs {
+                        integer_names_rebound: false,
                         owner: context.owner_fn,
                         literal_length_boundary: input.literal_length_boundary.as_ref(),
                         slice_counter_boundary: input.slice_counter_boundary.as_ref(),

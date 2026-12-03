@@ -21,8 +21,7 @@ use super::builder_override::{
     struct_literal_fields,
 };
 use super::owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
-    owner_record_read_masked_anywhere,
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow, owner_record_read_masked_anywhere,
 };
 use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
@@ -3821,27 +3820,24 @@ fn analyze_related_assertions(
                 // record-field route further down. Every other route reaches
                 // the owner by another shape and keeps its own evidence.
                 let constructed_field_sink_identity = match probe.family {
-                    ProbeFamily::FieldConstruction => constructed_field.as_deref().is_none_or(|field| {
-                        !match_context.owner_callee.is_some_and(|owner| {
-                            owner_record_read_masked_anywhere(
-                                test,
-                                &assertion.text,
-                                owner,
-                                field,
-                            )
+                    ProbeFamily::FieldConstruction => {
+                        constructed_field.as_deref().is_none_or(|field| {
+                            !match_context.owner_callee.is_some_and(|owner| {
+                                owner_record_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    field,
+                                )
+                            })
                         })
-                    }),
+                    }
                     _ => true,
                 };
                 let record_field_sink_identity = match probe.family {
                     ProbeFamily::FieldConstruction => record_field.as_deref().is_none_or(|field| {
                         !match_context.owner_callee.is_some_and(|owner| {
-                            owner_record_read_masked_anywhere(
-                                test,
-                                &assertion.text,
-                                owner,
-                                field,
-                            )
+                            owner_record_read_masked_anywhere(test, &assertion.text, owner, field)
                         })
                     }),
                     _ => true,

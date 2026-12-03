@@ -4719,13 +4719,17 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         }
     }
     if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
-        if owner_receipt.is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &index.index)) {
+        if owner_receipt
+            .is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &index.index))
+        {
             return Err("bounded match-arm owner authority source mismatch".to_string());
         }
         return index.classify_in_file(file);
     }
     let built = FileSeamIndex::build(root, config, &files)?;
-    if owner_receipt.is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &built.index)) {
+    if owner_receipt
+        .is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &built.index))
+    {
         return Err("bounded match-arm owner authority source mismatch".to_string());
     }
     let classified = built.classify_in_file(file)?;

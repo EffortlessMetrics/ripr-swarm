@@ -448,23 +448,23 @@ fn shared_line_shapes_keep_exact_owners_in_full_and_bounded_inventory() -> Resul
     let path = PathBuf::from("src/lib.rs");
     for (source, line) in [
         (
-            include_str!("../../tests/data/repo-shared-line/opening.rs"),
+            include_str!("../../../tests/data/repo-shared-line/opening.rs"),
             1,
         ),
         (
-            include_str!("../../tests/data/repo-shared-line/closing.rs"),
+            include_str!("../../../tests/data/repo-shared-line/closing.rs"),
             2,
         ),
         (
-            include_str!("../../tests/data/repo-shared-line/production-before-test.rs"),
+            include_str!("../../../tests/data/repo-shared-line/production-before-test.rs"),
             1,
         ),
         (
-            include_str!("../../tests/data/repo-shared-line/production-after-test.rs"),
+            include_str!("../../../tests/data/repo-shared-line/production-after-test.rs"),
             1,
         ),
         (
-            include_str!("../../tests/data/repo-shared-line/nested-helper.rs"),
+            include_str!("../../../tests/data/repo-shared-line/nested-helper.rs"),
             1,
         ),
     ] {
@@ -472,11 +472,8 @@ fn shared_line_shapes_keep_exact_owners_in_full_and_bounded_inventory() -> Resul
             let source = source.replace("n > 10", &format!("n > {boundary}"));
             let index = index_from_files(&[(path.clone(), &source)])?;
             let full = inventory_seams_from_index_checked(std::slice::from_ref(&path), &index)?;
-            let bounded = inventory_seams_from_index_bounded(
-                std::slice::from_ref(&path),
-                &index,
-                Some(20),
-            )?;
+            let bounded =
+                inventory_seams_from_index_bounded(std::slice::from_ref(&path), &index, Some(20))?;
             assert_eq!(full, bounded.seams);
             assert_eq!(
                 full.len(),
@@ -500,7 +497,7 @@ fn shared_line_shapes_keep_exact_owners_in_full_and_bounded_inventory() -> Resul
 
 #[test]
 fn shared_line_field_admission_uses_the_exact_impl_owner() -> Result<(), String> {
-    let source = include_str!("../../tests/data/repo-shared-line/field.rs");
+    let source = include_str!("../../../tests/data/repo-shared-line/field.rs");
     assert_eq!(
         written_field_seam_files(&[("src/counter.rs", source)])?,
         vec!["src/counter.rs"]
@@ -3701,9 +3698,8 @@ fn shared_file_seam_index_serves_both_route_consumers() -> Result<(), String> {
     }
     let seams_shared = scoped_file_seams(&root, &config, &lib, &mut shared)?;
 
-    let classified_fresh = classify_seams_in_file_with_shared_index(
-        &root, &config, &lib, &evidence, &mut None, None,
-    )?;
+    let classified_fresh =
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)?;
     let seams_fresh = scoped_file_seams(&root, &config, &lib, &mut None)?;
 
     if seams_shared != seams_fresh || seams_shared.is_empty() {
@@ -7083,20 +7079,11 @@ fn given_failed_evidence_warm_when_file_is_classified_then_it_fails_closed() -> 
     // The shared-index form reuses the index the healthy run stored.
     let failed_shared = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(
-            &root,
-            &config,
-            &lib,
-            &evidence,
-            &mut shared,
-            None,
-        )
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared, None)
     };
     let failed_fresh = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(
-            &root, &config, &lib, &evidence, &mut None, None,
-        )
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)
     };
     let _ = std::fs::remove_dir_all(&root);
     let healthy = healthy?;

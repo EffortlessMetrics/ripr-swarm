@@ -1,4 +1,4 @@
-include!("store/window_tests.rs");
+include!("window_tests.rs");
 use super::super::{
     CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES, CLASSIFIED_SEAM_CACHE_STORE_IO_BUFFER_BYTES,
     CacheEnvelope, CacheLoad, SHARDED_ENVELOPE_DIGEST_DOMAIN, WorkspaceState,

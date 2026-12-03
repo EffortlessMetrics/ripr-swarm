@@ -3571,16 +3571,13 @@ fn repair_route_lookup(
     }
     let owner_receipt = if finding.probe.family == crate::domain::ProbeFamily::MatchArm {
         output.analysis_outcome.as_ref().and_then(|outcome| {
-            outcome
-                .rust_match_arm_scope
-                .as_ref()
-                .and_then(|scope| {
-                    crate::analysis::match_arm_scope::receipt(
-                        scope,
-                        finding,
-                        outcome.identity.input_identity.as_deref(),
-                    )
-                })
+            outcome.rust_match_arm_scope.as_ref().and_then(|scope| {
+                crate::analysis::match_arm_scope::receipt(
+                    scope,
+                    finding,
+                    outcome.identity.input_identity.as_deref(),
+                )
+            })
         })
     } else {
         None

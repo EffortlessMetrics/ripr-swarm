@@ -110,8 +110,143 @@ pub(crate) fn assess(old: &Value, new: &Value) -> Compat {
     }
 }
 
+/// Resolve the current producer version pin for a published output schema.
+///
+/// Accepts either:
+/// - a single-version schema pinning `/properties/{key}/const` to a string or
+///   unsigned integer; or
+/// - a multi-version `oneOf` compatibility wrapper whose `/properties/{key}/enum`
+///   lists 2+ distinct same-typed version literals, whose root `oneOf` references
+///   exactly one root-local `#/$defs/<branch>` per enum version (each pinning
+///   `/properties/{key}/const` with 1-to-1 coverage and no duplicates), and
+///   whose designated current producer branch is `#/$defs/current` (#3920).
+pub(crate) fn resolve_outer_version_const<'a>(
+    schema: &'a Value,
+    key: &str,
+) -> Result<&'a Value, String> {
+    let Some(sv_prop) = schema.pointer(&format!("/properties/{key}")) else {
+        return Err(format!("missing `{key}` property"));
+    };
+    if let Some(pinned) = sv_prop.get("const") {
+        if pinned.is_string() || pinned.as_u64().is_some() {
+            return Ok(pinned);
+        }
+        return Err(format!(
+            "`{key}.const` must be a string or unsigned integer"
+        ));
+    }
+    let Some(enum_versions) = sv_prop.get("enum").and_then(Value::as_array) else {
+        return Err(format!(
+            "`{key}` must use `const` for a pinned version or a multi-version `enum` with a root `oneOf` wrapper"
+        ));
+    };
+    if enum_versions.len() < 2 {
+        return Err(format!(
+            "`{key}.enum` must declare at least two versions; use `const` for a single version"
+        ));
+    }
+    let mut expected_is_string: Option<bool> = None;
+    let mut enum_keys = BTreeSet::new();
+    for version in enum_versions {
+        let (is_string, canonical) = match version {
+            Value::String(s) => (true, format!("s:{s}")),
+            Value::Number(n) if n.as_u64().is_some() => {
+                (false, format!("u:{}", n.as_u64().unwrap_or_default()))
+            }
+            _ => {
+                return Err(format!(
+                    "`{key}.enum` entries must be strings or unsigned integers"
+                ));
+            }
+        };
+        if let Some(prev) = expected_is_string {
+            if prev != is_string {
+                return Err(format!(
+                    "`{key}.enum` must not mix string and integer versions"
+                ));
+            }
+        } else {
+            expected_is_string = Some(is_string);
+        }
+        if !enum_keys.insert(canonical) {
+            return Err(format!("`{key}.enum` contains duplicate version entries"));
+        }
+    }
+    let Some(branches) = schema.get("oneOf").and_then(Value::as_array) else {
+        return Err(format!(
+            "multi-version `{key}.enum` requires a root `oneOf` compatibility wrapper"
+        ));
+    };
+    if branches.len() != enum_versions.len() {
+        return Err(format!(
+            "root `oneOf` branch count ({}) does not match `{key}.enum` count ({})",
+            branches.len(),
+            enum_versions.len()
+        ));
+    }
+    let mut seen_refs = BTreeSet::new();
+    let mut branch_keys = BTreeSet::new();
+    let mut current_const: Option<&'a Value> = None;
+    for branch in branches {
+        let Some(ref_str) = branch.get("$ref").and_then(Value::as_str) else {
+            return Err("every root `oneOf` branch must be a `$ref` to `#/$defs/<name>`".into());
+        };
+        let Some(def_name) = ref_str.strip_prefix("#/$defs/") else {
+            return Err(format!(
+                "root `oneOf` `$ref` `{ref_str}` must point to a root-local `#/$defs/<name>`"
+            ));
+        };
+        if def_name.is_empty() || def_name.contains('/') {
+            return Err(format!(
+                "root `oneOf` `$ref` `{ref_str}` must name a direct `#/$defs/<name>` entry"
+            ));
+        }
+        if !seen_refs.insert(def_name) {
+            return Err(format!("duplicate root `oneOf` `$ref` `{ref_str}`"));
+        }
+        let Some(def_schema) = schema.pointer(&format!("/$defs/{def_name}")) else {
+            return Err(format!("root `oneOf` `$ref` `{ref_str}` does not resolve"));
+        };
+        let Some(branch_const) = def_schema.pointer(&format!("/properties/{key}/const")) else {
+            return Err(format!("`{ref_str}` is missing `/properties/{key}/const`"));
+        };
+        let (is_string, canonical) = match branch_const {
+            Value::String(s) => (true, format!("s:{s}")),
+            Value::Number(n) if n.as_u64().is_some() => {
+                (false, format!("u:{}", n.as_u64().unwrap_or_default()))
+            }
+            _ => {
+                return Err(format!(
+                    "`{ref_str}` `/properties/{key}/const` must be a string or unsigned integer"
+                ));
+            }
+        };
+        if expected_is_string != Some(is_string) {
+            return Err(format!(
+                "`{ref_str}` `/properties/{key}/const` type disagrees with root `{key}.enum`"
+            ));
+        }
+        if !branch_keys.insert(canonical) {
+            return Err(format!(
+                "duplicate branch version `{branch_const}` across root `oneOf` branches"
+            ));
+        }
+        if def_name == "current" {
+            current_const = Some(branch_const);
+        }
+    }
+    if branch_keys != enum_keys {
+        return Err(format!(
+            "root `oneOf` branch `{key}.const` values do not match root `{key}.enum`"
+        ));
+    }
+    current_const.ok_or_else(|| {
+        "root `oneOf` compatibility wrapper must designate `#/$defs/current` as the current producer branch".to_string()
+    })
+}
+
 fn version_const(schema: &Value) -> Option<&Value> {
-    schema.pointer("/properties/schema_version/const")
+    resolve_outer_version_const(schema, "schema_version").ok()
 }
 
 fn type_set(value: &Value) -> BTreeSet<String> {
