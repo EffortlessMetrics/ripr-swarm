@@ -17547,6 +17547,8 @@ tests = [
   "crates/ripr/src/mcp/repair_card/tests.rs::card_read_refuses_truncated_or_unverified_inventory",
   "crates/ripr/tests/mcp_stdio.rs::truncated_seam_inventory_refuses_repair_card_over_stdio",
   "crates/ripr/src/mcp/repair_card/tests.rs::witness_bound_card_projects_the_shared_handoff_card",
+  "crates/ripr/src/mcp/repair_card/tests.rs::card_cli_routes_carry_the_snapshot_explicit_base",
+  "crates/ripr/src/app/repair_card_handoff/tests.rs::detail_routes_carry_an_explicit_analysis_base",
   "crates/ripr/src/mcp/repair_card/tests.rs::refusal_kinds_travel_under_their_pinned_wire_spellings",
   "crates/ripr/src/mcp/repair_card/tests.rs::seam_binding_requires_the_gap_owner_match",
   "crates/ripr/src/mcp/repair_card/tests.rs::producer_shaped_finding_binds_its_item_at_bind_time",
