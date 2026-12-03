@@ -7866,7 +7866,14 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             _ => current.push(ch),
         }
         if !ch.is_whitespace() {
-            last_significant = ch;
+            // A postfix `i++` / `i--` ends an operand, so a following `/`
+            // divides: `f(i++ / 2, 3, j / 4)` has three arguments, not a
+            // regex `/ 2, 3, j /` swallowing two commas (#14817 review).
+            last_significant = if matches!(ch, '+' | '-') && previous == ch {
+                ')'
+            } else {
+                ch
+            };
         }
         previous = ch;
     }

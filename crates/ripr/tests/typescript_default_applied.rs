@@ -200,3 +200,29 @@ fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn division_after_a_postfix_update_does_not_hide_a_passed_argument() -> Result<(), String> {
+    // `i++ / 2, 3, j / 4` is three arguments. Reading the `/` after `i++` as
+    // a regex opener once swallowed the commas, so the call looked like it
+    // omitted `n` and earned false `default_applied` credit.
+    for (label, body) in [
+        (
+            "postfix-inc",
+            "  let i = 1, j = 2;\n  expect(f(i++ / 2, 3, j / 4)).toBe(6);",
+        ),
+        (
+            "postfix-dec",
+            "  let i = 1, j = 2;\n  expect(f(i-- / 2, 3, j / 4)).toBe(6);",
+        ),
+    ] {
+        let found = finding_for(label, body)?;
+        if found.text.contains("default_applied") {
+            return Err(format!(
+                "{label}: a filled call must not infect: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}
