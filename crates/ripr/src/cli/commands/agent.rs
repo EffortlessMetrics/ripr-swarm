@@ -1627,7 +1627,9 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
         let default_dir = options.root.join("target/ripr/workflow");
         let matches_default = if dir.is_absolute() && options.root.is_relative() {
             let cwd = std::env::current_dir()
-                .map_err(|err| format!("resolve agent status --root failed: {err}"))?;
+                .map_err(|err| format!(
+                    "read the current directory to resolve agent status --root failed: {err}; pass an absolute --root, or run from an existing directory"
+                ))?;
             // The root exists, but the workflow directory need not. Anchor
             // the root without collapsing a symlink followed by `..`.
             let expected = crate::agent::loop_commands::clean_bound_path(&cwd.join(&default_dir));
