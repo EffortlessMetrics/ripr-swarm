@@ -189,3 +189,64 @@ fn two_related_tests_get_no_start() -> Result<(), String> {
     }
     Ok(())
 }
+
+const READ_TEST: &str = "from fx.core import Req\n\n\ndef test_builder_sets_url():\n    r = Req('http://x').timeout(10)\n    assert r.url == 'http://x'\n    assert r.timeout_value > 0\n";
+
+/// An uncommitted production edit that does not touch the gap's subject.
+fn dirty_production(repo: &Repo) -> Result<(), String> {
+    repo.write("src/fx/__init__.py", "# an uncommitted note\n")
+}
+
+/// #16958: a gap that can never start a repair says so regardless of tree
+/// state; a dirty tree must not first send the user to "commit your source
+/// changes" for a start the commit cannot unlock.
+#[test]
+fn a_gap_that_cannot_start_reports_not_ready_on_a_dirty_tree() -> Result<(), String> {
+    let repo = Repo::create(READ_TEST)?;
+    dirty_production(&repo)?;
+    let (dirty_code, dirty) = repo.repair_before()?;
+    if dirty.contains("source changes committed first")
+        || !dirty.contains("repair packet is not ready")
+    {
+        return Err(format!(
+            "an unstartable gap must report not-ready, not a commit hold (exit {dirty_code:?}):\n{dirty}"
+        ));
+    }
+    if dirty.contains("verify command `ripr check` prints") {
+        return Err(format!("no phantom verify command:\n{dirty}"));
+    }
+    // The same answer once the tree is clean: tree state does not change it.
+    fixture_git_ok(&repo.0, &["checkout", "--", "src/fx/__init__.py"])?;
+    let (clean_code, clean) = repo.repair_before()?;
+    if clean_code != dirty_code || !clean.contains("repair packet is not ready") {
+        return Err(format!(
+            "clean tree must agree (exit {clean_code:?}):\n{clean}"
+        ));
+    }
+    Ok(())
+}
+
+/// #16958 control: a gap that can start keeps the dirty-tree hold, so the
+/// reorder does not weaken the refusal for repairable gaps.
+#[test]
+fn a_startable_gap_still_refuses_a_dirty_tree() -> Result<(), String> {
+    let repo = Repo::create(UNREAD_TEST)?;
+    dirty_production(&repo)?;
+    let (code, dirty) = repo.repair_before()?;
+    if code == Some(0)
+        || dirty.contains("repair started")
+        || !dirty.contains("source changes committed first")
+    {
+        return Err(format!(
+            "a startable gap on a dirty tree must keep the commit hold (exit {code:?}):\n{dirty}"
+        ));
+    }
+    fixture_git_ok(&repo.0, &["checkout", "--", "src/fx/__init__.py"])?;
+    let (code, clean) = repo.repair_before()?;
+    if code != Some(0) || !clean.contains("repair started") {
+        return Err(format!(
+            "on a clean tree it starts (exit {code:?}):\n{clean}"
+        ));
+    }
+    Ok(())
+}

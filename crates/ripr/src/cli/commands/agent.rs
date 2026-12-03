@@ -5435,30 +5435,6 @@ fn run_gap_bound_before_phase(
     let root_display = bound_root(&root.to_string_lossy());
     let store_flag = crate::app::repair_attempt::quoted_store_flag(store_ref);
     let restart = gap_bound_start_command(&root_display, &store_flag, gap_id, base);
-    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
-    // refuse an obviously production dirty file before the gap snapshot;
-    // any doubt falls through to the exact policy check below.
-    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
-        && let Ok(preflight_attempt) =
-            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
-        && let Ok(preflight_violations) =
-            crate::app::repair_attempt::conservative_dirty_premise_violations(
-                root,
-                &preflight_head,
-                store_ref,
-                Some(&preflight_attempt),
-            )
-        && !preflight_violations.is_empty()
-    {
-        return Err(dirty_premise_hold(
-            refusal,
-            crate::app::repair_attempt::dirty_premise_refusal(
-                root,
-                &restart,
-                &preflight_violations,
-            ),
-        ));
-    }
     // The snapshot is produced against the commit the base resolves to, and
     // the after phase uses the same commit: the two artifacts record the same
     // base revision, and a relative spelling cannot drift between them.
@@ -5492,7 +5468,7 @@ fn run_gap_bound_before_phase(
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
             return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap, test node and verify command `ripr check` prints remain the manual route; no repair attempt was started."
+                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself. No repair attempt was started."
             ));
         }
     };
@@ -5510,6 +5486,33 @@ fn run_gap_bound_before_phase(
             "agent repair --gap-id `{gap_id}`: analysis is incomplete ({limitation}). Resolve the limitation and rerun `ripr check --root {} --base {}`; no repair attempt was started.",
             shell_arg(&root_display),
             shell_arg(base)
+        ));
+    }
+    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
+    // refuse an obviously production dirty file before the packet; any doubt
+    // falls through to the exact policy check below. #16958: this runs only
+    // after the gap lookup and analysis-completeness refusals, so a gap that
+    // can never start reports its own `not_repairable` text instead of a
+    // "commit your source changes first" hold that a commit cannot satisfy.
+    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
+        && let Ok(preflight_attempt) =
+            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
+        && let Ok(preflight_violations) =
+            crate::app::repair_attempt::conservative_dirty_premise_violations(
+                root,
+                &preflight_head,
+                store_ref,
+                Some(&preflight_attempt),
+            )
+        && !preflight_violations.is_empty()
+    {
+        return Err(dirty_premise_hold(
+            refusal,
+            crate::app::repair_attempt::dirty_premise_refusal(
+                root,
+                &restart,
+                &preflight_violations,
+            ),
         ));
     }
     let before_snapshot_display = format!("target/ripr/workflow/{GAP_BOUND_BEFORE_SNAPSHOT_FILE}");
