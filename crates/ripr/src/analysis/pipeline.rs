@@ -2818,6 +2818,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     // The shared TypeScript adapter serves both ids; merge its result once
     // per family while recording an outcome per label (#10013).
     let mut typescript_family_merged = false;
+    let mut typescript_repo_scope_excluded_files = None;
     for language in languages {
         cancellation::checkpoint()?;
         // Non-abort contract (see the diff loop above): preview-language
@@ -2903,6 +2904,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                     matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
                         && std::mem::replace(&mut typescript_family_merged, true);
                 if !repeat_typescript_pass {
+                    if matches!(language, LanguageId::TypeScript | LanguageId::JavaScript) {
+                        typescript_repo_scope_excluded_files = result.file_accounting.skipped;
+                    }
                     value_origins.extend(result.value_origins);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
@@ -2946,7 +2950,12 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     let mut preview_advisories = preview_advisories_from_discovered(
         &discovered_preview_files,
         languages,
-        &crate::config::LanguagesConfig::default(),
+        // The TypeScript repo adapter receives these path rules. Other repo
+        // adapters above still select their inputs with default path rules.
+        &crate::config::LanguagesConfig {
+            typescript: language_config.typescript.clone(),
+            ..Default::default()
+        },
     );
     attach_nested_python_packages(&mut preview_advisories, &options.root);
     for outcome in repo_not_selected_outcomes(&discovered_preview_files, languages) {
@@ -2975,6 +2984,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_production_files, &findings);
+    summary_result.typescript_repo_scope_excluded_files = typescript_repo_scope_excluded_files;
     for (language, files) in files_by_language {
         summary_result.record_changed_files_by_language(language.as_str(), files);
     }

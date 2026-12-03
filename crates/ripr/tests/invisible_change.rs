@@ -1206,3 +1206,59 @@ mod wrapped {
     }
     Ok(())
 }
+
+#[test]
+fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
+    for (declaration, contradicted) in [
+        ("type u32 = u8;", false),
+        ("", true),
+        ("type i16 = i8;", true),
+        ("use std::collections::*;", true),
+    ] {
+        let lib = format!("{declaration}\npub fn fee(x: u32) -> u32 {{\n    x * 3\n}}\n");
+        let results = findings_at(
+            &lib,
+            3,
+            "    x * 2",
+            "use invisible::fee;\n#[test]\nfn price() {\n    assert_eq!(fee(100), 44);\n}\n",
+        )?;
+        let finding = return_value(&results)?;
+        if !contradicted {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("statically contradicts"),
+            contradicted,
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> {
+    for (declaration, agrees) in [
+        ("type i32 = i8;", false),
+        ("", true),
+        ("type i16 = i8;", true),
+        ("use std::collections::*;", true),
+    ] {
+        let lib = format!(
+            "{declaration}\npub fn check(x: i32) -> Option<bool> {{\n    Some(x * 2 > 0)\n}}\n"
+        );
+        let test = format!(
+            "use invisible::check;\n#[test]\nfn doubled() {{\n    assert_eq!(check(100), Some({agrees}));\n}}\n"
+        );
+        let results = findings_at(&lib, 3, "    Some(x > 1)", &test)?;
+        let finding = return_value(&results)?;
+        if !agrees {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+        assert_eq!(same_value(finding), agrees, "{finding:?}");
+    }
+    Ok(())
+}

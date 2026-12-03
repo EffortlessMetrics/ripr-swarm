@@ -163,3 +163,22 @@ pub(super) fn is_test_file(path: &Path) -> bool {
         text == "tests" || text == "test"
     })
 }
+
+/// The test's own `def`, parsed from its body text.
+pub(super) fn test_body(test: &super::PythonTest) -> Option<Vec<rustpython_parser::ast::Stmt>> {
+    use rustpython_parser::ast::{Mod, Stmt};
+    let Mod::Module(module) =
+        super::source_facts::parse_module_result(&test.file, &test.body_text).ok()?
+    else {
+        return None;
+    };
+    // The test's own `def`, by name: the body text is its source span.
+    let name = test.name.rsplit('.').next()?;
+    module
+        .body
+        .into_iter()
+        .find_map(|statement| match statement {
+            Stmt::FunctionDef(function) if function.name.as_str() == name => Some(function.body),
+            _ => None,
+        })
+}
