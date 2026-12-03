@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python preview: a changed class-body dunder binding such as `__bool__ = nonempty` -> `__bool__ = empty` no longer reads `exposed` from a strong test that never goes through the dunder. Unless a related test names the dunder or uses its protocol, it reports the `dynamic_dispatch` static limit (#16009).
+- Python preview: a changed class-body dunder binding such as `__bool__ = nonempty` -> `__bool__ = empty`, an added `__nonzero__ = __bool__` or a renamed binding no longer reads `exposed` from a strong test that never goes through the dunder. Unless a related test names the dunder in code or uses its protocol (`==`, `hash(` and `str(` do not count for `__eq__`, `__hash__` and `__str__`), it reports the `dynamic_dispatch` static limit (#16009).
