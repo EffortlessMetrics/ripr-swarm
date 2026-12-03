@@ -3395,6 +3395,8 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
 #[test]
 #[cfg(unix)]
 fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
+    use crate::config::language_detection::perl_project_detected;
+
     // A `src/loop -> .` link made `ripr doctor` descend forever. The Perl
     // and cache-size walks must terminate, and a `.pm` reachable only
     // through a link does not count, matching the Rust/Python/TypeScript
@@ -3406,7 +3408,7 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     std::os::unix::fs::symlink("../src", src.join("up"))
         .map_err(|err| format!("symlink: {err}"))?;
     assert!(!perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 0);
+    assert_eq!(count_perl_files(&root).pm, 0);
 
     // A directory link whose name ends in `.pm` is not a Perl file.
     let other = root.join("other");
@@ -3414,13 +3416,13 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     std::os::unix::fs::symlink("../other", src.join("linked.pm"))
         .map_err(|err| format!("symlink: {err}"))?;
     assert!(!perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 0);
+    assert_eq!(count_perl_files(&root).pm, 0);
     // The cache-size walk terminates on the same loops.
     let size_before = dir_size_bytes(&root);
 
     std::fs::write(src.join("Real.pm"), "1;\n").map_err(|err| format!("write: {err}"))?;
     assert!(perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 1);
+    assert_eq!(count_perl_files(&root).pm, 1);
     assert_eq!(dir_size_bytes(&root), size_before + 3);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
@@ -4096,7 +4098,7 @@ fn doctor_reports_unittest_and_package_only_ts_frameworks() -> Result<(), String
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
     std::fs::write(root.join("test_pricing.py"), "import unittest\n")
         .map_err(|err| format!("write test file: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4113,7 +4115,7 @@ fn doctor_reports_unittest_and_package_only_ts_frameworks() -> Result<(), String
         r#"{"name":"ky","scripts":{"test":"xo && npm run build && ava"}}"#,
     )
     .map_err(|err| format!("write package.json: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4138,7 +4140,7 @@ fn doctor_reports_pytest_from_zero_config_test_file_import() -> Result<(), Strin
         "import pytest\n\ndef test_n():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4178,7 +4180,7 @@ fn doctor_reports_both_pytest_and_unittest_surfaces_for_mixed_imports() -> Resul
         "import unittest\n\nclass TestClamp(unittest.TestCase):\n    def test_clamp_lower(self):\n        self.assertEqual(1, 1)\n",
     )
     .map_err(|err| format!("write unittest file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest", "python: unittest"],
@@ -4207,7 +4209,7 @@ fn doctor_reports_both_when_pytest_config_and_unittest_imports_coexist() -> Resu
         "import unittest\n\nclass TestClamp(unittest.TestCase):\n    def test_clamp_lower(self):\n        self.assertEqual(1, 1)\n",
     )
     .map_err(|err| format!("write unittest file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest", "python: unittest"],
@@ -4229,7 +4231,7 @@ fn doctor_does_not_invent_a_second_python_surface_for_pytest_only() -> Result<()
         "import pytest\n\ndef test_n():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest"],
@@ -4249,7 +4251,7 @@ fn doctor_does_not_treat_pytest_lookalike_import_as_a_second_surface() -> Result
         .map_err(|err| format!("write lookalike: {err}"))?;
     std::fs::write(root.join("test_unit_style.py"), "import unittest\n")
         .map_err(|err| format!("write unittest: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: unittest"],
@@ -4272,7 +4274,7 @@ fn doctor_does_not_treat_unittest_mock_as_a_second_surface() -> Result<(), Strin
         "from unittest import mock\n\ndef test_api():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest"],
@@ -4385,7 +4387,7 @@ fn uncompiled_perl_adapter_recovery_prints_once_on_the_human_doctor_screen() -> 
         detected.contains(&LanguageId::Perl),
         "fixture must detect Perl: {detected:?}"
     );
-    let surfaces = detect_test_surfaces(&root, &detected);
+    let (surfaces, counts) = detect_test_surfaces(&root, &detected);
     assert!(
         !surfaces.is_empty(),
         "fixture must produce test-surface evidence"
@@ -4396,8 +4398,8 @@ fn uncompiled_perl_adapter_recovery_prints_once_on_the_human_doctor_screen() -> 
         .collect::<Vec<_>>()
         .join("; ");
     let recovery = LanguageId::Perl.unavailable_adapter_recovery();
-    let preview = probe_perl_preview(&root, None)
-        .ok_or_else(|| format!("fixture must produce a Perl preview: {catalog}"))?;
+    let counts = counts.ok_or_else(|| format!("fixture must produce Perl counts: {catalog}"))?;
+    let preview = probe_perl_preview(&root, None, counts);
     let preview_text = perl_preview_lines(&preview).join("\n");
     let screen = format!("- Detected test surfaces: {catalog}\n{preview_text}");
     let occurrences = screen.matches(recovery.as_str()).count();

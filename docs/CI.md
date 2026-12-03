@@ -101,6 +101,12 @@ overbroad policy filter. Enumeration is separate from the step's test execution;
 these source controls do not qualify a built wheel or guard every possible
 zero-test command.
 
+The read-only package-family rehearsal checks the packed npm launcher against the
+selected release. For each of the five targets, `package-qualification-gate`
+compares the install receipt with that launcher and the qualified native payload.
+The [distribution guide](PYPI_NPM_DISTRIBUTION.md#installed-qualification) describes
+the version, target and digest checks.
+
 ## Merge queue request (cutover)
 
 `routed-rust.yml` also subscribes to `merge_group` (`checks_requested`), so the
@@ -2150,11 +2156,17 @@ Policy modes:
 External repositories can start with a non-blocking pull-request workflow that
 installs `ripr`, runs the defaults-first pilot loop, writes repo report and
 badge artifacts, uploads them for review, and optionally publishes SARIF to
-GitHub code scanning:
+GitHub code scanning. Preview the GitHub template first:
 
 ```bash
-ripr init --ci github
+ripr init --ci github --dry-run
 ```
+
+If the preview calls `ripr reports ci-packet` but pins ripr 0.10.0, keep
+the template out of CI. That release rejects the command. When a compatible
+release is available, preview again. With a compatible pin, generate the
+workflow with `ripr init --ci github`. To refresh an existing workflow, follow
+the [upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
 
 GitLab merge-request adopters can start with the smaller advisory slice:
 
@@ -2166,9 +2178,7 @@ That writes `.gitlab-ci.yml` with `allow_failure: true`, runs `ripr check` and
 `ripr review-comments` on merge-request pipelines, and uploads `target/ripr/**`
 artifacts. It does not publish MR comments, render SARIF, or configure gate modes.
 
-Copy the generated file, not a workflow from this page. Run
-`ripr init --ci github --dry-run` to print it without writing anything. It
-uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
+The generated GitHub workflow uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
 SARIF upload documentation uses `github/codeql-action/upload-sarif@v4`; keep
 the RIPR job, artifact upload, and optional SARIF steps advisory until the
 repository has chosen a baseline policy.
