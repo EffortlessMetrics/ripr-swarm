@@ -1,0 +1,7 @@
+{
+  "selected": {},
+  "omitted": {
+    "calc.go": "conflicting_package",
+    "other.go": "conflicting_package"
+  }
+}

@@ -1,0 +1,11 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/go_workspace_nonmember/input
+
+Summary: 0 changed behaviors checked
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: some files were not fully analyzed during language analysis; affected items: 1; Go project graph inputs changed. The affected package scope has not been recomputed; recovery: inspect the failure — Review the changed Go module or workspace inputs and the packages they select.
+
+No findings reported: the analysis was incomplete, so this is not a clean result.

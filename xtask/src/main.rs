@@ -23285,6 +23285,24 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if path.ends_with(".go")
+        && [
+            "fixtures/go_build_context/input/",
+            "fixtures/go_moduleless/input/",
+            "fixtures/go_package_conflict/input/",
+            "fixtures/go_redirected_import/input/",
+            "fixtures/go_source_roles/input/",
+            "fixtures/go_workspace_member/input/",
+            "fixtures/go_workspace_nonmember/input/",
+        ]
+        .iter()
+        .any(|root| path.starts_with(root))
+    {
+        return Some(
+            "RIPR-SPEC-0414 requires literal Go source for the governed package, workspace, build and source-role challenge fixtures (#6370).",
+        );
+    }
+
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")

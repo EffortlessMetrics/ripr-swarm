@@ -1,0 +1,123 @@
+{
+  "module": "example.test/calc",
+  "package": "calc",
+  "no_context": {
+    "selected": [
+      "base.go",
+      "d_unix.go",
+      "late.go",
+      "linux.go",
+      "native.go"
+    ],
+    "unresolved": [
+      "arch_arm64.go",
+      "b_linux_test.go",
+      "c_test_linux.go",
+      "cgo.go",
+      "fast_linux_amd64.go",
+      "parity_legacy.go",
+      "parity_modern.go",
+      "slow_windows.go"
+    ],
+    "limitation": "go_build_context_unresolved"
+  },
+  "contexts": [
+    {
+      "goos": "linux",
+      "goarch": "amd64",
+      "tags": [
+        "fast"
+      ],
+      "selected": [
+        "b_linux_test.go",
+        "base.go",
+        "c_test_linux.go",
+        "d_unix.go",
+        "fast_linux_amd64.go",
+        "late.go",
+        "linux.go",
+        "native.go",
+        "parity_legacy.go",
+        "parity_modern.go"
+      ],
+      "omitted": [
+        "arch_arm64.go",
+        "cgo.go",
+        "slow_windows.go"
+      ]
+    },
+    {
+      "goos": "windows",
+      "goarch": "arm64",
+      "tags": [],
+      "selected": [
+        "arch_arm64.go",
+        "base.go",
+        "d_unix.go",
+        "late.go",
+        "linux.go",
+        "native.go",
+        "slow_windows.go"
+      ],
+      "omitted": [
+        "b_linux_test.go",
+        "c_test_linux.go",
+        "cgo.go",
+        "fast_linux_amd64.go",
+        "parity_legacy.go",
+        "parity_modern.go"
+      ]
+    },
+    {
+      "goos": "linux",
+      "goarch": "amd64",
+      "tags": [
+        "fast",
+        "cgo"
+      ],
+      "selected": [
+        "b_linux_test.go",
+        "base.go",
+        "c_test_linux.go",
+        "cgo.go",
+        "d_unix.go",
+        "fast_linux_amd64.go",
+        "late.go",
+        "linux.go",
+        "native.go",
+        "parity_legacy.go",
+        "parity_modern.go"
+      ],
+      "omitted": [
+        "arch_arm64.go",
+        "slow_windows.go"
+      ]
+    }
+  ],
+  "invalid_contexts": [
+    {
+      "goos": "linux",
+      "goarch": 7,
+      "tags": []
+    },
+    {
+      "goos": "not-a-platform",
+      "goarch": "amd64",
+      "tags": []
+    },
+    {
+      "goos": "linux",
+      "goarch": "amd64",
+      "tags": [
+        "fast",
+        "fast"
+      ]
+    }
+  ],
+  "boundaries": {
+    "native.go": "go_assembly_or_linkname",
+    "cgo.go": "go_cgo_boundary",
+    "native_amd64.s": "go_assembly_or_linkname"
+  },
+  "excluded_by_context": "go_excluded_by_context"
+}
