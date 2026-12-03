@@ -756,47 +756,39 @@ fn worktree_flag_alone_misattributes_a_dirty_default_run() {
 }
 
 #[test]
-fn unreadable_premise_on_unborn_head_names_the_shared_first_commit_route() -> Result<(), String> {
-    // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular),
-    // so the unreadable premise prints the route doctor and check print.
+fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular).
+    // A repair start needs a committed base, so the refusal says to commit once
+    // first; the staged-first-commit `ripr check` it names cannot start one, so
+    // it is not offered as the way to a repair start.
     let root = std::env::temp_dir().join(format!("ripr-16959-unborn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let init = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&root)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !init.success() {
-        return Err("git init failed".to_string());
-    }
+    run_git(&root, &["init", "-q"])?;
     let fallback = || RepairRouteRefusal::SeamRouteUnavailable {
         reason: "could not validate the prerequisites for the repair start",
     };
     let advisory = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
-    let route = crate::domain::unborn_first_commit_route(
-        &crate::domain::unborn_first_commit_check_command(&crate::agent::loop_commands::shell_arg(
-            &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
-        )),
+    let check = crate::domain::unborn_first_commit_check_command(&shell_arg(&bound_root(
+        &root.to_string_lossy(),
+    )));
+    assert!(
+        advisory.contains("a repair start needs a committed base; commit once first"),
+        "{advisory}"
     );
-    assert!(advisory.contains(&route), "{advisory}");
+    assert!(
+        advisory.contains(&format!("`{check}` analyzes the staged first commit")),
+        "{advisory}"
+    );
     assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
     // A repository with a commit keeps the fallback advisory.
-    std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "x",
-        ])
-        .current_dir(&root)
-        .status()
-        .map_err(|e| e.to_string())?;
+    run_git(&root, &["config", "user.name", "RIPR Test"])?;
+    run_git(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    run_git(
+        &root,
+        &["commit", "--no-gpg-sign", "-q", "--allow-empty", "-m", "x"],
+    )?;
     let committed = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
     let _ = std::fs::remove_dir_all(&root);
     assert!(committed.contains("rerun `ripr check`"), "{committed}");

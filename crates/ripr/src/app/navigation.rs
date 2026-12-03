@@ -394,10 +394,11 @@ pub(crate) enum RepairRouteRefusal {
         limitation: String,
     },
     /// The repository has no commits yet (#16959): a start needs a committed
-    /// base, so rerunning `ripr check` as-is refuses too. `route` is the shared
-    /// first-commit route doctor and check print.
+    /// base, so rerunning `ripr check` as-is refuses too. `check` is the shared
+    /// staged-first-commit command doctor and check print; it reports findings
+    /// but cannot start a repair, so the refusal leads with the commit.
     UnbornHead {
-        route: String,
+        check: String,
     },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
@@ -494,9 +495,10 @@ fn one_line_spot(spot: &str) -> String {
 }
 
 impl RepairRouteRefusal {
-    /// The refusal for a premise that could not be read: the shared
-    /// first-commit route when `HEAD` is unborn (#16959; rerunning
-    /// `ripr check` would refuse the same way), else `fallback`.
+    /// The refusal for a premise that could not be read: commit once first
+    /// when `HEAD` is unborn (#16959; rerunning `ripr check` would refuse the
+    /// same way, and the staged-first-commit check cannot start a repair),
+    /// else `fallback`.
     pub(crate) fn unreadable_premise(root: &Path, fallback: Self) -> Self {
         if !matches!(
             crate::analysis::probe_head_ref_state(root, None),
@@ -506,9 +508,7 @@ impl RepairRouteRefusal {
         }
         let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
         Self::UnbornHead {
-            route: crate::domain::unborn_first_commit_route(
-                &crate::domain::unborn_first_commit_check_command(&root_arg),
-            ),
+            check: crate::domain::unborn_first_commit_check_command(&root_arg),
         }
     }
 
@@ -527,8 +527,8 @@ impl RepairRouteRefusal {
             Self::GapRouteUnavailable { reason } | Self::SeamRouteUnavailable { reason } => format!(
                 "no repair start offered: {reason}; inspect the current workspace and rerun `ripr check`"
             ),
-            Self::UnbornHead { route } => format!(
-                "no repair start offered: this repository has no commits yet; {route}"
+            Self::UnbornHead { check } => format!(
+                "no repair start offered: this repository has no commits yet, and a repair start needs a committed base; commit once first (`{check}` analyzes the staged first commit but cannot start a repair)"
             ),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"
