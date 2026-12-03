@@ -1945,7 +1945,7 @@ fn prepare_limitations(fix_site: &RepairFixSite) -> Vec<&'static str> {
 /// module, #5210, or an external test file, #8710) is a pure insertion of
 /// new test functions: an existing test rewritten in place is refused as
 /// `ExistingAuthorityRewritten`. So the named test is the model to read and
-/// stays byte-identical, matching `must_not_change`; no wording here tells
+/// stays byte-identical, as the edit cage enforces; no wording here tells
 /// the agent to extend it (#16979).
 fn existing_fix_site_established_by(fix_site: &RepairFixSite) -> &'static str {
     if fix_site.oracle_strength != "strong" {
