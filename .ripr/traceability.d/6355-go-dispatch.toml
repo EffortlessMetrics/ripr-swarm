@@ -5,6 +5,7 @@ code = [
   "crates/ripr/src/analysis/language/go/workspace.rs",
 ]
 tests = [
+  "crates/ripr/src/analysis/language/tests.rs::reserved_go_identity_without_parser_has_no_adapter",
   "crates/ripr/src/analysis/language/go/dispatch_tests.rs::direct_diff_and_repo_retain_malformed_go_and_resolved_test_roles",
   "crates/ripr/src/analysis/language/go/dispatch_tests.rs::read_cap_and_link_refusal_preserve_the_measured_denominator",
   "crates/ripr/src/analysis/language/go/dispatch_tests.rs::cancelled_direct_calls_propagate_the_shared_abort",

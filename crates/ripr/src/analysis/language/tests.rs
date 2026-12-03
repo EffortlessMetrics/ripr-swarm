@@ -59,3 +59,10 @@ fn router_returns_none_for_unhandled_paths() {
     assert!(route(Path::new("no-extension")).is_none());
     assert!(route(Path::new("src/lib.Rs")).is_none());
 }
+
+#[cfg(all(feature = "go-identity-preview", not(feature = "lang-go")))]
+#[test]
+fn reserved_go_identity_without_parser_has_no_adapter() {
+    assert!(preview_adapter(crate::domain::PreviewLanguageId::Go).is_none());
+    assert!(route(Path::new("value.go")).is_none());
+}
