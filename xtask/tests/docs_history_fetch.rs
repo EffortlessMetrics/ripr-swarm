@@ -259,6 +259,42 @@ fn exact_blobless_and_full_paths_classify_the_same_real_git_histories() -> Resul
     scratch.clean_after_pass()
 }
 
+fn docs_token_scope(workflow: &str) -> Result<(), String> {
+    let parsed = yaml_rust2::YamlLoader::load_from_str(workflow);
+    let documents = parsed.map_err(|error| error.to_string())?;
+    let [document] = documents.as_slice() else {
+        return Err("expected one workflow document".into());
+    };
+    let job = &document["jobs"]["detect-docs-only"];
+    let steps = job["steps"].as_vec().ok_or("missing docs steps")?;
+    let check_env = |node: &yaml_rust2::Yaml, scope: &str, pin: bool| -> Result<(), String> {
+        let env = &node["env"];
+        if matches!(env, yaml_rust2::Yaml::BadValue) {
+            return Ok(());
+        }
+        let env = env
+            .as_hash()
+            .ok_or_else(|| format!("{scope} environment is not a mapping"))?;
+        for token in ["GITHUB_TOKEN", "GH_TOKEN"] {
+            if let Some(value) = env.get(&yaml_rust2::Yaml::String(token.into())) {
+                if pin && token == "GH_TOKEN" && value.as_str() == Some("${{ github.token }}") {
+                    continue;
+                }
+                return Err(format!("{scope} exposes {token}"));
+            }
+        }
+        Ok(())
+    };
+    check_env(document, "workflow", false)?;
+    check_env(job, "docs job", false)?;
+    for step in steps {
+        let pin = step["id"].as_str() == Some("pr_base")
+            && step["name"].as_str() == Some("Pin destination at PR admission start");
+        check_env(step, "docs step", pin)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn fallback_and_event_scope_are_wired_in_the_actual_job() -> Result<(), String> {
     let job = docs_job()?;
@@ -280,7 +316,40 @@ fn fallback_and_event_scope_are_wired_in_the_actual_job() -> Result<(), String> 
     assert!(!has_deadline(&unbounded));
     assert!(!has_deadline(&format!("# {deadline}\n{unbounded}")));
     assert!(job.contains("DOCS_GIT_DIR: ${{ steps.docs_history.outputs.git_dir }}"));
-    assert!(!job.contains("GITHUB_TOKEN:"));
-    assert!(!job.contains("GH_TOKEN:"));
+    docs_token_scope(WORKFLOW)?;
+    // The pin's step-local token must not become an inherited history credential.
+    let without_pin_token = WORKFLOW.replacen("          GH_TOKEN: ${{ github.token }}\n", "", 1);
+    assert_ne!(without_pin_token, WORKFLOW);
+    for token in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        for (needle, replacement, scope) in [
+            (
+                "env:\n  CARGO_TERM_COLOR:",
+                format!("env:\n  {token}: leaked\n  CARGO_TERM_COLOR:"),
+                "workflow",
+            ),
+            (
+                "    steps:\n",
+                format!("    env:\n      {token}: leaked\n    steps:\n"),
+                "docs job",
+            ),
+            (
+                "        env:\n          SERVER_URL:",
+                format!("        env:\n          {token}: leaked\n          SERVER_URL:"),
+                "docs step",
+            ),
+        ] {
+            let moved = without_pin_token.replacen(needle, &replacement, 1);
+            assert_ne!(moved, without_pin_token);
+            assert!(
+                docs_token_scope(&moved)
+                    .is_err_and(|error| error == format!("{scope} exposes {token}"))
+            );
+        }
+    }
+    let wrong_step = WORKFLOW.replacen("        id: pr_base\n", "        id: other_step\n", 1);
+    assert_ne!(wrong_step, WORKFLOW);
+    assert!(
+        docs_token_scope(&wrong_step).is_err_and(|error| error == "docs step exposes GH_TOKEN")
+    );
     Ok(())
 }

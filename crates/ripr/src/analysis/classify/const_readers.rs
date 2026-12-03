@@ -184,6 +184,7 @@ const SCAN_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
+    let mut manifests = Vec::new();
     let mut entries = 0usize;
     while let Some(relative) = pending.pop() {
         let at_root = relative.as_os_str().is_empty();
@@ -196,6 +197,12 @@ fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
             let kind = entry.file_type().ok()?;
             let name = entry.file_name();
             let child = relative.join(&name);
+            if name.eq_ignore_ascii_case("Cargo.toml") {
+                if !kind.is_file() || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES {
+                    return None;
+                }
+                manifests.push(root.join(&child));
+            }
             if kind.is_dir() {
                 if !(at_root && (name == ".git" || name == "target")) {
                     pending.push(child);
@@ -218,6 +225,17 @@ fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
             }
         }
     }
+    let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
+    for manifest in manifests {
+        let text = std::fs::read_to_string(&manifest).ok()?;
+        if !crate::analysis::workspace::manifest_targets_scanned(
+            &text,
+            manifest.parent()?,
+            &scanned,
+        )? {
+            return None;
+        }
+    }
     Some(files)
 }
 
@@ -231,8 +249,7 @@ fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
 /// link named `*.rs`, a link to a directory, and a link whose target cannot
 /// be read for any other reason (a loop, a permission error) still refuse
 /// the scan. A non-`.rs` link is thereby treated as a non-`.rs` regular file
-/// already was. A Cargo target `path =` naming a non-`.rs` file, regular or
-/// linked, is a gap of the scan as a whole, tracked in #16659.
+/// already was. Declared target coverage is checked separately.
 fn symlink_carries_no_rust(root: &Path, child: &Path) -> bool {
     if child
         .extension()
