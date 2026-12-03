@@ -25,14 +25,17 @@ pub(super) fn compare(args: &[String]) -> Result<(), String> {
             .keys()
             .filter(|p| p.starts_with("docs/specs/"))
             .count();
-        let primary = expected
-            .get("behavior")
-            .into_iter()
-            .flatten()
-            .filter(|r| r.get("id").and_then(toml::Value::as_str) == Some(id))
-            .count();
+        let primary_count = |kind: &str| {
+            expected
+                .get(kind)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.get("id").and_then(toml::Value::as_str) == Some(id))
+                .count()
+        };
         if docs != 1
-            || primary != 1
+            || primary_count("behavior") != 1
+            || primary_count("artifact") != 1
             || !expected.contains_key(&format!("docs/spec-index.d/{id}.md"))
             || !expected.contains_key(&format!("policy/doc-artifacts.d/{id}.toml"))
         {
@@ -134,6 +137,7 @@ fn inventory(repo: &Path, sha: &str) -> Result<BTreeMap<String, Family>, String>
             ".ripr/traceability.d/*.toml",
             "docs/specs/README.md",
             "policy/doc-artifacts.toml",
+            "policy/doc-artifacts.d/*.toml",
         ],
     )?;
     if hits.status.code() == Some(1) {
