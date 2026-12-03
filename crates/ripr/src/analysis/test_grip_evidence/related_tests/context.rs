@@ -60,7 +60,7 @@ pub(crate) struct CompactGripContext<'a> {
     /// relations can refuse an assertion with the ordinary other-function test.
     /// Both decisions depend only on the index and survive window boundaries.
     other_function_pin_decisions:
-        Mutex<std::collections::HashMap<(usize, usize, usize, bool), bool>>,
+        Mutex<std::collections::HashMap<(usize, usize, usize, Option<SeamKind>), bool>>,
     /// Manifest-backed default target identity, once per observer file.
     /// Small, immutable-index answers survive evidence window boundaries.
     default_unit_test_files: Mutex<BTreeMap<&'a Path, bool>>,
@@ -915,14 +915,14 @@ impl<'a> CompactGripContext<'a> {
         owner: &FunctionSummary,
         test: &TestSummary,
         oracle: &OracleFact,
-        direct: bool,
+        direct_kind: Option<SeamKind>,
         decide: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             std::ptr::from_ref(owner) as usize,
             std::ptr::from_ref(test) as usize,
             std::ptr::from_ref(oracle) as usize,
-            direct,
+            direct_kind,
         );
         if let Some(decision) = memo(&self.other_function_pin_decisions).get(&key) {
             return *decision;
