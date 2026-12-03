@@ -2128,7 +2128,17 @@ fn ts_mask_lexically(
     ];
     // Keywords that take a string operand (`x as 'p'`, `from 'p'`) though a
     // `/` after them is not a regex; a quote after any other word is JSX text.
-    const STRING_OPERAND_KEYWORDS: [&str; 14] = [
+    // Member modifiers (`async 'k'() {}`, `private 'k' = 1`) take a quoted key.
+    const STRING_OPERAND_KEYWORDS: [&str; 23] = [
+        "async",
+        "public",
+        "private",
+        "protected",
+        "readonly",
+        "override",
+        "accessor",
+        "abstract",
+        "declare",
         "as",
         "is",
         "module",
@@ -2180,6 +2190,12 @@ fn ts_mask_lexically(
     // A `!` that directly follows an operand is a non-null assertion
     // (`n! / 2`), so a `/` after it is division too (#7483).
     let mut postfix_not = false;
+    // One entry per open `(`: whether it opens an `if`/`while`/`for`/`with`
+    // head. The `)` that closes such a head ends a condition, not an operand,
+    // so a `/` right after it opens a regex (`if (a) /x/.test(s)`), while
+    // `(a + b) / 2` stays division (#16244).
+    let mut paren_heads: Vec<bool> = Vec::new();
+    let mut control_close = false;
     // One entry per open `${`: the brace depth inside that interpolation.
     let mut interpolations: Vec<usize> = Vec::new();
     let mut chars = text.chars().peekable();
@@ -2220,7 +2236,7 @@ fn ts_mask_lexically(
                     '/' if regex_allowed
                         && !postfix_op
                         && !postfix_not
-                        && operand_expected(prev, &word, word_after_dot) =>
+                        && (control_close || operand_expected(prev, &word, word_after_dot)) =>
                     {
                         mode = Mode::Regex { in_class: false };
                         out.push(c);
@@ -2249,6 +2265,15 @@ fn ts_mask_lexically(
                 if matches!(mode, Mode::LineComment | Mode::BlockComment) {
                     after_space = true;
                     continue;
+                }
+                if c == '(' {
+                    paren_heads.push(
+                        !word_after_dot && matches!(word.as_str(), "if" | "while" | "for" | "with"),
+                    );
+                } else if c == ')' {
+                    control_close = paren_heads.pop().unwrap_or(false);
+                } else if !c.is_whitespace() {
+                    control_close = false;
                 }
                 if c == '!' {
                     postfix_not = (postfix_not && prev == Some('!'))
@@ -2364,6 +2389,7 @@ fn ts_mask_lexically(
         if operand_ends.contains(&at) {
             mode = Mode::Code;
             prev = Some(')');
+            control_close = false;
             word.clear();
             word_after_dot = false;
             after_space = false;

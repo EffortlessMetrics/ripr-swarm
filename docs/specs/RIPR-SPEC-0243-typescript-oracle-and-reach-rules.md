@@ -1081,8 +1081,12 @@ Candidates come from the first non-empty tier:
    member reached through a computed `this[...]` is trusted not to hand the
    instance back, and a prototype key built at run time
    (`o["__pro" + "to__"]`) is not seen; every guard reads the shared
-   literal and comment mask, so text that desynchronizes it (#16244) is a limit of
-   all masked checks; the receiver of the array method is not typed.
+   literal and comment mask, so text that desynchronizes it is a limit of all
+   masked checks. The mask reads a quote after a member modifier word (`async`,
+   `public`, `private`, `protected`, `readonly`, `override`, `accessor`,
+   `abstract`, `declare`) as a key string, and a `/` right after the `)` that
+   closes an `if`, `while`, `for` or `with` head as a regex (a `/` after any
+   other `)` stays division) (#16244); the receiver of the array method is not typed.
    **Methods of a module-private class (#15928).** A top-level `class X`
    declaration that is not exported has one node per plain instance method,
    `X.method`, in the same graph under the same hop bound. A function or
