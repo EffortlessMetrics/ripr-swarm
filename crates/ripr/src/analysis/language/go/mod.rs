@@ -1,5 +1,6 @@
 //! Dormant Go syntax substrate (ADR 0025). No language dispatch consumes it.
 mod parser;
+mod role;
 
 #[cfg_attr(
     not(test),
@@ -19,3 +20,6 @@ impl GoAdapter {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod role_tests;
