@@ -50,6 +50,10 @@ pub struct RiprConfig {
     pub source_path: Option<PathBuf>,
     /// Text of the loaded `ripr.toml`; `None` when no file was loaded.
     pub source_text: Option<String>,
+    /// Presence of the typed language selection, even if its value equals the default.
+    pub(crate) languages_enabled_explicit: bool,
+    /// Migration advice for accepted legacy spellings, separate from effective policy.
+    pub(crate) deprecation_warnings: Vec<String>,
     /// Passive VP29A compile output when configuration is loaded from disk (#6428).
     pub(crate) verification_contract_decision:
         Option<super::verification_contract::RepositoryVerificationContractDecisionV1>,
@@ -948,6 +952,8 @@ impl RiprConfig {
             workspace_crates: _,
             source_path: _,
             source_text: _,
+            languages_enabled_explicit: _,
+            deprecation_warnings: _,
             verification_contract_decision: _,
         } = self;
         let AnalysisConfig {
@@ -1315,6 +1321,18 @@ impl RiprConfig {
                 role: ConfigIdentityRole::Excluded,
                 value: None,
                 note: "loader container metadata, not a ripr.toml field",
+            },
+            ConfigIdentityField {
+                name: "languages_enabled_explicit",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "selects language edit advice; effective languages are captured separately",
+            },
+            ConfigIdentityField {
+                name: "deprecation_warnings",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "loader advice, not effective policy",
             },
             ConfigIdentityField {
                 name: "verification_contract_decision",
