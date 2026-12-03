@@ -284,10 +284,12 @@ pub(super) fn validate_publish_tag(
 /// marker is operative. A comment cannot continue into executable code, and a
 /// closing backtick is command substitution rather than PowerShell continuation.
 fn continuation_stripped<'a>(current: &str, code: &'a str) -> Option<&'a str> {
-    if let Some(stripped) = code.strip_suffix('\\')
-        && !shell_scan(&format!("{current}{stripped}")).1
-    {
-        return Some(stripped);
+    if let Some(stripped) = code.strip_suffix('\\') {
+        let (_, commented, open_quote) = shell_scan(&format!("{current}{stripped}"));
+        // A backslash inside single quotes is literal in a shell, not a continuation.
+        if !commented && open_quote != Some('\'') {
+            return Some(stripped);
+        }
     }
     if let Some(stripped) = code.strip_suffix('`') {
         let (_, commented, open_quote) = shell_scan(&format!("{current}{code}"));
@@ -440,7 +442,12 @@ fn is_npm_executable(token: &str) -> bool {
 }
 
 fn word_embeds_npm_command(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    // Tabs and other whitespace separate shell words exactly like a space.
+    let lower: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
     if lower.trim_start().starts_with("npm ") || is_npm_executable(text.trim()) {
         return true;
     }

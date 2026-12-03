@@ -858,6 +858,11 @@ fn workflow_tokenizer_residual_bypasses_fail_closed() {
         ),
         ("      - run: NPM publish\n", "explicit non-`latest`"),
         ("      - run: npm pub\n", "explicit non-`latest`"),
+        ("      - run: \"FOO=1 npm\tpub\"\n", "explicit non-`latest`"),
+        (
+            "      - run: |\n          echo 'x\\\n          npm publish'\n",
+            "explicit non-`latest`",
+        ),
         (
             "      - run: npm publish --dry-run=0\n",
             "explicit non-`latest`",
