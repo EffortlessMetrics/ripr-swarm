@@ -355,12 +355,24 @@ fn saved_direct_python_check_binds_input_and_test_bytes() -> Result<(), Box<dyn 
     let input_path = root.join("target/check.json");
     let original = fs::read(&input_path)?;
     fs::write(&input_path, b"{}")?;
-    assert!(ripr(&root, &check).is_err());
+    let refusal = ripr(&root, &check)
+        .err()
+        .ok_or("check must refuse replaced check output")?;
+    assert!(
+        refusal.contains("first-pr --check: stale_evidence;"),
+        "{refusal}"
+    );
     assert!(summary()?.contains("#### First-run status\n- Status: `stale`"));
     fs::write(&input_path, &original)?;
     ripr(&root, &check)?;
     fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
-    assert!(ripr(&root, &check).is_err());
+    let refusal = ripr(&root, &check)
+        .err()
+        .ok_or("check must refuse edited tests")?;
+    assert!(
+        refusal.contains("first-pr --check: stale_evidence;"),
+        "{refusal}"
+    );
     assert!(summary()?.contains("#### First-run status\n- Status: `stale`"));
     fs::remove_dir_all(root)?;
     Ok(())
