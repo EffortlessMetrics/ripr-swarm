@@ -32,6 +32,7 @@ pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 #[cfg(test)]
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
+pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::macro_binding_candidates;
@@ -47,7 +48,8 @@ pub(crate) use owner_pin::{
     owner_reference_count, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
     source_imported_claims_macros, standard_derive_names, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites, use_rebinds_crate_name,
+    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
     ClaimsMacroKind, claims_macro_names, claims_payload_variant, decimal_u8,
@@ -76,8 +78,8 @@ pub(crate) use macro_scope::{
 pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
-    fn_call_has_local_binding, function_type_param_names, name_scope_for_file,
-    name_scope_for_items, name_scopes_for_fn, use_item_bindings,
+    fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
+    name_scope_for_file, name_scope_for_items, name_scopes_for_fn, use_item_bindings,
 };
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
@@ -102,5 +104,5 @@ pub(crate) use ra::{
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
-    ItemNesting, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
+    ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };

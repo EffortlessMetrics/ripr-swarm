@@ -63,6 +63,12 @@ The configuration layer should:
   its violations fail validation; an absent default
   `.ripr/suppressions.toml` stays silent; a valid manifest is named on its
   own line with its entry count;
+- have `ripr config validate` fail when an exact-path key
+  (`analysis.production_like_targets`, `analysis.test_harnesses[].target`,
+  `languages.*.handwritten_files`) names no regular file under the root
+  (#15495), naming every offending key and value; existence uses workspace
+  discovery's no-follow check, so a path reached through a link counts as
+  missing; glob keys are not checked;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 
@@ -280,8 +286,18 @@ missing owner, or an owner the producer disambiguated with a `#L<line>` suffix
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
 any current finding" warning and adds that finding ids hash the parsed
 expression and that `path` + `function` selects the owning function across
-edits, which covers every finding in that function and cannot select a
-changed `const` or `static`; `ripr review-comments` reports only expired
+edits. The warning points to the current Rust finding in `findings[]` from
+`ripr check --format json` on the same diff. When available for an unambiguous
+function, `canonical_gap.file` supplies `path` (use the literal repository-relative
+filename if escaped) and `canonical_gap.owner` supplies `function`.
+A filename containing a literal backslash cannot use `path` + `function`,
+even on Unix. To suppress the finding, use its current `finding_id`.
+The refusal for a `./` path points back to `canonical_gap.file`.
+Omitting `static_class` selects every
+finding in that function. Retaining a valid `static_class` limits the match to
+findings of that class. An unknown value ignored on the id entry is rejected on
+the function entry. A changed `const` or `static` has no owning function.
+`ripr review-comments` reports only expired
 entries, not unmatched ones. An unmatched path-glob or `path` + `function` entry keeps the plain
 warning. `ripr policy suppression-health` names a `path` + `function` entry
 `<path>::<function>`, the label the check matcher reports for it, and reports
@@ -304,7 +320,7 @@ and not over the selected or capped subset; an id shared with an unselected
 sibling, an id carrying a collision ordinal (`.N`), or an id whose inventory is
 unavailable is reported and not applied. `path` globs match the seam file. A
 `static_class` entry never applies to a review seam (different vocabulary) and
-is reported as not applied rather than skipped silently. A `function` entry
+is reported as not applied rather than skipped silently. A `function` entry without `static_class`
 covers every seam of that function, including seams added later, so give it an
 `expires` date. Expired and ambiguous selectors are reported as warnings.
 Known fail-closed limitation: suppression runs after the brief cap, so
@@ -925,7 +941,7 @@ not the symlink spelling.
   pins probe-cleanup failures being reported rather than ignored.
 - `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
   pins that a missing workspace root is never cache-probed.
-- `crates/ripr/src/analysis/seam_cache.rs::tests::production_entry_dirs_match_every_production_cache_constructor`
+- `crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::production_entry_dirs_match_every_production_cache_constructor`
   pins doctor's probe list to the production cache constructors,
   including their subdirectory flags.
 

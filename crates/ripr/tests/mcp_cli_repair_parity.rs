@@ -1258,16 +1258,18 @@ fn proposed_new_test_is_disclosed_by_mcp_and_agrees_with_the_cli_card() -> Resul
     assert_eq!(cli["proposal_kind"], disclosed["kind"], "{cli} vs {item}");
 
     // Readiness agreement: the CLI start gate admits the same seam, and the
-    // edit cage it enforces is the file `ripr_prepare_repair` names.
-    let cage = cli_start_cage_target(&fixture)?
-        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
-    assert_eq!(cage, mcp_file, "CLI cage vs MCP disclosure: {item}");
+    // edit cage it enforces is the file `ripr_prepare_repair` names. MCP
+    // prepares first: once the CLI has started a durable attempt for the
+    // seam, MCP discloses it instead of preparing a rival (#15244).
     let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
     let prepare = mcp.tool(
         "ripr_prepare_repair",
         json!({ "canonical_id": canonical_id }),
     )?;
     assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
+    let cage = cli_start_cage_target(&fixture)?
+        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
+    assert_eq!(cage, mcp_file, "CLI cage vs MCP disclosure: {item}");
     assert_eq!(prepare["allowed_edit_surface"], json!([cage]), "{prepare}");
     assert_eq!(prepare["fix_site"]["file"], json!(cage), "{prepare}");
     assert_eq!(
@@ -1350,16 +1352,18 @@ fn inline_proposal_only_item_is_ready_and_confined_like_the_cli_cage() -> Result
     assert_eq!(item["repair_packet_ready"], true, "{item}");
     assert!(item["repair_ineligibility"].is_null(), "{item}");
 
-    let policy = cli_start_policy(&fixture)?
-        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
-    assert_eq!(policy["selected_target"]["path"], "src/lib.rs", "{policy}");
-    assert_eq!(policy["inline_test_module_target"], true, "{policy}");
-
+    // MCP prepares before the CLI starts its durable attempt: afterwards MCP
+    // discloses that attempt instead of preparing a rival (#15244).
     let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
     let prepare = mcp.tool(
         "ripr_prepare_repair",
         json!({ "canonical_id": canonical_id }),
     )?;
+    let policy = cli_start_policy(&fixture)?
+        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
+    assert_eq!(policy["selected_target"]["path"], "src/lib.rs", "{policy}");
+    assert_eq!(policy["inline_test_module_target"], true, "{policy}");
+
     assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
     assert_eq!(
         prepare["allowed_edit_surface"],
@@ -1390,6 +1394,9 @@ enum ReportedRun {
     Passed,
     /// The agent reports the new test ran and failed.
     Failed,
+    /// The agent reports only an untouched sibling test, which passed
+    /// (#16311): the edited test has no reported run.
+    SiblingOnly,
 }
 
 /// The last line of a `check --format agent` report: its `verify=` record.
@@ -1433,7 +1440,12 @@ fn agent_check_verify_line(fixture: &Fixture, worktree: bool) -> Result<String, 
 ///    receipt state and digest-bound retained evidence.
 #[test]
 fn six_step_agent_contract_holds_through_cli_and_mcp() -> Result<(), String> {
-    for reported in [ReportedRun::None, ReportedRun::Passed, ReportedRun::Failed] {
+    for reported in [
+        ReportedRun::None,
+        ReportedRun::Passed,
+        ReportedRun::Failed,
+        ReportedRun::SiblingOnly,
+    ] {
         six_step_agent_contract(reported).map_err(|error| format!("{reported:?}: {error}"))?;
     }
     Ok(())
@@ -1556,10 +1568,10 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
     let result_arg = result_file.display().to_string();
     if reported != ReportedRun::None {
         let head = ripr_fixture_head(&fixture)?;
-        let event = if reported == ReportedRun::Passed {
-            "ok"
-        } else {
-            "failed"
+        let (name, event) = match reported {
+            ReportedRun::Failed => (NEW_TEST, "failed"),
+            ReportedRun::SiblingOnly => ("below", "ok"),
+            _ => (NEW_TEST, "ok"),
         };
         let document = json!({
             "schema_version": "0.1",
@@ -1568,8 +1580,8 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
             "head": head,
             "test_file": TEST_FILE,
             "libtest_events": [
-                {"type": "test", "event": "started", "name": NEW_TEST},
-                {"type": "test", "event": event, "name": NEW_TEST}
+                {"type": "test", "event": "started", "name": name},
+                {"type": "test", "event": event, "name": name}
             ]
         });
         std::fs::write(&result_file, document.to_string()).map_err(|e| e.to_string())?;
@@ -1654,6 +1666,20 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
         "{status}"
     );
     let test_run = &status["test_run"];
+    // The aggregate `agent status --json` document carries the same reading
+    // and conforms to the published schema in every variant (#16311).
+    let published = stdout_json(&run(&["agent", "status", "--root", ".", "--json"])?)?;
+    let schema = published_schema::read("schemas/ripr/agent-status.schema.json")?;
+    assert_eq!(
+        published_schema::unsupported_keywords(&schema),
+        Vec::<String>::new()
+    );
+    published_schema::check(&published, &schema, &schema, "agent_status")?;
+    assert_eq!(
+        published["test_run"].get("edited_test"),
+        test_run.get("edited_test"),
+        "{published}"
+    );
     let aggregate = run(&["status", "--root", "."])?;
     let aggregate = String::from_utf8_lossy(&aggregate.stdout).to_string();
     let counts = |passed: u64, failed: u64| {
@@ -1669,13 +1695,26 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
                 assert!(text.contains("Test run: none recorded."), "{text}");
                 assert!(!text.contains("reported by the caller"), "{text}");
             }
+            // #16263: with no reported run, the receipt's own step stands.
+            assert!(
+                finish_stdout
+                    .contains("\nNext: Run the focused test and keep it only if it passes"),
+                "{finish_stdout}"
+            );
         }
-        ReportedRun::Passed | ReportedRun::Failed => {
-            let (passed, failed) = if reported == ReportedRun::Passed {
-                (1, 0)
-            } else {
+        ReportedRun::Passed | ReportedRun::Failed | ReportedRun::SiblingOnly => {
+            let (passed, failed) = if reported == ReportedRun::Failed {
                 (0, 1)
+            } else {
+                (1, 0)
             };
+            // #16311: only the run that included the new test covers the
+            // edit; a passing sibling does not.
+            let edited_test = match reported {
+                ReportedRun::SiblingOnly => "not_covered",
+                _ => "covered",
+            };
+            assert_eq!(test_run["edited_test"], edited_test, "{status}");
             assert_eq!(test_run["status"], "caller_reported", "{status}");
             assert_eq!(test_run["file"], TEST_FILE, "{status}");
             assert_eq!(test_run["ran"], 1, "{status}");
@@ -1696,6 +1735,24 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
                     "{text}"
                 );
             }
+            // #16263: the finish's next step reads the reported run back
+            // instead of asking for the run it just recorded.
+            let expected_next = match reported {
+                ReportedRun::Passed => {
+                    "\nNext: Keep the focused test (the reported run included the test you added or edited; ripr ran nothing) and include this receipt in review.\n"
+                }
+                ReportedRun::SiblingOnly => {
+                    "\nNext: Run the test you added or edited and keep it only if it passes: the reported run did not include it, and ripr ran nothing. Then include this receipt in review.\n"
+                }
+                _ => {
+                    "\nNext: Make the focused test pass before keeping it; ripr did not run it. A fix that edits the patch leaves this receipt stale, so do not include it in review; re-check the gap with `ripr check` after the fix.\n"
+                }
+            };
+            assert!(finish_stdout.contains(expected_next), "{finish_stdout}");
+            assert!(
+                !finish_stdout.contains("Next: Run the focused test"),
+                "{finish_stdout}"
+            );
         }
     }
 
@@ -1810,6 +1867,9 @@ fn ripr_fixture_head(fixture: &Fixture) -> Result<String, String> {
 
 #[path = "common/repair_start_fixture.rs"]
 mod repair_start_fixture;
+
+#[path = "common/published_schema.rs"]
+mod published_schema;
 
 /// The packet gate and the compact inspection card keep their own contracts.
 /// An approved proposal on the card does not permit preparing a transaction

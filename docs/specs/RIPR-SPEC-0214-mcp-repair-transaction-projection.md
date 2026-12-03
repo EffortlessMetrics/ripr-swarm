@@ -61,7 +61,10 @@ documents without a breaking change.
 
 `ripr_list_repair_attempts` discovers the default durable CLI store before or
 after refresh through the shared canonical inventory authority. A missing store
-is empty and remains absent. Session transactions are explicitly excluded.
+is empty and remains absent. A workspace root that no longer exists (deleted
+after the server started) refuses with `workspace_unavailable` and restart
+recovery, not `attempt_invalid` (#15321). Session transactions are explicitly
+excluded.
 Only manifest-bearing directories are inventoried; unpublished reservations are
 excluded. Unrepresentable UTF-8 directory identity refuses the canonical store
 inventory and projects typed `attempt_invalid`, without lossy or partial rows.
@@ -180,8 +183,32 @@ read-only and without execution authority (ADR 0022):
   concrete `CommandSpec` routes are published only by the durable CLI
   before phase), the shared non-claims, and resource links. Repeating the
   call for the same current snapshot, item, and root returns the identical
-  document and never creates a second transaction. The transaction is
+  document and never creates a second transaction, except that a live
+  durable attempt that appeared since (below) turns the replay into the
+  durable-attempt refusal, and a replay re-runs the consumed-source custody
+  check, so an edit to a checked file made since the snapshot and before
+  that check turns it into `stale_snapshot`. The check is point-in-time:
+  the server does not lock workspace files, so an edit landing after the
+  check is caught only by a later call. The transaction is
   in-memory like the snapshot: a restart drops it.
+- Single attempt per seam (#15244): when the shared CLI rule
+  (`reusable_awaiting_attempt`: an ordinary durable attempt for the item's
+  seam, awaiting its edit at the current HEAD) finds a live durable attempt,
+  the tool refuses to create a rival session transaction. It returns the
+  refusal shape with `ineligibility.reason` `durable_attempt_awaiting`,
+  `attempt: null`, an additive `existing_attempt` (`attempt_id`, state,
+  `origin: durable_cli`) with `links.repair_attempt`/`links.receipt`, and
+  `next` routing to `ripr_get_repair_attempt`. Without a live durable attempt
+  the session route above is unchanged. MCP has no attempt authority of its
+  own, so it fails closed: a ready item with no seam binding, or an
+  unreadable HEAD or attempt store, returns a typed failure
+  (`no_snapshot`, `seam_not_found`, `analysis_failed`) and creates no session
+  transaction. A store holding a manifest the inventory cannot read refuses
+  the same way (`analysis_failed`, naming the unreadable manifests), since its
+  seam cannot be told. The store is read without holding the session lock,
+  and a snapshot replaced meanwhile refuses with `stale_snapshot` (carrying
+  `current_snapshot_id`) before anything is created. MCP still creates and
+  edits nothing durable.
 - When a gate is not established, the tool returns an
   `isError: false` document with `repair_packet_ready: false`, the typed
   `ineligibility.reason`, and `attempt: null` — never a failure envelope,
@@ -267,7 +294,15 @@ read-only and without execution authority (ADR 0022):
 - Unit controls over session transactions: the complete ready route
   creates exactly one replay-resistant attempt; missing producer facts
   produce the honest negative document and no attempt; stale and unknown
-  items fail closed; attempt identity is root-bound; a refresh that changes
+  items fail closed; a checked source or test file (one with a captured digest
+  among the bound seam's evidence files, or the item's own and fix-site files,
+  compared in native spelling so a Unix backslash file name is its own file) edited or
+  deleted after the snapshot refuses with `stale_snapshot` through the same
+  consumed-source custody check the repair card uses, ahead of the ineligible
+  documents, and never creates or replays a ready transaction over an edit
+  the check observed (an edit after that point-in-time check is caught only by
+  a later call, since files are not locked); a proposed new
+  test file with no captured digest is not checked and is disclosed in the packet's `limitations`, as are non-Rust items; a ready Rust item whose own path, or an existing fix-site test, has no captured digest refuses with `data.custody: not_verifiable` and no refresh promise (#15240); attempt identity is root-bound; a refresh that changes
   the evidence supersedes the prior transaction; session receipt status
   stays `awaiting_edit`; unknown and canonically invalid durable attempts
   fail closed in a temporary store.

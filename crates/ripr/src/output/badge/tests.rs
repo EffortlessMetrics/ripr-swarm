@@ -78,6 +78,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -163,6 +164,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
                 relation_confidence: RelationConfidence::High,
             })],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),

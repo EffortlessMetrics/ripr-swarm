@@ -11,3 +11,26 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (2)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (3)
+
+Reason:
+RIPR-SPEC-0099: the no-config limitation now advises compilerOptions.paths with or without baseUrl (#12760)
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

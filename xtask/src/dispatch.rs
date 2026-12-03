@@ -27,6 +27,18 @@ fn unknown_command_error(command: &str) -> String {
     unknown_command_message(command)
 }
 
+fn no_arg_command(
+    args: &[String],
+    command: &str,
+    body: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match args {
+        [] => body(),
+        [flag] if flag == "--help" || flag == "-h" => print_help(&[command.to_string()]),
+        _ => Err(format!("usage: cargo xtask {command}")),
+    }
+}
+
 pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
     match command {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
@@ -181,11 +193,20 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseGithubTransactionPlan(args) => {
             super::release_github_transaction::plan_command(&args)
         }
+        XtaskCommand::ReleaseGithubTransactionRehearse(args) => {
+            super::release_github_transaction::rehearse_command(&args)
+        }
         XtaskCommand::ReleaseGithubTransactionObserve(args) => {
             super::release_github_transaction::observe_command(&args)
         }
+        XtaskCommand::ReleaseCratesIoTransactionRehearse(args) => {
+            super::release_crates_io_transaction::rehearse_command(&args)
+        }
         XtaskCommand::ReleaseCratesIoTransactionObserve(args) => {
             super::release_crates_io_transaction::observe_command(&args)
+        }
+        XtaskCommand::ReleaseCratesIoTransactionPrepare(args) => {
+            crate::release_crates_io_transaction::prepare_command(&args)
         }
         XtaskCommand::ReleaseCratesIoTransactionPlan(args) => {
             super::release_crates_io_transaction::plan_command(&args)
@@ -322,10 +343,13 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::CheckDocRoles => super::check_doc_roles(),
         XtaskCommand::CheckReleaseTargets(args) => match args.as_slice() {
             [] => super::check_release_targets(),
+            [flag] if flag == "--live" => crate::policy::check_release_milestone_live(),
             [flag, path] if flag == "--fixture" => {
                 crate::policy::check_release_milestone_fixture(path)
             }
-            _ => Err("usage: cargo xtask check-release-targets [--fixture <path>]".to_string()),
+            _ => Err(
+                "usage: cargo xtask check-release-targets [--fixture <path> | --live]".to_string(),
+            ),
         },
         XtaskCommand::PackageQualificationGate(args) => super::package_qualification::run(&args),
         XtaskCommand::SizeScaling(args) => super::size_scaling::run(&args),
@@ -345,8 +369,14 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Package => {
             super::run("cargo", &["package", "-p", "ripr", "--list"]).map(|_| ())
         }
-        XtaskCommand::PublishDryRun => super::publish_rehearsal::run(),
-        XtaskCommand::PublishPrecheck => super::publish_rehearsal::precheck(),
+        XtaskCommand::PublishDryRun(args) => {
+            no_arg_command(&args, "publish-dry-run", super::publish_rehearsal::run)
+        }
+        XtaskCommand::PublishPrecheck(args) => no_arg_command(
+            &args,
+            "publish-precheck",
+            super::publish_rehearsal::precheck,
+        ),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),
         XtaskCommand::WorkCandidates(args) => super::work_portfolio::work_candidates_command(&args),
@@ -391,8 +421,64 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::execute;
+    use super::{execute, no_arg_command};
     use crate::command::XtaskCommand;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn publish_dry_run_parse_keeps_trailing_args_for_dispatch() -> Result<(), String> {
+        let command = XtaskCommand::parse(args(&["publish-dry-run", "--help"]));
+        match command {
+            XtaskCommand::PublishDryRun(rest) => assert_eq!(rest, args(&["--help"])),
+            other => return Err(format!("expected publish-dry-run command, got {other:?}")),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_arg_command_help_does_not_invoke_the_body() -> Result<(), String> {
+        let mut invoked = false;
+        no_arg_command(&args(&["--help"]), "publish-dry-run", || {
+            invoked = true;
+            Ok(())
+        })?;
+        assert!(!invoked, "help must not launch the command body");
+        Ok(())
+    }
+
+    #[test]
+    fn no_arg_command_rejects_unknown_args_before_the_body() -> Result<(), String> {
+        let mut invoked = false;
+        let Some(error) =
+            no_arg_command(&args(&["--definitely-invalid"]), "publish-dry-run", || {
+                invoked = true;
+                Ok(())
+            })
+            .err()
+        else {
+            return Err("an unknown argument unexpectedly succeeded".to_string());
+        };
+        assert!(
+            !invoked,
+            "an unknown argument must not launch the command body"
+        );
+        assert_eq!(error, "usage: cargo xtask publish-dry-run");
+        Ok(())
+    }
+
+    #[test]
+    fn no_arg_command_empty_args_invoke_the_body() -> Result<(), String> {
+        let mut invoked = false;
+        no_arg_command(&[], "publish-dry-run", || {
+            invoked = true;
+            Ok(())
+        })?;
+        assert!(invoked);
+        Ok(())
+    }
 
     #[test]
     fn rust_repair_trust_report_is_reachable_from_dispatch() -> Result<(), String> {

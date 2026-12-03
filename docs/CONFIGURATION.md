@@ -355,7 +355,7 @@ Runs the static exposure analysis and renders findings.
 | `--output-dir DIR` | _(unset)_ | With a named `--diff` file, write native `badge.json`, `detail.json` and `human.txt` from one analysis plus a `manifest.json`. `DIR` must be new (its parent must exist). Does not combine with `--format`/`--json`, scope switches, `--gap-ledger`, `--write-artifact` or `--suppression-policy`. See [Output schema](OUTPUT_SCHEMA.md). |
 | `--quiet` | _(off)_ | Suppress analysis progress and heartbeats on stderr. Does not change machine stdout, exit codes, or error reporting. |
 | `--git-timeout SECS` | `300` | Cooperative deadline in seconds for each git invocation in the diff-load path. `0` disables it. Also settable via `RIPR_GIT_TIMEOUT`. |
-| `--timeout SECS` | `600` | Wall-clock budget in seconds for the whole diff or worktree analysis (#5369). When it runs out, `ripr check` stops, exits non-zero and refuses with `analysis_timeout`: no findings are produced and the result is never a clean pass. `0` disables the budget. The budget starts when analysis starts; each git call before that is bounded by `--git-timeout`. Also settable via `RIPR_CHECK_TIMEOUT`. |
+| `--timeout SECS` | `600` | Wall-clock budget in seconds for the whole diff or worktree analysis (#5369). When it runs out, `ripr check` stops, exits non-zero and refuses with `analysis_timeout`: no findings are produced and the result is never a clean pass. `0` disables the budget. The budget starts when analysis starts; each git call before that is bounded by `--git-timeout`. After a finished analysis, looking up the repair and test-stub starts for the selected finding spends only what is left of the same budget (#15996): when that runs out the findings are kept, the exit code is unchanged, no start is printed, and where the finding would otherwise name a repair start the screen says the lookup ran out of the budget (a finding that never names one stays without that line). Also settable via `RIPR_CHECK_TIMEOUT`. |
 
 Cancelling a `ripr check` run (for example with Ctrl-C) is clean for the files ripr writes itself: outputs and cache entries are written atomically, so an interrupted run leaves no partial report file and no corrupt cache, and the next run simply recomputes and recovers. A file the shell redirects stdout into (for example `ripr check --format repo-exposure-json > report.json`) is owned by the shell, not ripr: an interruption can truncate it, and re-running rewrites it.
 
@@ -673,6 +673,17 @@ configured, is parsed with the same parser as `check`, its line-numbered
 violations fail the command, and a valid one adds
 `✓ suppressions valid (<path>, N entries)` (#15308). The Python-marker
 advisory case above loads no config, so it does not check the manifest.
+
+Exact-path keys must also name a file under `--root`, the same base `check`
+matches them against:
+`analysis.production_like_targets`, each `analysis.test_harnesses[].target`,
+and `languages.rust.handwritten_files`, `languages.python.handwritten_files`
+and `languages.typescript.handwritten_files`. Analysis treats a path that
+names no file as a setting that matches nothing, so a typo would otherwise
+switch the setting off without a word. `config validate` lists every missing
+entry with its key and fails (#15495). Glob keys such as
+`generated_file_patterns` are not checked, because a pattern that matches no
+file today is legitimate.
 
 ### `ripr lsp`
 
@@ -1071,15 +1082,25 @@ expires = "2026-12-31"
 
 `owner` stays the team that owns the exception; `function` is the code
 identity. Matching is exact on file and function; a missing or ambiguous owner
-never matches. A `function` entry covers every seam in that function,
+never matches. A `function` entry without `static_class` covers every seam in that function,
 including seams added later, so set `expires` and review it when the function
 changes.
 
 When `ripr check --suppression-policy` finds an id-keyed entry that matches
 no current finding and is not a known ripr 0.10 id (those get the id that now
 selects the same finding instead), its warning names this `path` + `function`
-form as the selector that survives edits. That selector covers every finding
-in the function, and a changed `const` or `static` has no owning function, so
+form as the selector that survives edits. Run `ripr check --format json` on
+the same diff. In `findings[]`, locate the current Rust finding for the
+intended function. When it has a canonical gap and an unambiguous owner,
+copy `canonical_gap.file` into `path` and `canonical_gap.owner` into
+`function`. Use the literal repository-relative filename if the report
+escapes it (for example, `src/rate%.rs` appears as `src/rate%25.rs`).
+A filename containing a literal backslash cannot use `path` + `function`,
+even on Unix. To suppress the finding, use its current `finding_id`.
+A `./`-prefixed `probe.file` is rejected. Omit `static_class` to select
+every finding in the function. Keep a valid `static_class` to match only
+findings of that class. An id selector ignores this field, but an unknown
+value on the new function selector makes the policy invalid. A changed `const` or `static` has no owning function, so
 it needs a fresh `finding_id`. `ripr review-comments` reports only expired
 entries, not unmatched ones. `ripr policy
 suppression-health` lists a `path` + `function` entry under the identity
@@ -1096,7 +1117,7 @@ A `path` + `function` entry must name the file exactly as the repository
 root sees it (`src/retry.rs`, not `./src/retry.rs`). Policy-suppressed
 seams still count against the brief cap, which stays disclosed.
 
-`static_class` is optional narrowing for a path-glob selector and must name a
+`static_class` is optional narrowing for both path-glob and function selectors and must name a
 known exposure class. See [the complete example](suppressions.example.toml)
 for expiry and policy-health metadata.
 
@@ -1106,7 +1127,7 @@ Supported `kind` values (closed set): `exposure_gap`, `test_efficiency`.
 | --- | --- |
 | `schema_version = 1` required | Missing or other values fail. |
 | `kind`, `owner`, `reason` required and non-blank | Missing or whitespace-only values fail. |
-| `kind = "exposure_gap"` requires `finding_id`, a `path` glob, or `path` + `function` | Rejects `test`; `function` needs an exact (non-glob) `path` and cannot combine with `finding_id`; a path-glob selector may narrow by a known `static_class`. |
+| `kind = "exposure_gap"` requires `finding_id`, a `path` glob, or `path` + `function` | Rejects `test`; `function` needs an exact (non-glob) `path` and cannot combine with `finding_id`; either path selector may narrow by a known `static_class`. |
 | `kind = "test_efficiency"` requires `test` | And rejects `finding_id`; `path` is optional for disambiguation. |
 | `path` repo-relative, slash-separated | Absolute paths and backslash paths fail at parse time. |
 | `expires` ISO `YYYY-MM-DD` if present | Other formats fail at parse time. |

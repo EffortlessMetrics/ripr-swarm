@@ -84,13 +84,13 @@ action is needed.
 
 ```text
 The Python adapter is preview and not enabled, so these files were not analyzed
-To enable, add to ripr.toml:
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
 Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+`[languages]` block to add when it does not. Apply it and run `ripr check`
+again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`
