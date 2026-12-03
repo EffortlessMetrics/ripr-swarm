@@ -11106,6 +11106,22 @@ pub(crate) fn classify_resolved_owner(
             });
         } else if let Some(shape) =
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
+            && shape.shape == "default_parameter"
+            && weak
+            && ts_default_applied(&post_ladder_context)
+        {
+            // #14817: every related call omits the changed default, so the
+            // new default runs on each call the tests make: infection is
+            // `yes`. The class stays as the ladder read it; no value is
+            // evaluated, so an exact assertion is not credited as
+            // discriminating the old and new default.
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Yes,
+                shape: "default_applied",
+                summary: "Every related call omits the changed default parameter, so the new default applies on each call the tests make.".to_string(),
+            });
+        } else if let Some(shape) =
+            super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
             && (weak || (exposed && shape.behavior_neutral))
             && !(shape.shape == "literal_return"
                 && weak
@@ -11318,7 +11334,10 @@ pub(crate) fn classify_resolved_owner(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
         )
-    } else if let Some(verdict) = &infection {
+    } else if let Some(verdict) = infection
+        .as_ref()
+        .filter(|verdict| verdict.shape != "default_applied")
+    {
         format!(
             "TypeScript preview adapter: infection is `{}` for this `{}` edit, so whether an assertion discriminates the change is not asked (#10704).",
             verdict.state.as_str(),
@@ -12356,11 +12375,23 @@ fn ts_calls_at_code_references(text: &str, masked: &str, name: &str) -> Option<V
     Some(calls)
 }
 
-fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefault> {
-    use super::unused_default_guard::{argument_is_definitely_defined, changed_default_parameter};
+/// The calls every related candidate makes to the owner, with the changed
+/// default parameter they are read against and the test files they come
+/// from. `None` on any relation, shadowing, computed reference or call the
+/// argument reader cannot place, so both default rules fail closed alike.
+struct TsDefaultCalls<'a> {
+    change: super::unused_default_guard::ChangedDefault,
+    /// Argument lists of every related call, as written.
+    calls: Vec<Vec<String>>,
+    test_files: Vec<&'a Path>,
+}
+
+fn ts_related_default_calls<'a>(
+    context: &'a TsPostLadderContext<'a>,
+) -> Option<TsDefaultCalls<'a>> {
+    use super::unused_default_guard::changed_default_parameter;
     let owner = context.owner;
     let source = owner.source_text.as_deref()?;
-    let root = context.workspace_root?;
     if context.candidates.is_empty() || owner.name.is_empty() {
         return None;
     }
@@ -12372,16 +12403,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         context.line_text,
         context.old_line_text?,
     )?;
-    let fills = |arguments: &[String]| {
-        arguments
-            .iter()
-            .take(change.index + 1)
-            .all(|argument| !argument.trim_start().starts_with("..."))
-            && arguments
-                .get(change.index)
-                .is_some_and(|argument| argument_is_definitely_defined(argument))
-    };
-    let mut observed: Vec<String> = Vec::new();
+    let mut all_calls: Vec<Vec<String>> = Vec::new();
     let mut test_files: Vec<&Path> = Vec::new();
     for candidate in context.candidates {
         if !matches!(
@@ -12420,17 +12442,63 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
                 return None;
             }
             for arguments in ts_calls_at_code_references(body, &masked_body, name)? {
-                if !fills(&arguments) {
-                    return None;
-                }
                 calls += 1;
-                observed.push(format!("({})", arguments.join(", ")));
+                all_calls.push(arguments);
             }
         }
         if calls == 0 {
             return None;
         }
         test_files.push(test.file.as_path());
+    }
+    Some(TsDefaultCalls {
+        change,
+        calls: all_calls,
+        test_files,
+    })
+}
+
+/// #14817: whether the edit changes only one default parameter value of
+/// the owner and every related call omits that argument with no spread, so
+/// the new default applies on each call the tests make. Only the related
+/// candidates are read: an omitting call is itself the witness. A call that
+/// passes the position (even `undefined`, which this reader does not
+/// interpret), spreads an argument, or any shape the call reader cannot
+/// place keeps the `infection_unknown` verdict.
+fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
+    let Some(found) = ts_related_default_calls(context) else {
+        return false;
+    };
+    found.calls.iter().all(|arguments| {
+        arguments.len() <= found.change.index
+            && arguments.iter().all(|argument| !argument.contains("..."))
+    })
+}
+
+fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefault> {
+    use super::unused_default_guard::argument_is_definitely_defined;
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    let TsDefaultCalls {
+        change,
+        calls: related_calls,
+        test_files,
+    } = ts_related_default_calls(context)?;
+    let fills = |arguments: &[String]| {
+        arguments
+            .iter()
+            .take(change.index + 1)
+            .all(|argument| !argument.trim_start().starts_with("..."))
+            && arguments
+                .get(change.index)
+                .is_some_and(|argument| argument_is_definitely_defined(argument))
+    };
+    let mut observed: Vec<String> = Vec::new();
+    for arguments in &related_calls {
+        if !fills(arguments) {
+            return None;
+        }
+        observed.push(format!("({})", arguments.join(", ")));
     }
     // Any other caller could omit the argument. The owner's own module may
     // call it only with the position filled; any other source or test file

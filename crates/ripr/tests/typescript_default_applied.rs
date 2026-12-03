@@ -1,0 +1,205 @@
+//! A changed default parameter value that every related call omits (#14817).
+//!
+//! `f(x, n = 3)` -> `n = 4` applies the new default only on a call that omits
+//! `n`. When every related call omits it with no spread, infection is `yes`
+//! (`default_applied`) instead of `infection_unknown`; a call that passes the
+//! position, passes `undefined` or an identifier, spreads arguments, or a mix
+//! of calls keeps the unknown reading. Every case runs `ripr check`, the
+//! production path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The classification of one finding and its whole JSON text.
+struct OwnerFinding {
+    class: String,
+    text: String,
+}
+
+/// Writes `files` plus a diff that changes line `line` of `owner_file` from
+/// `old` to its current text, runs the check, and returns the finding whose
+/// owner ends with `owner_name`.
+fn owner_finding(
+    label: &str,
+    files: &[(&str, &str)],
+    owner_file: &str,
+    (line, old): (usize, &str),
+    owner_name: &str,
+) -> Result<OwnerFinding, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-added-fallback-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    let mut owner_source = None;
+    for (path, contents) in files {
+        write_file(root, path, contents)?;
+        if *path == owner_file {
+            owner_source = Some(*contents);
+        }
+    }
+    let owner_source = owner_source.ok_or_else(|| format!("{label}: no owner file"))?;
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let new = lines
+        .get(line - 1)
+        .ok_or_else(|| format!("{label}: owner file has no line {line}"))?;
+    let mut body = String::new();
+    for (index, text) in lines.iter().enumerate() {
+        if index + 1 == line {
+            body.push_str(&format!("-{old}\n+{new}\n"));
+        } else {
+            body.push_str(&format!(" {text}\n"));
+        }
+    }
+    let count = lines.len();
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/{owner_file} b/{owner_file}\n--- a/{owner_file}\n+++ b/{owner_file}\n@@ -1,{count} +1,{count} @@\n{body}"
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("{label}: run ripr: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "{label}: check output is not JSON ({error}): {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("{label}: no findings array"))?;
+    let finding = findings
+        .iter()
+        .find(|finding| {
+            finding["probe"]["owner"]
+                .as_str()
+                .is_some_and(|owner| owner.ends_with(owner_name))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `{owner_name}` in {findings:?}"))?;
+    let class = finding["classification"]
+        .as_str()
+        .ok_or_else(|| format!("{label}: finding has no classification"))?
+        .to_string();
+    Ok(OwnerFinding {
+        class,
+        text: finding.to_string(),
+    })
+}
+
+const OWNER: &str = "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\n";
+const OLD_LINE: &str = "export function f(x: number, n: number = 3): number {";
+
+fn finding_for(label: &str, test_body: &str) -> Result<OwnerFinding, String> {
+    let test = format!(
+        "import {{ expect, test }} from 'vitest';\nimport {{ f }} from '../src/lib';\ntest('case', () => {{\n{test_body}\n}});\n"
+    );
+    owner_finding(
+        label,
+        &[("src/lib.ts", OWNER), ("tests/lib.test.ts", &test)],
+        "src/lib.ts",
+        (1, OLD_LINE),
+        "f",
+    )
+}
+
+fn assert_unknown(found: &OwnerFinding, label: &str) -> Result<(), String> {
+    if found.class != "infection_unknown" || found.text.contains("default_applied") {
+        return Err(format!(
+            "{label}: expected infection_unknown: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
+    let found = finding_for("omit", "  expect(f(2)).toBe(8);")?;
+    if !found
+        .text
+        .contains("typescript_infection: yes (default_applied)")
+    {
+        return Err(format!(
+            "expected default_applied infection: {}",
+            found.text
+        ));
+    }
+    if found.class == "infection_unknown" {
+        return Err(format!(
+            "omitting call must not read unknown: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_call_that_omits_the_changed_default_also_infects() -> Result<(), String> {
+    let found = finding_for("omit-bare", "  f(2);")?;
+    if found.class == "infection_unknown" && !found.text.contains("default_applied") {
+        return Err(format!("expected infection yes: {}", found.text));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_passes_the_argument_is_not_credited_for_the_default() -> Result<(), String> {
+    let found = finding_for("filled", "  expect(f(2, 3)).toBe(6);")?;
+    if found.text.contains("default_applied") {
+        return Err(format!("a filled call must not infect: {}", found.text));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
+    for (label, body) in [
+        ("undefined", "  expect(f(2, undefined)).toBe(8);"),
+        ("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);"),
+        ("spread", "  const a = [2];\n  expect(f(...a)).toBe(8);"),
+        (
+            "mixed",
+            "  expect(f(2)).toBe(8);\n  expect(f(2, 3)).toBe(6);",
+        ),
+    ] {
+        let found = finding_for(label, body)?;
+        if found.text.contains("default_applied") {
+            return Err(format!("{label}: must not infect: {}", found.text));
+        }
+    }
+    let found = finding_for("undefined-class", "  expect(f(2, undefined)).toBe(8);")?;
+    assert_unknown(&found, "undefined-class")
+}

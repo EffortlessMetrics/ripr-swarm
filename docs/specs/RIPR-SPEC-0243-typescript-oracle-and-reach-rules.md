@@ -3611,6 +3611,19 @@ keys); do not take the next number.
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
   promotion independently.
+- #14817: the converse of #15393. When the edit changes only one default
+  parameter value of the owner and every call of every direct, aliased or
+  barrel-followed related test omits that argument (no argument reaches its
+  position) and no argument of any such call is a spread, the new default
+  applies on each call the tests make: infection reads `yes`
+  (`default_applied`) instead of `infection_unknown` (`default_parameter`).
+  The class stays as the ladder read it; no value is evaluated, so an exact
+  assertion is not credited as discriminating the old and new default. A
+  call that passes the position (including `undefined` or an identifier),
+  any spread argument, a mix of omitting and passing calls, or any related
+  call the reader cannot place keeps `infection_unknown`.
+  `crates/ripr/tests/typescript_default_applied.rs` pins the omitting call,
+  the bare call, the filled call and the ambiguous-argument controls.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with
