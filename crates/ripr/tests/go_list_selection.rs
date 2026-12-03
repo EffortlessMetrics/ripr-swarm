@@ -103,10 +103,7 @@ fn workspace_selection_binds_current_inputs_and_keeps_concrete_roots_separate() 
     assert_eq!(other.currentness, before.currentness);
     assert_ne!(other.cwd, before.cwd);
     assert_ne!(other.gowork, before.gowork);
-    assert_eq!(
-        before.gowork.as_deref(),
-        Some(tmp.path().join("go.work").as_path())
-    );
+    assert_eq!(before.gowork, tmp.path().join("go.work").as_os_str());
     for (path, bytes) in [
         ("go.work", "go 1.22\nuse ./other\nuse ./m\n"),
         ("m/go.mod", "module example.test/renamed\n"),
@@ -124,7 +121,7 @@ fn workspace_selection_binds_current_inputs_and_keeps_concrete_roots_separate() 
         Err(SelectionError::Workspace)
     );
     let off = select(tmp.path(), &files, Workspace::Off, LIMITS).map_err(|e| format!("{e:?}"))?;
-    assert!(off.gowork.is_none());
+    assert_eq!(off.gowork, std::ffi::OsStr::new("off"));
     assert_ne!(off.currentness, before.currentness);
     Ok(())
 }

@@ -4,6 +4,7 @@
 use super::{Input, Ownership, PackageFacts, SnapshotError, hash_field, manifest, parent, resolve};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -61,8 +62,8 @@ pub struct Selection {
     pub root: PathBuf,
     /// Concrete selected module directory; this is the working directory.
     pub cwd: PathBuf,
-    /// Explicit GOWORK file. None requires the literal environment value "off".
-    pub gowork: Option<PathBuf>,
+    /// Exact GOWORK environment value: the literal "off" or an absolute go.work path.
+    pub gowork: OsString,
     /// Explicit workspace members keyed by declared module path; each value is
     /// its selected-root-relative manifest. Empty in standalone mode.
     pub workspace_members: BTreeMap<String, String>,
@@ -93,6 +94,13 @@ pub struct Selection {
 pub enum SelectionError {
     /// The selected absolute root or a required file could not be read safely.
     Unavailable,
+    /// Reading or opening a filesystem input failed. Root paths are not copied into telemetry.
+    Io(std::io::ErrorKind),
+    /// A filesystem entry name could not be represented in the portable inventory.
+    PathEncoding {
+        /// Offset of the first invalid UTF-8 byte.
+        valid_up_to: usize,
+    },
     /// A directory entry, retained path or project/source byte limit was exceeded.
     DiscoveryLimit,
     /// The selected manifest could not establish an unredirected module.
@@ -127,7 +135,7 @@ pub fn select_worktree(
     }
     let root = root
         .canonicalize()
-        .map_err(|_| SelectionError::Unavailable)?;
+        .map_err(|error| SelectionError::Io(error.kind()))?;
     let files = inventory::read(&root, limits, policy.generation().len())?;
     select_snapshot(&root, &files, manifest_path, workspace, limits, policy)
 }
@@ -183,9 +191,9 @@ pub fn select_snapshot(
         .map_err(SelectionError::Snapshot)?;
     let module = usable_module(&facts, manifest_path).ok_or(SelectionError::Module)?;
     let (gowork, workspace_members) = match workspace {
-        Workspace::Off => (None, BTreeMap::new()),
+        Workspace::Off => (OsString::from("off"), BTreeMap::new()),
         Workspace::RootFile => (
-            Some(root.join("go.work")),
+            root.join("go.work").into_os_string(),
             workspace::members(
                 files.get("go.work").map(Vec::as_slice),
                 manifest_path,
@@ -195,7 +203,7 @@ pub fn select_snapshot(
     };
     hash_field(&mut digest, facts.currentness.as_bytes());
     hash_field(&mut digest, manifest_path.as_bytes());
-    digest.update([u8::from(gowork.is_some())]);
+    digest.update([u8::from(workspace == Workspace::RootFile)]);
     digest.update((limits.packages as u64).to_be_bytes());
     let mut directories = BTreeMap::new();
     for (path, fact) in &facts.sources {
