@@ -483,7 +483,7 @@ limitation and a partial result. It never yields a clean empty result.
 
 ## Test Mapping
 
-`crates/ripr-contract/src/domain/language/tests.rs` pins the admitted tokens,
+`crates/ripr-contract/src/static_limit_wire_tests.rs` pins the admitted tokens,
 wire bytes, description predicates and strict rejection of aliases.
 `crates/ripr/src/lsp/gap_artifacts/tests.rs` exercises strict artifact reading.
 
