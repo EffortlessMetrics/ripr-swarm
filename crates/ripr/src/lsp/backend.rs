@@ -47,7 +47,7 @@ use super::refresh_scheduler::{
 use super::state::{
     AnalysisAttemptState, AnalysisFailure, AnalysisFailureKind, AnalysisHealth, AnalysisSnapshot,
     CommittedDiagnostics, ConfigPullCoordinator, ConfigPullState, DocumentStalenessReason,
-    DocumentState, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
+    DocumentState, PullQuarantine, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
     WorkspaceFolderEventRejection, WorkspaceFolderSelection, WorkspaceFolderSet,
     WorkspaceRootAuthority, WorkspaceRootState, content_digest, format_duration,
 };
@@ -310,8 +310,13 @@ pub(super) struct Backend {
     consumed_source_barrier: Mutex<Option<ConsumedSourceBarrier>>,
     #[cfg(test)]
     refresh_publication_barrier: Mutex<Option<RefreshPublicationBarrier>>,
+    #[cfg(test)]
+    pub(super) pull_capture_barriers: Mutex<Option<PullCaptureBarriers>>,
     pub(super) progress: Arc<AnalysisProgressTracker>,
 }
+
+#[cfg(test)]
+type PullCaptureBarriers = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 
 #[cfg(test)]
 type ConsumedSourceBarrierChannels = (
@@ -442,6 +447,8 @@ impl Backend {
             consumed_source_barrier: Mutex::new(None),
             #[cfg(test)]
             refresh_publication_barrier: Mutex::new(None),
+            #[cfg(test)]
+            pull_capture_barriers: Mutex::new(None),
             progress: Arc::new(AnalysisProgressTracker::new(client.clone())),
             client,
         }
@@ -1009,8 +1016,7 @@ impl Backend {
                         .await;
                     return cancellation_outcome(request);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
                     .await;
             }
             // Documents that enter quarantine under this transaction's
@@ -1067,9 +1073,7 @@ impl Backend {
                     .as_ref()
                     .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
                     .unwrap_or_default();
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
             }
         }
         if !self.refresh_request_is_current(request) {
@@ -1156,9 +1160,12 @@ impl Backend {
                     .unwrap_or((None, None));
                 if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
                     let version = self.negotiated_version(raw_version);
-                    self.client
-                        .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
-                        .await;
+                    self.publish_diagnostics(
+                        uri,
+                        withdrawn_quarantine_diagnostics(reason),
+                        version,
+                    )
+                    .await;
                     continue;
                 }
                 let diagnostics = self.committed_served_diagnostics_for_uri(&uri);
@@ -1167,9 +1174,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri, diagnostics, version)
-                    .await;
+                self.publish_diagnostics(uri, diagnostics, version).await;
             }
         }
         // #13441: the empty-scope marker is served, not stored, so the plan
@@ -1228,9 +1233,7 @@ impl Backend {
                         } else {
                             self.negotiated_version(raw_version)
                         };
-                        self.client
-                            .publish_diagnostics(uri.clone(), items, version)
-                            .await;
+                        self.publish_diagnostics(uri.clone(), items, version).await;
                     }
                     continue;
                 }
@@ -1240,8 +1243,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri.clone(), items.clone(), version)
+                self.publish_diagnostics(uri.clone(), items.clone(), version)
                     .await;
                 self.set_last_diagnostics_for_uri(&uri, items);
             }
@@ -1619,9 +1621,7 @@ impl Backend {
             // transaction. Bind no version (fail-closed unknown) rather
             // than sampling a live version the restored content was never
             // analyzed against.
-            self.client
-                .publish_diagnostics(uri, diagnostics, None)
-                .await;
+            self.publish_diagnostics(uri, diagnostics, None).await;
         }
     }
 
@@ -1748,9 +1748,7 @@ impl Backend {
                 }
                 pending.insert(uri.clone(), signature.clone());
             }
-            self.client
-                .publish_diagnostics(uri, items.clone(), version)
-                .await;
+            self.publish_diagnostics(uri, items.clone(), version).await;
         }
     }
 
@@ -2075,6 +2073,29 @@ impl Backend {
             .unwrap_or_else(|_| ClientFeatureProfile::unsupported())
     }
 
+    /// Strip unsupported related locations only from the outgoing notification.
+    /// Retained evidence and budget selection use the producer's diagnostics.
+    async fn publish_diagnostics(
+        &self,
+        uri: Uri,
+        mut diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+    ) {
+        let related_supported = self
+            .client_features
+            .lock()
+            .map(|features| features.publish_related_information)
+            .unwrap_or(false);
+        if !related_supported {
+            for diagnostic in &mut diagnostics {
+                diagnostic.related_information = None;
+            }
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
+    }
+
     /// Whether the client negotiated `publishDiagnostics` version support
     /// (#1747). Unnegotiated or poisoned stores fail closed to `None`
     /// versions — the previous wire shape.
@@ -2205,20 +2226,47 @@ impl Backend {
             .and_then(|last| last.clone())
     }
 
+    #[cfg(test)]
+    async fn pause_after_pull_capture(&self) {
+        let barriers = self
+            .pull_capture_barriers
+            .lock()
+            .ok()
+            .and_then(|b| b.clone());
+        if let Some((captured, resume)) = barriers {
+            captured.wait().await;
+            resume.wait().await;
+        }
+    }
+
     fn latest_pull_snapshot(
         &self,
     ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>)> {
+        self.with_pull_snapshot(|_| Some(()))
+            .map(|(snapshot, ids, ())| (snapshot, ids))
+    }
+
+    /// Capture document authority in commit lock order while the chosen snapshot
+    /// is still current. Render and send only after the capture releases its locks.
+    fn with_pull_snapshot<R>(
+        &self,
+        capture: impl FnOnce(&AnalysisSnapshot) -> Option<R>,
+    ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>, R)> {
         let latest_analysis = self.latest_analysis.lock().ok()?;
         let snapshot = latest_analysis.as_ref()?.clone();
-        let stored_result_ids = self.diagnostic_result_ids.lock().ok()?;
-        let result_ids = stored_result_ids
+        let result_ids = self
+            .diagnostic_result_ids
+            .lock()
+            .ok()?
             .as_ref()
             .filter(|result_ids| result_ids.matches_snapshot(&snapshot))
-            .cloned()
-            .unwrap_or_else(|| {
-                Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
-            });
-        Some((snapshot, result_ids))
+            .cloned();
+        let captured = capture(&snapshot)?;
+        drop(latest_analysis);
+        let result_ids = result_ids.unwrap_or_else(|| {
+            Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
+        });
+        Some((snapshot, result_ids, captured))
     }
 
     #[cfg(test)]
@@ -3378,8 +3426,7 @@ impl Backend {
             let uris = self.clear_all_diagnostic_uris();
             if !self.pull_diagnostics_enabled() {
                 for uri in uris {
-                    self.client
-                        .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                         .await;
                 }
             }
@@ -4534,6 +4581,24 @@ impl Backend {
         }
     }
 
+    async fn disclose_pull_withdrawal(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        uri: &Uri,
+        marker: &PullQuarantine,
+    ) {
+        if !snapshot.served_diagnostics_for_uri(uri).is_empty()
+            && self.quarantine.claim_pull_disclosure(marker)
+        {
+            self.client
+                .log_message(
+                    MessageType::WARNING,
+                    quarantine_withdrawal_log_message(&marker.path, marker.reason),
+                )
+                .await;
+        }
+    }
+
     /// The diagnostics the committed snapshot serves for one URI under the
     /// stored delivery selection (#1973).
     fn committed_served_diagnostics_for_uri(&self, uri: &Uri) -> Vec<Diagnostic> {
@@ -4589,13 +4654,12 @@ impl Backend {
                 state.version
             }
         });
-        self.client
-            .publish_diagnostics(
-                uri.clone(),
-                items,
-                self.negotiated_version(version.flatten()),
-            )
-            .await;
+        self.publish_diagnostics(
+            uri.clone(),
+            items,
+            self.negotiated_version(version.flatten()),
+        )
+        .await;
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4768,8 +4832,7 @@ impl Backend {
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), items.clone(), version)
+            self.publish_diagnostics(uri.clone(), items.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, items);
@@ -4806,9 +4869,7 @@ impl Backend {
                 if let Ok(mut pending) = self.pending_push_marker_uris.lock() {
                     pending.insert(uri.clone(), signature);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
                 drop(transition);
                 return;
             }
@@ -4817,8 +4878,7 @@ impl Backend {
         let diagnostics = self.committed_served_diagnostics_for_uri(uri);
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), diagnostics.clone(), version)
+            self.publish_diagnostics(uri.clone(), diagnostics.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, diagnostics);
@@ -4910,13 +4970,10 @@ impl Backend {
             let items = pending_quarantine
                 .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
                 .unwrap_or_default();
-            self.client
-                .publish_diagnostics(uri.clone(), items, version)
-                .await;
+            self.publish_diagnostics(uri.clone(), items, version).await;
             return;
         }
-        self.client
-            .publish_diagnostics(uri.clone(), diagnostics, version)
+        self.publish_diagnostics(uri.clone(), diagnostics, version)
             .await;
     }
 
@@ -7084,8 +7141,7 @@ impl LanguageServer for Backend {
         }
         if !self.pull_diagnostics_enabled() {
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                     .await;
             }
         }
@@ -7256,13 +7312,12 @@ impl LanguageServer for Backend {
                 .iter()
                 .any(is_empty_scope_marker);
         if (pending_marker_was_tracked || marker_was_served) && !self.pull_diagnostics_enabled() {
-            self.client
-                .publish_diagnostics(
-                    params.text_document.uri.clone(),
-                    Vec::new(),
-                    Self::clear_version(),
-                )
-                .await;
+            self.publish_diagnostics(
+                params.text_document.uri.clone(),
+                Vec::new(),
+                Self::clear_version(),
+            )
+            .await;
         }
         self.close_document(params);
         drop(close_guard);
@@ -7579,7 +7634,14 @@ impl Backend {
         &self,
         params: DocumentDiagnosticParams,
     ) -> LspResult<DocumentDiagnosticReportResult> {
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let uri = params.text_document.uri;
+        let Some((snapshot, result_ids, quarantine)) = self.with_pull_snapshot(|_| {
+            let documents = self.quarantine.documents.lock().ok()?;
+            let quarantine = documents
+                .state_or_untracked(&uri)
+                .and_then(|state| PullQuarantine::capture(&state));
+            Some(quarantine)
+        }) else {
             // Pre-analysis state (#7774): an empty report here would be
             // indistinguishable from "analysis ran and found nothing",
             // which is a completeness claim the server cannot support
@@ -7609,17 +7671,18 @@ impl Backend {
             )
             .into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let uri = params.text_document.uri;
         // A quarantined (dirty-buffer) document is served one Information
         // marker under a distinct result id (#1970/#7771): saved-state
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine = self.document_quarantine(&uri);
+        let quarantine = project_pull_quarantine(&snapshot, quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
-        if let Some((_, reason)) = quarantine {
-            result_id = quarantined_document_result_id(&result_id, reason);
+        if let Some(marker) = &quarantine {
+            result_id = quarantined_document_result_id(&result_id, marker.reason);
         }
         if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
             return Ok(DocumentDiagnosticReport::Unchanged(
@@ -7632,17 +7695,16 @@ impl Backend {
             )
             .into());
         }
-        if let Some((_, reason)) = quarantine {
-            if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                self.disclose_withdrawal_once(&uri).await;
-            }
+        if let Some(marker) = quarantine {
+            self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                .await;
             return Ok(
                 DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
                     related_documents: None,
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(reason),
+                            items: withdrawn_quarantine_diagnostics(marker.reason),
                         },
                 })
                 .into(),
@@ -7698,7 +7760,33 @@ impl Backend {
         // set before the URI set clone and per-document scan, and before the
         // snapshot fast path so a missing snapshot cannot skip the bound.
         check_previous_result_ids(&params.previous_result_ids)?;
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let Some((snapshot, result_ids, documents)) = self.with_pull_snapshot(|snapshot| {
+            let uris: BTreeSet<_> = snapshot
+                .diagnostics_by_uri
+                .keys()
+                .chain(params.previous_result_ids.iter().map(|entry| &entry.uri))
+                .collect();
+            let store = self.quarantine.documents.lock().ok()?;
+            let mut lookup = store.batch_state_lookup();
+            let documents = uris
+                .into_iter()
+                .map(|uri| {
+                    let (quarantine, version) = lookup(uri)
+                        .map(|state| {
+                            // Workspace reports bind the observed version independently of push negotiation.
+                            let version = if state.buffer_authority_unknown {
+                                None
+                            } else {
+                                state.version
+                            };
+                            (PullQuarantine::capture(&state), version)
+                        })
+                        .unwrap_or_default();
+                    (uri.clone(), quarantine, version)
+                })
+                .collect::<Vec<_>>();
+            Some(documents)
+        }) else {
             // Pre-analysis state (#7774): serve the typed pending marker
             // for every document the client already tracks, under the same
             // stable state identity the document pull path uses, promising
@@ -7718,18 +7806,9 @@ impl Backend {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_workspace_report_withdrawn(&params, recovery).into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let mut uris = snapshot
-            .diagnostics_by_uri
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        uris.extend(
-            params
-                .previous_result_ids
-                .iter()
-                .map(|entry| entry.uri.clone()),
-        );
         // #5276 (PR #5452 review): a workspace whose served set is empty
         // because the profile withheld every finding has no documents to
         // report and may have no previous result ids, so the withholding
@@ -7740,41 +7819,21 @@ impl Backend {
                 .log_message(MessageType::WARNING, disclosure)
                 .await;
         }
-        let mut items = Vec::with_capacity(uris.len());
+        let mut items = Vec::with_capacity(documents.len());
         // Serve the stored delivery selection (#1973). Disclose a partial
         // delivery state once per workspace report rather than once per
         // document; the per-document membership still comes from the stored
         // selection so push and pull agree.
         let mut disclosed = false;
-        for uri in uris {
-            // One projection couples the quarantine decision to the
-            // bound version (#1747): a concurrent edit between them could
-            // otherwise serve analyzed content under a newer version.
-            // Unknown buffer authority binds no version. Pull versions
-            // are unconditional: `versionSupport` governs push
-            // publications only, while the workspace report carries its
-            // version directly (LSP 3.17).
-            let (quarantine_reason, raw_version) = self
-                .with_document_state(&uri, |state| {
-                    let quarantine = quarantine_from_state(state);
-                    let version = if state.buffer_authority_unknown {
-                        None
-                    } else {
-                        state.version
-                    };
-                    (quarantine, version)
-                })
-                .unwrap_or((None, None));
-            let quarantine_reason = self
-                .disclosed_quarantine(quarantine_reason)
-                .map(|(_, reason)| reason);
+        for (uri, quarantine, raw_version) in documents {
+            let quarantine = project_pull_quarantine(&snapshot, quarantine);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
             let version = raw_version.map(i64::from);
             let mut result_id = result_ids.document_id(&snapshot, &uri);
-            if let Some(reason) = quarantine_reason {
-                result_id = quarantined_document_result_id(&result_id, reason);
+            if let Some(marker) = &quarantine {
+                result_id = quarantined_document_result_id(&result_id, marker.reason);
             }
             let previous = params
                 .previous_result_ids
@@ -7801,11 +7860,10 @@ impl Backend {
                 }
                 disclosed = true;
             }
-            let diagnostics = if let Some(reason) = quarantine_reason {
-                if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                    self.disclose_withdrawal_once(&uri).await;
-                }
-                withdrawn_quarantine_diagnostics(reason)
+            let diagnostics = if let Some(marker) = quarantine {
+                self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                    .await;
+                withdrawn_quarantine_diagnostics(marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -9162,6 +9220,18 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
         reason.description(),
         reason.as_str(),
     )
+}
+
+/// The response and its result ID must describe the root that produced the
+/// captured snapshot, even if a folder change has since withdrawn that root.
+/// Resolve path containment only after releasing the snapshot and document locks.
+fn project_pull_quarantine(
+    snapshot: &AnalysisSnapshot,
+    quarantine: Option<PullQuarantine>,
+) -> Option<PullQuarantine> {
+    let mut marker = quarantine?;
+    marker.reason = disclosed_staleness_reason(Some(&snapshot.root), &marker.path, marker.reason);
+    Some(marker)
 }
 
 /// The quarantine reading for one pre-read document state (#1747): the
