@@ -119,11 +119,8 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // Non-zero exit when the cross-reference reveals a real problem
     // (orphan_receipt or receipt_gap_mismatch). The advice is state-specific
     // and names the ids compared (#16511).
-    if let Some(advice) = report.failure_advice() {
-        return Err(format!(
-            "receipt cross-reference failed: {}; {advice}",
-            report.cross_ref.as_str()
-        ));
+    if let Some(refusal) = report.failure_advice() {
+        return Err(refusal);
     }
     Ok(())
 }

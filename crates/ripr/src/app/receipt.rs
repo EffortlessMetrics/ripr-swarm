@@ -221,7 +221,8 @@ pub(crate) struct ReceiptCheckReport {
 }
 
 impl ReceiptCheckReport {
-    /// Remediation for a failed cross-reference, or `None` when it passed.
+    /// The refusal for a failed cross-reference, naming the state and a
+    /// remediation for it, or `None` when it passed.
     ///
     /// Rewriting a receipt under the same id, or passing `--gap`, reproduces
     /// the same failure, so neither is prescribed. Deleting the stale receipt
@@ -232,7 +233,7 @@ impl ReceiptCheckReport {
         match self.cross_ref {
             ReceiptCrossRefResult::NotAvailable | ReceiptCrossRefResult::ReceiptOk => None,
             ReceiptCrossRefResult::OrphanReceipt => Some(format!(
-                "no gap in this ledger has id `{id}`, and rewriting the receipt under that id fails the same way; \
+                "receipt cross-reference failed: orphan_receipt; no gap in this ledger has id `{id}`, and rewriting the receipt under that id fails the same way; \
                  if the gap was fixed or removed, delete the stale receipt `{path}` (no receipt is the `receipt_missing` state); \
                  if the gap still exists, regenerate the ledger with `ripr reports gap-ledger` and check again"
             )),
@@ -240,13 +241,13 @@ impl ReceiptCheckReport {
                 let fingerprint = self.ledger_fingerprint.as_deref().unwrap_or_default();
                 if self.rewrite_passes {
                     Some(format!(
-                        "the ledger lists `{id}` under id `{fingerprint}`; delete the stale receipt `{path}` and write one for that id with \
+                        "receipt cross-reference failed: receipt_gap_mismatch; the ledger lists `{id}` under id `{fingerprint}`; delete the stale receipt `{path}` and write one for that id with \
                          `ripr receipt write --gap {} --verify-command \"<cmd>\" --status <verify_status>`",
                         shell_arg(fingerprint)
                     ))
                 } else {
                     Some(format!(
-                        "the ledger lists `{id}` with fingerprint `{fingerprint}`, and a receipt under that id would not pass either; \
+                        "receipt cross-reference failed: receipt_gap_mismatch; the ledger lists `{id}` with fingerprint `{fingerprint}`, and a receipt under that id would not pass either; \
                          regenerate the ledger with `ripr reports gap-ledger`, or delete the stale receipt `{path}`"
                     ))
                 }
