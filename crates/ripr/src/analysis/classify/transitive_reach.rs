@@ -1581,18 +1581,19 @@ impl OwnerReach<'_, '_> {
     }
 
     /// A same-file direct test can call the owner and independently compare
-    /// a closed value. Only its unconditional, identity-bound comparison
-    /// drops out of the working-set observation (#15807).
+    /// a closed value. A nested comparison can observe the owner through
+    /// its guard only if canonical execution admission accepts the assertion.
     pub(in crate::analysis) fn direct_test_asserts_unrelated_constant(
         &self,
         owner: &FunctionSummary,
         test: &TestFact,
         assertion: &OracleFact,
+        assertion_admitted: impl FnOnce() -> bool,
     ) -> bool {
         if test.file != owner.file {
             return false;
         }
-        super::literal_assertion::is_unconditional_closed_call_assertion(test, assertion, &|path| {
+        super::literal_assertion::has_only_closed_call_operands(assertion, &|path| {
             let name = path.rsplit("::").next().unwrap_or(path);
             self.assertion_calls_closed_constant(owner, test, assertion, path)
                 && self.index.files().get(&test.file).is_some_and(|file| {
@@ -1603,7 +1604,8 @@ impl OwnerReach<'_, '_> {
                     )
                 })
                 && (path != name || !super::reveal::test_body_shadows_owner(test, name))
-        })
+        }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
+            || !assertion_admitted())
     }
 
     fn opposite_kind_enum_path_is_closed(
