@@ -21,11 +21,11 @@
 # the astral-sh/ruff workspace and unavailable on crates.io.
 # tree-sitter|production_analyzer|analysis|ADR 0025 approves tree-sitter with
 # tree-sitter-go as the Go syntax substrate for the lang-go preview adapter
-# (exact byte spans, local ERROR-node recovery). Add the Cargo dependency only
-# in the scoped scaffold PR (#5535).
+# (exact byte spans, local ERROR-node recovery). #6352 pins 0.27.1 (MIT);
+# its cc build compiles the bundled C runtime only under lang-go.
 # tree-sitter-go|production_analyzer|analysis|ADR 0025 approves the official
-# tree-sitter-go grammar crate as the Go grammar for the same adapter. Add the
-# Cargo dependency only in the scoped scaffold PR (#5535).
+# tree-sitter-go grammar crate for the same adapter. #6352 pins 0.25.0 (MIT);
+# its cc build compiles the shipped generated src/parser.c only under lang-go.
 # rayon|production_parallelism|analysis|Issue #2300 approves data-parallel
 # ra_ap_syntax parsing in the facts index build; the parallel collect preserves
 # input order and byte-identical output. Add the Cargo dependency only in the

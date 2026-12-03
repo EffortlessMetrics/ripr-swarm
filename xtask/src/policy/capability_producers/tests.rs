@@ -123,6 +123,39 @@ fn cargo_language_feature_without_registered_language_fails() -> Result<(), Stri
 }
 
 #[test]
+fn only_the_dormant_go_pair_can_lack_a_registry_producer() -> Result<(), String> {
+    let mut inv = inventory();
+    inv.lang_features.insert("lang-go".into());
+    inv.adapter_dirs.insert("go".into());
+    let mut reg = registry();
+    assert!(capability_violations(&reg, &inv).is_empty());
+
+    reg["languages"][0]["required_feature"] = json!("lang-go");
+    assert!(
+        capability_violations(&reg, &inv)
+            .iter()
+            .any(|msg| msg.contains("dormant Go parser"))
+    );
+    let mut reg = registry();
+    inv.enum_languages.insert("go".into());
+    reg["languages"]
+        .as_array_mut()
+        .ok_or("languages")?
+        .push(json!({"language":"go","required_feature":"lang-go"}));
+    reg["cells"]
+        .as_array_mut()
+        .ok_or("cells")?
+        .push(json!({"id":"go/x","language":"go","proof_refs":["RIPR-SPEC-0001"]}));
+    only(&capability_violations(&reg, &inv), "dormant Go parser")?;
+
+    let mut inv = inventory();
+    inv.lang_features.insert("lang-new".into());
+    inv.adapter_dirs.insert("new".into());
+    assert_eq!(capability_violations(&registry(), &inv).len(), 2);
+    Ok(())
+}
+
+#[test]
 fn unresolved_proof_ref_fails() -> Result<(), String> {
     let mut inv = inventory();
     inv.spec_ids.clear();
@@ -328,10 +361,17 @@ fn minimal_and_individual_builds_require_exact_producer_presence() -> Result<(),
         ("lang-typescript", vec!["rust", "typescript", "javascript"]),
         ("lang-python", vec!["rust", "python"]),
         ("lang-perl", vec!["rust", "perl"]),
+        ("lang-go", vec!["rust"]),
     ];
     assert_eq!(
         inv.lang_features,
-        set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        set(&[
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-go"
+        ]),
         "new language features need an explicit presence/absence control"
     );
     for (feature, compiled) in cases {
@@ -427,7 +467,7 @@ fn selected_features_and_manifest_defaults_match_cargo_arguments() -> Result<(),
         additive.build.enabled_features(&manifest)?,
         set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"])
     );
-    let unknown = parse_args(&["--features", "lang-go"].map(String::from))?;
+    let unknown = parse_args(&["--features", "lang-unknown"].map(String::from))?;
     if let Ok(enabled) = unknown.build.enabled_features(&manifest) {
         return Err(format!("unknown language feature accepted: {enabled:?}"));
     }
@@ -436,6 +476,7 @@ fn selected_features_and_manifest_defaults_match_cargo_arguments() -> Result<(),
         Some("lang-typescript"),
         Some("lang-python"),
         Some("lang-perl"),
+        Some("lang-go"),
     ] {
         let selection = super::features::BuildSelection {
             no_default_features: true,

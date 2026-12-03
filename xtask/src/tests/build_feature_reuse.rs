@@ -196,10 +196,25 @@ fn linux_facade_features_keep_language_boundaries() -> Result<(), String> {
             &["lang-perl"],
         ),
         (
+            "go-identity-only",
+            &[
+                "--no-default-features",
+                "--features",
+                "lang-rust,go-identity-preview",
+            ],
+            &["lang-rust", "go-identity-preview"],
+        ),
+        (
+            "go-parser",
+            &["--no-default-features", "--features", "lang-rust,lang-go"],
+            &["lang-rust", "go-identity-preview"],
+        ),
+        (
             "all-features",
             &["--all-features"],
             &[
                 "default",
+                "go-identity-preview",
                 "lang-perl",
                 "lang-python",
                 "lang-rust",
@@ -210,6 +225,13 @@ fn linux_facade_features_keep_language_boundaries() -> Result<(), String> {
     for &(label, selection, features) in cases {
         for edges in ["normal,build", "normal,build,dev"] {
             let inventory = cargo_features_with(root, "ripr", edges, selection)?;
+            let expect_parser = matches!(label, "go-parser" | "all-features");
+            for package in ["tree-sitter", "tree-sitter-go"] {
+                let present = inventory
+                    .keys()
+                    .any(|key| key.split_whitespace().next() == Some(package));
+                assert_eq!(present, expect_parser, "{label} ({edges}): {package}");
+            }
             let mut expected = features.to_vec();
             if edges == "normal,build,dev" {
                 expected.push("test-fixtures");
