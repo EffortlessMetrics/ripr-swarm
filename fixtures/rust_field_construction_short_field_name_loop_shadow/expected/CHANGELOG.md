@@ -36,3 +36,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_construction_short_field_name_loop_shadow (4)
+
+Reason:
+RIPR-SPEC-0001: The independent loop record's y assertion cannot observe the owner's result. Keep weak classifications and show only the genuine p.x assertion on the owner (#16551).
+
+Command:
+`cargo xtask goldens bless rust_field_construction_short_field_name_loop_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

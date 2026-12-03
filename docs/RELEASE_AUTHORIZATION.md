@@ -633,8 +633,10 @@ prior `workflow-event-receipt.json` in its output directory. A refused or
 unavailable observation therefore leaves no earlier admitted result at that
 name; if invalidation fails, observation does not begin. Sibling reports and
 directories remain intact. This command posts no start or terminal record,
-requests no channel credential and publishes nothing. Durable execution
-start/readback, per-channel execution, terminal recording, separate channel
+requests no channel credential and publishes nothing. The environment job's
+[execution-start command](RELEASE_PUBLICATION_ROUTES.md#execution-start)
+records and reads back a canonical start. Per-channel execution, terminal
+recording, separate channel
 environments and non-cancelling workflow concurrency remain later #1646
 integration slices. GitHub comments are mutable and deletable, and comment
 POST is not a mutex; read-only admission does not establish exactly-once

@@ -475,6 +475,22 @@ rejected alternative. Any can be reversed later without touching the rest.
     (`let Point { lift: _, .. } = p; let p = Point { lift: 1, .. }`) reads
     the literal as owner-derived and keeps the credit, as before.
 
+    Inside a top-level assertion, an immediately applied single-parameter
+    closure or a match arm can project that same field from a fresh input.
+    When the other compared operands are literals or such projections,
+    the comparison supplies no evidence for the owner. The input must
+    be a record of literals or a locally established primitive-field
+    derived default. A captured receiver, owner argument, custom default,
+    guard or computed fallback can still carry the changed value.
+
+    A top-level `for` loop may introduce a differently named receiver. Its
+    first assertion can compare a field on that binder with a literal, even
+    when no earlier `let` names the binder. If every array entry constructs
+    that field independently under the same record/default rules, the
+    comparison supplies no changed-field evidence. An owner-fed array,
+    earlier statement in the loop, or comparison with the owner's field
+    keeps its existing credit.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -588,7 +604,10 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_field_construction_long_field_name_loop_shadow`,
   `fixtures/rust_return_value_field_read_on_other_value` and the credited
   control `fixtures/rust_return_value_field_read_through_alias`, with their
-  honesty-corpus rows.
+  honesty-corpus rows. The assertion-operand cases are
+  `fixtures/rust_field_construction_closure_operand_shadow` and
+  `fixtures/rust_field_construction_match_operand_shadow`. The two closure
+  controls pass an owner result directly or through a custom default.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
