@@ -11,6 +11,15 @@
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict: this evaluator can only withdraw
 //! credit by showing two expressions agree, never grant any.
+//!
+//! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
+//! string are also folded (#12296), but only for the built-in globals: a
+//! parameter of the owner named `String` or `JSON` refuses the fold, and so
+//! does any other occurrence of either name in the owner's file that is not
+//! a plain `String(` call or `JSON.stringify(` call (a module-scope
+//! binding, import, export, class, function declaration, assignment, or a
+//! `globalThis` / `window` / `eval` / `with` reference); see
+//! [`conversion_globals_unshadowed`].
 
 use super::*;
 use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator};
@@ -345,7 +354,9 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
                 evaluate(&conditional.alternate, env, next)
             }
         }
-        Expression::CallExpression(call) => math_call(call, env, next),
+        Expression::CallExpression(call) => {
+            math_call(call, env, next).or_else(|| conversion_call(call, env, next))
+        }
         _ => None,
     }
 }
@@ -390,6 +401,135 @@ fn same_type(a: &Val, b: &Val) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
+/// `true` only when every use of `String` and `JSON` in the owner's file is
+/// a plain `String(...)` call or `JSON.stringify(...)` call, so both names can
+/// only be the built-in globals. This is an allowlist over the comment- and
+/// string-masked source: a declaration, import, export, class, assignment,
+/// member write, or any other mention of either name, and any reference to
+/// `globalThis`, `global`, `window`, `self`, `eval`, `with` or `Function`
+/// (which can rebind a global), refuses.
+pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let bytes = masked.as_bytes();
+    let word = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$');
+    let mut index = 0;
+    while index < bytes.len() {
+        if !word(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && word(bytes[index]) {
+            index += 1;
+        }
+        let token = &masked[start..index];
+        if matches!(
+            token,
+            "globalThis" | "global" | "window" | "self" | "eval" | "with" | "Function"
+        ) {
+            return false;
+        }
+        if token != "String" && token != "JSON" {
+            continue;
+        }
+        let before = masked[..start].trim_end();
+        let after = masked[index..].trim_start();
+        // A property read (`x.String`) is no binding of the global.
+        let preceded_by_dot = before.ends_with('.');
+        if preceded_by_dot {
+            continue;
+        }
+        let previous_word = before
+            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .next()
+            .unwrap_or("");
+        if matches!(
+            previous_word,
+            "function"
+                | "class"
+                | "const"
+                | "let"
+                | "var"
+                | "import"
+                | "as"
+                | "type"
+                | "interface"
+                | "enum"
+                | "namespace"
+                | "declare"
+                | "export"
+                | "typeof"
+        ) {
+            return false;
+        }
+        let plain_use = if token == "String" {
+            after.starts_with('(')
+        } else {
+            after
+                .strip_prefix('.')
+                .map(str::trim_start)
+                .and_then(|rest| rest.strip_prefix("stringify"))
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        };
+        if !plain_use {
+            return false;
+        }
+    }
+    true
+}
+
+/// `String(<primitive>)` and `JSON.stringify(<primitive>)` of a literal-bound
+/// number, boolean or string (#12296): the two conversions agree on every
+/// number and boolean and differ on a string (`JSON.stringify` quotes it), so
+/// a `typeof` branch whose arms are these calls can be shown to converge for
+/// the asserted input. A shadowing parameter named `String` or `JSON`, any
+/// other argument count, or a value the conversion cannot print exactly is
+/// unsupported.
+fn conversion_call(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    env: &Env,
+    depth: usize,
+) -> Option<Val> {
+    let shadowed = |name: &str| env.iter().any(|(bound, _)| bound == name);
+    let [argument] = call.arguments.as_slice() else {
+        return None;
+    };
+    let value = evaluate(argument.as_expression()?, env, depth)?;
+    match &call.callee {
+        Expression::Identifier(callee) if callee.name == "String" && !shadowed("String") => {
+            to_text(&value).map(Val::Str)
+        }
+        Expression::StaticMemberExpression(member)
+            if member.property.name == "stringify"
+                && matches!(&member.object, Expression::Identifier(object)
+                    if object.name == "JSON")
+                && !shadowed("JSON") =>
+        {
+            match value {
+                Val::Str(text) => json_quote(&text).map(Val::Str),
+                other => to_text(&other).map(Val::Str),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The JSON text of a string with no character that needs more than the two
+/// plain escapes; anything else is unsupported rather than guessed.
+fn json_quote(text: &str) -> Option<String> {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ch if ch.is_control() || !ch.is_ascii() => return None,
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    Some(out)
+}
+
 fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -> Option<Val> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
         return None;
@@ -420,134 +560,4 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn agree(old: &str, new: &str, params: &[&str], args: &[&str]) -> Option<bool> {
-        let params: Vec<String> = params.iter().map(|p| p.to_string()).collect();
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        return_expressions_agree(Path::new("owner.ts"), old, new, &params, &args)
-    }
-
-    #[test]
-    fn clamp_shift_agrees_off_the_lower_arm_and_differs_on_it() {
-        let old = "Math.min(hi, Math.max(lo, n))";
-        let new = "Math.min(hi, Math.max(lo + 1, n))";
-        let params = ["n", "lo", "hi"];
-        assert_eq!(agree(old, new, &params, &["5", "0", "10"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["15", "0", "10"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["0", "0", "10"]), Some(false));
-        assert_eq!(agree(old, new, &params, &["-3", "0", "10"]), Some(false));
-    }
-
-    #[test]
-    fn a_changed_bound_far_from_the_asserted_input_still_separates() {
-        let old = "Math.min(100, Math.max(0, n))";
-        let new = "Math.min(200, Math.max(0, n))";
-        // Asserted at 40: both clamp to 40, and only an input past the old
-        // bound tells them apart, which the named constants supply.
-        assert_eq!(agree(old, new, &["n"], &["40"]), Some(true));
-        assert_eq!(agree(old, new, &["n"], &["250"]), Some(false));
-    }
-
-    #[test]
-    fn an_operator_edit_names_no_new_number_and_stays_unknown_far_from_the_bound() {
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["50"]),
-            None
-        );
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["20"]),
-            None
-        );
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["100"]),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn an_equivalent_rewrite_is_still_not_reported_as_unexercised() {
-        assert_eq!(
-            agree("Math.min(100, n)", "Math.min(n, 100)", &["n"], &["40"]),
-            None
-        );
-        // The literals differ (2 against 1 and 1), so the changed-number
-        // probes run, and the values still agree everywhere.
-        assert_eq!(agree("n + 2", "n + 1 + 1", &["n"], &["40"]), None);
-    }
-
-    #[test]
-    fn numeric_literals_skip_identifier_digits_and_cap_the_count() {
-        assert_eq!(numeric_literals("a1 + b2 * 3.5 - 7"), vec![3.5, 7.0]);
-        assert_eq!(numeric_literals("1 2 3 4 5").len(), 3);
-    }
-
-    #[test]
-    fn ternary_agrees_only_on_the_unchanged_arm() {
-        let old = "score >= 90 ? \"gold\" : \"silver\"";
-        let new = "score >= 90 ? \"gold\" : \"bronze\"";
-        assert_eq!(agree(old, new, &["score"], &["90"]), Some(true));
-        assert_eq!(agree(old, new, &["score"], &["89"]), Some(false));
-    }
-
-    #[test]
-    fn equality_to_inclusive_bound_agrees_at_and_above_the_literal() {
-        let old = "attempt === 0 ? \"first\" : `retry ${attempt}`";
-        let new = "attempt <= 0 ? \"first\" : `retry ${attempt}`";
-        assert_eq!(agree(old, new, &["attempt"], &["0"]), Some(true));
-        assert_eq!(agree(old, new, &["attempt"], &["2"]), Some(true));
-        assert_eq!(agree(old, new, &["attempt"], &["-1"]), Some(false));
-    }
-
-    #[test]
-    fn behavior_preserving_rewrites_are_not_reported_as_unexercised() {
-        assert_eq!(agree("a * 3 + 30", "30 + a * 3", &["a"], &["100"]), None);
-        assert_eq!(
-            agree(
-                "`Hello, ${n}!`",
-                "\"Hello, \" + n + \"!\"",
-                &["n"],
-                &["\"Ada\""]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_sign_only_zero_change_does_not_agree() {
-        assert_eq!(agree("n * 0", "n * -0", &["n"], &["5"]), Some(false));
-    }
-
-    /// #12380: a `typeof` clause shielded by a flag is unexercised when the
-    /// asserted flag decides the value, and separated once the flag or the
-    /// kind changes.
-    #[test]
-    fn typeof_clause_agrees_when_the_asserted_flag_decides_the_value() {
-        let old = "flag && typeof input === \"function\"";
-        let new = "flag && typeof input !== \"function\"";
-        let params = ["input", "flag"];
-        assert_eq!(agree(old, new, &params, &["42", "false"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["42", "true"]), Some(false));
-        assert_eq!(agree(old, new, &params, &["\"a\"", "true"]), Some(false));
-    }
-
-    #[test]
-    fn a_behavior_preserving_typeof_rewrite_is_not_unexercised() {
-        let old = "typeof n === \"number\"";
-        let new = "\"number\" === typeof n";
-        assert_eq!(agree(old, new, &["n"], &["1"]), None);
-    }
-
-    #[test]
-    fn unsupported_inputs_stay_unknown() {
-        let params = ["n"];
-        // free identifier, call, non-literal argument, arity mismatch
-        assert_eq!(agree("n + LIMIT", "n + LIMIT + 1", &params, &["1"]), None);
-        assert_eq!(agree("f(n)", "f(n) + 1", &params, &["1"]), None);
-        assert_eq!(agree("n + 1", "n + 2", &params, &["seed"]), None);
-        assert_eq!(agree("n + 1", "n + 2", &params, &[]), None);
-        // mixed-type coercion is not modelled
-        assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
-    }
-}
+mod tests;

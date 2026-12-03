@@ -1,0 +1,12 @@
+# Registers the hunk section-heading removal on the shared git diff loader
+# (#14230) under the RIPR-SPEC-0001 determinism contract: a diff driver's
+# function-name pattern cannot change the loaded patch.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/diff/load/section_heading/tests.rs::a_heading_is_removed_and_the_ranges_are_kept",
+  "crates/ripr/src/analysis/diff/load/section_heading/tests.rs::only_a_line_that_starts_as_a_hunk_header_is_cut",
+  "crates/ripr/src/analysis/diff/load/section_heading/tests.rs::a_crlf_header_keeps_its_carriage_return",
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::a_diff_driver_function_name_does_not_change_the_analyzed_input",
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::ci_packet_diff_capture_ignores_a_diff_driver_function_name",
+]

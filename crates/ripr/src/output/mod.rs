@@ -1,4 +1,5 @@
 pub(crate) mod agent_brief;
+pub(crate) mod agent_card;
 pub(crate) mod agent_receipt;
 #[path = "agent_seam_packets_live.rs"]
 pub(crate) mod agent_seam_packets;
@@ -11,7 +12,9 @@ pub(crate) mod badge;
 pub(crate) mod baseline;
 pub(crate) mod baseline_delta;
 pub(crate) mod baseline_update;
+pub(crate) mod check_file_fact_cache;
 pub(crate) mod ci_summary;
+pub(crate) mod compact_json;
 pub(crate) mod count_noun;
 pub(crate) mod coverage_grip_frontier;
 pub(crate) mod diff_report;
@@ -42,6 +45,7 @@ pub(crate) mod language_capabilities;
 pub(crate) mod language_view_agreement_tests;
 pub(crate) mod limited_check;
 pub(crate) mod markdown;
+pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
@@ -58,7 +62,6 @@ pub(crate) mod next_step;
 pub(crate) mod observed_values;
 pub(crate) mod outcome;
 pub(crate) mod path;
-mod path_unicode;
 #[cfg(all(test, feature = "lang-perl"))]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
@@ -79,9 +82,12 @@ pub(crate) mod preview_actionability;
 pub(crate) mod python_repair_card;
 pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
+pub(crate) mod refusal;
 pub(crate) mod related_test_miss;
 pub(crate) mod render;
 pub(crate) mod repo_exposure;
+#[cfg(test)]
+mod repo_exposure_limitation_tests;
 pub(crate) mod repo_seams;
 pub(crate) mod report_packet_index;
 pub(crate) mod review_comments;
@@ -89,9 +95,13 @@ pub(crate) mod review_comments_receipt;
 pub(crate) mod ripr_zero_status;
 pub(crate) mod sarif;
 pub(crate) mod schemas;
+pub(crate) mod stage_rows;
 pub mod start_here_state;
 pub(crate) mod suppression_health;
+#[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;
+#[path = "suppressions.rs"]
+pub(crate) mod suppressions_core;
 pub(crate) mod swarm_ingest;
 pub(crate) mod test_oracle_assistant_proof;
 pub(crate) mod typescript_false_actionable;
@@ -142,20 +152,5 @@ const _: fn(
 const _: &str = crate::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::{Path, PathBuf};
-
-    pub(crate) fn repo_root() -> Result<PathBuf, String> {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "failed to resolve repo root".to_string())
-    }
-
-    pub(crate) fn read_file(path: &Path) -> Result<String, String> {
-        std::fs::read_to_string(path)
-            .map_err(|err| format!("read {} failed: {err}", path.display()))
-    }
-}
+#[path = "test_support_tests.rs"]
+pub(crate) mod test_support;

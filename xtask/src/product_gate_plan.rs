@@ -1,473 +1,40 @@
-//! Typed product-gate authority for ordinary PR qualification.
+//! Compatibility view of the canonical product-gate authority in repo-policy.
 //!
-//! This module deliberately does not execute gates or select runners. It owns
-//! the proposition, applicability, and claim boundary so those meanings can
-//! later be consumed by several routes without deriving product truth from
-//! workflow YAML.
+//! Workflow, nextest, and documentation consumers remain here; pure plan
+//! definitions and selection tests live with the shared authority.
 
-#![allow(
-    dead_code,
-    reason = "canonical authority is introduced before workflow consumers migrate"
-)]
-
-use std::collections::BTreeSet;
-
-/// The selected #3825 runner contract. Nextest owns compiled lib, bin,
-/// integration, and example test binaries; Cargo and rustdoc own doctests,
-/// which nextest cannot execute. Both rows are required, both run with default
-/// features, and neither stands in for the other. Non-default features are
-/// owned outside the required lane (Test Analytics all-features telemetry, the
-/// `lang-perl` job, and the Windows advisory feature matrix).
-pub(crate) const TEST_RUNNER_CONTRACT: &str = "canonical_nextest_plus_cargo_doc";
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ProductGateId {
-    Formatting,
-    AllFeaturesCheck,
-    Clippy,
-    WorkspaceTests,
-    WorkspaceDocTests,
-    Precommit,
-    EvidencePromotionHonesty,
-    AgentSkills,
-    Dependencies,
-    ProcessPolicy,
-    NetworkPolicy,
-    Goldens,
-    Fixtures,
-}
-
-impl ProductGateId {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Formatting => "product.rust.formatting",
-            Self::AllFeaturesCheck => "product.rust.all_features_check",
-            Self::Clippy => "product.rust.clippy",
-            Self::WorkspaceTests => "product.rust.workspace_tests",
-            Self::WorkspaceDocTests => "product.rust.workspace_doc_tests",
-            Self::Precommit => "product.repository.precommit",
-            Self::EvidencePromotionHonesty => "product.evidence.promotion_honesty",
-            Self::AgentSkills => "product.repository.agent_skills",
-            Self::Dependencies => "product.repository.dependencies",
-            Self::ProcessPolicy => "product.repository.process_policy",
-            Self::NetworkPolicy => "product.repository.network_policy",
-            Self::Goldens => "product.evidence.goldens",
-            Self::Fixtures => "product.evidence.fixtures",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ProductSurface {
-    Rust,
-    RepositoryPolicy,
-    Evidence,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProductGateRole {
-    Required,
-    Advisory,
-    Scheduled,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProductGateSelection {
-    Selected,
-    NoOp,
-    Quarantined,
-    NotProven,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProductGateTrustClass {
-    Repository,
-    ExternalTree,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProductGateDefinition {
-    pub(crate) id: ProductGateId,
-    pub(crate) role: ProductGateRole,
-    pub(crate) surfaces: BTreeSet<ProductSurface>,
-    pub(crate) command: &'static str,
-    pub(crate) claim: &'static str,
-    pub(crate) non_claim: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProductGateRow {
-    pub(crate) definition: ProductGateDefinition,
-    pub(crate) selection: ProductGateSelection,
-    pub(crate) reason: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProductGateSubject {
-    pub(crate) changed_surfaces: BTreeSet<ProductSurface>,
-    pub(crate) selectors_authoritative: bool,
-    pub(crate) trust_class: ProductGateTrustClass,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProductGatePlan {
-    pub(crate) rows: Vec<ProductGateRow>,
-    pub(crate) full_route_reason: Option<&'static str>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProductGateParity {
-    pub(crate) aligned: bool,
-    pub(crate) plan_gate_ids: BTreeSet<&'static str>,
-    pub(crate) producer_gate_ids: BTreeSet<&'static str>,
-    pub(crate) missing_from_producer: BTreeSet<&'static str>,
-    pub(crate) unrepresented_producer_gates: BTreeSet<&'static str>,
-}
-
-impl ProductGateParity {
-    pub(crate) fn compare(producer_gate_ids: BTreeSet<ProductGateId>) -> Self {
-        let plan_gate_ids: BTreeSet<_> = product_gate_definitions()
-            .into_iter()
-            .map(|gate| gate.id.as_str())
-            .collect();
-        let producer_gate_ids: BTreeSet<_> = producer_gate_ids
-            .into_iter()
-            .map(ProductGateId::as_str)
-            .collect();
-        let missing_from_producer: BTreeSet<&'static str> = plan_gate_ids
-            .difference(&producer_gate_ids)
-            .copied()
-            .collect();
-        let unrepresented_producer_gates: BTreeSet<&'static str> = producer_gate_ids
-            .difference(&plan_gate_ids)
-            .copied()
-            .collect();
-
-        Self {
-            aligned: missing_from_producer.is_empty() && unrepresented_producer_gates.is_empty(),
-            plan_gate_ids,
-            producer_gate_ids,
-            missing_from_producer,
-            unrepresented_producer_gates,
-        }
-    }
-}
-
-impl ProductGatePlan {
-    pub(crate) fn for_subject(subject: &ProductGateSubject) -> Self {
-        let definitions = product_gate_definitions();
-        let full_route_reason = if !subject.selectors_authoritative {
-            Some("selector authority is missing; the complete product route is required")
-        } else if subject.trust_class == ProductGateTrustClass::ExternalTree {
-            Some(
-                "external-tree applicability is not yet demonstrated; the complete product route is required",
-            )
-        } else {
-            None
-        };
-
-        let rows = definitions
-            .into_iter()
-            .map(|definition| {
-                let selection = if full_route_reason.is_some()
-                    || definition
-                        .surfaces
-                        .iter()
-                        .any(|surface| subject.changed_surfaces.contains(surface))
-                {
-                    ProductGateSelection::Selected
-                } else {
-                    ProductGateSelection::NoOp
-                };
-                ProductGateRow {
-                    definition,
-                    selection,
-                    reason: if selection == ProductGateSelection::Selected {
-                        full_route_reason.unwrap_or("changed surface is applicable")
-                    } else {
-                        "no changed surface is applicable"
-                    },
-                }
-            })
-            .collect();
-
-        Self {
-            rows,
-            full_route_reason,
-        }
-    }
-}
-
-fn product_gate_definitions() -> Vec<ProductGateDefinition> {
-    let mut rust = BTreeSet::new();
-    rust.insert(ProductSurface::Rust);
-    let mut policy = BTreeSet::new();
-    policy.insert(ProductSurface::RepositoryPolicy);
-    let mut evidence = BTreeSet::new();
-    evidence.insert(ProductSurface::Evidence);
-
-    vec![
-        gate(
-            ProductGateId::Formatting,
-            ProductGateRole::Required,
-            rust.clone(),
-            "cargo fmt --check",
-            "formatting is accepted as repository product input",
-            "does not prove runtime behavior",
-        ),
-        gate(
-            ProductGateId::AllFeaturesCheck,
-            ProductGateRole::Required,
-            rust.clone(),
-            "cargo check -p ripr --all-targets --all-features",
-            "feature-gated ripr targets, including tests, type-check",
-            "does not run or lint feature-gated tests",
-        ),
-        gate(
-            ProductGateId::Clippy,
-            ProductGateRole::Required,
-            rust.clone(),
-            "cargo clippy --workspace --all-targets -- -D warnings",
-            "the workspace type-checks (the same unit set `cargo check --workspace --all-targets` builds) and the configured lint contract holds",
-            "does not prove runtime behavior or tests observing changed behavior",
-        ),
-        gate(
-            ProductGateId::WorkspaceTests,
-            ProductGateRole::Required,
-            rust.clone(),
-            "cargo nextest run --workspace --profile ci",
-            "the default-feature workspace test binaries selected by nextest's unfiltered `ci` profile pass, and a fresh JUnit report names at least one of them",
-            "does not execute Rust doctests or non-default-feature tests such as `lang-perl`, and does not prove mutation resistance",
-        ),
-        gate(
-            ProductGateId::WorkspaceDocTests,
-            ProductGateRole::Required,
-            rust.clone(),
-            "cargo test --workspace --doc",
-            "the default-feature workspace Rust doctests compile and pass under Cargo and rustdoc",
-            "does not replace nextest coverage of compiled test binaries",
-        ),
-        gate(
-            ProductGateId::Precommit,
-            ProductGateRole::Required,
-            policy.clone(),
-            "cargo xtask ci-policy",
-            "repository policy, complete change-set and whitespace invariants hold; selected Clippy remains owned by the explicit workspace lint producer",
-            "does not replace product tests",
-        ),
-        gate(
-            ProductGateId::EvidencePromotionHonesty,
-            ProductGateRole::Required,
-            evidence.clone(),
-            "cargo xtask check-evidence-promotion-honesty",
-            "evidence promotion claims obey their contract",
-            "does not establish the underlying evidence itself",
-        ),
-        gate(
-            ProductGateId::AgentSkills,
-            ProductGateRole::Required,
-            policy.clone(),
-            "cargo policy preflight",
-            "workflow policy and checked-in agent skills obey repository policy before the product build",
-            "does not validate provider execution",
-        ),
-        gate(
-            ProductGateId::Dependencies,
-            ProductGateRole::Required,
-            policy.clone(),
-            "cargo xtask check-dependencies",
-            "dependency policy holds",
-            "does not prove dependency behavior",
-        ),
-        gate(
-            ProductGateId::ProcessPolicy,
-            ProductGateRole::Required,
-            policy.clone(),
-            "cargo xtask check-process-policy",
-            "process policy holds",
-            "does not authorize arbitrary processes",
-        ),
-        gate(
-            ProductGateId::NetworkPolicy,
-            ProductGateRole::Required,
-            policy.clone(),
-            "cargo xtask check-network-policy",
-            "network policy holds",
-            "does not prove network availability",
-        ),
-        gate(
-            ProductGateId::Goldens,
-            ProductGateRole::Required,
-            evidence.clone(),
-            "cargo xtask goldens check",
-            "golden output contracts hold",
-            "does not prove unrepresented behavior",
-        ),
-        gate(
-            ProductGateId::Fixtures,
-            ProductGateRole::Required,
-            evidence,
-            "cargo xtask fixtures",
-            "fixture contracts hold",
-            "does not prove live-repository behavior",
-        ),
-    ]
-}
-
-fn gate(
-    id: ProductGateId,
-    role: ProductGateRole,
-    surfaces: BTreeSet<ProductSurface>,
-    command: &'static str,
-    claim: &'static str,
-    non_claim: &'static str,
-) -> ProductGateDefinition {
-    ProductGateDefinition {
-        id,
-        role,
-        surfaces,
-        command,
-        claim,
-        non_claim,
-    }
-}
+pub(crate) use repo_policy::product_gate_plan::*;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn subject(surface: ProductSurface) -> ProductGateSubject {
-        ProductGateSubject {
-            changed_surfaces: [surface].into_iter().collect(),
-            selectors_authoritative: true,
-            trust_class: ProductGateTrustClass::Repository,
-        }
-    }
-
-    #[test]
-    fn rust_changes_select_rust_gates_and_no_op_policy_gates() {
-        let plan = ProductGatePlan::for_subject(&subject(ProductSurface::Rust));
-
-        assert!(plan.full_route_reason.is_none());
-        assert!(plan.rows.iter().any(|row| {
-            row.definition.id == ProductGateId::WorkspaceTests
-                && row.selection == ProductGateSelection::Selected
-        }));
-        assert!(plan.rows.iter().any(|row| {
-            row.definition.id == ProductGateId::WorkspaceDocTests
-                && row.selection == ProductGateSelection::Selected
-        }));
-        assert!(plan.rows.iter().any(|row| {
-            row.definition.id == ProductGateId::Dependencies
-                && row.selection == ProductGateSelection::NoOp
-        }));
-    }
-
-    #[test]
-    fn workspace_test_roles_keep_nextest_and_doctests_distinct() {
-        let definitions = product_gate_definitions();
-
-        assert_eq!(TEST_RUNNER_CONTRACT, "canonical_nextest_plus_cargo_doc");
-        assert!(definitions.iter().any(|gate| {
-            gate.id == ProductGateId::WorkspaceTests
-                && gate.command == "cargo nextest run --workspace --profile ci"
-                && gate.non_claim.contains("does not execute Rust doctests")
-                && gate.non_claim.contains("non-default-feature tests")
-        }));
-        assert!(definitions.iter().any(|gate| {
-            gate.id == ProductGateId::WorkspaceDocTests
-                && gate.command == "cargo test --workspace --doc"
-                && gate.non_claim.contains("does not replace nextest coverage")
-        }));
-    }
-
-    #[test]
-    fn missing_selector_authority_selects_every_gate() {
-        let mut subject = subject(ProductSurface::Rust);
-        subject.selectors_authoritative = false;
-        let plan = ProductGatePlan::for_subject(&subject);
-
-        assert!(plan.full_route_reason.is_some());
-        assert!(
-            plan.rows
-                .iter()
-                .all(|row| row.selection == ProductGateSelection::Selected)
-        );
-    }
-
-    #[test]
-    fn external_tree_is_not_silently_scoped() {
-        let mut subject = subject(ProductSurface::Evidence);
-        subject.trust_class = ProductGateTrustClass::ExternalTree;
-        let plan = ProductGatePlan::for_subject(&subject);
-
-        assert_eq!(
-            plan.full_route_reason,
-            Some(
-                "external-tree applicability is not yet demonstrated; the complete product route is required",
-            )
-        );
-        assert!(
-            plan.rows
-                .iter()
-                .all(|row| row.selection == ProductGateSelection::Selected)
-        );
-    }
-
-    #[test]
-    fn definitions_have_unique_stable_ids_and_commands() {
-        let definitions = product_gate_definitions();
-        let ids: BTreeSet<_> = definitions.iter().map(|gate| gate.id.as_str()).collect();
-        let commands: BTreeSet<_> = definitions.iter().map(|gate| gate.command).collect();
-
-        assert_eq!(ids.len(), definitions.len());
-        assert_eq!(commands.len(), definitions.len());
-        assert!(
-            definitions
-                .iter()
-                .all(|gate| gate.role == ProductGateRole::Required)
-        );
-    }
-
-    #[test]
-    fn current_required_gate_inventory_is_aligned() {
-        let producer_ids: BTreeSet<_> = product_gate_definitions()
-            .into_iter()
-            .map(|gate| gate.id)
-            .collect();
-
-        assert!(ProductGateParity::compare(producer_ids).aligned);
-    }
-
-    #[test]
-    fn parity_exposes_unrepresented_required_producer() {
-        let producer_ids = [ProductGateId::Formatting]
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        let parity = ProductGateParity::compare(producer_ids);
-
-        assert!(!parity.aligned);
-        assert!(
-            parity
-                .missing_from_producer
-                .contains(ProductGateId::WorkspaceTests.as_str())
-        );
-    }
+    use std::collections::BTreeSet;
 
     // #3825 runner contract: bind the typed rows to the producer bytes so a
     // workflow, nextest-config, or documentation edit cannot silently drop,
-    // filter, or restate a required test proposition. The parity test above
-    // compares the plan with itself; these read the real files.
+    // filter, or restate a required test proposition. The pure parity test in
+    // repo-policy compares the plan with itself; these read the real files.
     const REQUIRED_WORKFLOW: &str = include_str!("../../.github/workflows/rust-gates.yml");
     const NEXTEST_CONFIG: &str = include_str!("../../.config/nextest.toml");
     const GATE_PLAN_DOC: &str = include_str!("../../docs/ci/PRODUCT_GATE_PLAN.md");
+    const MEASURED_POLICY_PREFLIGHT: &str =
+        "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
+    const MEASURED_CI_POLICY: &str =
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
 
-    /// Shell command lines in a workflow, with a single-line `run:` unwrapped.
+    /// Shell command lines with `run:` unwrapped and the two exact measured
+    /// alias expansions mapped to their existing owners. Decorations and other
+    /// Cargo invocations retain their original text and cannot claim that credit.
     fn workflow_command_lines(workflow: &str) -> Vec<&str> {
         workflow
             .lines()
             .map(str::trim)
             .map(|line| line.strip_prefix("run: ").unwrap_or(line))
+            .map(|line| match line {
+                MEASURED_POLICY_PREFLIGHT => "cargo policy preflight",
+                MEASURED_CI_POLICY => "cargo xtask ci-policy",
+                _ => line,
+            })
             .filter(|line| line.starts_with("cargo "))
             .collect()
     }
@@ -546,8 +113,8 @@ mod tests {
     }
 
     /// The one condition a declared runner step may carry (#10507): the hosted caller
-    /// passes `test-shards: 4` and `rust-test-shards.yml` runs the same selection as
-    /// four partitions. Only the nextest row may carry it, spelled exactly, so the
+    /// passes `test-shards: 2` and `rust-test-shards.yml` runs the same selection as
+    /// two partitions. Only the nextest row may carry it, spelled exactly, so the
     /// doctest row and every other `if:` spelling stay rejected.
     const SANCTIONED_SHARD_CONDITION: &str = "        if: inputs.test-shards == 1";
 
@@ -602,11 +169,25 @@ mod tests {
         let lines = workflow_command_lines(workflow);
         let mut violations = Vec::new();
         for gate in product_gate_definitions() {
-            if !lines.contains(&gate.command) {
+            // The canonical leaf commands remain valid focused reruns. The
+            // required workflow executes these predicates inside ci-policy,
+            // whose original leaf owners and failure propagation are retained.
+            let command = match gate.id {
+                ProductGateId::Dependencies
+                | ProductGateId::ProcessPolicy
+                | ProductGateId::NetworkPolicy => "cargo xtask ci-policy",
+                _ => gate.command,
+            };
+            // The shared producer preserves two obligations, not a blanket
+            // credit for other evidence gates or an earlier report on disk.
+            let joint_fixture_producer =
+                matches!(gate.id, ProductGateId::Goldens | ProductGateId::Fixtures)
+                    && lines.contains(&"cargo xtask goldens check-with-fixtures");
+            if !lines.contains(&command) && !joint_fixture_producer {
                 violations.push(format!(
                     "{} command `{}` is not executed by the required workflow",
                     gate.id.as_str(),
-                    gate.command
+                    command
                 ));
             }
         }
@@ -697,20 +278,58 @@ mod tests {
         violations
     }
 
+    const NATIVE_ACTIVATION_OUTPUT_FILTER: &str = concat!(
+        "package(=xtask) & binary(=rust_activation) & ",
+        "test(=installed_rustup_activation_keeps_the_exact_fixture_compiler)"
+    );
+
+    // #13123 needs the native SDK identity in JUnit. This one closed output-only
+    // row changes neither test selection nor execution policy. Compare path
+    // components so a quoted dotted key cannot impersonate the actual CI scope.
+    fn native_activation_output_override(path: &[&str], value: &toml::Value) -> bool {
+        if path != ["profile", "ci", "overrides"] {
+            return false;
+        }
+        let Some(rows) = value.as_array() else {
+            return false;
+        };
+        let [row] = rows.as_slice() else {
+            return false;
+        };
+        let Some(row) = row.as_table() else {
+            return false;
+        };
+        row.len() == 2
+            && row.get("filter").and_then(toml::Value::as_str)
+                == Some(NATIVE_ACTIVATION_OUTPUT_FILTER)
+            && row
+                .get("junit")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|junit| {
+                    junit.len() == 1
+                        && junit
+                            .get("store-success-output")
+                            .and_then(toml::Value::as_bool)
+                            == Some(true)
+                })
+    }
+
     /// Keys that change which tests nextest selects or how it retries them,
-    /// wherever they appear in the parsed config, quoted or inline.
-    fn collect_selection_keys(value: &toml::Value, path: &str, violations: &mut Vec<String>) {
+    /// wherever they appear in the parsed config, quoted or inline. The single
+    /// exact native-activation JUnit output row is the only override exception.
+    fn collect_selection_keys(value: &toml::Value, path: &[&str], violations: &mut Vec<String>) {
         match value {
             toml::Value::Table(table) => {
                 for (key, child) in table {
-                    let child_path = if path.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{path}.{key}")
-                    };
-                    if key == "default-filter" || key == "overrides" {
+                    let mut child_path = path.to_vec();
+                    child_path.push(key.as_str());
+                    if key == "default-filter"
+                        || (key == "overrides"
+                            && !native_activation_output_override(&child_path, child))
+                    {
                         violations.push(format!(
-                            "nextest config declares `{child_path}`, which narrows or re-policies the selected tests"
+                            "nextest config declares `{}`, which narrows or re-policies the selected tests",
+                            child_path.join(".")
                         ));
                     }
                     collect_selection_keys(child, &child_path, violations);
@@ -731,7 +350,7 @@ mod tests {
             Err(err) => return vec![format!("nextest config does not parse: {err}")],
         };
         let mut violations = Vec::new();
-        collect_selection_keys(&value, "", &mut violations);
+        collect_selection_keys(&value, &[], &mut violations);
         let ci = value.get("profile").and_then(|profile| profile.get("ci"));
         if ci
             .and_then(|ci| ci.get("retries"))
@@ -756,6 +375,98 @@ mod tests {
         assert_eq!(
             required_workflow_runner_violations(REQUIRED_WORKFLOW),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn collected_policy_predicates_require_their_workflow_owner() {
+        assert_eq!(REQUIRED_WORKFLOW.matches(MEASURED_CI_POLICY).count(), 1);
+        let missing = REQUIRED_WORKFLOW.replace(MEASURED_CI_POLICY, "echo omitted");
+        assert_ne!(missing, REQUIRED_WORKFLOW);
+        let violations = required_workflow_runner_violations(&missing);
+        for id in [
+            ProductGateId::Precommit,
+            ProductGateId::Dependencies,
+            ProductGateId::ProcessPolicy,
+            ProductGateId::NetworkPolicy,
+        ] {
+            assert!(
+                violations
+                    .iter()
+                    .any(|message| message.starts_with(id.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn measured_policy_commands_require_exact_alias_expansions() {
+        for (measured, alias, owner) in [
+            (
+                MEASURED_POLICY_PREFLIGHT,
+                "cargo policy preflight",
+                ProductGateId::AgentSkills,
+            ),
+            (
+                MEASURED_CI_POLICY,
+                "cargo xtask ci-policy",
+                ProductGateId::Precommit,
+            ),
+        ] {
+            assert_eq!(REQUIRED_WORKFLOW.matches(measured).count(), 1);
+            let canonical = REQUIRED_WORKFLOW.replace(measured, alias);
+            assert!(required_workflow_runner_violations(&canonical).is_empty());
+            for replacement in [
+                "echo omitted".to_string(),
+                format!("# {measured}"),
+                format!("{measured} || true"),
+                format!("{measured} --skip"),
+                measured.replace("-p ", "-p other "),
+                measured.replace("--message-format=json-render-diagnostics", ""),
+                measured.replace("run ", "build "),
+            ] {
+                let changed = REQUIRED_WORKFLOW.replace(measured, &replacement);
+                assert_ne!(changed, REQUIRED_WORKFLOW);
+                assert!(
+                    required_workflow_runner_violations(&changed)
+                        .iter()
+                        .any(|violation| violation.starts_with(owner.as_str())),
+                    "{replacement} must not discharge {}",
+                    owner.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn joint_fixture_command_preserves_both_required_obligations() {
+        let joint = "cargo xtask goldens check-with-fixtures";
+        for (replacement, missing) in [
+            ("cargo xtask goldens check", ProductGateId::Fixtures),
+            ("cargo xtask fixtures", ProductGateId::Goldens),
+            ("true", ProductGateId::Goldens),
+            ("true", ProductGateId::Fixtures),
+            (
+                "cargo xtask goldens check-with-fixtures || true",
+                ProductGateId::Fixtures,
+            ),
+        ] {
+            let changed = REQUIRED_WORKFLOW.replace(joint, replacement);
+            assert_ne!(changed, REQUIRED_WORKFLOW);
+            assert!(
+                required_workflow_runner_violations(&changed)
+                    .iter()
+                    .any(|violation| violation.starts_with(missing.as_str()))
+            );
+        }
+        let missing = REQUIRED_WORKFLOW.replace(
+            "run: cargo xtask check-evidence-promotion-honesty",
+            "run: true",
+        );
+        assert_ne!(missing, REQUIRED_WORKFLOW);
+        assert!(
+            required_workflow_runner_violations(&missing)
+                .iter()
+                .any(|violation| violation.contains("check-evidence-promotion-honesty"))
         );
     }
 
@@ -950,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn required_nextest_profile_cannot_filter_retry_or_drop_junit() {
+    fn required_nextest_profile_cannot_filter_retry_or_drop_junit() -> Result<(), String> {
         assert_eq!(
             nextest_config_violations(NEXTEST_CONFIG),
             Vec::<String>::new()
@@ -983,11 +694,25 @@ mod tests {
                 .iter()
                 .any(|v| v.contains("profile.ci.default-filter"))
         );
-        let inline = NEXTEST_CONFIG.replace(
+        let mut without_override: toml::Value =
+            toml::from_str(NEXTEST_CONFIG).map_err(|error| error.to_string())?;
+        without_override
+            .get_mut("profile")
+            .and_then(|profile| profile.get_mut("ci"))
+            .and_then(toml::Value::as_table_mut)
+            .ok_or("committed CI table is missing")?
+            .remove("overrides");
+        let without_override =
+            toml::to_string(&without_override).map_err(|error| error.to_string())?;
+        let inline = without_override.replace(
             "[profile.ci]\n",
             "[profile.ci]\noverrides = [{ filter = \"test(slow)\", retries = 3 }]\n",
         );
-        assert_ne!(inline, NEXTEST_CONFIG, "fixture must add inline overrides");
+        assert_ne!(
+            inline, without_override,
+            "fixture must add inline overrides"
+        );
+        toml::from_str::<toml::Value>(&inline).map_err(|error| error.to_string())?;
         assert!(
             nextest_config_violations(&inline)
                 .iter()
@@ -1000,6 +725,112 @@ mod tests {
         assert_ne!(table_retries, NEXTEST_CONFIG, "fixture must retry");
         assert!(!nextest_config_violations(&table_retries).is_empty());
         assert!(!nextest_config_violations("[profile.ci\n").is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn native_activation_junit_override_refuses_execution_and_scope_changes() -> Result<(), String>
+    {
+        let mut parsed: toml::Value =
+            toml::from_str(NEXTEST_CONFIG).map_err(|error| error.to_string())?;
+        let retained = parsed
+            .get_mut("profile")
+            .and_then(|profile| profile.get_mut("ci"))
+            .and_then(toml::Value::as_table_mut)
+            .ok_or("committed CI table is missing")?
+            .remove("overrides")
+            .ok_or("native identity receipt override is missing")?;
+        let base = toml::to_string(&parsed).map_err(|error| error.to_string())?;
+        let filter = NATIVE_ACTIVATION_OUTPUT_FILTER;
+        let row = format!(
+            "[[profile.ci.overrides]]\nfilter = {filter:?}\njunit.store-success-output = true\n"
+        );
+        assert!(nextest_config_violations(&format!("{base}\n{row}")).is_empty());
+
+        let quoted = row
+            .replace("profile.ci.overrides", "\"profile\".\"ci\".\"overrides\"")
+            .replace(
+                "junit.store-success-output",
+                "\"junit\".\"store-success-output\"",
+            );
+        assert!(nextest_config_violations(&format!("{base}\n{quoted}")).is_empty());
+        let inline = format!(
+            "[profile.ci]\nretries = 0\noverrides = [{{ filter = {filter:?}, junit = {{ store-success-output = true }} }}]\n[profile.ci.junit]\npath = 'junit.xml'\n"
+        );
+        assert!(nextest_config_violations(&inline).is_empty());
+
+        let refuse = |label: &str, config: &str| -> Result<(), String> {
+            toml::from_str::<toml::Value>(config)
+                .map_err(|error| format!("{label}: negative fixture must parse: {error}"))?;
+            assert!(
+                nextest_config_violations(config)
+                    .iter()
+                    .any(|violation| violation.contains("overrides")),
+                "{label} was not refused: {config}"
+            );
+            Ok(())
+        };
+        for extra in [
+            "retries = 0",
+            "retries = 1",
+            "slow-timeout = { period = '1s', terminate-after = 1 }",
+            "test-group = 'serial'",
+            "threads-required = 1",
+            "run-ignored = 'all'",
+            "default-filter = 'all()'",
+            "success-output = 'immediate'",
+            "platform = 'cfg(unix)'",
+            "junit.path = 'elsewhere.xml'",
+            "junit.store-failure-output = false",
+        ] {
+            refuse(extra, &format!("{base}\n{row}{extra}\n"))?;
+        }
+        for replacement in [
+            "all()",
+            "test(=installed_rustup_activation_keeps_the_exact_fixture_compiler)",
+            "package(=xtask) & binary(=rust_activation)",
+            "package(xtask) & binary(rust_activation) & test(installed_rustup_activation)",
+            "package(=xtask) & binary(=rust_activation) & test(=other)",
+        ] {
+            refuse(
+                replacement,
+                &format!("{base}\n{}", row.replace(filter, replacement)),
+            )?;
+        }
+        for changed in [
+            row.replace(" = true", " = false"),
+            row.replace(" = true", " = 'true'"),
+            row.replace(&format!("filter = {filter:?}\n"), ""),
+            row.replace("junit.store-success-output = true\n", ""),
+            format!("{row}\n{row}"),
+            row.replace("profile.ci.overrides", "profile.default.overrides"),
+            row.replace("profile.ci.overrides", "profile.windows-advisory.overrides"),
+            row.replace("profile.ci.overrides", "profile.ci.nested.overrides"),
+            row.replace("profile.ci.overrides", "\"profile.ci\".overrides"),
+        ] {
+            refuse("changed receipt row", &format!("{base}\n{changed}"))?;
+        }
+        let retained_row = retained
+            .as_array()
+            .and_then(|rows| rows.first())
+            .ok_or("native identity receipt row is missing")?
+            .clone();
+        for replacement in [
+            toml::Value::Array(Vec::new()),
+            retained_row,
+            toml::Value::Array(vec![toml::Value::String("not a table".to_string())]),
+        ] {
+            let mut changed = parsed.clone();
+            changed
+                .get_mut("profile")
+                .and_then(|profile| profile.get_mut("ci"))
+                .and_then(toml::Value::as_table_mut)
+                .ok_or("committed CI table is missing")?
+                .insert("overrides".to_string(), replacement);
+            let changed = toml::to_string(&changed).map_err(|error| error.to_string())?;
+            refuse("wrong override shape", &changed)?;
+        }
+        Ok(())
     }
 
     /// Runs the real `Required Rust tests` step body under the Actions
