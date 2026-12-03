@@ -257,6 +257,10 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    for _ in 0..0 {\n        assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n    }",
         "    let _never = || assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    return;\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
+        "    let _later = async { assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal) };",
+        "    fn _helper() { assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal); }",
+        "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
+        "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
     ] {
         let body = format!("{CMP_PRE_BODY}\n{dead}");
         let tests = cmp_pre_tests(&body);

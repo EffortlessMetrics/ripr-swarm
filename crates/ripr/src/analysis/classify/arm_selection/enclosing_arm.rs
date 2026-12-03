@@ -103,12 +103,14 @@ impl EmptinessTupleArm {
     }
 }
 
-/// Whether the test-body line starting at `line_start` sits directly in the
-/// test function's body, after no statement that may leave it without
-/// failing: every `{` before it is closed again except the body's own,
-/// nothing before it returns, breaks or continues, and the line itself
-/// opens no closure, branch or loop. (An earlier failing assertion ends the
-/// test as a failure, so it does not hide the call.) `masked` is the body with comments and strings masked.
+/// Whether the test-body line starting at `line_start` is read as a
+/// statement the test runs on every pass: every `{` before it is closed
+/// again except the body's own, the statement starts on this line (the text
+/// before it ends with `;`, `{` or `}`, and the line before is not an
+/// attribute such as `#[cfg(..)]`), nothing before it returns, breaks or
+/// continues, and the line itself holds no block, closure, branch or loop.
+/// An earlier failing assertion ends the test as a failure, so it does not
+/// hide the call. `masked` is the body with comments and strings masked.
 fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
     let Some(body_open) = masked.find('{') else {
         return false;
@@ -131,8 +133,20 @@ fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
         .find('\n')
         .map_or(masked.len(), |offset| line_start + offset);
     let line = &masked[line_start..line_end];
+    let statement_starts = before
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_none_or(|ch| matches!(ch, ';' | '{' | '}'));
+    let after_attribute = before
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .is_some_and(|previous| previous.trim_start().starts_with('#'));
     depth == 0
-        && !line.contains('|')
+        && statement_starts
+        && !after_attribute
+        && !line.contains(['|', '{', '}'])
         && !line.trim_start().starts_with('#')
         && [
             "return", "break", "continue", "loop", "while", "for", "if", "match",
