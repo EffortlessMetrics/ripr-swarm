@@ -25,6 +25,8 @@ struct Hook {
     entry: String,
     stages: String,
     pass_filenames: String,
+    types_or: String,
+    types: bool,
 }
 
 fn manifest() -> Result<String, String> {
@@ -37,9 +39,9 @@ fn manifest() -> Result<String, String> {
 /// and keeps the test free of a YAML dependency; an item missing either
 /// `id` or `entry` is an error rather than a silent skip.
 fn hooks(text: &str) -> Result<Vec<Hook>, String> {
-    type Item = (Option<String>, Option<String>, String, String);
+    type Item = (Option<String>, Option<String>, String, String, String, bool);
     fn finish(item: Option<Item>, hooks: &mut Vec<Hook>) -> Result<(), String> {
-        if let Some((id, entry, stages, pass_filenames)) = item {
+        if let Some((id, entry, stages, pass_filenames, types_or, types)) = item {
             let id = id.ok_or("hook without id")?;
             let entry = entry.ok_or_else(|| format!("hook {id} without entry"))?;
             hooks.push(Hook {
@@ -47,6 +49,8 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
                 entry,
                 stages,
                 pass_filenames,
+                types_or,
+                types,
             });
         }
         Ok(())
@@ -63,7 +67,7 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
         };
         if starts_item {
             finish(current.take(), &mut hooks)?;
-            current = Some((None, None, String::new(), String::new()));
+            current = Some((None, None, String::new(), String::new(), String::new(), false));
         }
         let item = current
             .as_mut()
@@ -76,6 +80,10 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
             item.2 = value.trim().to_string();
         } else if let Some(value) = body.strip_prefix("pass_filenames: ") {
             item.3 = value.trim().to_string();
+        } else if let Some(value) = body.strip_prefix("types_or: ") {
+            item.4 = value.trim().to_string();
+        } else if body.starts_with("types:") {
+            item.5 = true;
         }
     }
     finish(current.take(), &mut hooks)?;
@@ -223,6 +231,23 @@ fn manifest_lists_the_commit_and_push_hooks_on_separate_stages_without_filenames
     // changes what `ripr check` is asked to analyze.
     for hook in &hooks {
         assert_eq!(hook.pass_filenames, "false", "{hook:?}");
+    }
+    Ok(())
+}
+
+/// #16961: pre-commit ORs `types_or` tags, so a Python or TypeScript repo
+/// that copies `- id: ripr` must be selected, and a stray AND-ed `types:` line
+/// would silently exclude every other language again. The tags only decide
+/// when the hook runs; ripr itself decides what it analyzes.
+#[test]
+fn both_hooks_select_every_analyzable_language_through_one_or_list() -> Result<(), String> {
+    let hooks = hooks(&manifest()?)?;
+    for hook in &hooks {
+        assert_eq!(
+            hook.types_or, "[rust, python, javascript, jsx, ts, tsx]",
+            "{hook:?}"
+        );
+        assert!(!hook.types, "`types` would AND with `types_or`: {hook:?}");
     }
     Ok(())
 }

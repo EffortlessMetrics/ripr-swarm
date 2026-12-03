@@ -145,6 +145,10 @@ built on these input modes. Their contract is:
   so it analyzes the branch's committed history against the default base and
   leaves staged and unstaged edits out. It is the branch against its base, not
   the exact pushed ref range.
+- **Both** select files with one `types_or` list covering every analyzable
+  language (`rust, python, javascript, jsx, ts, tsx`, #16961) and no AND-ed
+  `types`, so a non-Rust repository is not skipped; the tags decide when the
+  hook runs, not which adapters ripr enables.
 - **Both** set `pass_filenames: false` (the entry chooses its own diff
   source), exit 0 on findings (advisory), and keep `ripr progress` lines out
   of the hook log through `--quiet`.
