@@ -40,6 +40,7 @@ pub(super) enum RoleLimit {
     InvalidPath,
     UnsupportedFile,
     SourceUnavailable,
+    SourceTruncated,
     Parser(Limit),
     InvalidSyntax,
     PackageUnknown,
@@ -94,9 +95,17 @@ impl FileRoleFact {
     }
 }
 
+/// A bounded reader must positively establish EOF before supplying complete
+/// bytes. A valid package clause can also be a prefix of a damaged file.
+pub(super) enum SourceInput<'a> {
+    Complete(&'a str),
+    Unavailable,
+    Truncated,
+}
+
 pub(super) fn classify(
     path: &Path,
-    source: Option<&str>,
+    source: SourceInput<'_>,
     ordinary_package: Option<&str>,
     cancelled: impl Fn() -> bool,
 ) -> FileRoleFact {
@@ -134,8 +143,10 @@ pub(super) fn classify(
     if !name.ends_with(".go") {
         return FileRoleFact::unknown(RoleLimit::UnsupportedFile);
     }
-    let Some(source) = source else {
-        return FileRoleFact::unknown(RoleLimit::SourceUnavailable);
+    let source = match source {
+        SourceInput::Complete(bytes) => bytes,
+        SourceInput::Unavailable => return FileRoleFact::unknown(RoleLimit::SourceUnavailable),
+        SourceInput::Truncated => return FileRoleFact::unknown(RoleLimit::SourceTruncated),
     };
     let header = match parser::file_header(source, &cancelled) {
         Ok(Some(header)) => header,
