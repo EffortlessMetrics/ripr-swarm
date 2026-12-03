@@ -87,10 +87,11 @@ struct ReplayCli {
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let parsed = parse_replay_args(args)?;
-    let root = Path::new(".");
+    // Load through the same anchor `validate_candidate_out` guards against.
+    let root = repo_root_anchor();
     let records_dir = parsed.out_dir.join("replay");
     let summary = replay_inventory_at(
-        root,
+        &root,
         &INVENTORY_PATHS,
         &records_dir,
         parsed.limit,
@@ -238,6 +239,15 @@ fn validate_candidate_out(out_display: &str) -> Result<PathBuf, String> {
     let records_canonical = canonical_deep(&records_dir).map_err(|error| {
         format!("--out `{out_display}` records path cannot be canonicalized: {error}\nrerun: {RERUN_COMMAND}")
     })?;
+    // The records path must be the dedicated `replay` child of the candidate
+    // root. A `replay` symlink aliasing a sibling (for example the
+    // adjudications directory) would otherwise be cleared as if it were ours.
+    if records_canonical != out_canonical.join("replay") {
+        return Err(format!(
+            "--out `{out_display}` has a `replay` path that resolves to `{}` instead of the dedicated `replay` child; candidate records must not alias other directories\nrerun: {RERUN_COMMAND}",
+            records_canonical.display()
+        ));
+    }
     if path_overlaps(&records_canonical, &fixtures_canonical) {
         return Err(format!(
             "--out `{out_display}` overlaps accepted state under `fixtures/`; candidate artifacts must be written outside accepted/current state\nrerun: {RERUN_COMMAND}"
@@ -383,9 +393,13 @@ pub(crate) fn replay_inventory_at(
         let path = entry.path();
         let is_marker = path.file_name().and_then(|name| name.to_str())
             == Some(".python-judged-panel-replay-owned");
+        // In a marker-owned directory an interrupted write can leave
+        // truncated (unparseable) JSON, which must not block the retry. Any
+        // parseable JSON that is not a lane record is still refused.
         let is_record_json = path.is_file()
             && path.extension().and_then(|name| name.to_str()) == Some("json")
-            && is_legacy_record_json(&path);
+            && (is_legacy_record_json(&path)
+                || (owner_marker.is_file() && is_unparseable_json(&path)));
         if !is_marker && !is_record_json {
             return Err(format!(
                 "replay records directory `{}` contains `{}`, which is not a lane-owned JSON record; move it aside or choose another --out rather than deleting unrelated output",
@@ -429,6 +443,13 @@ pub(crate) fn replay_inventory_at(
         }
     }
     Ok(summarize(&records, &binary, bounded_out))
+}
+
+fn is_unparseable_json(path: &Path) -> bool {
+    match fs::read(path) {
+        Ok(body) => serde_json::from_slice::<serde_json::Value>(&body).is_err(),
+        Err(_) => false,
+    }
 }
 
 fn is_legacy_record_json(path: &Path) -> bool {
@@ -2375,6 +2396,34 @@ mod tests {
                     "symlinked accepted-state refusal drifted: {symlinked}"
                 ));
             }
+
+            // A `replay` child aliasing a sibling directory must be refused;
+            // the normal-directory control must still parse.
+            let candidate = fixture.root.join("candidate-root");
+            let adjudications = candidate.join("adjudications");
+            fs::create_dir_all(&adjudications)
+                .map_err(|error| format!("create adjudications fixture: {error}"))?;
+            fs::write(adjudications.join("sentinel.json"), "{}")
+                .map_err(|error| format!("write sentinel judgment: {error}"))?;
+            let args = [
+                "--ripr-bin".to_string(),
+                binary.clone(),
+                "--out".to_string(),
+                candidate.to_string_lossy().to_string(),
+            ];
+            super::parse_replay_args(&args)
+                .map_err(|error| format!("normal candidate root must parse: {error}"))?;
+            std::os::unix::fs::symlink(&adjudications, candidate.join("replay"))
+                .map_err(|error| format!("create replay alias fixture: {error}"))?;
+            let aliased = super::parse_replay_args(&args)
+                .err()
+                .ok_or("a replay child aliasing adjudications must fail")?;
+            if !aliased.contains("instead of the dedicated `replay` child") {
+                return Err(format!("replay alias refusal drifted: {aliased}"));
+            }
+            if !adjudications.join("sentinel.json").is_file() {
+                return Err("sentinel judgment was disturbed".to_string());
+            }
         }
         Ok(())
     }
@@ -2515,6 +2564,17 @@ mod tests {
             .ok_or("unrelated JSON output must be refused")?;
         if !error.contains("not a lane-owned JSON record") {
             return Err(format!("unrelated-json refusal drifted: {error}"));
+        }
+        // A truncated record from an interrupted write in this marked
+        // directory is cleared by the retry rather than blocking it.
+        fs::remove_file(records_dir.join("unrelated.json"))
+            .map_err(|error| format!("remove unrelated json fixture: {error}"))?;
+        fs::write(records_dir.join("truncated.json"), "{\"kind\": \"python_ju")
+            .map_err(|error| format!("write truncated record fixture: {error}"))?;
+        replay(&fixture, &envelopes, None)
+            .map_err(|error| format!("truncated record must not block the retry: {error}"))?;
+        if records_dir.join("truncated.json").exists() {
+            return Err("truncated record survived the retry".to_string());
         }
         Ok(())
     }

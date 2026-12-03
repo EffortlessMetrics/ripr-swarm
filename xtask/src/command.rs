@@ -1415,7 +1415,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
         command_entry(
             "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
             "report_only",
-            "target/ripr/python-judged-panel/replay/<case_id>.json",
+            "<out>/replay/<case_id>.json (default <out>: target/ripr/python-judged-panel)",
             false,
             false,
             "Replays the retained Python judged-panel inventory against one explicit ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
