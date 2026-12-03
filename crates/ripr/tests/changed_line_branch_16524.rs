@@ -265,7 +265,7 @@ fn immutable_literal_arguments_follow_the_binding_at_the_call() -> Result<(), St
             EXPOSED,
         ),
         (
-            "let n = -1;\n        assert_eq!({ let n = 2; origin_shift(n).y }, 1);",
+            "let n = -1;\n        assert_eq!(origin_shift(n).y, 9);\n        assert_eq!({ let n = 2; origin_shift(n).y }, 1);",
             EXPOSED,
         ),
         (
