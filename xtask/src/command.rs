@@ -1161,7 +1161,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/precommit.md",
             false,
             true,
-            "Local formatting, repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
+            "Checks workspace formatting in bounded rustfmt batches on native Windows and Unix, then runs repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. On Unix, cargo fmt --check also checks formatting alone. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
         ),
         command_entry(
             "check-fast",
