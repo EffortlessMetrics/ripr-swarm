@@ -892,6 +892,8 @@ jobs:
           # A failed run cost 64.1m here, 113.2m in gates and 216.2m overall,
           # plus fresh analysis/rebuild costs for its successor (#13577).
           RIPR_PR_EVIDENCE_TIMEOUT_SECS: "3600"
+          # Canonical pilots accept an exact classified cache hit at any size.
+          RIPR_PILOT_MAX_COLD_FILES: "3500"
           # Fire the typed analysis timeout first: the inner 3,300s budget plus
           # its 2s grace exits around 3,302s, before the 3,600s wrapper.
           RIPR_CHECK_TIMEOUT: "3300"
