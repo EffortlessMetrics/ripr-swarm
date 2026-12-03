@@ -3,14 +3,19 @@ use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::test_grip_evidence::owner_result_binding::ParsedTestFile;
 use crate::analysis::test_grip_evidence::shared_grips::SharedGrips;
 use crate::analysis::value_resolution::{FileValueScan, ValueEnvFacts};
+use crate::domain::StaticLimitKind;
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+type OtherFunctionPinKey = (usize, usize, usize, Option<SeamKind>);
 
 /// Precomputed per-test facts for repo seam evidence consumers. This
 /// avoids repeatedly tokenizing the same test assertions and import
 /// lines while classifying every seam in a workspace.
 pub(crate) struct CompactGripContext<'a> {
     pub(in crate::analysis::test_grip_evidence) index: &'a RustIndex,
+    pub(in crate::analysis::test_grip_evidence) property_macros:
+        crate::analysis::language::PropertyMacroMentionIndex<'a>,
     pub(in crate::analysis::test_grip_evidence) tests: Vec<CompactTest<'a>>,
     pub(in crate::analysis::test_grip_evidence) tests_by_call_name: BTreeMap<String, Vec<usize>>,
     pub(in crate::analysis::test_grip_evidence) tests_by_helper_owner_call_name:
@@ -52,14 +57,11 @@ pub(crate) struct CompactGripContext<'a> {
     /// parse, its line index, and its test-function lookup, built once per
     /// file instead of once per seam and related test.
     parsed_sources: Mutex<BTreeMap<&'a Path, Option<Arc<ParsedTestFile>>>>,
-    /// The "this assertion pins another function" decision per (owner, test,
-    /// oracle), keyed by the addresses of those index-resident records. The
-    /// decision reads only the index and the owner's reach, both fixed for
-    /// the context's life, so it never needs recomputing; every seam that
-    /// shares a related test and owner used to rebuild the assertion text.
-    /// Not window-cleared: nothing in here derives from bytes a window can
-    /// change. Three words per entry, so it stays small.
-    other_function_pin_decisions: Mutex<std::collections::HashMap<(usize, usize, usize), bool>>,
+    /// Cache an oracle refusal per index-resident owner, test and assertion.
+    /// A direct call requires the stronger closed-constant proof. Other
+    /// relations can refuse an assertion with the ordinary other-function test.
+    /// Both decisions depend only on the index and survive window boundaries.
+    other_function_pin_decisions: Mutex<std::collections::HashMap<OtherFunctionPinKey, bool>>,
     /// Manifest-backed default target identity, once per observer file.
     /// Small, immutable-index answers survive evidence window boundaries.
     default_unit_test_files: Mutex<BTreeMap<&'a Path, bool>>,
@@ -86,7 +88,7 @@ pub(crate) struct CompactGripContext<'a> {
     type_mentions: OnceLock<crate::analysis::test_grip_evidence::reach_limit::TypeMentionIndex>,
     /// Per owner id: the unresolved-reach summary, or `None` when the
     /// `no` reach is established. Seams share owners.
-    unresolved_reach: Mutex<BTreeMap<String, Option<String>>>,
+    unresolved_reach: Mutex<BTreeMap<String, Option<(String, StaticLimitKind)>>>,
     /// Built on first use; see [`Self::unseen_reach_names`].
     unseen_reach_names: OnceLock<crate::analysis::classify::UnseenReachNames>,
     /// One shared record per distinct related-test grip (#5341, #5362).
@@ -315,6 +317,7 @@ impl<'a> CompactGripContext<'a> {
         memo(&self.same_module_cache).clear();
         memo(&self.parsed_sources).clear();
         memo(&self.inherent_helper_reach).clear();
+        self.transitive_reach.clear_reaching_memo();
         memo(&self.shared_grips).release_unheld();
     }
 
@@ -739,6 +742,7 @@ impl<'a> CompactGripContext<'a> {
         checkpoint()?;
         Ok(Self {
             index,
+            property_macros: crate::analysis::language::PropertyMacroMentionIndex::for_index(index),
             tests,
             tests_by_call_name,
             tests_by_helper_owner_call_name,
@@ -820,16 +824,16 @@ impl<'a> CompactGripContext<'a> {
     pub(in crate::analysis::test_grip_evidence) fn unresolved_reach_cached(
         &self,
         owner_id: &str,
-    ) -> Option<Option<String>> {
+    ) -> Option<Option<(String, StaticLimitKind)>> {
         memo(&self.unresolved_reach).get(owner_id).cloned()
     }
 
     pub(in crate::analysis::test_grip_evidence) fn cache_unresolved_reach(
         &self,
         owner_id: String,
-        summary: Option<String>,
+        evidence: Option<(String, StaticLimitKind)>,
     ) {
-        memo(&self.unresolved_reach).insert(owner_id, summary);
+        memo(&self.unresolved_reach).insert(owner_id, evidence);
     }
 
     /// The single evidence-role function in `path` named `name` that starts
@@ -904,7 +908,7 @@ impl<'a> CompactGripContext<'a> {
         Some(digest)
     }
 
-    /// `decide` run once per (owner, test, oracle) identity. The three
+    /// `decide` run once per (owner, test, oracle, direct-call mode) identity. The three
     /// references must be the index's own records, so their addresses name
     /// them for the life of this context; `decide` runs outside the lock.
     pub(in crate::analysis::test_grip_evidence) fn other_function_pin_decision(
@@ -912,12 +916,14 @@ impl<'a> CompactGripContext<'a> {
         owner: &FunctionSummary,
         test: &TestSummary,
         oracle: &OracleFact,
+        direct_kind: Option<SeamKind>,
         decide: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             std::ptr::from_ref(owner) as usize,
             std::ptr::from_ref(test) as usize,
             std::ptr::from_ref(oracle) as usize,
+            direct_kind,
         );
         if let Some(decision) = memo(&self.other_function_pin_decisions).get(&key) {
             return *decision;
@@ -1041,597 +1047,7 @@ impl<'a> CompactGripContext<'a> {
 }
 
 #[cfg(test)]
-mod candidate_index_tests {
-    use super::*;
-
-    #[test]
-    fn retained_import_lines_preserve_unbounded_affinity_and_owner_matching() -> Result<(), String>
-    {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter
-            .summarize_file(&path, "#[test] fn sample() { assert_eq!(1, 1); }")?;
-        let large_ordinary = "    let ordinary = 1;\n".repeat(4096);
-        for body in [
-            large_ordinary.as_str(),
-            "use crate::owner;\ncrate::owner();\nordinary();",
-            "  use owner;\nuseful();\nmodule::owner_extra();",
-            "let text = \"crate::hidden\"; // module::comment\nordinary();",
-            "use \"owner\";\n: \"discard\" :owner;\nuse\tother;",
-            "r#\"raw::text\"#;\n/* block::owner */\n'\"'; module::owner;",
-            ":\"discard\":owner;",
-            "use café;\r\nmodule::café();\r\nordinary();",
-            "use unfinished\n\"unterminated::owner\nmodule::visible();",
-        ] {
-            let mut tests = facts.tests.clone();
-            let Some(test) = tests.first_mut() else {
-                return Err("fixture must contain a parsed test".to_string());
-            };
-            test.body = body.into();
-            let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                tests,
-                functions: facts.functions.clone(),
-                ..Default::default()
-            });
-            index.insert_file_only(path.clone(), facts.clone());
-            let full_lines = body
-                .lines()
-                .map(strip_comments_and_strings)
-                .collect::<Vec<_>>();
-            let mut context = CompactGripContext::new(&index);
-            let Some(compact) = context.tests.first_mut() else {
-                return Err("context must retain the test".to_string());
-            };
-            let retained = compact.code_lines.clone();
-            let useful_count = full_lines
-                .iter()
-                .filter(|line| line.contains("::") || line.trim_start().starts_with("use "))
-                .count();
-            assert_eq!(
-                retained.len(),
-                useful_count,
-                "irrelevant lines retained: {body}"
-            );
-            assert_eq!(
-                import_affinity_tokens(&retained),
-                import_affinity_tokens(&full_lines)
-            );
-            for owner in [
-                "",
-                "owner",
-                "owner_extra",
-                "hidden",
-                "comment",
-                "other",
-                "café",
-                "visible",
-            ] {
-                compact.code_lines = retained.clone();
-                let filtered = test_imports_owner_compact(compact, owner);
-                compact.code_lines = full_lines.clone();
-                assert_eq!(
-                    filtered,
-                    test_imports_owner_compact(compact, owner),
-                    "{owner}: {body}"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// Builds an index of `per_file` tests in each of several files: a crate
-    /// root, module files, a `mod.rs` and an integration-test file, with
-    /// same-file helpers that reach an owner and qualified imports.
-    fn many_test_index(per_file: usize) -> Result<RustIndex, String> {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        let files = [
-            ("src/lib.rs", "root"),
-            ("src/alpha.rs", "alpha"),
-            ("src/beta.rs", "beta"),
-            ("src/gamma/mod.rs", "gamma"),
-            ("tests/delta.rs", "delta"),
-        ];
-        let mut tests = Vec::new();
-        let mut functions = Vec::new();
-        let mut parsed = Vec::new();
-        for (path, stem) in files {
-            let mut source = format!(
-                "pub fn owner_{stem}(x: i32) -> i32 {{ x + 1 }}\n\
-                 fn check_owner_{stem}(x: i32) -> i32 {{ owner_{stem}(x) }}\n"
-            );
-            for test in 0..per_file {
-                let shared = test % 7;
-                source.push_str(&format!(
-                    "#[test]\nfn t_{stem}_{test}() {{\n    \
-                     use crate::alpha::owner_alpha;\n    \
-                     let value = check_owner_{stem}({test});\n    \
-                     assert_eq!(value, crate::beta::owner_beta({test}));\n    \
-                     assert!(shared_{shared}(value) > token_{shared});\n}}\n"
-                ));
-            }
-            let path = PathBuf::from(path);
-            let facts = RaRustSyntaxAdapter.summarize_file(&path, &source)?;
-            if facts.tests.len() != per_file {
-                return Err(format!(
-                    "{}: parsed {} tests, expected {per_file}",
-                    path.display(),
-                    facts.tests.len()
-                ));
-            }
-            tests.extend(facts.tests.iter().cloned());
-            functions.extend(facts.functions.iter().cloned());
-            parsed.push((path, facts));
-        }
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            tests,
-            functions,
-            ..Default::default()
-        });
-        for (path, facts) in parsed {
-            index.insert_file_only(path, facts);
-        }
-        Ok(index)
-    }
-
-    /// Every posting map, every per-test field, and which tests share a
-    /// file scan, in a comparable form.
-    fn context_projection(context: &CompactGripContext<'_>) -> String {
-        let tests = context
-            .tests
-            .iter()
-            .enumerate()
-            .map(|(position, test)| {
-                let shares_scan_with = context
-                    .tests
-                    .iter()
-                    .position(|other| Arc::ptr_eq(&other.file_value_scan, &test.file_value_scan));
-                format!(
-                    "{position} {} {} {:?} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-                    test.test.name,
-                    test.path_normalized,
-                    test.module_path,
-                    test.name_lower,
-                    test.call_names,
-                    test.assertion_tokens,
-                    test.helper_owner_call_names,
-                    test.free_spelling_helper_owner_call_names,
-                    test.target_affinity_owner_call_names,
-                    test.free_spelling_target_affinity_owner_call_names,
-                    test.ambiguous_target_affinity_owner_call_names,
-                    test.code_lines,
-                    shares_scan_with,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "{tests}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
-            context.tests_by_call_name,
-            context.tests_by_helper_owner_call_name,
-            context.tests_by_free_helper_owner_call_name,
-            context.tests_by_target_affinity_owner_call_name,
-            context.tests_by_free_target_affinity_owner_call_name,
-            context.tests_by_assertion_token,
-            context.tests_by_file_stem,
-            context.tests_by_crate_root_file,
-            context.tests_by_import_token,
-            context.function_name_counts,
-        )
-    }
-
-    /// The per-test facts are computed in parallel chunks off the pool; the
-    /// in-line build on a pool worker is the reference. Both must produce
-    /// the same context, and the posting maps must match an independent
-    /// in-order rebuild from the retained per-test facts.
-    #[test]
-    fn parallel_context_build_matches_the_in_line_build() -> Result<(), String> {
-        let per_file = CONTEXT_TEST_CHUNK / 2 + 37;
-        let index = many_test_index(per_file)?;
-        let total = per_file * 5;
-        if index.tests().len() != total || total <= 2 * CONTEXT_TEST_CHUNK {
-            return Err("fixture must span several context chunks".to_string());
-        }
-
-        LAST_CONTEXT_TESTS_FAN_OUT.with(|last| last.set(None));
-        let parallel = CompactGripContext::new(&index);
-        if LAST_CONTEXT_TESTS_FAN_OUT.with(std::cell::Cell::get) != Some(true) {
-            return Err("an off-pool build must take the parallel branch".to_string());
-        }
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let (in_line, decision) = pool.install(|| {
-            LAST_CONTEXT_TESTS_FAN_OUT.with(|last| last.set(None));
-            let context = CompactGripContext::new(&index);
-            (
-                context_projection(&context),
-                LAST_CONTEXT_TESTS_FAN_OUT.with(std::cell::Cell::get),
-            )
-        });
-        if decision != Some(false) {
-            return Err("a pool-worker build must take the in-line branch".to_string());
-        }
-        assert_eq!(context_projection(&parallel), in_line);
-
-        // The fixture exercises the maps the in-order pass fills.
-        assert_eq!(parallel.tests.len(), total);
-        let empty = [
-            (&parallel.tests_by_helper_owner_call_name, "helper owner"),
-            (&parallel.tests_by_assertion_token, "assertion token"),
-            (&parallel.tests_by_import_token, "import token"),
-            (&parallel.tests_by_file_stem, "file stem"),
-            (&parallel.tests_by_crate_root_file, "crate root"),
-        ]
-        .into_iter()
-        .filter(|(map, _)| map.is_empty())
-        .map(|(_, label)| label)
-        .collect::<Vec<_>>();
-        assert!(empty.is_empty(), "fixture must populate {empty:?} postings");
-        assert!(
-            parallel
-                .tests_by_helper_owner_call_name
-                .get("owner_gamma")
-                .is_some_and(|tests| tests.len() == per_file),
-            "every gamma test reaches its owner through the same-file helper"
-        );
-
-        // Independent oracle: rebuild postings in test order from the facts.
-        let rebuild = |field: &dyn Fn(&CompactTest<'_>) -> Vec<String>| {
-            let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (position, test) in parallel.tests.iter().enumerate() {
-                for key in field(test) {
-                    map.entry(key).or_default().push(position);
-                }
-            }
-            map
-        };
-        let keys = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
-        assert_eq!(
-            parallel.tests_by_call_name,
-            rebuild(&|t| keys(&t.call_names))
-        );
-        assert_eq!(
-            parallel.tests_by_assertion_token,
-            rebuild(&|t| keys(&t.assertion_tokens))
-        );
-        assert_eq!(
-            parallel.tests_by_helper_owner_call_name,
-            rebuild(&|t| keys(&t.helper_owner_call_names))
-        );
-        assert_eq!(
-            parallel.tests_by_target_affinity_owner_call_name,
-            rebuild(&|t| keys(&t.target_affinity_owner_call_names))
-        );
-        assert_eq!(
-            parallel.tests_by_import_token,
-            rebuild(&|t| keys(&import_affinity_tokens(&t.code_lines)))
-        );
-        for (position, (test, indexed)) in
-            parallel.tests.iter().zip(index.tests().iter()).enumerate()
-        {
-            assert!(
-                std::ptr::eq(test.test, indexed),
-                "test {position} must keep index order"
-            );
-        }
-        Ok(())
-    }
-
-    /// Binds the build to `nested_parallelism_allowed` (#8756): a build off
-    /// the pool fans its per-test facts out, a build on a pool worker does not.
-    #[test]
-    fn context_test_facts_fan_out_off_the_pool_and_stay_in_line_on_a_worker() -> Result<(), String>
-    {
-        let index = many_test_index(3)?;
-        let decision_of_build = || {
-            LAST_CONTEXT_TESTS_FAN_OUT.with(|last| last.set(None));
-            let context = CompactGripContext::new(&index);
-            (
-                context.tests.len(),
-                LAST_CONTEXT_TESTS_FAN_OUT.with(std::cell::Cell::get),
-            )
-        };
-        assert_eq!(
-            decision_of_build(),
-            (15, Some(true)),
-            "a build outside the pool may fan out"
-        );
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .build()
-            .map_err(|e| e.to_string())?;
-        assert_eq!(
-            pool.install(decision_of_build),
-            (15, Some(false)),
-            "a build on a pool worker must run in line"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn owned_deadline_stops_context_test_loops_without_completing_context() -> Result<(), String> {
-        use crate::analysis::cancellation::{AnalysisCancellationToken, with_token};
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-
-        let started = Instant::now();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let owned_calls = Arc::clone(&calls);
-        let token = AnalysisCancellationToken::with_budget(
-            started,
-            Duration::from_secs(1),
-            Arc::new(move || {
-                owned_calls.fetch_add(1, Ordering::SeqCst);
-                started
-            }),
-        );
-        let empty = RustIndex::default();
-        with_token(&token, || CompactGripContext::try_new(&empty))?;
-        let helper_stage_observations = calls.load(Ordering::SeqCst);
-        if helper_stage_observations < 2 {
-            return Err("context fixture did not observe helper-map stages".to_string());
-        }
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(
-            &path,
-            r#"
-fn value() -> i32 { 1 }
-#[test] fn first() { assert_eq!(value(), 1); }
-#[test] fn second() { assert_eq!(value(), 1); }
-"#,
-        )?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            tests: facts.tests.clone(),
-            functions: facts.functions.clone(),
-            ..Default::default()
-        });
-        index.insert_file_only(path, facts);
-        if index.tests().len() != 2 {
-            return Err("context fixture must admit exactly two parsed tests".to_string());
-        }
-        let ordinary = CompactGripContext::new(&index);
-        let complete = with_token(&token, || CompactGripContext::try_new(&index))?;
-        if complete.tests.len() != 2
-            || complete.tests_by_call_name != ordinary.tests_by_call_name
-            || complete.tests_by_assertion_token != ordinary.tests_by_assertion_token
-        {
-            return Err("unexpired context changed its complete indexes".to_string());
-        }
-        let observations = Arc::new(AtomicUsize::new(0));
-        let owned_observations = Arc::clone(&observations);
-        let deadline = AnalysisCancellationToken::with_budget(
-            started,
-            Duration::from_secs(1),
-            Arc::new(move || {
-                if owned_observations.fetch_add(1, Ordering::SeqCst) >= helper_stage_observations {
-                    started + Duration::from_secs(1)
-                } else {
-                    started
-                }
-            }),
-        );
-        let result = with_token(&deadline, || CompactGripContext::try_new(&index));
-        if !result.is_err_and(|error| error.contains("DeadlineExceeded"))
-            || deadline.abort_kind()
-                != Some(crate::analysis::cancellation::AnalysisAbortKind::DeadlineExceeded)
-            || observations.load(Ordering::SeqCst) != helper_stage_observations + 1
-        {
-            return Err(
-                "context test loops completed instead of observing their first expired budget"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        let fact_a = RaRustSyntaxAdapter
-            .summarize_file(&PathBuf::from("src/a.rs"), "fn dup() -> i32 { 1 }\n")?;
-        let fact_b = RaRustSyntaxAdapter.summarize_file(
-            &PathBuf::from("src/b.rs"),
-            "fn dup() -> i32 { 2 }\nfn solo() -> i32 { 3 }\n",
-        )?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            tests: [fact_a.tests.clone(), fact_b.tests.clone()].concat(),
-            functions: [fact_a.functions.clone(), fact_b.functions.clone()].concat(),
-            ..Default::default()
-        });
-        index.insert_file_only(PathBuf::from("src/a.rs"), fact_a);
-        index.insert_file_only(PathBuf::from("src/b.rs"), fact_b);
-        let context = CompactGripContext::new(&index);
-        for function in index.functions().iter() {
-            let expected = index
-                .functions()
-                .iter()
-                .filter(|candidate| candidate.name == function.name)
-                .count();
-            let actual = context.function_name_count(&function.name);
-            if actual != expected {
-                return Err(format!(
-                    "name count mismatch for {}: {actual} != {expected}",
-                    function.name
-                ));
-            }
-        }
-        if context.function_name_count("missing") != 0 {
-            return Err("unknown name must count 0".to_string());
-        }
-        if context.function_name_count("") != 0 {
-            return Err("empty name must count 0".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn owner_and_fixture_memos_match_the_per_seam_scans() -> Result<(), String> {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        // Nested functions, two functions on one line, a fixture by name, a
-        // body holding a `#[fixture]` item, and lines outside any function.
-        let source = "\
-fn outer() -> i32 {
-    fn inner() -> i32 { 1 }
-    inner()
-}
-fn a() {} fn b() {}
-
-fn make_quote() -> i32 { 2 }
-fn rates() {
-    #[fixture]
-    fn rate() -> i32 { 3 }
-}
-";
-        let path = PathBuf::from("src/a.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            functions: facts.functions.clone(),
-            ..Default::default()
-        });
-        index.insert_file_only(path.clone(), facts);
-        let context = CompactGripContext::new(&index);
-        let line_count = source.lines().count() + 2;
-        for round in 0..2 {
-            for line in 0..=line_count {
-                let expected = rust_index::find_owner_function(&index, &path, line)
-                    .map(|function| (&function.name, function.start_line));
-                let actual = context
-                    .owner_function(&path, line)
-                    .map(|function| (&function.name, function.start_line));
-                if actual != expected {
-                    return Err(format!(
-                        "round {round} line {line}: {actual:?} != {expected:?}"
-                    ));
-                }
-            }
-        }
-        if context.owner_function(&path, 2).map(|f| f.name.as_str()) != Some("inner") {
-            return Err("the innermost function must own a nested line".to_string());
-        }
-        if context
-            .owner_function(Path::new("src/missing.rs"), 1)
-            .is_some()
-        {
-            return Err("an unindexed file has no owner".to_string());
-        }
-        let Some(facts) = index.files().get(path.as_path()) else {
-            return Err("fixture file must be indexed".to_string());
-        };
-        let expected = super::super::fixture_names_for_owner_file(facts);
-        for _ in 0..2 {
-            let actual = context.fixture_names_for_owner_file(path.as_path());
-            if *actual != expected {
-                return Err(format!("fixture names {actual:?} != {expected:?}"));
-            }
-        }
-        if !expected.contains("make_quote") || !expected.contains("rates") {
-            return Err(format!("both fixture shapes must be found: {expected:?}"));
-        }
-        if !context
-            .fixture_names_for_owner_file(Path::new("src/missing.rs"))
-            .is_empty()
-        {
-            return Err("an unindexed file has no fixtures".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn name_and_module_candidates_match_independent_full_scans() {
-        let fixtures = [
-            ("owner_start", Some("a/b/nested")),
-            ("prefix_owner_middle_suffix", Some("a_b/nested")),
-            ("suffix_owner", Some("a/b")),
-            ("ownowner", Some("a_b")),
-            ("éclair_owner", Some("a_b/nested/child")),
-            ("owner_éclair", Some("a/b_else/sibling")),
-            ("unrelated", Some("a/b_else")),
-            ("", None),
-        ];
-        let mut index = NameModuleCandidateIndex::default();
-        for (i, (name, module)) in fixtures.iter().enumerate() {
-            index.insert(i, name, *module);
-        }
-        for query in [
-            "owner", "own", "ow", "o", "é", "éclair", "", "no-match", "ownown",
-        ] {
-            let actual = if query.is_empty() {
-                Vec::new()
-            } else {
-                index
-                    .name_candidates(query, fixtures.len())
-                    .into_iter()
-                    .filter(|&i| fixtures[i].0.contains(query))
-                    .collect::<Vec<_>>()
-            };
-            let expected = fixtures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (name, _))| {
-                    (!query.is_empty() && name.contains(query)).then_some(i)
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "name query {query:?}");
-        }
-        for owner in [
-            "a/b/owner",
-            "a_b/owner",
-            "a/b",
-            "a/owner",
-            "flat",
-            "/owner",
-            "missing/owner",
-        ] {
-            let actual = index
-                .module_candidates(owner)
-                .into_iter()
-                .filter(|&i| {
-                    fixtures[i]
-                        .1
-                        .is_some_and(|module| same_module(owner, module))
-                })
-                .collect::<Vec<_>>();
-            // Inline legacy predicate: deliberately independent of the indexed
-            // candidate generator and of `same_module`.
-            let expected = fixtures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (_, module))| {
-                    let parent = owner
-                        .rsplit_once('/')
-                        .map(|(parent, _)| parent)
-                        .unwrap_or("");
-                    let related = !parent.is_empty()
-                        && module.is_some_and(|module| {
-                            module == parent
-                                || module.starts_with(&format!("{parent}/"))
-                                || module.starts_with(&format!("{}/", parent.replace('/', "_")))
-                        });
-                    related.then_some(i)
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "module query {owner:?}");
-        }
-    }
-
-    #[test]
-    fn new_queries_inspect_only_indexed_candidates() {
-        let mut index = NameModuleCandidateIndex::default();
-        // Every noise name shares the query's `tar` trigram, so only the
-        // rarest-trigram choice keeps the candidate list at one entry.
-        for i in 0..4096 {
-            index.insert(i, &format!("noise_tar_{i}"), Some("unrelated/tests"));
-        }
-        index.insert(4096, "prefix_target_suffix", Some("target/nested"));
-        assert_eq!(index.name_candidates("target", 4097), [4096]);
-        assert_eq!(index.module_candidates("target/owner"), [4096]);
-        assert!(index.name_candidates("absent", 4097).is_empty());
-        assert!(index.name_candidates("target_absent", 4097).is_empty());
-    }
-}
+mod candidate_index_tests;
 
 pub(in crate::analysis::test_grip_evidence) type HelperOwnerCallsByFile =
     BTreeMap<PathBuf, BTreeMap<String, BTreeSet<String>>>;
@@ -2036,6 +1452,14 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
                             allow_fanout_wrappers,
                         ))
                     && call_text_contains_named_call(&call.text, &call.name)
+                    // `fn route<helpers: Trait>() { helpers::read() }` calls the
+                    // trait's function, not a same-spelled module's (#12891).
+                    // Last, because it masks the whole body.
+                    && !every_named_call_is_type_parameter_qualified(
+                        &function.body,
+                        &function.name,
+                        &call.name,
+                    )
             })
             .map(|call| call.name.clone())
             .collect::<BTreeSet<_>>();
@@ -3694,6 +3118,63 @@ pub(in crate::analysis::test_grip_evidence) fn trailing_rust_identifier(text: &s
         .collect::<String>()
 }
 
+/// Whether the text after a name opens a call: `(`, or a turbofish `::<..>(`.
+fn is_call_head(rest: &str) -> bool {
+    rest.starts_with('(') || rest.starts_with("::<")
+}
+
+/// Whether `body` (a function starting at its `fn` declaration) calls `name`
+/// only through paths whose qualifier is one of the function's own generic
+/// parameters, such as `fn route<helpers: Foreign>() { helpers::read() }`. A
+/// type parameter shadows a same-spelled module, so such a call never reaches
+/// the module's function. Unreadable generics answer no (keep the call).
+fn every_named_call_is_type_parameter_qualified(
+    body: &str,
+    function_name: &str,
+    name: &str,
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let header = format!("fn {function_name}");
+    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    // Match the declaration on identifier boundaries so `fn route_more<..>`
+    // is not read as `fn route`.
+    let Some(at) = masked.match_indices(&header).map(|(at, _)| at).find(|at| {
+        !masked[..*at].chars().next_back().is_some_and(word)
+            && !masked[at + header.len()..].chars().next().is_some_and(word)
+    }) else {
+        return false;
+    };
+    let after_name = masked[at + header.len()..].trim_start();
+    if !after_name.starts_with('<') {
+        return false;
+    }
+    let Some((params, _)) = generic_type_parameter_names(after_name) else {
+        return false;
+    };
+    let mut seen = false;
+    for (start, _) in masked.match_indices(name) {
+        if masked[..start].chars().next_back().is_some_and(word)
+            || !is_call_head(masked[start + name.len()..].trim_start())
+            || trailing_rust_identifier(masked[..start].trim_end()) == "fn"
+        {
+            continue;
+        }
+        seen = true;
+        let Some(qualifier) = masked[..start].strip_suffix("::") else {
+            return false;
+        };
+        if !params
+            .iter()
+            .any(|param| trailing_rust_identifier(qualifier) == param.as_str())
+            || qualifier[..qualifier.len() - trailing_rust_identifier(qualifier).len()]
+                .ends_with("::")
+        {
+            return false;
+        }
+    }
+    seen
+}
+
 pub(in crate::analysis::test_grip_evidence) fn call_text_contains_named_call(
     text: &str,
     name: &str,
@@ -4255,351 +3736,7 @@ pub(in crate::analysis::test_grip_evidence) fn code_contains_parent_qualified_he
 // from here without source-level changes.
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::{FileFacts, FunctionFact, FunctionSourceRole, RustIndex};
-    use crate::domain::SymbolId;
-
-    #[test]
-    fn crate_qualified_candidate_filter_matches_predecessor_boundaries() {
-        let modules = BTreeMap::from([
-            ("alpha".to_string(), BTreeSet::from(["target".to_string()])),
-            ("beta".to_string(), BTreeSet::from(["other".to_string()])),
-        ]);
-        for (text, name, expected) in [
-            ("crate::alpha::target()", "target", true),
-            ("wrap(crate::alpha::target())", "target", true),
-            ("crate::beta::other()", "other", true),
-            ("crate::alpha::target()", "other", false),
-            ("crate::wrong::target()", "target", false),
-            ("notcrate::alpha::target()", "target", false),
-            ("::crate::alpha::target()", "target", false),
-            ("self::crate::alpha::target()", "target", false),
-            ("crate::alpha::target_extra()", "target", false),
-            ("crate::alpha::target ()", "target", false),
-            ("target()", "target", false),
-            ("receiver.target()", "target", false),
-            ("alias::target()", "target", false),
-            ("super::alpha::target()", "target", false),
-            ("target(\"crate::alpha::target()\")", "target", false),
-            ("target() // crate::alpha::target()", "target", false),
-            ("'x'; crate::alpha::target()", "target", true),
-            // Cleaning precedes filtering: preserve the existing lexical join.
-            ("cr\"ignored\"ate::alpha::target()", "target", true),
-        ] {
-            let cleaned = strip_comments_and_strings(text);
-            let previous = modules.iter().any(|(module, names)| {
-                names.contains(name)
-                    && code_contains_crate_qualified_helper_call(&cleaned, module, name)
-            });
-            let actual = call_text_contains_crate_qualified_owner_call(text, name, &modules);
-            assert_eq!(actual, previous, "predecessor parity: {text}");
-            assert_eq!(actual, expected, "nonempty boundary oracle: {text}");
-        }
-    }
-
-    #[test]
-    fn cfg_all_test_role_blocks_same_file_shadow_credit() {
-        let file = PathBuf::from("crate/src/lib.rs");
-        let production = function_fact(&file, "wrapper", 1, FunctionSourceRole::Production);
-        let evidence_shadow = function_fact(&file, "wrapper", 6, FunctionSourceRole::CfgTestModule);
-        let source = r#"fn wrapper() {}
-
-#[cfg(all(feature = "slow", test))]
-mod tests {
-    fn wrapper() {}
-}
-"#;
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                file.clone(),
-                FileFacts {
-                    path: file.clone(),
-                    functions: vec![production.clone(), evidence_shadow.clone()],
-                    source: source.into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            functions: vec![production, evidence_shadow],
-            ..Default::default()
-        });
-
-        let scoped = test_scoped_function_names_by_file(&index);
-        let scoped_names = scoped.get(&file);
-        assert!(scoped_names.is_some_and(|names| names.contains("wrapper")));
-
-        let production_names = BTreeSet::from(["wrapper".to_string()]);
-        let call = CallFact {
-            line: 8,
-            name: "wrapper".to_string(),
-            text: "wrapper()".to_string().into(),
-        };
-        assert!(!same_file_unit_production_helper_call_is_allowed(
-            &call,
-            scoped_names,
-            Some(&production_names),
-        ));
-    }
-
-    #[test]
-    fn qualified_helper_skips_cleaning_for_names_without_candidates() {
-        let modules = BTreeMap::from([(
-            "pkg::helpers".to_string(),
-            BTreeMap::from([("target".to_string(), BTreeSet::from(["owner".to_string()]))]),
-        )]);
-        let inverted = QualifiedHelperModules::new(&modules);
-        let calls = [
-            ("absent", "pkg::helpers::absent()"),
-            ("absent", r#"absent("pkg::helpers::target()")"#),
-            ("target", "pkg::helpers::target()"),
-            ("target", r#"target("pkg::helpers::target()")"#),
-        ]
-        .map(|(name, text)| CallFact {
-            line: 2,
-            name: name.to_string(),
-            text: text.to_string().into(),
-        });
-        QUALIFIED_HELPER_CLEAN_COUNT.with(|count| count.set(0));
-        let actual = helper_owner_call_names_from_qualified_calls(&calls, &inverted, None);
-        let cleaned = QUALIFIED_HELPER_CLEAN_COUNT.with(|count| count.get());
-        assert_eq!(actual, BTreeSet::from(["owner".to_string()]));
-        assert_eq!(cleaned, 2, "only candidate names need lexical cleaning");
-    }
-
-    #[test]
-    fn unqualified_helper_calls_have_no_module_candidates() {
-        let modules: HelperOwnerCallsByModulePath = (0..2048)
-            .map(|index| {
-                (
-                    format!("scope_{index}"),
-                    BTreeMap::from([("target".to_string(), BTreeSet::from(["owner".to_string()]))]),
-                )
-            })
-            .collect();
-        let inverted = QualifiedHelperModules::new(&modules);
-        for text in [
-            "target()",
-            "receiver.target()",
-            "target(\"scope_0::target()\")",
-            "target() // scope_0::target()",
-        ] {
-            let cleaned = strip_comments_and_strings(text);
-            assert_eq!(inverted.candidates(&cleaned, "target").len(), 0, "{text}");
-            let call = CallFact {
-                line: 2,
-                name: "target".to_string(),
-                text: text.to_string().into(),
-            };
-            assert!(
-                helper_owner_call_names_from_qualified_calls(&[call], &inverted, None).is_empty()
-            );
-        }
-        assert_eq!(
-            inverted.candidates("scope_0::target()", "target").len(),
-            2048
-        );
-        assert!(
-            inverted
-                .candidates("scope_0::target()", "absent_name")
-                .is_empty()
-        );
-    }
-
-    // Frozen per-prefix search the single-tail search replaced.
-    fn per_prefix_qualified_helper_call(code: &str, module_path: &str, helper_name: &str) -> bool {
-        ["", "crate::", "self::", "super::"]
-            .into_iter()
-            .any(|prefix| {
-                let pattern = format!("{prefix}{module_path}::{helper_name}(");
-                code.match_indices(&pattern).any(|(start, _)| {
-                    code[..start]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| !is_rust_path_identifier_char(before))
-                })
-            })
-    }
-
-    #[test]
-    fn single_tail_qualified_call_search_matches_per_prefix_search() {
-        let cases: [(&str, bool); 16] = [
-            ("pkg::helpers::target()", true),
-            ("crate::pkg::helpers::target()", true),
-            ("self::pkg::helpers::target()", true),
-            ("super::pkg::helpers::target()", true),
-            ("let x = pkg::helpers::target();", true),
-            ("(crate::pkg::helpers::target())", true),
-            ("xpkg::helpers::target()", false),
-            ("xcrate::pkg::helpers::target()", false),
-            ("_self::pkg::helpers::target()", false),
-            ("::pkg::helpers::target()", false),
-            ("a::super::pkg::helpers::target()", false),
-            ("other::crate::pkg::helpers::target()", false),
-            ("pkg::helpers::target", false),
-            ("pkg::helpers::target_x()", false),
-            (
-                "crate::pkg::helpers::target( crate::pkg::helpers::target()",
-                true,
-            ),
-            (
-                "1crate::pkg::helpers::target() pkg::helpers::target()",
-                true,
-            ),
-        ];
-        for (code, expected) in cases {
-            assert_eq!(
-                per_prefix_qualified_helper_call(code, "pkg::helpers", "target"),
-                expected,
-                "frozen oracle disagrees with the fixture for {code}"
-            );
-            assert_eq!(
-                code_contains_qualified_helper_call(code, "pkg::helpers", "target"),
-                expected,
-                "{code}"
-            );
-        }
-        assert!(code_contains_qualified_helper_call("::f()", "", "f"));
-        assert_eq!(
-            code_contains_qualified_helper_call("a::f()", "", "f"),
-            per_prefix_qualified_helper_call("a::f()", "", "f")
-        );
-    }
-
-    #[test]
-    fn crate_qualified_owner_call_needs_a_crate_path() {
-        let owners = OwnerNamesByModulePath::from([(
-            "pkg::helpers".to_string(),
-            BTreeSet::from(["target".to_string()]),
-        )]);
-        for (text, expected) in [
-            ("crate::pkg::helpers::target()", true),
-            ("pkg::helpers::target()", false),
-            ("target()", false),
-            ("crate::pkg::helpers::absent()", false),
-            ("target(\"crate::pkg::helpers::target()\")", false),
-        ] {
-            assert_eq!(
-                call_text_contains_crate_qualified_owner_call(text, "target", &owners),
-                expected,
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn qualified_helper_filter_matches_unbounded_relations() {
-        let modules = BTreeMap::from([
-            (
-                "pkg::helpers".to_string(),
-                BTreeMap::from([(
-                    "target".to_string(),
-                    BTreeSet::from(["owner_a".to_string()]),
-                )]),
-            ),
-            (
-                "other".to_string(),
-                BTreeMap::from([(
-                    "target".to_string(),
-                    BTreeSet::from(["owner_b".to_string()]),
-                )]),
-            ),
-        ]);
-        let aliases = module_import_aliases(
-            "use crate::pkg::helpers as alias;\nfn invoke() { alias::target(); }\n",
-        );
-        assert!(
-            aliases.contains_key("alias"),
-            "fixture must contain an admitted alias"
-        );
-        let cases = [
-            ("pkg::helpers::target()", Some("owner_a")),
-            ("crate::pkg::helpers::target()", Some("owner_a")),
-            ("self::pkg::helpers::target()", Some("owner_a")),
-            ("super::pkg::helpers::target()", Some("owner_a")),
-            ("alias::target()", Some("owner_a")),
-            ("other::target()", Some("owner_b")),
-            ("target()", None),
-            ("receiver.target()", None),
-            ("notpkg::helpers::target()", None),
-            ("target(\"pkg::helpers::target()\")", None),
-            ("target() // pkg::helpers::target()", None),
-        ];
-        for (text, expected) in cases {
-            let call = CallFact {
-                line: 2,
-                name: "target".to_string(),
-                text: text.to_string().into(),
-            };
-            let old = unbounded_qualified_helper_names(
-                std::slice::from_ref(&call),
-                &modules,
-                Some(&aliases),
-            );
-            let current = helper_owner_call_names_from_qualified_calls(
-                std::slice::from_ref(&call),
-                &QualifiedHelperModules::new(&modules),
-                Some(&aliases),
-            );
-            assert_eq!(current, old, "exact relation parity for {text}");
-            assert_eq!(
-                current,
-                expected.into_iter().map(str::to_string).collect(),
-                "nonempty positive/negative oracle for {text}"
-            );
-        }
-    }
-
-    // Frozen pre-filter traversal: preserves the complete old admission predicates.
-    fn unbounded_qualified_helper_names(
-        calls: &[CallFact],
-        modules: &HelperOwnerCallsByModulePath,
-        aliases: Option<&BTreeMap<String, ScopedModuleImportAlias>>,
-    ) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for call in calls {
-            let cleaned = strip_comments_and_strings(&call.text);
-            for (module, helpers) in modules {
-                let Some(owners) = helpers.get(&call.name) else {
-                    continue;
-                };
-                if code_contains_qualified_helper_call(&cleaned, module, &call.name)
-                    || code_contains_aliased_module_helper_call(
-                        &cleaned, module, &call.name, aliases, call.line,
-                    )
-                {
-                    names.extend(owners.iter().cloned());
-                }
-            }
-        }
-        names
-    }
-
-    fn function_fact(
-        file: &Path,
-        name: &str,
-        start_line: usize,
-        source_role: FunctionSourceRole,
-    ) -> FunctionFact {
-        FunctionFact {
-            id: SymbolId(format!("symbol:{name}:{start_line}")),
-            name: name.to_string(),
-            file: file.to_path_buf(),
-            start_line,
-            end_line: start_line,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-}
+mod tests;
 
 /// Exact-file key for a file with no module stem. Non-UTF-8 paths fail
 /// closed, like `module_stem` (#3545).
@@ -4672,3 +3809,6 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
     }
     false
 }
+
+#[cfg(test)]
+mod type_parameter_qualified_call_tests;
