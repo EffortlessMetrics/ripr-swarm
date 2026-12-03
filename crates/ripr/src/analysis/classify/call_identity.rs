@@ -3992,10 +3992,21 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
             !ident_char_before(before, *start)
                 && before[start + 3..].starts_with(char::is_whitespace)
         })?;
+    // Attributes may sit before the keyword. A `cfg` or `cfg_attr` among
+    // them makes the import conditional: with it compiled out, the name is
+    // bound by whatever an enclosing scope imports, so the item settles
+    // nothing and stays a mention.
+    let mut lead = before[..keyword].trim_end();
+    while lead.ends_with(']') {
+        let attribute = lead.rfind("#[")?;
+        if lead[attribute..].contains("cfg") {
+            return None;
+        }
+        lead = lead[..attribute].trim_end();
+    }
     // The keyword opens a statement, and only path text lies between it and
     // the offset, so the offset is inside this item and not a later one.
-    let opens_statement = before[..keyword]
-        .trim_end()
+    let opens_statement = lead
         .chars()
         .next_back()
         .is_none_or(|c| matches!(c, ';' | '{' | '}'));
