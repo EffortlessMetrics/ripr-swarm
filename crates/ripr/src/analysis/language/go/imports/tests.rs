@@ -153,13 +153,18 @@ fn repeated_aliases_fail_closed_and_retain_unambiguous_siblings() -> Result<(), 
 #[test]
 fn incomplete_or_redirected_project_retains_only_written_authority() -> Result<(), Limit> {
     let source = "package p\nimport tt \"testing\"\n";
+    let queried = std::cell::Cell::new(false);
     let absent = GoAdapter::imports(
         "p.go",
         None::<ProjectFile<'_, u32>>,
         source,
-        |_| panic!("queried an absent project"),
+        |_| {
+            queried.set(true);
+            Target::External
+        },
         || false,
     )?;
+    assert!(!queried.get());
     assert_eq!(absent.rows[0].written, "\"testing\"");
     assert_eq!(absent.rows[0].alias, Alias::Explicit("tt"));
     assert!(absent.limitations.contains(&Limitation::MissingProject));
@@ -296,6 +301,7 @@ fn stale_project_cannot_relabel_changed_source_or_a_different_file_as_current() 
         ("p.go", "package p\n", "graph-a"),
         ("p.go", source, ""),
     ] {
+        let queried = std::cell::Cell::new(false);
         let stale = GoAdapter::imports(
             "p.go",
             Some(ProjectFile {
@@ -305,9 +311,13 @@ fn stale_project_cannot_relabel_changed_source_or_a_different_file_as_current() 
                 package: &1,
             }),
             source,
-            |_| panic!("queried stale project membership"),
+            |_| {
+                queried.set(true);
+                Target::External
+            },
             || false,
         )?;
+        assert!(!queried.get());
         assert!(stale.limitations.contains(&Limitation::StaleProject));
         assert_eq!(stale.rows[0].written, "\"testing\"");
         assert!(stale.registered("tt").is_none());

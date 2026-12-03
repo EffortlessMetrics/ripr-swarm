@@ -1,7 +1,7 @@
 //! Dormant Go syntax substrate (ADR 0025). No language dispatch consumes it.
 #[cfg_attr(
     not(test),
-    allow(
+    expect(
         dead_code,
         reason = "Import and project facts precede Go dispatch (#6358, #6403)."
     )
