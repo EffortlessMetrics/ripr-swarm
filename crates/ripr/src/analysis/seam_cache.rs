@@ -5358,6 +5358,9 @@ fn proptest_cache_identity(
 }
 
 #[cfg(test)]
+mod failure_merge_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
