@@ -2293,7 +2293,9 @@ fn check_output_typescript_family_no_action_preserves_language() {
         // The synthesized identity stays in the TypeScript-family namespace
         // while the record reports the producer language.
         assert!(
-            record.canonical_gap_id.starts_with("gap:typescript:src/discount.js:"),
+            record
+                .canonical_gap_id
+                .starts_with("gap:typescript:src/discount.js:"),
             "{language}: {}",
             record.canonical_gap_id
         );
@@ -2347,7 +2349,10 @@ fn check_output_typescript_family_repair_packet_preserves_language() -> Result<(
             } else {
                 "gap:typescript:check-output:item_0".to_string()
             };
-            assert_eq!(record.canonical_gap_id, expected, "{language} {supplied_id}");
+            assert_eq!(
+                record.canonical_gap_id, expected,
+                "{language} {supplied_id}"
+            );
             assert_eq!(record.gap_id, format!("gap:pr:{expected}"));
         }
     }
@@ -2356,7 +2361,9 @@ fn check_output_typescript_family_repair_packet_preserves_language() -> Result<(
         .map_err(|error| format!("parse TypeScript fixture: {error}"))?;
     mismatched["findings"][0]["language"] = Value::from("javascript");
     assert!(
-        check_output_ledger(mismatched.to_string()).records.is_empty(),
+        check_output_ledger(mismatched.to_string())
+            .records
+            .is_empty(),
         "a packet/finding language mismatch must fail closed"
     );
     Ok(())
