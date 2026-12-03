@@ -10335,6 +10335,10 @@ tests = [
   "crates/ripr/src/app/receipt/tests.rs::receipt_check_cross_reference_not_available_when_ledger_absent",
   "crates/ripr/src/app/receipt/tests.rs::receipt_check_ok_when_gap_present",
   "crates/ripr/tests/cli_smoke.rs::receipt_check_orphan_exits_nonzero",
+  "crates/ripr/src/app/receipt/tests.rs::failure_advice_is_state_specific",
+  "crates/ripr/tests/receipt_cross_ref_advice.rs::mismatch_advice_names_the_ledger_id_and_the_rewrite_passes",
+  "crates/ripr/tests/receipt_cross_ref_advice.rs::mismatch_advice_does_not_offer_a_rewrite_that_cannot_pass",
+  "crates/ripr/tests/receipt_cross_ref_advice.rs::orphan_advice_names_the_id_and_the_delete_exit",
   "crates/ripr/src/output/gap_decision_ledger/tests.rs::ledger_summary_does_not_emit_fabricated_receipt_state_counts",
 ]
 fixtures = []

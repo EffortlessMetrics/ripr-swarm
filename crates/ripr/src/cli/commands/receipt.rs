@@ -6,7 +6,7 @@
 
 use crate::app::receipt::{
     RECEIPT_SCHEMA_VERSION, ReceiptCheckOptions, ReceiptCrossRefResult, ReceiptWriteOptions,
-    check_receipt, receipt_out_path, validate_current_head, write_receipt,
+    check_receipt_report, receipt_out_path, validate_current_head, write_receipt,
 };
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
@@ -100,7 +100,7 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // The missing-selector refusal is a required-flag error, not an unusable
     // input, and stays with the required-flag owner.
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
-    let (msg, cross_ref) = check_receipt(&opts).map_err(|message| {
+    let report = check_receipt_report(&opts).map_err(|message| {
         if names_a_receipt {
             crate::cli::usage_refusal::input_unusable(None, &message)
         } else {
@@ -110,41 +110,22 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     if opts.json {
         // Machine-readable mode: one JSON document carrying the typed
         // cross-reference verdict. The human sentence stays the default.
-        let rendered = render_receipt_check_json(&msg, &cross_ref)?;
+        let rendered = render_receipt_check_json(&report.message, &report.cross_ref)?;
         print!("{rendered}");
     } else {
-        println!("{msg}");
+        println!("{}", report.message);
     }
 
     // Non-zero exit when the cross-reference reveals a real problem
-    // (orphan_receipt or receipt_gap_mismatch).
-    if cross_ref.is_error() {
+    // (orphan_receipt or receipt_gap_mismatch). The advice is state-specific
+    // and names the ids compared (#16511).
+    if let Some(advice) = report.failure_advice() {
         return Err(format!(
-            "receipt cross-reference failed: {}; {}",
-            cross_ref.as_str(),
-            cross_ref_failure_advice(&cross_ref)
+            "receipt cross-reference failed: {}; {advice}",
+            report.cross_ref.as_str()
         ));
     }
     Ok(())
-}
-
-/// State-specific remediation for a failed cross-reference (#16511).
-///
-/// Regenerating a receipt under the same id, or passing `--gap`, reproduces
-/// the identical failure for both states, so neither is prescribed. Deleting
-/// the stale receipt is the exit to the designed `receipt_missing` state.
-fn cross_ref_failure_advice(cross_ref: &ReceiptCrossRefResult) -> &'static str {
-    match cross_ref {
-        ReceiptCrossRefResult::OrphanReceipt => {
-            "no gap in the ledger matches the receipt's canonical_gap_id; add that gap to the ledger, or delete the stale receipt file (a missing receipt is the `receipt_missing` state)"
-        }
-        ReceiptCrossRefResult::ReceiptGapMismatch => {
-            "the receipt's canonical_gap_id differs from the ledger's fingerprint for that gap; write a new receipt with `ripr receipt write --gap <ledger canonical id>`, or delete the stale receipt file"
-        }
-        ReceiptCrossRefResult::NotAvailable | ReceiptCrossRefResult::ReceiptOk => {
-            "no cross-reference failure to repair"
-        }
-    }
 }
 
 /// Render the `ripr receipt check --json` document: the typed cross-reference
