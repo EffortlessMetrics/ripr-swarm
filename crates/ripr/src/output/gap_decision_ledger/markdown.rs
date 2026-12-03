@@ -1,0 +1,248 @@
+//! Markdown rendering of the gap decision ledger.
+//!
+//! Imported values (paths, owners, ids, commands, warnings) go through the
+//! shared Markdown owner so the report shows them exactly: a code span keeps
+//! the backticks and pipes of a command, and bare text cannot open raw HTML
+//! or notify an account.
+
+use super::{
+    GapDecisionLedgerReport, GapRecord, eligible_projection_names, fallback_gap_id, non_empty,
+};
+use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
+use crate::output::markdown::{code_span, inline_prose};
+use serde_json::Value;
+
+pub(crate) fn render_gap_decision_ledger_markdown(report: &GapDecisionLedgerReport) -> String {
+    let mut out = String::new();
+    out.push_str("# RIPR Gap Decision Ledger\n\n");
+    out.push_str(&format!("Status: {}\n\n", md_code(&report.status)));
+    out.push_str(&format!("Root: {}\n\n", md_code(&report.root)));
+    if let Some(origin) = &report.check_output_provenance {
+        let source_root = origin
+            .get("root")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        let subject_limit = origin
+            .get("source_subject_unavailable")
+            .and_then(Value::as_str)
+            .unwrap_or("not recorded");
+        out.push_str(&format!(
+            "Check-output producer root: {}; producer subject limitation: {}. These are provenance disclosures, not complete corpus currentness.\n\n",
+            md_code(source_root), md_code(subject_limit)
+        ));
+    }
+    out.push_str("Authority: gate-decision artifacts own pass/fail authority. This report is advisory projection input.\n\n");
+    if let Some(outcome) = &report.analysis_outcome {
+        let complete = outcome
+            .get("analysis_complete")
+            .and_then(Value::as_bool)
+            .map_or_else(|| "not_available".to_string(), |value| value.to_string());
+        let kind = outcome
+            .pointer("/outcome/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("not_available");
+        out.push_str(&format!(
+            "Analysis complete: {}; analysis outcome: {}\n\n",
+            md_code(&complete),
+            md_code(kind)
+        ));
+        // #9010: a budget-bounded check document says so beside the verdict.
+        if outcome.get("document_complete").and_then(Value::as_bool) == Some(false) {
+            out.push_str(
+                "Document complete: `false` (findings array bounded by the byte budget)\n\n",
+            );
+        }
+    }
+    // #5203: a ledger derived from a bounded run says so in the human
+    // surface too, naming each propagated run state.
+    if let Some(limitations) = report.run_limitations.as_ref().and_then(Value::as_array) {
+        let states = limitations
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .get("run_status")
+                    .and_then(Value::as_str)
+                    .or_else(|| entry.get("category").and_then(Value::as_str))
+            })
+            .collect::<Vec<_>>();
+        if !states.is_empty() {
+            out.push_str(&format!(
+                "Run limitations (propagated from the source run): {}\n\n",
+                md_code(&states.join(", "))
+            ));
+        }
+    }
+
+    out.push_str("## Summary\n\n");
+    out.push_str(&format!("- Records: `{}`\n", report.summary.records_total));
+    out.push_str(&format!(
+        "- Repairable: `{}`; static limitations: `{}`; no action: `{}`; missing artifacts: `{}`\n",
+        report.summary.repairable_total,
+        report.summary.static_limitation_total,
+        report.summary.no_action_total,
+        report.summary.missing_artifact_total
+    ));
+    out.push_str(&format!(
+        "- Projections: PR comments=`{}`, gate candidates=`{}`, agent packets=`{}`\n",
+        report.summary.projection_pr_comment_eligible,
+        report.summary.projection_gate_candidate,
+        report.summary.projection_agent_packet_eligible
+    ));
+    out.push_str(&format!(
+        "- Badge targets: ripr 0=`{}`, ripr+=`{}`\n",
+        report.summary.ripr_zero_target_count, report.summary.ripr_plus_target_count
+    ));
+    out.push_str(&format!(
+        "- Receipts: improved=`{}`, unchanged_after_attempt=`{}`\n",
+        report.summary.receipt_improved_total, report.summary.receipt_unchanged_after_attempt_total
+    ));
+    out.push_str(&format!(
+        "- Output-contract gaps: `{}`; preview ineligible: `{}`\n\n",
+        report.summary.missing_output_contract_total, report.summary.preview_ineligible_total
+    ));
+
+    if !report.warnings.is_empty() {
+        out.push_str("## Warnings\n\n");
+        for warning in &report.warnings {
+            out.push_str(&format!("- {}\n", md_inline(warning)));
+        }
+        out.push('\n');
+    }
+
+    out.push_str("## Records\n\n");
+    if report.records.is_empty() {
+        // #5264: name the two different empty states. `blocked` means the
+        // input could not be read; `no_records` means the input parsed but
+        // nothing projected to gap records (the warnings section above names
+        // the route coverage when a valid check output carried findings).
+        if report.status == "blocked" {
+            out.push_str(
+                "No gap records could be read from the input; see the warnings above.\n\n",
+            );
+        } else {
+            out.push_str(
+                "No gap records were derived from the input; see the warnings above for the reason.\n\n",
+            );
+        }
+    } else {
+        for record in &report.records {
+            render_record_markdown(record, &mut out);
+        }
+    }
+
+    out.push_str("## Limits\n\n");
+    for limit in &report.limits {
+        out.push_str(&format!("- {}\n", md_inline(limit)));
+    }
+    out
+}
+
+pub(super) fn render_record_markdown(record: &GapRecord, out: &mut String) {
+    out.push_str(&format!("### {}\n\n", md_code(&fallback_gap_id(record))));
+    out.push_str(&format!(
+        "- Kind: {}; scope: {}; policy: {}; repairability: {}\n",
+        md_code(&record.kind),
+        md_code(&record.scope),
+        md_code(&record.policy_state),
+        md_code(&record.repairability)
+    ));
+    out.push_str(&format!(
+        "- Evidence: {} / {}; language: {} / {}\n",
+        md_code(&record.evidence_class),
+        md_code(&record.gap_state),
+        md_code(&record.language),
+        md_code(&record.language_status)
+    ));
+    if let Some(anchor) = &record.anchor {
+        out.push_str(&format!(
+            "- Anchor: {}{}{}\n",
+            md_code(anchor.file.as_deref().unwrap_or("unknown")),
+            anchor
+                .line
+                .map(|line| format!(":{line}"))
+                .unwrap_or_default(),
+            anchor
+                .owner
+                .as_ref()
+                .map(|owner| format!(" owner {}", md_code(owner)))
+                .unwrap_or_default()
+        ));
+    }
+    if let Some(seam_id) = record.seam_id.as_deref().and_then(non_empty) {
+        out.push_str(&format!("- Seam: {}\n", md_code(seam_id)));
+    }
+    if let Some(route) = &record.repair_route {
+        out.push_str(&format!(
+            "- Repair: {}{}\n",
+            md_code(&route.route_kind),
+            route
+                .target_file
+                .as_ref()
+                .map(|target| format!(" in {}", md_code(target)))
+                .unwrap_or_default()
+        ));
+        if let Some(assertion) = &route.assertion_shape {
+            out.push_str(&format!(
+                "- Assertion or observer: {}\n",
+                md_code(assertion)
+            ));
+        }
+        if let Some(command) = route.inspection_command.as_deref().and_then(non_empty) {
+            out.push_str(&format!("- Inspect: {}\n", md_code(command)));
+        }
+    }
+    let eligible = eligible_projection_names(record);
+    if !eligible.is_empty() {
+        let names = eligible
+            .iter()
+            .map(|name| md_code(name))
+            .collect::<Vec<_>>();
+        out.push_str(&format!("- Eligible projections: {}\n", names.join(", ")));
+    }
+    if command_displays_are_complete(&record.verification_commands) {
+        out.push_str("- Verify:\n");
+        for command in &record.verification_commands {
+            out.push_str(&format!("  - {}\n", md_code(command)));
+        }
+    } else if !record.verification_commands.is_empty() {
+        out.push_str("- Verify: `unavailable_incomplete_command_list`\n");
+    }
+    if !record.regeneration_commands.is_empty() {
+        out.push_str("- Regenerate:\n");
+        for command in &record.regeneration_commands {
+            out.push_str(&format!("  - {}\n", md_code(command)));
+        }
+    }
+    if let Some(command) = record
+        .receipt_command
+        .as_deref()
+        .filter(|command| command_display_is_nonblank(command))
+    {
+        out.push_str("- Receipt:\n");
+        out.push_str(&format!("  - {}\n", md_code(command)));
+    }
+    if let Some(receipt) = &record.receipt {
+        out.push_str(&format!(
+            "- Receipt movement: {}\n",
+            md_code(receipt.movement.as_deref().unwrap_or("unknown"))
+        ));
+    }
+    out.push('\n');
+}
+
+/// Imported text in a bare list item or sentence: `<` cannot open raw HTML,
+/// `@name` cannot notify an account and a line ending cannot start a block.
+/// `inline_prose` keeps only parser-confirmed code spans, so a backtick inside
+/// a link destination cannot hide a later tag or mention (#15127).
+fn md_inline(value: &str) -> String {
+    inline_prose(value)
+}
+
+/// Imported value as an inline code span that reads back as exactly `value`
+/// (line endings become spaces). The report has no table, so `|` stays bare.
+fn md_code(value: &str) -> String {
+    code_span(value)
+}
+
+#[cfg(test)]
+mod tests;

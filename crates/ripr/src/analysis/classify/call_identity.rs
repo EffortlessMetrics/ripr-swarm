@@ -19,7 +19,9 @@
 //!   at the test body's top level, then each enclosing module's own `use`
 //!   items and item definitions, following `use super::*` outward and
 //!   reading other globs. A binding inside a nested block of the test leaves
-//!   every call of that name unsettled.
+//!   every call of that name unsettled. A `const`, `static` or tuple
+//!   `struct` of the name in one of those scopes is what the bare call runs,
+//!   so the call settles away from every definition (#14087).
 //!
 //! A call settles on the owner only when the spelled path matches the
 //! owner and nothing else. It settles on another definition only when it
@@ -88,6 +90,11 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+mod rename_spellings;
+
+/// `(bare name, enum name, test file)`.
+type EnumVariantValueKey = (String, String, std::path::PathBuf);
+
 /// Per-index memos for the call-identity family (#7716 residual).
 ///
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
@@ -107,6 +114,8 @@ pub(crate) struct CallIdentityMemos {
     /// scope parses then serve every probe and every pin of the run instead
     /// of dying with each construction.
     identities: Mutex<SharedIdentities>,
+    pub(super) bound_integer_names_by_file:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
@@ -122,6 +131,16 @@ pub(crate) struct CallIdentityMemos {
     /// candidate index, the seam walk, the receiver owner above, the seam
     /// inventory). Keyed by the index state it was computed under.
     pub(super) macro_site_scans: super::owner_pin::SharedMacroScans,
+    /// #13754: every `matches` binding site in the workspace, for the
+    /// `assert!(matches!(..))` argument check. Parsed once per index, not once
+    /// per owner-pin syntax instance, so the diff pass, the seam walk and
+    /// every other instance over this index share one corpus scan.
+    pub(super) matches_binding_sites: std::sync::OnceLock<
+        Vec<(
+            std::path::PathBuf,
+            crate::analysis::syntax::MacroBindingSite,
+        )>,
+    >,
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
@@ -158,6 +177,13 @@ pub(crate) struct CallIdentityMemos {
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
     rebound_scans: std::sync::atomic::AtomicUsize,
+    /// #16277: whether any indexed file exports a macro under a std macro's
+    /// name, read once per index rather than once per renamed-call query.
+    std_macro_export: std::sync::OnceLock<bool>,
+    /// #16277: how many workspace `macro_export` inventory scans ran on this
+    /// index. Test-only: repeated queries must reuse the first scan.
+    #[cfg(test)]
+    std_macro_export_scans: std::sync::atomic::AtomicUsize,
     /// #8917: whether a type name carries a unique workspace `Default` derive.
     pub(in crate::analysis) type_derives_default: Mutex<BTreeMap<String, bool>>,
     /// Exact-source, requested-name binding scans used by the closed assertion
@@ -193,13 +219,43 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
+    /// Whether a bare name in one test file is an imported unit variant of
+    /// one enum (#12940). The receiver check asks this for every bare
+    /// receiver of every (owner, test) pair, and each answer parses the
+    /// declaring file and walks it for the enum. It depends only on the
+    /// indexed sources and the three names.
+    enum_variant_values: Mutex<BTreeMap<EnumVariantValueKey, bool>>,
+    /// Positions in [`RustIndex::functions`] order of every function, keyed by
+    /// its name without a `r#` prefix, built once per index so a per-(seam,
+    /// test) free-function lookup reads one bucket instead of every function.
+    functions_by_unraw_name: std::sync::OnceLock<std::collections::HashMap<String, Vec<usize>>>,
     /// #12886: the cross-file resolver for assertion-forwarding workspace
     /// macros, built on first use by a gap that needs it.
     assertion_wrapper_visibility:
         std::sync::OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
+    /// #15277: whether no workspace source may answer `.into()` another way
+    /// and the workspace is closed, read once per index by the `.into()`
+    /// through `From` reading.
+    into_workspace_clear: std::sync::OnceLock<bool>,
+    /// #15277: per `From` owner id, the file-level refusals of the `.into()`
+    /// reading, which depend on the owner and the indexed sources alone.
+    into_owner_clear: Mutex<BTreeMap<String, bool>>,
+    /// #11738: per test file, the text prefilters of the bare-call binding
+    /// checks, read once per file source instead of once per (owner, test).
+    file_spellings: rename_spellings::FileSpellingsMemo,
 }
 
 impl CallIdentityMemos {
+    /// The memoized bare-call prefilter spellings of `file`, read from its
+    /// indexed `source`.
+    fn file_spellings(
+        &self,
+        file: &std::path::Path,
+        source: &std::sync::Arc<str>,
+    ) -> std::sync::Arc<rename_spellings::FileSpellings> {
+        rename_spellings::file_spellings(&self.file_spellings, file, source)
+    }
+
     /// The memoized item bindings for `key`, computed by `compute` on first
     /// use (recomputed, not cached, if the lock is poisoned).
     pub(super) fn item_bindings(
@@ -255,6 +311,27 @@ impl CallIdentityMemos {
         answer
     }
 
+    /// Positions (in [`RustIndex::functions`] order) of the functions whose
+    /// name, `r#` prefix removed, is `unraw_name`; ascending.
+    pub(super) fn function_positions_named<'m>(
+        &'m self,
+        index: &RustIndex,
+        unraw_name: &str,
+    ) -> &'m [usize] {
+        self.functions_by_unraw_name
+            .get_or_init(|| {
+                let mut by_name: std::collections::HashMap<String, Vec<usize>> =
+                    std::collections::HashMap::new();
+                for (position, function) in index.functions().iter().enumerate() {
+                    let name = function.name.strip_prefix("r#").unwrap_or(&function.name);
+                    by_name.entry(name.to_string()).or_default().push(position);
+                }
+                by_name
+            })
+            .get(unraw_name)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The memoized std-impl source answer for (`trait_name`, `head`),
     /// computed by `compute` on first use (recomputed, not cached, if the
     /// lock is poisoned).
@@ -292,6 +369,33 @@ impl CallIdentityMemos {
         let answer = compute();
         if let Ok(mut cache) = self.sole_type_declarers.lock() {
             cache.insert(name.to_string(), answer.clone());
+        }
+        answer
+    }
+
+    /// The memoized answer for one `(name, enum, test file)` variant query,
+    /// computed by `compute` on first use (recomputed, not cached, if the
+    /// lock is poisoned).
+    pub(super) fn enum_variant_value(
+        &self,
+        name: &str,
+        enum_name: &str,
+        test_file: &std::path::Path,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (
+            name.to_string(),
+            enum_name.to_string(),
+            test_file.to_path_buf(),
+        );
+        if let Ok(cache) = self.enum_variant_values.lock()
+            && let Some(found) = cache.get(&key)
+        {
+            return *found;
+        }
+        let answer = compute();
+        if let Ok(mut cache) = self.enum_variant_values.lock() {
+            cache.insert(key, answer);
         }
         answer
     }
@@ -415,6 +519,19 @@ impl std::fmt::Debug for CallIdentityMemos {
 /// off) and how the package splits `src/` between its crates.
 struct PackageCallIdentityShape {
     remaps_module_paths: bool,
+    /// A `tests/` file remaps only modules of its own directory
+    /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
+    /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
+    remaps_test_modules: bool,
+    /// A file of the package invokes `include!`, which can compile another
+    /// file's items (a `tests/` file into the library, a `src/` file into an
+    /// integration test) into a crate its location does not show.
+    includes_source: bool,
+    /// A `#[path]` of the package may name a file outside the directory of
+    /// the file that declares it ([`path_literals_stay_below`]), so it can
+    /// mount a `tests/` file into the library or a `src/` file into an
+    /// integration test.
+    mounts_outside_directory: bool,
     layout: CrateLayout,
 }
 
@@ -427,17 +544,37 @@ struct PackageCallIdentityShape {
 fn scan_call_identity_shapes(
     index: &RustIndex,
 ) -> BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>> {
-    let mut remaps: BTreeMap<Option<String>, bool> = BTreeMap::new();
+    // Per package: (a `#[path]` that may move any module, a `#[path]` that
+    // only rearranges an integration-test crate).
+    let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
+    let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
+    let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
     let mut mains: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
     for (path, facts) in index.files().iter() {
-        let package = package_key(path);
-        let remapped = remaps.entry(package.clone()).or_insert(false);
-        if !*remapped
-            && has_path_attribute(&facts.data().source)
+        let package = package_key_in(index, path);
+        remaps.entry(package.clone()).or_insert((false, false));
+        if source_includes_a_file(&facts.data().source) {
+            includes.insert(package.clone());
+        }
+        if has_path_attribute(&facts.data().source)
+            && !path_literals_stay_below(&facts.data().source)
+        {
+            mounts.insert(package.clone());
+        }
+        if has_path_attribute(&facts.data().source)
             && !path_attributes_only_select_cfg_alternatives(&facts.data().source)
         {
-            *remapped = true;
+            // A `tests/` file whose remaps stay in its own directory can only
+            // rearrange that integration-test crate (#12771).
+            let in_tests =
+                under_tests_dir(path) && path_attributes_stay_in_test_dir(&facts.data().source);
+            let flags = remaps.entry(package.clone()).or_insert((false, false));
+            if in_tests {
+                flags.1 = true;
+            } else {
+                flags.0 = true;
+            }
         }
         if under_tests_dir(path) {
             continue;
@@ -458,7 +595,7 @@ fn scan_call_identity_shapes(
     // already holds every package with an indexed file.
     remaps
         .into_iter()
-        .map(|(package, remaps_module_paths)| {
+        .map(|(package, (remaps_module_paths, remaps_test_modules))| {
             let lib = libs.get(&package).cloned().unwrap_or_default();
             let main = mains.get(&package).cloned().unwrap_or_default();
             let declared = |sources: Vec<std::sync::Arc<str>>| match sources.as_slice() {
@@ -470,6 +607,9 @@ fn scan_call_identity_shapes(
                 (!lib.is_empty() && !main.is_empty()).then(|| (declared(lib), declared(main)));
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
+                remaps_test_modules,
+                includes_source: includes.contains(&package),
+                mounts_outside_directory: mounts.contains(&package),
                 layout: CrateLayout {
                     package: package.clone(),
                     roots,
@@ -482,6 +622,31 @@ fn scan_call_identity_shapes(
 }
 
 impl CallIdentityMemos {
+    /// #15277: the memoized workspace verdict of the `.into()` reading.
+    pub(super) fn conversion_workspace_clear(&self, compute: impl FnOnce() -> bool) -> bool {
+        *self.into_workspace_clear.get_or_init(compute)
+    }
+
+    /// #15277: the memoized file-level verdict of the `.into()` reading for
+    /// the `From` owner `owner_id` (recomputed, not cached, if the lock is
+    /// poisoned).
+    pub(super) fn conversion_owner_clear(
+        &self,
+        owner_id: &str,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        if let Ok(cache) = self.into_owner_clear.lock()
+            && let Some(&found) = cache.get(owner_id)
+        {
+            return found;
+        }
+        let clear = compute();
+        if let Ok(mut cache) = self.into_owner_clear.lock() {
+            cache.insert(owner_id.to_string(), clear);
+        }
+        clear
+    }
+
     /// Forget every memo: an index mutation (a new or replaced file, new
     /// functions) can change both the workspace shape answers and each
     /// owner's rival set, so a memo computed earlier must not survive it.
@@ -529,6 +694,9 @@ fn call_identity_shape(
             // replaces both answered `false`/no-roots for this case.
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
+                remaps_test_modules: false,
+                includes_source: false,
+                mounts_outside_directory: false,
                 layout: CrateLayout {
                     package: package.map(str::to_string),
                     roots: None,
@@ -641,9 +809,18 @@ enum Matches {
     Some(BTreeSet<usize>),
 }
 
+/// Stands in [`Matches::Some`] for a binding that is none of the indexed
+/// definitions: a `const`, `static` or tuple-`struct` item of the name.
+const ELSEWHERE: usize = usize::MAX;
+
 impl Matches {
     fn none() -> Self {
         Self::Some(BTreeSet::new())
+    }
+
+    /// The name is bound to an item that is not one of the definitions.
+    fn elsewhere() -> Self {
+        Self::Some(BTreeSet::from([ELSEWHERE]))
     }
 
     fn union(self, other: Self) -> Self {
@@ -695,7 +872,7 @@ impl OwnerCallIdentity {
             owner_crate: None,
             layout: CrateLayout::default(),
             owner_file: helper.file.clone(),
-            owner_package: package_key(&helper.file),
+            owner_package: package_key_in(index, &helper.file),
             definitions,
             memo: Mutex::new(BTreeMap::new()),
         })
@@ -758,8 +935,8 @@ impl OwnerCallIdentity {
         if owner.item.container != FunctionContainer::Free {
             return None;
         }
-        let owner_path = definition_module_path(owner)?;
-        let owner_package = package_key(&owner.file);
+        let owner_path = definition_module_path_in(index, owner)?;
+        let owner_package = package_key_in(index, &owner.file);
         let owner_absolute = super::related_tests::path_is_absolute_form(&owner.file);
         let mut rivals = Vec::new();
         for function in same_named {
@@ -774,31 +951,29 @@ impl OwnerCallIdentity {
                 // A mixed index cannot be told apart by package: rule off.
                 return None;
             }
-            if package_key(&function.file) == owner_package {
+            if package_key_in(index, &function.file) == owner_package {
                 rivals.push(function);
             }
         }
-        if (rivals.is_empty() && !solo)
-            || package_remaps_module_paths(index, owner_package.as_deref())
-        {
+        if (rivals.is_empty() && !solo) || package_remaps_owner_module_paths(index, owner) {
             return None;
         }
         let layout = CrateLayout::new(index, owner_package.as_deref());
-        let CrateClass::Crate(owner_crate) = layout.classify(&owner.file) else {
+        let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
             return None;
         };
         let mut definitions = vec![Some(owner_path)];
         for function in rivals {
             match function.item.container {
                 FunctionContainer::Free if function.item.has_body => {
-                    match layout.classify(&function.file) {
+                    match layout.classify(index, &function.file) {
                         // Only a library-shaped `src/` module is ambiguous,
                         // and it may compose into either root's crate.
                         CrateClass::Ambiguous if owner_crate == "lib" || owner_crate == "main" => {
                             return None;
                         }
                         CrateClass::Crate(class) if class == owner_crate => {
-                            definitions.push(definition_module_path(function));
+                            definitions.push(definition_module_path_in(index, function));
                         }
                         _ => {}
                     }
@@ -827,12 +1002,16 @@ impl OwnerCallIdentity {
     /// Another crate's definition (an integration test's or a binary's
     /// root, an `extern` declaration without a body) is not settled here
     /// and keeps competing.
-    pub(in crate::analysis) fn settles(&self, function: &FunctionSummary) -> bool {
+    pub(in crate::analysis) fn settles(
+        &self,
+        index: &RustIndex,
+        function: &FunctionSummary,
+    ) -> bool {
         function.name == self.name
             && function.item.container == FunctionContainer::Free
             && function.item.has_body
-            && package_key(&function.file) == self.owner_package
-            && self.layout.class(&function.file) == self.owner_crate
+            && package_key_in(index, &function.file) == self.owner_package
+            && self.layout.class(index, &function.file) == self.owner_crate
     }
 
     /// What `test`'s calls of the owner's name settle on, taken together:
@@ -964,10 +1143,10 @@ impl OwnerCallIdentity {
         // modules only from the owner's own crate: same package, same crate
         // within it.
         let same_crate = self.owner_crate.is_some()
-            && self.layout.class(&test.file) == self.owner_crate
-            && package_key(&test.file) == self.owner_package;
+            && self.layout.class(index, &test.file) == self.owner_crate
+            && package_key_in(index, &test.file) == self.owner_package;
         TestScope {
-            file_segments: file_module_segments(&test.file).filter(|_| same_crate),
+            file_segments: file_module_segments_in(index, &test.file).filter(|_| same_crate),
             scopes,
             crate_names: self.own_crate_names(test, index),
         }
@@ -1045,7 +1224,7 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = scope.clone();
+                                let mut import_scope = NameScope::clone(scope);
                                 import_scope.imports.retain(|import| {
                                     !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
                                 });
@@ -1063,6 +1242,20 @@ impl OwnerCallIdentity {
                     matches = matches.union(found);
                 }
                 return from_globs.union(matches);
+            }
+            if scope.value_items.contains(name) {
+                // A `const`, `static` or tuple `struct` of the name binds the
+                // bare call to itself (#14087). A module that also holds a
+                // placed `fn` of the name (a `cfg` alternative) keeps both
+                // readings; a function body's item is never the module's.
+                let item = Matches::elsewhere();
+                let here = match base {
+                    Some(base) if !scope.fn_body && self.module_is_placed(base) => {
+                        item.union(self.matches_module(Some(base.to_vec())))
+                    }
+                    _ => item,
+                };
+                return from_globs.union(here);
             }
             if scope.defines.contains(name) {
                 return from_globs.union(self.matches_module(base.map(<[String]>::to_vec)));
@@ -1301,7 +1494,146 @@ fn join(left: &[String], right: &[String]) -> Vec<String> {
 /// [`file_module_segments`] reads. A raw scan: a match inside a string or
 /// comment only switches the rule off.
 fn package_remaps_module_paths(index: &RustIndex, package: Option<&str>) -> bool {
-    call_identity_shape(index, package).remaps_module_paths
+    let shape = call_identity_shape(index, package);
+    shape.remaps_module_paths || shape.remaps_test_modules
+}
+
+/// Whether a `#[path]` in `package` may move a module path of `owner`'s
+/// crate: any remap outside `tests/`, or a `tests/` remap when the owner
+/// itself lives under `tests/` (#12771).
+fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    let shape = call_identity_shape(index, package_key_in(index, &owner.file).as_deref());
+    shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
+}
+
+/// Whether `source` invokes `include!` (not `include_str!` or
+/// `include_bytes!`, which yield a value and no item). A source that
+/// mentions the word and does not parse cleanly counts.
+fn source_includes_a_file(source: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("include") {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            call.path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_none_or(|name| name.text().trim_start_matches("r#") == "include")
+        })
+}
+
+/// Whether `file`'s package compiles every file into the crate its location
+/// shows: no `#[path]` that leaves its directory and no `include!`.
+fn package_compiles_files_in_place(index: &RustIndex, file: &Path) -> bool {
+    let shape = call_identity_shape(index, package_key(file).as_deref());
+    !(shape.mounts_outside_directory || shape.includes_source)
+}
+
+/// Whether `test` is in an integration-test crate (a file under `tests/`)
+/// of a package that compiles every file in place, so it sees only what
+/// other crates export.
+pub(super) fn is_plain_integration_test(index: &RustIndex, test: &TestSummary) -> bool {
+    is_plain_integration_test_file(index, &test.file)
+}
+
+/// [`is_plain_integration_test`] for any function of the file.
+pub(super) fn is_plain_integration_test_file(index: &RustIndex, file: &Path) -> bool {
+    under_tests_dir(file) && package_compiles_files_in_place(index, file)
+}
+
+/// Whether every `path = ..` in `source` is followed by a string literal
+/// that stays below the declaring file's directory: not empty, not absolute,
+/// no drive, backslash or `..` segment. A raw scan, so a `#[path]` inside a
+/// macro body or a `cfg_attr` is read too; a `path =` with any other value
+/// fails closed, and one in a comment or string can only fail closed.
+fn path_literals_stay_below(source: &str) -> bool {
+    let mut rest = source;
+    while let Some(at) = rest.find("path") {
+        let before = &rest[..at];
+        let after = rest[at + "path".len()..].trim_start();
+        rest = &rest[at + "path".len()..];
+        if before.chars().next_back().is_some_and(is_ident_char) {
+            continue;
+        }
+        let Some(value) = after.strip_prefix('=') else {
+            continue;
+        };
+        if value.starts_with('=') {
+            continue;
+        }
+        let Some(literal) = value
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|text| text.split_once('"'))
+            .map(|(literal, _)| literal)
+        else {
+            return false;
+        };
+        if literal.is_empty()
+            || literal.starts_with('/')
+            || literal.contains(['\\', ':'])
+            || literal.split('/').any(|segment| segment == "..")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// #15932: whether `owner` is a module-level function or inherent method
+/// that only its own crate can name. A function that is not `pub` (private,
+/// `pub(crate)`, `pub(super)`, `pub(in ..)`) cannot be re-exported, so a call
+/// of its name in an integration test ([`is_plain_integration_test`]) runs
+/// some other function (`tokio::time::sleep`, not the crate-private
+/// `runtime::jspi::sleep`).
+///
+/// Answers `false`, keeping the name-only relation, whenever the files do
+/// not settle that: the owner is not a `src/` function with one readable
+/// declaration; a `#[path]` that leaves its directory or an `include!` in
+/// its package may compile a file into a crate its location does not show;
+/// or the owner, its `impl` or a module around it carries an attribute that
+/// may export or rewrite it (`#[no_mangle]`, `#[wasm_bindgen]`), or it
+/// declares a foreign ABI.
+pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
+    if !matches!(
+        owner.item.container,
+        FunctionContainer::Free | FunctionContainer::Inherent { .. }
+    ) || !owner.item.has_body
+        || under_tests_dir(&owner.file)
+        || crate_class(&owner.file).is_none()
+        || !package_compiles_files_in_place(index, &owner.file)
+    {
+        return false;
+    }
+    let Some(declaration) = super::transitive_reach::indexed_declaration(index, owner) else {
+        return false;
+    };
+    // Every inert attribute is a single-segment name; `unsafe(..)` reads as
+    // the attribute it wraps and `cfg_attr(..)` as itself, so neither is
+    // inert.
+    let inert = |attribute: ast::Attr| {
+        attribute
+            .simple_name()
+            .is_some_and(|name| name == "cfg" || super::reach::owner_attribute_is_inert(&name))
+    };
+    declaration
+        .visibility()
+        .is_none_or(|visibility| visibility.syntax().text() != "pub")
+        // A foreign ABI is called from outside Rust.
+        && declaration.abi().is_none()
+        && declaration
+            .syntax()
+            .ancestors()
+            .all(|node| node.children().filter_map(ast::Attr::cast).all(inert))
 }
 
 /// Whether every `#[path]` in `source` only selects between the two files of
@@ -1399,6 +1731,64 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
         })
 }
 
+/// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
+/// a module declaration whose literal stays below the declaring directory: no
+/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
+/// only mounts files below that directory into its integration-test crate, so
+/// it cannot move the module path of an owner or rival read from `src/`
+/// (a file mounted from a nested `src/` under `tests/` is classified by its
+/// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
+/// parse error or any other shape fails closed (`false`).
+fn path_attributes_stay_in_test_dir(source: &str) -> bool {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasAttrs},
+    };
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    if file
+        .syntax()
+        .descendants()
+        .filter_map(ast::TokenTree::cast)
+        .any(|tree| has_path_attribute(&tree.syntax().text().to_string()))
+    {
+        return false;
+    }
+    let mut accepted = 0usize;
+    for module in file.syntax().descendants().filter_map(ast::Module::cast) {
+        for attr in module.attrs() {
+            let text = attr.syntax().text().to_string();
+            if !attribute_sets_path(&text) {
+                continue;
+            }
+            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+            let Some(value) = compact
+                .strip_prefix("#[path=\"")
+                .and_then(|rest| rest.strip_suffix("\"]"))
+            else {
+                return false;
+            };
+            if value.is_empty()
+                || value.starts_with('/')
+                || value.contains(['\\', ':', '"'])
+                || value.split('/').any(|segment| segment == "..")
+            {
+                return false;
+            }
+            accepted += 1;
+        }
+    }
+    let total = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Attr::cast)
+        .filter(|attr| attribute_sets_path(&attr.syntax().text().to_string()))
+        .count();
+    accepted > 0 && total == accepted
+}
+
 pub(super) fn has_path_attribute(source: &str) -> bool {
     let bytes = source.as_bytes();
     let skip_space = |mut at: usize| {
@@ -1485,7 +1875,196 @@ pub(super) fn definition_module_path(function: &FunctionSummary) -> Option<Vec<S
 /// path of the module that holds its `impl` block (the segments before the
 /// first `impl ` segment); otherwise an impl member has no module-level path.
 fn module_path_of(function: &FunctionSummary, through_impl: bool) -> Option<Vec<String>> {
-    let mut path = file_module_segments(&function.file)?;
+    module_path_from(
+        file_module_segments(&function.file)?,
+        function,
+        through_impl,
+    )
+}
+
+/// [`definition_module_path`] that reads a manifest-declared `[lib] path`
+/// root (#14495). The file a package's `[lib] path` names is its library's
+/// crate root, so a definition there has the empty module path plus its
+/// inline modules. A crate root owns its directory the way `src/lib.rs`
+/// owns `src/`, so a file below the root's directory takes its segments
+/// relative to that directory (`source/pricing.rs` is `pricing` under
+/// `source/entry.rs`). A package with a `#[path]` remap keeps the rule off
+/// at the callers, as for the default layout. Every other file keeps the
+/// path-shape segments.
+pub(super) fn definition_module_path_in(
+    index: &RustIndex,
+    function: &FunctionSummary,
+) -> Option<Vec<String>> {
+    match custom_lib_root_reading(index, &function.file) {
+        CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
+        CustomRootReading::Unplaced => None,
+        CustomRootReading::NotBelowRoot => definition_module_path(function),
+    }
+}
+
+/// [`file_module_segments`] read the way [`definition_module_path_in`]
+/// reads definitions, so a test module's own path and the owner's path
+/// below a `[lib] path` root are compared in one reading (#14495 review).
+fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    match custom_lib_root_reading(index, file) {
+        CustomRootReading::Placed(segments) => Some(segments),
+        CustomRootReading::Unplaced => None,
+        CustomRootReading::NotBelowRoot => file_module_segments(file),
+    }
+}
+
+/// How a file reads against its package's `[lib] path` root (#14495).
+enum CustomRootReading {
+    /// The package has no custom root, or the file is not below it: the
+    /// path-shape reading applies.
+    NotBelowRoot,
+    /// The file's module segments below the root.
+    Placed(Vec<String>),
+    /// The file sits below the root, but which crate composes it is not
+    /// established, so it names no module path at all (fail-closed).
+    Unplaced,
+}
+
+/// A file below a custom library root: its package key and module segments.
+struct CustomRootPlacement {
+    package: Option<String>,
+    segments: Vec<String>,
+    /// The file sits under the package's own `src/` directory.
+    under_src: bool,
+    /// The file sits beside a binary root in a symlinked `src` directory.
+    shares_binary: bool,
+}
+
+fn custom_lib_root_reading(index: &RustIndex, file: &Path) -> CustomRootReading {
+    let Some(placement) = custom_lib_root_placement(index, file) else {
+        return CustomRootReading::NotBelowRoot;
+    };
+    // With `src/main.rs` and no `src/lib.rs`, the layout gives every `src/`
+    // module to the binary, whose paths start at `src/main.rs`, while the
+    // custom root may compose the same file as a library module. Neither
+    // reading is established, so neither names the owner (#14495 review).
+    // A root whose modules sit outside `src/` shares no file with the
+    // binary, so its files stay placed.
+    if placement.shares_binary {
+        return CustomRootReading::Unplaced;
+    }
+    if placement.under_src
+        && call_identity_shape(index, placement.package.as_deref())
+            .layout
+            .main_only
+    {
+        return CustomRootReading::Unplaced;
+    }
+    CustomRootReading::Placed(placement.segments)
+}
+
+/// [`package_key`] that reads a file below a custom library root as part of
+/// the package that declares the root: `core/source/pricing.rs` under
+/// `core/Cargo.toml`'s `[lib] path = "source/entry.rs"` is package `core/`,
+/// which the path shape cannot tell without a `src/` or `tests/` component
+/// (#14495).
+fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
+    match custom_lib_root_placement(index, file) {
+        Some(placement) => placement.package,
+        None => package_key(file),
+    }
+}
+
+/// The placement of `file` below its package's custom library root, or
+/// `None` when the package has no custom root or `file` is not under the
+/// root's module directory.
+fn custom_lib_root_placement(index: &RustIndex, file: &Path) -> Option<CustomRootPlacement> {
+    if super::related_tests::path_is_absolute_form(file) {
+        return None;
+    }
+    let custom = index.member_crates.custom_lib_path_root_of(file)?;
+    let normalized = super::related_tests::normalize_path(file);
+    let root = super::related_tests::normalize_path(&custom.crate_root);
+    let package = super::related_tests::normalize_path(&custom.package);
+    let package_prefix = if package.is_empty() {
+        String::new()
+    } else {
+        format!("{package}/")
+    };
+    let in_package = normalized.strip_prefix(&package_prefix)?;
+    let placed = |segments: Vec<String>| CustomRootPlacement {
+        package: (!package.is_empty()).then(|| package_prefix.clone()),
+        segments,
+        under_src: in_package.starts_with("src/"),
+        shares_binary: false,
+    };
+    if normalized == root {
+        return Some(placed(Vec::new()));
+    }
+    // Other targets' paths never hold the library's modules. They are fixed
+    // relative to the package directory, not to the root's directory, so a
+    // nested root keeps a `tests` or `main` module of its own (#14495 review).
+    if ["tests/", "benches/", "examples/", "src/bin/"]
+        .iter()
+        .any(|target| in_package.starts_with(target))
+        || matches!(in_package, "src/main.rs" | "build.rs")
+    {
+        return None;
+    }
+    let module_dir = super::related_tests::normalize_path(&custom.module_dir);
+    let directory = if module_dir.is_empty() {
+        String::new()
+    } else {
+        format!("{module_dir}/")
+    };
+    let body = normalized.strip_prefix(&directory)?;
+    // A symlinked `src` directory holds the binary targets too, under the
+    // name the link resolves to (#15909).
+    let linked_src = custom.module_dir != custom.package.join("src")
+        && custom.declared_root.parent() == Some(custom.package.join("src").as_path());
+    if linked_src && (body == "main.rs" || body.starts_with("bin/")) {
+        return None;
+    }
+    let mut segments: Vec<String> = body
+        .strip_suffix(".rs")?
+        .split('/')
+        .map(str::to_string)
+        .collect();
+    if segments.last().is_some_and(|last| last == "mod") {
+        segments.pop();
+    }
+    // Beside that binary root, a module file may belong to either crate. The
+    // literal `src/` layout scan cannot read the roots through the link, so
+    // read them here as `CrateLayout::classify` does: the module stays the
+    // library's only when the library root declares its first segment and
+    // the binary root readably does not (#16068). Anything else names no
+    // module path (fail-closed, #16042 review).
+    let shares_binary = linked_src
+        && index
+            .files()
+            .get(&custom.module_dir.join("main.rs"))
+            .is_some_and(|main| {
+                let declares = |source: Option<&str>, first: &str| {
+                    source
+                        .and_then(declared_first_segments)
+                        .map(|names| names.contains(first))
+                };
+                let lib = index.files().get(&custom.crate_root);
+                let first = segments.first().map(String::as_str).unwrap_or_default();
+                !matches!(
+                    (
+                        declares(lib.map(|lib| &*lib.data().source), first),
+                        declares(Some(&main.data().source), first),
+                    ),
+                    (Some(true), Some(false))
+                )
+            });
+    (!segments.is_empty()).then(|| CustomRootPlacement {
+        shares_binary,
+        ..placed(segments)
+    })
+}
+
+fn module_path_from(
+    mut path: Vec<String>,
+    function: &FunctionSummary,
+    through_impl: bool,
+) -> Option<Vec<String>> {
     let prefix = format!("{}::", crate::analysis::stable_path_text(&function.file));
     let rest = function.id.0.strip_prefix(&prefix)?;
     let mut segments: Vec<&str> = rest.split("::").collect();
@@ -1501,7 +2080,13 @@ fn module_path_of(function: &FunctionSummary, through_impl: bool) -> Option<Vec<
         }
         segments.truncate(at);
     }
-    path.extend(segments.into_iter().map(str::to_string));
+    // Scopes record plain names (`r#b` and `b` are one module), so the
+    // definition's path drops the raw prefix the parser id keeps.
+    path.extend(
+        segments
+            .into_iter()
+            .map(|segment| segment.strip_prefix("r#").unwrap_or(segment).to_string()),
+    );
     Some(path)
 }
 
@@ -1556,7 +2141,7 @@ pub(super) fn inherent_entry_type_identity(
         return None;
     }
     if !super::helper_transfer::is_identifier(self_ty)
-        || package_key(&owner.file).is_some()
+        || package_key_in(index, &owner.file).is_some()
         || package_remaps_module_paths(index, None)
         || super::owner_pin::target_root(&owner.file, index, &BTreeSet::new())?
             != Path::new("src/lib.rs")
@@ -1748,7 +2333,7 @@ impl OwnerCallIdentity {
         let Some(owner_module) = self.definitions.first().and_then(Option::as_ref) else {
             return false;
         };
-        let Some(file_module) = file_module_segments(&self.owner_file) else {
+        let Some(file_module) = file_module_segments_in(index, &self.owner_file) else {
             return false;
         };
         let data_types: BTreeSet<Vec<String>> = owner_tree
@@ -1937,8 +2522,8 @@ pub(super) fn unit_test_relative_import_names_entry(
         return false;
     }
     let normalized = super::related_tests::normalize_path(test_file);
-    if package_key(test_file).is_some()
-        || package_key(&entry.file).is_some()
+    if package_key_in(index, test_file).is_some()
+        || package_key_in(index, &entry.file).is_some()
         || super::related_tests::path_is_absolute_form(test_file)
         || under_tests_dir(test_file)
         || src_body(&normalized).is_none()
@@ -2195,7 +2780,7 @@ fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_onl
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let mut declarations = 0usize;
     for (path, facts) in index.files().iter() {
-        if package_key(path).is_some() || under_tests_dir(path) {
+        if package_key_in(index, path).is_some() || under_tests_dir(path) {
             continue;
         }
         // The library-only form (an imported entry) ignores binary roots: a
@@ -2258,7 +2843,7 @@ fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_onl
 }
 
 /// The package a file belongs to. A relative path keeps
-/// [`super::related_tests::package_prefix`] (`crates/<name>/`, the directory
+/// [`super::related_tests::package_prefix`] (`[<dirs>/]crates/<name>/`, the directory
 /// above `src/` or `tests/`, or `None` for the root package). That leaves an
 /// absolute path outside a `crates/` layout unscoped (#3235) and drops the
 /// workspace directory from an absolute `crates/<name>/`, so two packages
@@ -2338,7 +2923,15 @@ impl CrateLayout {
         }
     }
 
-    fn classify(&self, file: &Path) -> CrateClass {
+    fn classify(&self, index: &RustIndex, file: &Path) -> CrateClass {
+        // A file a custom library root places is that library's module, even
+        // outside `src/` (#14495); one whose crate is not established names
+        // none.
+        match custom_lib_root_reading(index, file) {
+            CustomRootReading::Placed(_) => return CrateClass::Crate("lib".to_string()),
+            CustomRootReading::Unplaced => return CrateClass::Ambiguous,
+            CustomRootReading::NotBelowRoot => {}
+        }
         let Some(shape) = crate_class(file) else {
             return CrateClass::Outside;
         };
@@ -2370,8 +2963,8 @@ impl CrateLayout {
 
     /// The file's crate; `None` outside the layout or when ambiguous, so it
     /// never equals a placed owner's crate.
-    fn class(&self, file: &Path) -> Option<String> {
-        match self.classify(file) {
+    fn class(&self, index: &RustIndex, file: &Path) -> Option<String> {
+        match self.classify(index, file) {
             CrateClass::Crate(class) => Some(class),
             CrateClass::Outside | CrateClass::Ambiguous => None,
         }
@@ -2431,6 +3024,24 @@ pub(super) fn under_tests_dir(file: &Path) -> bool {
     let normalized = super::related_tests::normalize_path(file);
     !(normalized.contains("/src/") || normalized.starts_with("src/"))
         && super::super::rust_index::is_test_file(file)
+}
+
+/// An integration-test crate root: a file under `tests/` ([`under_tests_dir`]),
+/// or the entry file of a `[[test]]` target whose manifest `path` puts it
+/// outside both `tests/` and `src/` (`checks/score.rs`, #15332), declared by
+/// the analysis root's own package (the one package whose path-shape key is
+/// `None`, like the file's). Only the declared entry file itself is
+/// admitted; a module it mounts keeps the path-shape reading. Without
+/// manifest authority the answer is the path-shape one.
+pub(super) fn integration_test_root(index: &RustIndex, file: &Path) -> bool {
+    if under_tests_dir(file) {
+        return true;
+    }
+    let normalized = super::related_tests::normalize_path(file);
+    !(normalized.contains("/src/") || normalized.starts_with("src/"))
+        && index
+            .member_crates
+            .is_declared_test_target_entry(file, true)
 }
 
 /// Module segments of a file below its crate root: `src/lib.rs` and
@@ -2504,6 +3115,18 @@ fn call_qualifiers(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
 /// [`call_qualifiers`] with each site's method-call flag, optionally counting
 /// method calls (`x.name(..)`, an empty qualifier) as sites.
 fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<String>>, bool)> {
+    call_site_offsets(body, name, with_methods)
+        .into_iter()
+        .map(|(qualifier, is_method, _)| (qualifier, is_method))
+        .collect()
+}
+
+/// [`call_sites`] with each site's byte offset of the name in `body`.
+fn call_site_offsets(
+    body: &str,
+    name: &str,
+    with_methods: bool,
+) -> Vec<(Option<Vec<String>>, bool, usize)> {
     let masked = mask_comments_and_strings(body);
     let mut calls = Vec::new();
     for (start, _) in masked.match_indices(name) {
@@ -2521,16 +3144,56 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         let head = masked[..start].trim_end();
         if head.ends_with('.') && !head.ends_with("..") {
             if with_methods {
-                calls.push((Some(Vec::new()), true));
+                calls.push((Some(Vec::new()), true, start));
             }
             continue;
         }
         if head_word(head) == "fn" {
             continue;
         }
-        calls.push((qualifier_before(head), false));
+        calls.push((qualifier_before(head), false, start));
     }
     calls
+}
+
+/// Byte ranges of `body` inside a `stringify!` token tree, whose tokens are
+/// never evaluated (#15278). `body` is read with comments and strings masked,
+/// so a delimiter inside either does not end the range; an unclosed tree runs
+/// to the end of `body`.
+fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
+    let masked = mask_comments_and_strings(body);
+    let bytes = masked.as_bytes();
+    let mut ranges = Vec::new();
+    for (start, _) in masked.match_indices("stringify") {
+        if ident_char_before(&masked, start) {
+            continue;
+        }
+        let rest = &masked[start + "stringify".len()..];
+        let Some(after_bang) = rest.trim_start().strip_prefix('!') else {
+            continue;
+        };
+        let open_at = masked.len() - after_bang.trim_start().len();
+        if !matches!(bytes.get(open_at), Some(b'(' | b'[' | b'{')) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = masked.len();
+        for (offset, byte) in bytes.iter().enumerate().skip(open_at) {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = offset + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges.push(open_at..end);
+    }
+    ranges
 }
 
 /// Whether a call of this name may have the function's container kind (#12234).
@@ -2562,17 +3225,17 @@ fn anchored_rest<'a>(
     test: &TestSummary,
     module: &'a [String],
 ) -> Option<&'a [String]> {
-    let owner_package = package_key(&owner.file);
+    let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    let CrateClass::Crate(owner_crate) = layout.classify(&owner.file) else {
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
         return None;
     };
     let (first, rest) = module.split_first()?;
     let anchored = if first == "crate" {
-        package_key(&test.file) == owner_package
+        package_key_in(index, &test.file) == owner_package
             && !under_tests_dir(&test.file)
             && !under_tests_dir(&owner.file)
-            && layout.class(&test.file).as_deref() == Some(owner_crate.as_str())
+            && layout.class(index, &test.file).as_deref() == Some(owner_crate.as_str())
     } else {
         own_crate_names_of(
             &owner.file,
@@ -2713,10 +3376,10 @@ fn own_crate_names_of(
     test: &TestSummary,
     index: &RustIndex,
 ) -> BTreeSet<String> {
-    let test_package = package_key(&test.file);
+    let test_package = package_key_in(index, &test.file);
     let same_package = test_package.as_deref() == owner_package;
     let mut names = BTreeSet::new();
-    if same_package && !under_tests_dir(&test.file) {
+    if same_package && !integration_test_root(index, &test.file) {
         return names;
     }
     // An integration test of the owner's own package names that package's
@@ -2728,8 +3391,20 @@ fn own_crate_names_of(
     if same_package && let Some(package) = owner_package {
         names.insert(package.to_string());
     }
-    let Some(owner_root) = super::owner_pin::target_root(owner_file, index, &BTreeSet::new())
-    else {
+    // A root reached through a symlink is indexed where the link lands, which
+    // no execution ancestry names; the manifests know it by the declared path
+    // (#15909).
+    let owner_root =
+        super::owner_pin::target_root(owner_file, index, &BTreeSet::new()).or_else(|| {
+            matches!(
+                custom_lib_root_reading(index, owner_file),
+                CustomRootReading::Placed(_)
+            )
+            .then(|| index.member_crates.custom_lib_path_root_of(owner_file))
+            .flatten()
+            .map(|custom| custom.declared_root)
+        });
+    let Some(owner_root) = owner_root else {
         // Without an established crate root the manifest-derived import
         // names are unavailable. Mirror the no-manifest-authority fallback
         // below so a crate-name import of the owner's own package never
@@ -2768,7 +3443,7 @@ fn own_crate_names_of(
 /// historic admission (#9218) — the import names the owner closely enough
 /// that no rival claims it. Declined calls supply no row; activation retains
 /// the unresolved identity.
-pub(super) fn qualified_owner_calls_resolve(
+pub(in crate::analysis) fn qualified_owner_calls_resolve(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
@@ -2898,6 +3573,221 @@ fn closure_param_shadowed(
     })
 }
 
+/// Whether a bare call of the owner's name in `test` settles on the owner
+/// through the shared identity authority, imports included (an integration
+/// test's `use package::owner`). Only a settled `Owner` answers yes; an
+/// unsettled or rival reading does not (#13700).
+pub(in crate::analysis) fn bare_owner_call_settles_on_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if let Some(identity) = shared_owner_call_identity(index, owner) {
+        return identity.resolve_call(test, index, &[]) == CallTarget::Owner;
+    }
+    shared_solo_owner_call_identity(index, owner).is_some_and(|identity| {
+        let scope = identity.test_scope(test, index);
+        identity.target_of(&identity.resolve_spelled(&[], &scope)) == CallTarget::Owner
+    })
+}
+
+/// #15278: whether some call site of the owner's name in `test` settles on
+/// the owner alone through the solo identity: a path spelled through a
+/// crate name the test's package imports the owner's library by
+/// (`wscore::discount(..)`), or an unshadowed bare call bound by an import
+/// from it. Each site is resolved on its own: a spelling inside a comment,
+/// a string or a `stringify!` token tree is not a site, and a bare call
+/// shadowed at its line by a local binding (`let discount = |p| ..;`) is
+/// refused. A call spelled through another crate (`pricing::discount(..)`)
+/// or bound by an import from one settles elsewhere, and an unsettled
+/// reading does not count. Only a free owner has such an identity.
+pub(in crate::analysis) fn test_call_settles_on_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_solo_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let body: &str = &test.body;
+    let quoted = stringify_ranges(body);
+    call_site_offsets(body, &owner.name, false)
+        .into_iter()
+        .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
+        .any(|(qualifier, _, at)| match qualifier {
+            None => false,
+            Some(segments) if segments.is_empty() => {
+                let line = test.start_line + body[..at].matches('\n').count();
+                !bare_call_shadowed_by_local(index, owner, test, line)
+                    && identity.resolve_call(test, index, &[]) == CallTarget::Owner
+            }
+            Some(segments) => identity.resolve_call(test, index, &segments) == CallTarget::Owner,
+        })
+}
+
+/// Whether `name`, read as the first segment of a path in a scope of
+/// `scopes`, is a crate that holds no indexed function (#16078): `std`,
+/// `core`, `alloc` or one of `dependencies`, with nothing in scope that may
+/// rebind it. With `follow_use`, a `use` that binds `name` is read through
+/// to its own first segment, one hop only. An explicit import shadows a
+/// glob of its scope, and a module's `use super::*;` is answered by the
+/// enclosing scope; any other glob may bind the name and fails open.
+fn names_other_crate(
+    name: &str,
+    scopes: &NameScopes,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+    follow_use: bool,
+) -> bool {
+    for (depth, scope) in scopes.scopes.iter().enumerate() {
+        if scope.block_binds(name)
+            || scope.defines.contains(name)
+            || scope.child_modules.contains(name)
+            || scope.local_bindings.contains_key(name)
+        {
+            return false;
+        }
+        let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
+        if !imports.is_empty() {
+            return follow_use
+                && imports.iter().all(|import| match import {
+                    UseBinding::Path(path) => path.first().is_some_and(|first| {
+                        path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
+                    }),
+                    UseBinding::Renamed(_) | UseBinding::Opaque => false,
+                });
+        }
+        // `use super::*;` brings in what the enclosing module binds, which
+        // the next scope answers; any other glob may bind the name unseen.
+        // The outermost scope is the file itself: its enclosing module sits
+        // in another file, which no scope here answers.
+        if !scope
+            .globs
+            .iter()
+            .all(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+            || (!scope.globs.is_empty() && (scope.fn_body || depth + 1 == scopes.scopes.len()))
+        {
+            return false;
+        }
+    }
+    (matches!(name, "std" | "core" | "alloc") && !dependencies.declared.contains(name))
+        || dependencies.foreign.contains(name)
+}
+
+/// The first path segment of the `use` item that holds offset `at` of
+/// `masked` (a body with comments and strings blanked), when `at` sits in
+/// one: `pricing` for either name in `use pricing::{discount, tax};`. A
+/// `use` that opens with `::` or a brace group has no single first segment
+/// and answers `None`, as does an offset outside any `use` item.
+fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
+    let before = &masked[..at];
+    let keyword = before
+        .rmatch_indices("use")
+        .map(|(start, _)| start)
+        .find(|start| {
+            !ident_char_before(before, *start)
+                && before[start + 3..].starts_with(char::is_whitespace)
+        })?;
+    // The keyword opens a statement, and only path text lies between it and
+    // the offset, so the offset is inside this item and not a later one.
+    let opens_statement = before[..keyword]
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_none_or(|c| matches!(c, ';' | '{' | '}'));
+    let path = before[keyword + 3..].trim_start();
+    let path_text_only = path.chars().all(|c| {
+        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
+    });
+    if !opens_statement || !path_text_only {
+        return None;
+    }
+    let end = path
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(path.len());
+    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| &path[..end])
+}
+
+/// #16078: whether every call site of the free owner's name in `test` names
+/// a crate that holds no indexed function: `std`, `core`, `alloc`, or a
+/// registry or git dependency of the test's package
+/// ([`MemberCrates::foreign_dependency_names`]). A qualified site names it
+/// through its first segment (`pricing::discount(..)`), directly or through
+/// the one `use` that binds that segment (`use std::thread;` for
+/// `thread::sleep(..)`); a bare site through the `use` that binds the name
+/// (`use pricing::discount;`). Such a test runs another function, whatever
+/// the owner is called.
+///
+/// Fail open, keeping the name-only reading: an unreadable qualifier or
+/// scope, a segment a local item, a nested block or a glob may bind, a
+/// renamed or unreadable import, a bare call no import binds, a mention of
+/// the name that is not a read call site (a function reference, a method
+/// call), and a test with no call site all answer `false`. A spelling inside `stringify!` is
+/// not a site.
+///
+/// [`MemberCrates::foreign_dependency_names`]: crate::analysis::facts::MemberCrates::foreign_dependency_names
+pub(super) fn test_calls_only_name_other_crates(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let body: &str = &test.body;
+    let quoted = stringify_ranges(body);
+    let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
+        .into_iter()
+        .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
+        .map(|(qualifier, _, at)| (qualifier, at))
+        .collect();
+    if read.is_empty() {
+        return false;
+    }
+    let scopes = index.proptest_name_scopes(test).or_else(|| {
+        index
+            .source_syntax
+            .get(index, &test.file)
+            .and_then(|syntax| syntax.name_scopes(test))
+    });
+    let Some(scopes) = scopes else {
+        return false;
+    };
+    let dependencies = index.member_crates.foreign_dependency_names(&test.file);
+    // A mention of the name that is not one of the read call sites (a
+    // function reference `let f = wscore::discount;`, a method call) may be
+    // how the test runs the owner. The sites then do not speak for the
+    // whole test, and it keeps the name-only reading. A `use` item whose
+    // path starts at another crate (`use pricing::discount;`) is not such a
+    // mention: it names that crate's item however it is then called.
+    let masked = mask_comments_and_strings(body);
+    let unread_mention = masked.match_indices(owner.name.as_str()).any(|(at, _)| {
+        !ident_char_before(&masked, at)
+            && !ident_char_at(&masked, at + owner.name.len())
+            && !quoted.iter().any(|range| range.contains(&at))
+            && !read.iter().any(|(_, site)| *site == at)
+            && !use_item_first_segment(&masked, at)
+                .is_some_and(|first| names_other_crate(first, &scopes, &dependencies, false))
+    });
+    if unread_mention {
+        return false;
+    }
+    let sites: Vec<Option<Vec<String>>> =
+        read.into_iter().map(|(qualifier, _)| qualifier).collect();
+    sites.iter().all(|site| match site.as_deref() {
+        None => false,
+        Some([]) => {
+            // A bare call is what a `use` of the name binds; with no such
+            // import the call keeps the name-only reading.
+            scopes
+                .scopes
+                .iter()
+                .any(|scope| scope.imports_of(&owner.name).next().is_some())
+                && names_other_crate(&owner.name, &scopes, &dependencies, true)
+        }
+        Some([first, ..]) => names_other_crate(first, &scopes, &dependencies, true),
+    })
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
@@ -2926,6 +3816,8 @@ fn bare_owner_call_names_owner(
             CallTarget::Other => false,
             CallTarget::Unsettled => {
                 !name_bound_outside_owner_crate(index, owner, test)
+                    && !bare_name_renames_another_function(index, owner, test)
+                    && !bare_name_renamed_in_nested_blocks(index, owner, test)
                     && !super::helper_transfer::test_body_shadows_name(
                         index,
                         test,
@@ -2954,7 +3846,7 @@ pub(super) fn owner_call_identity_unplaceable(index: &RustIndex, owner: &Functio
 /// the owner's crate. Such a binding names another function, so it never
 /// lends owner rows (#9218) and withholds even alone. An unbound,
 /// glob-bound or internally bound name (`crate`/`self`/`super`, the owner's
-/// own crate identifiers, or a module the test file declares itself) keeps
+/// own crate identifiers inside that crate, or a local module) keeps
 /// the historic admission; those spellings either resolve or fail closed
 /// elsewhere.
 pub(super) fn name_bound_outside_owner_crate(
@@ -2966,9 +3858,9 @@ pub(super) fn name_bound_outside_owner_crate(
         return false;
     };
     let scope = identity.test_scope(test, index);
-    let owner_package = package_key(&owner.file);
+    let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    let owner_crate = match layout.classify(&owner.file) {
+    let owner_crate = match layout.classify(index, &owner.file) {
         CrateClass::Crate(name) => Some(name),
         _ => None,
     };
@@ -3008,17 +3900,35 @@ pub(super) fn name_bound_outside_owner_crate(
     let in_owner_crate = scope.file_segments.is_some();
     // Mirror `resolve_bare`: the nearest scope binding the name wins, and
     // only an explicit path it cannot place counts against admission.
-    let Some(scope) = scopes.scopes.iter().find(|scope| {
-        scope
-            .imports_of(&owner.name)
-            .any(|binding| !matches!(binding, UseBinding::Opaque))
+    let names_own_crate = |first: &str| {
+        own.iter()
+            .any(|name| name == first || name.replace('-', "_") == first)
+    };
+    let Some((position, scope)) = scopes.scopes.iter().enumerate().find(|(_, scope)| {
+        scope.imports.iter().any(|import| {
+            import.bound == owner.name
+                && (!matches!(import.binding, UseBinding::Opaque)
+                    || import
+                        .absolute_path
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .is_some_and(|first| names_own_crate(first)))
+        })
     }) else {
         return false;
     };
-    scope.imports_of(&owner.name).any(|binding| {
+    let mut imports = scope
+        .imports
+        .iter()
+        .filter(|import| import.bound == owner.name);
+    imports.any(|import| {
+        let binding = &import.binding;
         let path = match binding {
             UseBinding::Path(path) | UseBinding::Renamed(path) => path,
-            UseBinding::Opaque => return false,
+            UseBinding::Opaque => match &import.absolute_path {
+                Some(path) => path,
+                None => return false,
+            },
         };
         path.first().is_some_and(|first| {
             // `crate::`/`self::` name the owner's modules only from a file
@@ -3038,13 +3948,546 @@ pub(super) fn name_bound_outside_owner_crate(
                 }
                 return true;
             }
-            first != "crate"
-                && first != "self"
-                && first != "super"
-                && !own
-                    .iter()
-                    .any(|name| name == first || name.replace('-', "_") == *first)
+            if matches!(first.as_str(), "crate" | "self" | "super") {
+                return false;
+            }
+            let own_crate = names_own_crate(first);
+            if own_crate && !in_owner_crate {
+                if import.absolute_path.is_none()
+                    && dependency_name_shadowed(&scopes.scopes[position..], first, &owner.name)
+                {
+                    return true;
+                }
+                // A module in the right crate can export a different function
+                // under this spelling (#16561).
+                let Some((item, module)) = path[1..].split_last() else {
+                    return true;
+                };
+                let Some(owner_path) = identity.definitions.first().and_then(Option::as_deref)
+                else {
+                    return true;
+                };
+                return item != &owner.name
+                    || !owner_crate.as_deref().is_some_and(|krate| {
+                        module == owner_path
+                            || module_reexports_owner(index, owner, owner_path, krate, module, true)
+                    });
+            }
+            !own_crate && import.absolute_path.is_none()
         })
+    })
+}
+
+/// Rust imports can see the enclosing module from a function body. Crossing
+/// into a parent module requires an import there as well (`use super::*`).
+fn dependency_name_shadowed(scopes: &[Arc<NameScope>], first: &str, imported: &str) -> bool {
+    for scope in scopes {
+        if scope.child_modules.contains(first)
+            || (first != imported && crate_name_rebound(scope, first))
+        {
+            return true;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .flatten()
+                .any(|path| path.as_slice() == ["super"])
+        {
+            break;
+        }
+    }
+    false
+}
+
+/// Whether the bare spelling of the owner's name around `test` is bound to
+/// another function by a renaming import (`use super::other as discount;`
+/// beside a changed `discount`, #14069). The nearest scope that binds the
+/// name decides, walked as `resolve_bare` walks it: the test body first, then
+/// each enclosing module while it globs its parent. Every binding of the name
+/// in that scope must be a rename whose path places a differently named
+/// module-level function of the owner's package: the module the path spells
+/// holds that `fn`.
+///
+/// Fails open, keeping the prior reading: a rename of the owner itself, a
+/// rename whose path places no such function (a module alias in the type
+/// namespace beside a glob-imported owner, even when some unrelated function
+/// shares the module's name; a dependency's item; a tuple-struct
+/// constructor; a path the scope cannot place), a scope that also declares
+/// the name, a nested-block binding, a function-body glob, and an owner with
+/// no placeable call identity.
+pub(super) fn bare_name_renames_another_function(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let name = owner.name.trim_start_matches("r#");
+    // The relation asks this for every candidate test of every probe; a
+    // renaming import must spell `as <name>` somewhere in the test's file,
+    // so a file without that spelling is answered without reading scopes.
+    let spells_rename = index.files().get(&test.file).is_some_and(|facts| {
+        index
+            .call_identity_memos
+            .file_spellings(&test.file, &facts.source)
+            .spells_rename_to(&facts.source, name)
+    });
+    if !spells_rename {
+        return false;
+    }
+    let Some(identity) = shared_solo_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let test_scope = identity.test_scope(test, index);
+    let Some(scopes) = test_scope.scopes.as_deref() else {
+        return false;
+    };
+    let raw_name = format!("r#{name}");
+    let owner_package = package_key_in(index, &owner.file);
+    for scope in &scopes.scopes {
+        if scope.block_binds(name) || scope.block_binds(&raw_name) {
+            return false;
+        }
+        let imports: Vec<&UseBinding> = scope
+            .imports_of(name)
+            .chain(scope.imports_of(&raw_name))
+            .collect();
+        if !imports.is_empty() {
+            let base = test_scope
+                .file_segments
+                .as_deref()
+                .map(|file| join(file, &scope.modules));
+            return !scope.defines.contains(name)
+                && imports.into_iter().all(|binding| {
+                    let UseBinding::Renamed(path) = binding else {
+                        return false;
+                    };
+                    renamed_path_places_another_function(
+                        index,
+                        owner_package.as_deref(),
+                        name,
+                        path,
+                        base.as_deref(),
+                        scope,
+                        &test_scope.crate_names,
+                    )
+                });
+        }
+        if scope.defines.contains(name) {
+            return false;
+        }
+        if scope.fn_body {
+            if !scope.globs.is_empty() {
+                return false;
+            }
+            continue;
+        }
+        let follows_super = scope
+            .globs
+            .iter()
+            .any(|glob| matches!(glob, Some(glob) if glob.len() == 1 && glob[0] == "super"));
+        if !follows_super {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `path`, imported under `name` by a renaming `use` read against
+/// `scope` in module `base`, places a module-level function of the owner's
+/// package with a different name: the module the path spells holds a free
+/// `fn` of the path's last segment. A same-named function elsewhere says
+/// nothing about a path that names a module, and a path the scope cannot
+/// place answers no.
+fn renamed_path_places_another_function(
+    index: &RustIndex,
+    owner_package: Option<&str>,
+    name: &str,
+    path: &[String],
+    base: Option<&[String]>,
+    scope: &NameScope,
+    crate_names: &BTreeSet<String>,
+) -> bool {
+    let Some((last, module)) = path.split_last() else {
+        return false;
+    };
+    let target = last.trim_start_matches("r#");
+    if target == name || module.is_empty() {
+        return false;
+    }
+    let Some(placed) = use_target(module, base, scope, crate_names) else {
+        return false;
+    };
+    index.functions().iter().any(|function| {
+        function.item.container == FunctionContainer::Free
+            && function.name.trim_start_matches("r#") == target
+            && package_key_in(index, &function.file).as_deref() == owner_package
+            && definition_module_path_in(index, function).as_ref() == Some(&placed)
+    })
+}
+
+/// Whether the package manifest confirms that `root`, which the module
+/// chain's path shape already admits, is a Cargo target root: `src/lib.rs`
+/// or `src/main.rs` as a default target root, a binary target root, or a
+/// file directly under `tests/`, `benches/` or `examples/` that automatic
+/// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
+/// shape alone, as the other crate-identity checks do (#7097).
+fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+    let members = &index.member_crates;
+    if !members.has_manifest_root() {
+        return true;
+    }
+    let in_src = root
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "src");
+    if in_src && members.is_default_target_root_in_selected_epoch(root) {
+        return true;
+    }
+    members.is_binary_target_root(root)
+        || (members.auto_discovers_target_root(root) && !sibling_mounts_as_module(index, root))
+}
+
+/// Whether another indexed file in the root's directory may declare it as a
+/// module: every file directly under `tests/` is a root of its own, and
+/// `mod it;` in `tests/all.rs` mounts `tests/it.rs` beneath it, with any
+/// textual macro `tests/all.rs` defines. An unparsed sibling that spells the
+/// name counts too.
+fn sibling_mounts_as_module(index: &RustIndex, root: &Path) -> bool {
+    let (Some(directory), Some(stem)) = (root.parent(), root.file_stem().and_then(|s| s.to_str()))
+    else {
+        return true;
+    };
+    index.files().iter().any(|(path, facts)| {
+        path != root
+            && path.parent() == Some(directory)
+            && facts.source.contains(stem.trim_start_matches("r#"))
+            && index
+                .source_syntax
+                .get(index, path)
+                .and_then(|snapshot| snapshot.tree())
+                .is_none_or(|tree| crate::analysis::syntax::declares_module_named(&tree, stem))
+    })
+}
+
+/// Whether any indexed file defines a `#[macro_export]` macro under a std
+/// macro's name. Such a macro sits at its crate root, where a `super` glob
+/// can import it from a file the module chain does not read, so the chain
+/// is not trusted to settle which macro a test invokes.
+fn crate_may_export_a_std_macro(index: &RustIndex) -> bool {
+    let memos = &index.call_identity_memos;
+    *memos.std_macro_export.get_or_init(|| {
+        #[cfg(test)]
+        memos
+            .std_macro_export_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        index.files().iter().any(|(path, facts)| {
+            facts.source.contains("macro_export")
+                && index
+                    .source_syntax
+                    .get(index, path)
+                    .and_then(|snapshot| snapshot.tree())
+                    .is_none_or(|tree| crate::analysis::syntax::file_exports_a_std_macro(&tree))
+        })
+    })
+}
+
+/// Whether every bare mention of the owner's name in `test` sits inside a
+/// nested block whose own renaming `use` binds that name to another
+/// function of the owner's package (`{ use super::other as discount;
+/// assert!(discount(60)); }` beside a changed `discount`, #14069). The body
+/// scope reads such a block binding as unsettled, so
+/// `bare_name_renames_another_function` fails open there; this answers it
+/// from the block positions. Each renamed path is placed against the
+/// function-body scope and its module, as a block-level `use` resolves.
+///
+/// Fails open on a macro-generated test, an unparsed file, any mention
+/// outside such a block, and any path the scope cannot place.
+fn bare_name_renamed_in_nested_blocks(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let name = owner.name.trim_start_matches("r#");
+    let spells_rename = index.files().get(&test.file).is_some_and(|facts| {
+        index
+            .call_identity_memos
+            .file_spellings(&test.file, &facts.source)
+            .spells_rename_to(&facts.source, name)
+    });
+    if !spells_rename {
+        return false;
+    }
+    let Some(identity) = shared_solo_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let test_scope = identity.test_scope(test, index);
+    let Some(body_scope) = test_scope
+        .scopes
+        .as_deref()
+        .and_then(|scopes| scopes.scopes.first())
+        .filter(|scope| scope.fn_body)
+    else {
+        return false;
+    };
+    let ancestors = macro_scope_ancestors(index, test);
+    let Some(paths) = index
+        .source_syntax
+        .get(index, &test.file)
+        .and_then(|snapshot| snapshot.nested_block_renames(test, ancestors.as_deref(), name))
+    else {
+        return false;
+    };
+    let base = test_scope
+        .file_segments
+        .as_deref()
+        .map(|file| join(file, &body_scope.modules));
+    let owner_package = package_key_in(index, &owner.file);
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            renamed_path_places_another_function(
+                index,
+                owner_package.as_deref(),
+                name,
+                path,
+                base.as_deref(),
+                body_scope,
+                &test_scope.crate_names,
+            )
+        })
+}
+
+/// The files of the modules enclosing `test`'s file, nearest first, up to
+/// the crate root, for settling which macros reach its body; `None` when
+/// that chain is not known or a crate file may export a macro under a std
+/// macro's name.
+fn macro_scope_ancestors(
+    index: &RustIndex,
+    test: &TestSummary,
+) -> Option<Vec<ra_ap_syntax::ast::SourceFile>> {
+    let tree_of = |path: &std::path::Path| index.source_syntax.get(index, path)?.tree();
+    crate::analysis::syntax::enclosing_module_files(&test.file, tree_of, |root| {
+        manifest_confirms_crate_root(index, root)
+    })
+    .filter(|_| !crate_may_export_a_std_macro(index))
+}
+
+/// Whether the module scope a bare call of the owner's name resolves in
+/// can only bind that name through globs of the standard library (`use
+/// std::cmp::*;` around a bare `max(..)` beside a changed crate-level `max`,
+/// #14069). That module has no import or item of the name and does not glob
+/// its parent, so nothing there names the owner: the call is the standard
+/// function, or it does not compile.
+///
+/// Decided at the first module scope only, and only when a standard glob
+/// was read on the way. A function-body scope is passed through when it
+/// binds nothing by that name and holds no glob other than standard-library
+/// ones (a body-level standard glob may not export the name at all, so it
+/// never decides alone: the enclosing module must also offer no route to
+/// the owner). Fails open on any
+/// unreadable glob, a glob rooted anywhere else, a `std`/`core`/`alloc` name
+/// the scope rebinds, and an owner with no placeable call identity.
+pub(super) fn bare_name_bound_only_by_std_globs(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    // `use std::cmp::{*};` spells the glob without `::*`, so the prefilter
+    // reads a `*` and a standard root anywhere in the file.
+    let spells_std_glob = index.files().get(&test.file).is_some_and(|facts| {
+        index
+            .call_identity_memos
+            .file_spellings(&test.file, &facts.source)
+            .spells_std_glob()
+    });
+    if !spells_std_glob {
+        return false;
+    }
+    let Some(identity) = shared_solo_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let test_scope = identity.test_scope(test, index);
+    let Some(scopes) = test_scope.scopes.as_deref() else {
+        return false;
+    };
+    let name = owner.name.trim_start_matches("r#");
+    let raw_name = format!("r#{name}");
+    let binds = |scope: &NameScope| {
+        scope.block_binds(name)
+            || scope.block_binds(&raw_name)
+            || scope.imports_of(name).next().is_some()
+            || scope.imports_of(&raw_name).next().is_some()
+            || scope.defines.contains(name)
+            || scope.defines.contains(&raw_name)
+            || scope.local_bindings.contains_key(name)
+            || scope.local_bindings.contains_key(&raw_name)
+    };
+    // The lexical scopes a bare name in the test body can see: the body's
+    // scopes out to, and including, the first module scope.
+    let module_at = scopes.scopes.iter().position(|scope| !scope.fn_body);
+    let Some(module_at) = module_at else {
+        return false;
+    };
+    let visible = &scopes.scopes[..=module_at];
+    // A glob's root resolves through every visible scope, so a rebinding in
+    // the enclosing module (`use crate::facade as core;`) reaches a glob
+    // written in the test body.
+    let root_rebound = |root: &String| {
+        visible.iter().any(|scope| {
+            scope.child_modules.contains(root)
+                || scope.imports_of(root).next().is_some()
+                || scope.defines.contains(root.as_str())
+        })
+    };
+    let std_globs_only = |scope: &NameScope| {
+        scope.globs.iter().all(|glob| {
+            glob.as_ref().is_some_and(|path| {
+                path.first()
+                    .is_some_and(|root| STD_ROOTS.contains(&root.as_str()) && !root_rebound(root))
+            })
+        })
+    };
+    if visible
+        .iter()
+        .any(|scope| binds(scope) || !std_globs_only(scope))
+    {
+        return false;
+    }
+    visible.iter().any(|scope| !scope.globs.is_empty())
+}
+
+/// Crate roots of the standard library, as a glob import spells them.
+const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
+/// Whether `source` spells `as <name>` (or `as r#<name>`) at identifier
+/// boundaries, or the name straight after a comment: the text every renaming
+/// import of `name` contains. A cheap necessary condition only; comments,
+/// strings and casts may also match.
+fn source_spells_rename_to(source: &str, name: &str) -> bool {
+    source.match_indices(name).any(|(start, _)| {
+        if ident_char_at(source, start + name.len()) {
+            return false;
+        }
+        let head = &source[..start];
+        let head = head.strip_suffix("r#").unwrap_or(head);
+        if head.chars().next_back().is_some_and(is_ident_char) {
+            return false;
+        }
+        let before = head.trim_end();
+        // A comment may sit between `as` and the name; answering yes there
+        // only sends the question on to the parsed scopes.
+        let after_comment = before.ends_with("*/")
+            || before
+                .rsplit('\n')
+                .next()
+                .is_some_and(|line| line.contains("//"));
+        after_comment || (before.len() < head.len() && head_word(before) == "as")
+    })
+}
+
+/// Whether every free-call spelling of the owner's name in `test` is bare
+/// and that bare name is a renaming import of another function, or is bound
+/// only by standard-library globs (#14069): the test then calls the other
+/// function and never the owner. A qualified
+/// spelling (`super::discount(..)`) or a value mention that may still reach
+/// the owner keeps the prior relation.
+pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    // The binding checks come first: their text prefilters answer almost
+    // every test without masking and scanning the body.
+    if !bare_name_renames_another_function(index, owner, test)
+        && !bare_name_bound_only_by_std_globs(index, owner, test)
+        && !bare_name_renamed_in_nested_blocks(index, owner, test)
+    {
+        return false;
+    }
+    let qualifiers = call_qualifiers(&test.body, &owner.name);
+    !qualifiers.is_empty()
+        && qualifiers
+            .iter()
+            .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
+        && value_mentions(&test.body, &owner.name)
+            .iter()
+            .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
+}
+
+/// #14552: whether every mention of the free owner's name in `test` is
+/// bound by a local of the test body (`let dt = |x| x + 1;`, `let dt =
+/// other;`, a closure parameter, a nested `fn dt`), so the test never calls
+/// the owner. The parsed tree decides each mention block by block; anything
+/// it cannot settle as a local (a qualified call, an import or glob in an
+/// enclosing block, a mention before the binding or past its block, a
+/// non-std macro) keeps the prior relation.
+pub(in crate::analysis) fn test_calls_only_a_local_binding(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let name = owner.name.trim_start_matches("r#");
+    if !spells_a_local_binder(&test.body, name) {
+        return false;
+    }
+    // A generated test is read from its expanded body, so it reads as its
+    // hand-written twin does; an expansion that declares its own items may
+    // import the name and keeps the earlier reading.
+    let generated_body = match test.generated.as_ref() {
+        None => None,
+        Some(origin) if origin.body_declares_items => return false,
+        Some(_) => match index.source_syntax.parse_fragment(&test.body) {
+            Some(parse) => Some(parse.tree()),
+            None => return false,
+        },
+    };
+    let ancestors = macro_scope_ancestors(index, test);
+    index
+        .source_syntax
+        .get(index, &test.file)
+        .is_some_and(|snapshot| {
+            snapshot.every_mention_bound_locally(
+                test,
+                ancestors.as_deref(),
+                generated_body.as_ref(),
+                name,
+            )
+        })
+}
+
+/// Text prefilter for [`test_calls_only_a_local_binding`]: whether `body`
+/// spells `name` where a binder may stand (after `let`, `mut`, `ref`, `fn`,
+/// `|`, `,`, `(`, `{`, `[`, `&` or `:`, as in tuple, field, slice and
+/// reference patterns), not
+/// followed by a call or path. Most tests spell their owner only as a call
+/// and stop here.
+fn spells_a_local_binder(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    masked.match_indices(name).any(|(start, _)| {
+        let end = start + name.len();
+        if ident_char_before(&masked, start) || ident_char_at(&masked, end) {
+            return false;
+        }
+        let before = &masked[..start];
+        let head = before.strip_suffix("r#").unwrap_or(before).trim_end();
+        if head_word(head) == "fn" {
+            return true;
+        }
+        let tail = masked[end..].trim_start();
+        let binder_head = matches!(head_word(head), "let" | "mut" | "ref")
+            || head.ends_with(['|', ',', '(', '{', '[', '&', ':']);
+        binder_head && !tail.starts_with('(') && !tail.starts_with("::")
     })
 }
 
@@ -3071,6 +4514,37 @@ pub(super) fn boundary_owner_calls_resolve(
                             || identity.resolve_call(test, index, &segments) == CallTarget::Owner
                     })
                 })
+        })
+}
+
+/// Resolve a free call in rustdoc's separate example crate, including a
+/// library-qualified call into an out-of-line module.
+pub(super) fn doctest_calls_free_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    syntax: &super::owner_pin::OwnerPinSyntax,
+) -> bool {
+    let qualifiers = call_qualifiers(&test.body, &owner.name);
+    let Some(path) = super::helper_transfer::public_path(index, owner) else {
+        return false;
+    };
+    !qualifiers.is_empty()
+        && qualifiers.into_iter().all(|qualifier| match qualifier {
+            None => false,
+            Some(segments) => match segments.split_first() {
+                None => super::owner_pin::targeted_free_call_reaches_owner(
+                    test, owner, None, index, syntax,
+                ),
+                Some((root, module)) => {
+                    path.modules == module
+                        && index
+                            .member_crates
+                            .import_names(&test.file, &path.root)
+                            .contains(root)
+                        && !super::owner_pin::test_crate_binds_root(test, root, index, syntax)
+                }
+            },
         })
 }
 
@@ -3173,76 +4647,199 @@ fn module_reexports_owner(
     owner_path: &[String],
     owner_crate: &str,
     module: &[String],
+    allow_inline: bool,
 ) -> bool {
-    use ra_ap_syntax::ast;
-    use ra_ap_syntax::ast::{HasModuleItem, HasName, HasVisibility};
-    let owner_package = package_key(&owner.file);
+    use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
+    let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    index.files().iter().any(|(file, facts)| {
-        if package_key(file) != owner_package
+    index.files().iter().any(|(file, _)| {
+        if package_key_in(index, file) != owner_package
             || under_tests_dir(file)
-            || layout.class(file).as_deref() != Some(owner_crate)
-            || file_module_segments(file).is_none_or(|segments| segments != module)
+            || layout.class(index, file).as_deref() != Some(owner_crate)
         {
             return false;
         }
-        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&facts.data().source)
+        let Some(file_module) = file_module_segments_in(index, file) else {
+            return false;
+        };
+        let Some(inline) = module.strip_prefix(file_module.as_slice()) else {
+            return false;
+        };
+        if !allow_inline && !inline.is_empty() {
+            return false;
+        }
+        if allow_inline && file != &owner.file {
+            // A tracked src/sub.rs can coexist with an inline mod sub. Only
+            // files actually composed into the owner's target supply exports.
+            let roots = BTreeSet::new();
+            let Some(root) = super::owner_pin::target_root(file, index, &roots) else {
+                return false;
+            };
+            if super::owner_pin::target_root(&owner.file, index, &roots) != Some(root)
+                || index
+                    .call_identity_memos
+                    .receiver_pin_syntax
+                    .file_cfg_gated(index, file)
+            {
+                return false;
+            }
+        }
+        let Some(tree) = index
+            .source_syntax
+            .get(index, file)
+            .and_then(|snapshot| snapshot.tree())
         else {
             return false;
         };
-        let tree = parse.tree();
-        let declared: BTreeSet<String> = tree
-            .items()
-            .filter_map(|item| match item {
-                ast::Item::Module(module) => module.name().map(|name| name.text().to_string()),
-                _ => None,
-            })
-            .collect();
-        // Every top-level `pub use` leaf that binds the owner's name, or a
-        // glob that might: explicit leaves beat globs, so the answer is the
-        // explicit binding when there is one, else the globs together.
-        let mut explicit = Vec::new();
-        let mut globs = Vec::new();
-        for item in tree.items() {
-            let ast::Item::Use(use_item) = item else {
-                continue;
-            };
-            let Some(use_tree) = use_item.use_tree() else {
-                continue;
-            };
-            if use_item.visibility().is_none() {
-                continue;
-            }
-            let mut leaves = Vec::new();
-            expand_use_tree(&use_tree, &[], false, &mut leaves);
-            for (path, alias, external) in leaves {
-                let Some((last, target)) = path.split_last() else {
-                    continue;
-                };
-                let owns = !external
-                    && !super::owner_pin::has_cfg_attr(&use_item)
-                    && alias.is_none()
-                    && target.first().is_some_and(|first| {
-                        let resolved = match first.as_str() {
-                            "crate" | "self" | "super" => keyword_module(target, module),
-                            _ if declared.contains(first) => Some(join(module, target)),
-                            _ => None,
-                        };
-                        resolved.is_some_and(|resolved| resolved == owner_path)
-                    });
-                if last == "*" {
-                    globs.push(owns);
-                } else if alias.as_deref().unwrap_or(last) == owner.name {
-                    explicit.push(owns);
+        let mut items: Vec<_> = tree.items().collect();
+        for (offset, segment) in inline.iter().enumerate() {
+            let mut modules = items.iter().filter_map(|item| match item {
+                ast::Item::Module(module)
+                    if module.name().is_some_and(|name| {
+                        name.text().trim_start_matches("r#") == segment.trim_start_matches("r#")
+                    }) =>
+                {
+                    Some(module)
                 }
+                _ => None,
+            });
+            let Some(module_item) = modules.next() else {
+                // A public module alias may spell the owner's module. Match
+                // its export against the owner's path and the remaining suffix.
+                let Some(prefix) = owner_path.strip_suffix(&inline[offset + 1..]) else {
+                    return false;
+                };
+                return exports_binding(
+                    &items,
+                    &module[..file_module.len() + offset],
+                    segment,
+                    prefix,
+                    ExportKind::Module,
+                );
+            };
+            if modules.next().is_some() || super::owner_pin::has_cfg_attr(module_item) {
+                return false;
+            }
+            let Some(body) = module_item.item_list() else {
+                return false;
+            };
+            items = body.items().collect();
+        }
+        let target = join(owner_path, std::slice::from_ref(&owner.name));
+        let kind = if allow_inline {
+            ExportKind::Function
+        } else {
+            ExportKind::Qualified
+        };
+        exports_binding(&items, module, &owner.name, &target, kind)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportKind {
+    Qualified,
+    Function,
+    Module,
+}
+
+/// Explicit bindings take precedence over globs. Every possible binding
+/// must deliver the requested path before a direct import can claim it.
+fn exports_binding(
+    items: &[ra_ap_syntax::ast::Item],
+    scope: &[String],
+    export_name: &str,
+    target: &[String],
+    kind: ExportKind,
+) -> bool {
+    use ra_ap_syntax::ast::{HasName, HasVisibility};
+    use ra_ap_syntax::{AstNode, ast};
+    let direct_import = kind != ExportKind::Qualified;
+    if direct_import
+        && items.iter().any(|item| {
+            matches!(item, ast::Item::MacroCall(_))
+                || ast::AnyHasName::cast(item.syntax().clone())
+                    .and_then(|named| named.name())
+                    .is_some_and(|name| {
+                        name.text().trim_start_matches("r#") == export_name.trim_start_matches("r#")
+                    })
+        })
+    {
+        return false;
+    }
+    let declared: BTreeSet<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Module(module) => module
+                .name()
+                .map(|name| name.text().trim_start_matches("r#").to_string()),
+            _ => None,
+        })
+        .collect();
+    // Every top-level `pub use` leaf that binds the owner's name, or a
+    // glob that might: explicit leaves beat globs, so the answer is the
+    // explicit binding when there is one, else the globs together.
+    let mut explicit = Vec::new();
+    let mut globs = Vec::new();
+    for item in items {
+        let ast::Item::Use(use_item) = item else {
+            continue;
+        };
+        let Some(use_tree) = use_item.use_tree() else {
+            continue;
+        };
+        if !direct_import && use_item.visibility().is_none() {
+            continue;
+        }
+        let mut leaves = Vec::new();
+        expand_use_tree(&use_tree, &[], false, &mut leaves);
+        for (mut path, alias, external) in leaves {
+            if path.len() > 1 && path.last().is_some_and(|last| last == "self") {
+                // A grouped self imports its prefix in the type namespace.
+                if kind != ExportKind::Module {
+                    continue;
+                }
+                path.pop();
+            }
+            let Some(last) = path.last() else { continue };
+            let glob = last == "*";
+            if !glob
+                && alias.as_deref().unwrap_or(last).trim_start_matches("r#")
+                    != export_name.trim_start_matches("r#")
+            {
+                continue;
+            }
+            if glob {
+                path.pop();
+                path.push(export_name.to_owned());
+            }
+            let resolved = match path.first().map(String::as_str) {
+                Some("crate" | "self" | "super") => keyword_module(&path, scope),
+                Some(first) if declared.contains(first.trim_start_matches("r#")) => {
+                    Some(join(scope, &path))
+                }
+                _ => None,
+            };
+            let owns = resolved.as_ref().is_some_and(|resolved| {
+                resolved
+                    .iter()
+                    .map(|name| name.trim_start_matches("r#"))
+                    .eq(target.iter().map(|name| name.trim_start_matches("r#")))
+            }) && (direct_import || alias.is_none())
+                && !external
+                && use_item.visibility().is_some()
+                && !super::owner_pin::has_cfg_attr(use_item);
+            if glob {
+                globs.push(owns);
+            } else {
+                explicit.push(owns);
             }
         }
-        if explicit.is_empty() {
-            !globs.is_empty() && globs.iter().all(|owns| *owns)
-        } else {
-            explicit.iter().all(|owns| *owns)
-        }
-    })
+    }
+    if explicit.is_empty() {
+        !globs.is_empty() && globs.iter().all(|owns| *owns)
+    } else {
+        explicit.iter().all(|owns| *owns)
+    }
 }
 
 fn qualified_call_names_owner(
@@ -3265,15 +4862,15 @@ fn qualified_call_names_owner(
     }
     // A path anchored at the owner's crate through a verified re-export
     // (`crate_name::inner` for `pub use internal::inner;`).
-    let owner_package = package_key(&owner.file);
+    let owner_package = package_key_in(index, &owner.file);
     if package_remaps_module_paths(index, owner_package.as_deref()) {
         return false;
     }
-    let Some(owner_path) = definition_module_path(owner) else {
+    let Some(owner_path) = definition_module_path_in(index, owner) else {
         return false;
     };
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    let CrateClass::Crate(owner_crate) = layout.classify(&owner.file) else {
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
         return false;
     };
     let names = own_crate_names_of(
@@ -3288,10 +4885,10 @@ fn qualified_call_names_owner(
         // when the test file belongs to the owner's target (a `main.rs` or
         // `src/bin` test is another crate).
         Some((first, rest)) if first == "crate" => (
-            package_key(&test.file) == owner_package
+            package_key_in(index, &test.file) == owner_package
                 && !under_tests_dir(&test.file)
                 && !under_tests_dir(&owner.file)
-                && layout.class(&test.file).as_deref() == Some(owner_crate.as_str()),
+                && layout.class(index, &test.file).as_deref() == Some(owner_crate.as_str()),
             rest,
         ),
         Some((first, rest)) => (
@@ -3303,7 +4900,46 @@ fn qualified_call_names_owner(
         ),
         None => (false, qualifier),
     };
-    anchored && module_reexports_owner(index, owner, &owner_path, &owner_crate, rest)
+    anchored && module_reexports_owner(index, owner, &owner_path, &owner_crate, rest, false)
+}
+
+/// Whether every call of free function `owner`'s name in `test` is a bare
+/// call that a `const`, a `static` or a tuple `struct` of that name binds in
+/// the scopes around the test (#14087):
+///
+/// ```text
+/// mod tests {
+///     const render: fn(i32) -> i32 = super::other;
+///     #[test] fn t() { assert_eq!(render(100), 10); }
+/// }
+/// ```
+///
+/// The item beats a glob and every enclosing scope, so the test runs the
+/// item's value and the changed `fn render` never runs. `true` withholds the
+/// owner; anything the scopes do not settle keeps the prior relation: a
+/// qualified call of the owner beside the bare one, the owner passed as a
+/// value, a nested-block binding, an unparseable file. A `const` that itself
+/// aliases the owner (`const render: fn(i32) -> i32 = super::render;`) is
+/// withheld too: the initializer is not read.
+pub(in crate::analysis) fn test_calls_only_a_local_value_item(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let Some(identity) = shared_solo_owner_call_identity(index, owner) else {
+        return false;
+    };
+    // The scopes are memoized per test; most tests declare no such item and
+    // stop here.
+    identity.name_scopes(test, index).is_some_and(|scopes| {
+        scopes
+            .scopes
+            .iter()
+            .any(|scope| scope.value_items.contains(&owner.name))
+    }) && identity.resolve_test(test, index) == CallTarget::Other
 }
 
 /// Whether every call of `name` in `test` is spelled through a module that the
@@ -3638,16 +5274,35 @@ impl LocalModules {
                         .skip(index + 1)
                         .find(|(_, token)| matches!(token, LexToken::Semi))
                         .map(|(at, _)| *at);
+                    // A `#[cfg(..)]` on the item decides whether it can bind
+                    // the name at all: a definitely-disabled item binds
+                    // nothing, and one whose predicate this reader cannot
+                    // evaluate is not settled, so it keeps the production
+                    // relation (#14744 review).
                     let text = end.and_then(|end| masked.get(offset + 3..end));
-                    if let Some(item) = text.and_then(UseItem::parse) {
-                        let module = stack.iter().map(|(name, _)| name.clone()).collect();
-                        found.file_uses.push((module, item));
-                    } else if let Some(text) = text {
-                        found.unreadable_owner_use |= mentions_word(text, owner);
-                        found.unreadable_uses.push(text.to_string());
-                    } else {
-                        found.unreadable_owner_use = true;
-                        found.nested_blocked = true;
+                    match cfg_state(&masked, *offset) {
+                        CfgState::Disabled => {}
+                        CfgState::Unsettled => {
+                            if let Some(text) = text {
+                                found.unreadable_owner_use |= mentions_word(text, owner);
+                                found.unreadable_uses.push(text.to_string());
+                            } else {
+                                found.unreadable_owner_use = true;
+                            }
+                        }
+                        CfgState::Enabled => {
+                            if let Some(item) = text.and_then(UseItem::parse) {
+                                let module: Vec<String> =
+                                    stack.iter().map(|(name, _)| name.clone()).collect();
+                                found.file_uses.push((module, item));
+                            } else if let Some(text) = text {
+                                found.unreadable_owner_use |= mentions_word(text, owner);
+                                found.unreadable_uses.push(text.to_string());
+                            } else {
+                                found.unreadable_owner_use = true;
+                                found.nested_blocked = true;
+                            }
+                        }
                     }
                 }
                 LexToken::Word(_) | LexToken::Semi => {}
@@ -3655,7 +5310,24 @@ impl LocalModules {
         }
         let body_masked = mask_comments_and_strings(body);
         for range in use_item_ranges(&body_masked) {
+            // The same attribute rule as the module-level items: a disabled
+            // body import binds nothing and an unevaluable one is not
+            // settled (#14744 review).
             let text = body_masked.get(range.start + 3..range.end.saturating_sub(1));
+            match cfg_state(&body_masked, range.start) {
+                CfgState::Disabled => continue,
+                CfgState::Unsettled => {
+                    if let Some(text) = text {
+                        found.unreadable_owner_use |= mentions_word(text, owner);
+                        found.unreadable_uses.push(text.to_string());
+                    } else {
+                        found.unreadable_owner_use = true;
+                        found.nested_blocked = true;
+                    }
+                    continue;
+                }
+                CfgState::Enabled => {}
+            }
             let top_block = body_masked.get(..range.start).is_some_and(|before| {
                 before.matches('{').count() == before.matches('}').count() + 1
             });
@@ -3742,13 +5414,29 @@ impl LocalModules {
             return Binding::Conflict;
         }
         match resolve(self.body_uses.iter().collect()) {
-            Binding::Unbound => resolve(
-                self.file_uses
-                    .iter()
-                    .filter(|(module, _)| *module == self.scope)
-                    .map(|(_, item)| item)
-                    .collect(),
-            ),
+            Binding::Unbound => {
+                // A body-level glob shadows the test module's explicit
+                // import for every name it provides, and the reader cannot
+                // tell which names a non-rival glob provides, so the
+                // module-level binding is not settled (#14744 review). A
+                // glob of a public rival module is left to
+                // `bare_names_rival`, which names the rival.
+                let body_glob_unsettled = self.body_uses.iter().any(|item| {
+                    item.glob
+                        && !Self::absolute(&self.scope, &item.path, integration_crate)
+                            .is_some_and(|module| self.public_rivals.contains(&module))
+                });
+                if body_glob_unsettled {
+                    return Binding::Conflict;
+                }
+                resolve(
+                    self.file_uses
+                        .iter()
+                        .filter(|(module, _)| *module == self.scope)
+                        .map(|(_, item)| item)
+                        .collect(),
+                )
+            }
             bound => bound,
         }
     }
@@ -3882,6 +5570,74 @@ fn value_mentions(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
     mentions
 }
 
+/// The attribute state of the item that starts at `start` in masked `text`.
+enum CfgState {
+    /// A preceding `#[cfg(..)]` is definitely false: the item does not exist.
+    Disabled,
+    /// No preceding `#[cfg(..)]`, or every one is definitely true.
+    Enabled,
+    /// A preceding predicate names a feature or target this reader cannot
+    /// evaluate, so whether the item binds is not settled.
+    Unsettled,
+}
+
+/// Whether a `#[cfg(..)]` attribute immediately preceding the item at `start`
+/// disables it (#14744 review). Only constant predicates are decided: `test`,
+/// `any()`, `all()` and `not(..)` over those. Anything else (`feature = "x"`,
+/// `target_os = ..`) is `Unsettled`, which keeps the production relation.
+fn cfg_state(text: &str, start: usize) -> CfgState {
+    let head = &text[..start];
+    let boundary = head
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| matches!(ch, ';' | '{' | '}'))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let head = &head[boundary..];
+    if !head.contains("#[cfg") {
+        return CfgState::Enabled;
+    }
+    let mut state = CfgState::Enabled;
+    let mut rest = head;
+    while let Some(at) = rest.find("#[") {
+        rest = &rest[at + 2..];
+        let Some(end) = rest.find(']') else {
+            return CfgState::Unsettled;
+        };
+        let attribute = &rest[..end];
+        rest = &rest[end + 1..];
+        let Some(predicate) = attribute
+            .trim()
+            .strip_prefix("cfg(")
+            .and_then(|inner| inner.strip_suffix(')'))
+        else {
+            continue;
+        };
+        match cfg_predicate(predicate.trim()) {
+            Some(false) => state = CfgState::Disabled,
+            Some(true) => {}
+            None => {
+                if !matches!(state, CfgState::Disabled) {
+                    state = CfgState::Unsettled;
+                }
+            }
+        }
+    }
+    state
+}
+
+/// A constant `cfg` predicate's value, when the reader can decide it.
+fn cfg_predicate(predicate: &str) -> Option<bool> {
+    match predicate {
+        "test" | "all()" => Some(true),
+        "any()" => Some(false),
+        _ => predicate
+            .strip_prefix("not(")
+            .and_then(|inner| inner.strip_suffix(')'))
+            .and_then(|inner| cfg_predicate(inner.trim()))
+            .map(|value| !value),
+    }
+}
+
 /// Byte ranges of the `use` items in masked `text`, each from its `use`
 /// keyword through its `;`.
 fn use_item_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
@@ -3952,1759 +5708,4 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::rust_index::summarize_file;
-
-    #[test]
-    fn std_impl_source_computes_each_trait_and_head_once() {
-        let memos = CallIdentityMemos::default();
-        let calls = std::cell::Cell::new(0);
-        let ask = |trait_name: &str, head: &str, answer: bool| {
-            memos.std_impl_source(trait_name, head, || {
-                calls.set(calls.get() + 1);
-                answer
-            })
-        };
-        assert!(ask("Display", "Widget", true));
-        // A repeat returns the stored answer without computing again, even
-        // when the new closure would answer differently.
-        assert!(ask("Display", "Widget", false));
-        assert_eq!(calls.get(), 1);
-        // Either half of the key changing is a separate question.
-        assert!(!ask("Display", "Gadget", false));
-        assert!(!ask("Debug", "Widget", false));
-        assert_eq!(calls.get(), 3);
-    }
-
-    #[test]
-    fn a_non_ascii_qualifier_is_read_whole_without_slicing_inside_a_char() {
-        assert_eq!(head_word("assert_eq!(crate::módulo"), "módulo");
-        assert_eq!(
-            qualifier_before("assert_eq!(crate::módulo::"),
-            Some(strings(&["crate", "módulo"]))
-        );
-    }
-
-    #[test]
-    fn a_name_inside_a_longer_non_ascii_identifier_is_not_a_call_of_it() {
-        assert!(call_qualifiers("fn t() { assert_eq!(módulo(), 2); }", "dulo").is_empty());
-        assert!(value_mentions("fn t() { let x = mó; }", "m").is_empty());
-        assert!(!mentions_word("let x = módulo;", "dulo"));
-        let index = index(&[(
-            "src/lib.rs",
-            "pub mod a {\n    pub fn dulo() -> u32 { 1 }\n    pub fn módulo() -> u32 { 2 }\n    \
-             #[cfg(test)]\n    mod tests {\n        use super::*;\n        \
-             #[test]\n        fn only_modulo() { assert_eq!(módulo(), 2); }\n        \
-             #[test]\n        fn only_qualified_modulo() { assert_eq!(crate::a::módulo(), 2); }\n    }\n}\n\
-             pub mod b {\n    pub fn dulo() -> u32 { 3 }\n}\n",
-        )]);
-        assert_ne!(
-            settle(&index, "::a::dulo", "only_modulo"),
-            Some(CallTarget::Owner)
-        );
-        assert_ne!(
-            settle(&index, "::a::dulo", "only_qualified_modulo"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    #[test]
-    fn decomposed_and_raw_identifiers_never_read_as_a_bare_call() {
-        assert!(call_qualifiers("fn t() { assert_eq!(mo\u{301}dulo(), 2); }", "dulo").is_empty());
-        assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
-        assert_eq!(
-            call_qualifiers("fn t() { assert_eq!(crate::b::r#render(2), 4); }", "render"),
-            vec![None]
-        );
-        assert_eq!(
-            call_qualifiers("fn t() { assert_eq!(crate::r#b::render(2), 4); }", "render"),
-            vec![None]
-        );
-    }
-
-    #[test]
-    fn crate_path_names_the_local_module_only_in_an_integration_test_file() {
-        let prod =
-            "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
-        let test_src = "mod lib_proptest {\n    pub fn discounted_total(_a: i32, _t: i32) -> i32 { 90 }\n}\n\n#[test]\nfn equality_boundary_discounts() {\n    assert_eq!(crate::lib_proptest::discounted_total(100, 100), 90);\n}\n";
-        let withheld = |test_path: &str| {
-            let index = index(&[("src/lib.rs", prod), (test_path, test_src)]);
-            let owner = index
-                .functions()
-                .iter()
-                .find(|function| function.file == Path::new("src/lib.rs"));
-            let test = index
-                .tests()
-                .iter()
-                .find(|test| test.name == "equality_boundary_discounts");
-            owner.zip(test).map(|(owner, test)| {
-                test_calls_only_through_local_rival_module(&index, owner, test)
-            })
-        };
-        // Positive control: the integration crate root is the test file.
-        assert_eq!(withheld("tests/boundary.rs"), Some(true));
-        // `crate::` is the library root elsewhere: the production relation stays.
-        assert_eq!(withheld("src/boundary.rs"), Some(false));
-    }
-
-    /// #13868: the memo key names the test body, so two same-named tests that
-    /// share one physical line (inline sibling modules) keep their own answer
-    /// whichever is asked first.
-    #[test]
-    fn same_line_sibling_tests_keep_their_own_local_rival_answer() {
-        let prod = "pub fn score() -> i32 { 1 }\n";
-        let tests = "mod a { pub fn score() -> i32 { 0 } #[test] fn t() { assert_eq!(crate::a::score(), 0); } } mod b { #[test] fn t() { assert_eq!(modules::score(), 1); } }\n";
-        let files = [("src/lib.rs", prod), ("tests/edge.rs", tests)];
-        let answers = |order: [usize; 2]| {
-            let index = index(&files);
-            let owner = index
-                .functions()
-                .iter()
-                .find(|function| function.file == Path::new("src/lib.rs"));
-            let mut found = [None, None];
-            if let Some(owner) = owner {
-                let ts: Vec<&TestSummary> = index
-                    .tests()
-                    .iter()
-                    .filter(|test| test.file == Path::new("tests/edge.rs") && test.name == "t")
-                    .collect();
-                assert_eq!(ts.len(), 2, "both same-line tests are indexed");
-                assert_eq!(ts[0].start_line, ts[1].start_line);
-                for slot in order {
-                    found[slot] = Some(test_calls_only_through_local_rival_module(
-                        &index, owner, ts[slot],
-                    ));
-                }
-            }
-            found
-        };
-        let forward = answers([0, 1]);
-        let reverse = answers([1, 0]);
-        assert_eq!(
-            forward, reverse,
-            "the answer never depends on the ask order"
-        );
-        assert_eq!(
-            forward[0],
-            Some(true),
-            "the first test calls the local rival"
-        );
-        assert_eq!(
-            forward[1],
-            Some(false),
-            "the second test keeps the owner relation"
-        );
-    }
-
-    fn strings(segments: &[&str]) -> Vec<String> {
-        segments.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn index(files: &[(&str, &str)]) -> RustIndex {
-        let mut index = RustIndex::default();
-        index.package_names.insert("modules".to_string());
-        for (path, text) in files {
-            let facts = summarize_file(PathBuf::from(path), (*text).to_string());
-            index.extend_functions(facts.functions.iter().cloned());
-            index.extend_tests(facts.tests.iter().cloned());
-            index.insert_file_only(PathBuf::from(path), facts);
-        }
-        crate::analysis::facts::compose_fixture_source_roles(&mut index, Path::new(""));
-        index
-    }
-
-    /// What the test named `test_name` settles on for the owner whose
-    /// parser id ends with `owner_suffix`. `None` when the rule does not
-    /// apply (no rival) or a fixture item is missing.
-    fn settle(index: &RustIndex, owner_suffix: &str, test_name: &str) -> Option<CallTarget> {
-        let owner = index
-            .functions()
-            .iter()
-            .find(|function| function.id.0.ends_with(owner_suffix));
-        assert!(owner.is_some(), "owner `{owner_suffix}` must be indexed");
-        let owner = owner?;
-        let test = index.tests().iter().find(|test| test.name == test_name);
-        assert!(test.is_some(), "test `{test_name}` must be indexed");
-        let identity = OwnerCallIdentity::new(owner, index.functions().iter(), index)?;
-        Some(identity.resolve_test(test?, index))
-    }
-
-    const RENDER_LIB: &str = "\
-pub mod a {
-    pub fn render(x: i32) -> i32 {
-        x + 1
-    }
-}
-
-pub mod b {
-    pub fn render(x: i32) -> i32 {
-        x * 2
-    }
-}
-
-pub mod c {
-    pub use crate::a::render;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn doubles_two() {
-        assert_eq!(b::render(2), 4);
-    }
-
-    #[test]
-    fn crate_path_names_a() {
-        assert_eq!(crate::a::render(1), 2);
-    }
-
-    #[test]
-    fn reexport_path_is_unsettled() {
-        assert_eq!(c::render(1), 2);
-    }
-
-    #[test]
-    fn bare_call_bound_by_nothing() {
-        assert_eq!(render(1), 2);
-    }
-}
-
-#[cfg(test)]
-mod imported {
-    use crate::a::render;
-
-    #[test]
-    fn imported_from_a() {
-        assert_eq!(render(1), 2);
-    }
-}
-
-#[cfg(test)]
-mod renamed {
-    use crate::b::render as other;
-    use crate::a::render as render;
-
-    #[test]
-    fn rename_to_the_same_name_keeps_the_path() {
-        assert_eq!(render(1), 2);
-        let _ = other(1);
-    }
-}
-
-#[cfg(test)]
-mod foreign {
-    use super::*;
-
-    #[test]
-    fn foreign_namesake_path() {
-        assert_eq!(other_dep::a::render(2), 3);
-    }
-
-    #[test]
-    fn own_name_inside_the_library() {
-        assert_eq!(modules::a::render(1), 2);
-    }
-}
-
-#[cfg(test)]
-mod aliased {
-    use crate::b as a;
-    use crate::a as picked;
-    use crate::b;
-
-    #[test]
-    fn alias_to_rival() {
-        assert_eq!(a::render(2), 4);
-    }
-
-    #[test]
-    fn alias_to_owner() {
-        assert_eq!(picked::render(1), 2);
-    }
-
-    #[test]
-    fn imported_module_path() {
-        assert_eq!(b::render(2), 4);
-    }
-}
-
-#[cfg(test)]
-mod blocks {
-    use crate::b::render;
-
-    #[test]
-    fn block_import_does_not_reach_the_assert() {
-        {
-            use crate::a::render;
-            let _ = render(1);
-        }
-        assert_eq!(render(2), 4);
-    }
-
-    #[test]
-    fn top_level_import() {
-        use crate::a::render;
-        assert_eq!(render(1), 2);
-    }
-
-    #[test]
-    fn mixed_owner_path_and_rival_bare() {
-        let _ = crate::a::render(1);
-        assert_eq!(render(2), 4);
-    }
-
-    #[test]
-    fn block_alias_of_a_path_segment() {
-        {
-            use crate::b as a;
-            let _ = a::render(2);
-        }
-        assert_eq!(crate::b::render(2), 4);
-    }
-}
-";
-
-    /// #6292: a qualified call spells the module, so `b::render(2)` names
-    /// `b::render` and never the changed `a::render`.
-    #[test]
-    fn qualified_calls_settle_on_the_module_they_spell() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(&index, "::a::render", "doubles_two"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "doubles_two"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "crate_path_names_a"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "crate_path_names_a"),
-            Some(CallTarget::Other)
-        );
-        // A re-export path spells neither module: never a new grant, and
-        // never a withdrawal either.
-        assert_eq!(
-            settle(&index, "::a::render", "reexport_path_is_unsettled"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "reexport_path_is_unsettled"),
-            Some(CallTarget::Unsettled)
-        );
-        // `use super::*` from a root that binds no `render` itself.
-        assert_eq!(
-            settle(&index, "::a::render", "bare_call_bound_by_nothing"),
-            Some(CallTarget::Unsettled)
-        );
-    }
-
-    /// The shared per-analysis identity is one instance per owner: the
-    /// related-test relation, the owner-return pin and the dependent-scope
-    /// check each ask for the same (owner, index) answer on every probe, so
-    /// a fresh construction per ask re-runs the whole-index layout scan and
-    /// re-parses every candidate test per probe (#7716, measured ~28 ms per
-    /// probe pair on a 20-package corpus). A mutant that rebuilds instead
-    /// of reusing fails the pointer identity below.
-    #[test]
-    fn shared_identity_is_one_instance_per_owner_per_index() -> Result<(), String> {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        let find_owner = |suffix: &str| {
-            index
-                .functions()
-                .iter()
-                .find(|function| function.id.0.ends_with(suffix))
-                .cloned()
-                .ok_or_else(|| format!("owner `{suffix}` must be indexed"))
-        };
-        let owner = find_owner("::a::render")?;
-        let ok = || "two module-level rivals give an identity".to_string();
-        let first = super::shared_owner_call_identity(&index, &owner).ok_or_else(ok)?;
-        let second = super::shared_owner_call_identity(&index, &owner).ok_or_else(ok)?;
-        assert!(
-            std::sync::Arc::ptr_eq(&first, &second),
-            "the second ask must return the memoized identity; rebuilding it \
-             repeats the whole-index scan and every per-test parse per probe"
-        );
-        // Behavior parity: the shared instance settles a test exactly as a
-        // fresh construction does — sharing never strengthens or weakens
-        // the rule.
-        let fresh = super::OwnerCallIdentity::new(&owner, index.functions().iter(), &index)
-            .ok_or_else(|| "a fresh construction matches the shared one".to_string())?;
-        let test = index
-            .tests()
-            .iter()
-            .find(|test| test.name == "doubles_two")
-            .ok_or_else(|| "the fixture test must be indexed".to_string())?;
-        assert_eq!(
-            first.resolve_test(test, &index),
-            fresh.resolve_test(test, &index)
-        );
-        Ok(())
-    }
-
-    /// The whole-index shape answers (per-package `#[path]` remap flag and
-    /// crate layout) are computed in one pass and then shared across
-    /// packages and constructions. A mutant that rescans per construction
-    /// leaves the memo unpopulated and fails the map assertion below.
-    #[test]
-    fn identity_shapes_are_one_scan_per_index_shared_across_packages() -> Result<(), String> {
-        let index = index(&[
-            ("src/lib.rs", RENDER_LIB),
-            (
-                "crates/other/src/lib.rs",
-                "pub mod a {\n    pub fn render(x: i32) -> i32 { x + 1 }\n}\n\npub mod b {\n    pub fn render(x: i32) -> i32 { x * 2 }\n}\n",
-            ),
-        ]);
-        let find_owner = |prefix: &str| {
-            index
-                .functions()
-                .iter()
-                .find(|function| function.id.0.starts_with(prefix) && function.name == "render")
-                .cloned()
-                .ok_or_else(|| format!("`{prefix}` render must be indexed"))
-        };
-        let root_owner = find_owner("src/lib.rs")?;
-        let other_owner = find_owner("crates/other")?;
-        let root_identity = super::shared_owner_call_identity(&index, &root_owner);
-        let other_identity = super::shared_owner_call_identity(&index, &other_owner);
-        let shapes = index.call_identity_memos.shapes.get().ok_or_else(|| {
-            "the first identity construction must populate the shape memo".to_string()
-        })?;
-        assert_eq!(shapes.len(), 2, "one pass answers every package at once");
-        let root_shape = shapes
-            .get(&None)
-            .ok_or_else(|| "the root package must be scanned".to_string())?;
-        let other_shape = shapes
-            .get(&Some("crates/other/".to_string()))
-            .ok_or_else(|| "the other package must be scanned".to_string())?;
-        assert!(!root_shape.remaps_module_paths);
-        assert!(!other_shape.remaps_module_paths);
-        // Two owners never share one identity instance.
-        if let (Some(root), Some(other)) = (root_identity, other_identity) {
-            assert!(!std::sync::Arc::ptr_eq(&root, &other));
-        }
-        Ok(())
-    }
-
-    /// Two same-named owners on one source line (inline sibling modules)
-    /// are distinct identities: the shared memo keys on the owner's parser
-    /// symbol id, never on (file, start_line), which both share (#7716
-    /// review). A (file, line) key made the second owner reuse the first's
-    /// identity, discarding the other owner's tests as rivals.
-    #[test]
-    fn shared_identity_distinguishes_same_line_same_name_owners() -> Result<(), String> {
-        // `a::render` and `b::render` share one source line (and so one
-        // (file, start_line)); `c::render` sits on its own line, which is
-        // what lets `OwnerCallIdentity::new` build an identity for either
-        // same-line owner at all. The shared memo keys on the owner's
-        // symbol id: a (file, line) key handed `b::render` the identity
-        // built for `a::render`, settling `b::render`'s tests as rivals
-        // (#7716 review).
-        let one_line = "mod a { pub fn render(x: i32) -> i32 { x + 1 } } mod b { pub fn render(x: i32) -> i32 { x * 2 } }
-
-mod c { pub fn render(x: i32) -> i32 { x * 3 } }
-
-#[cfg(test)]
-mod tests { use super::b::render; #[test] fn doubles_two() { assert_eq!(render(2), 4); } }
-";
-        let index = index(&[("src/lib.rs", one_line)]);
-        let find = |module: &str| {
-            index
-                .functions()
-                .iter()
-                .find(|function| function.id.0.ends_with(&format!("::{module}::render")))
-                .cloned()
-                .ok_or_else(|| format!("`{module}::render` must be indexed"))
-        };
-        let a = find("a")?;
-        let b = find("b")?;
-        let a_identity =
-            super::shared_owner_call_identity(&index, &a).ok_or("identity for a::render")?;
-        let b_identity =
-            super::shared_owner_call_identity(&index, &b).ok_or("identity for b::render")?;
-        assert!(
-            !std::sync::Arc::ptr_eq(&a_identity, &b_identity),
-            "same-line same-name owners are distinct definitions; sharing one              identity settles the other owner's tests as rivals"
-        );
-        // Behavior parity for the second owner against a fresh construction.
-        let fresh_b = super::OwnerCallIdentity::new(&b, index.functions().iter(), &index)
-            .ok_or("a fresh construction for b::render matches")?;
-        let test = index
-            .tests()
-            .iter()
-            .find(|test| test.name == "doubles_two")
-            .ok_or("the fixture test must be indexed")?;
-        assert_eq!(
-            b_identity.resolve_test(test, &index),
-            fresh_b.resolve_test(test, &index)
-        );
-        Ok(())
-    }
-
-    /// #6544: a `use` that imports one rival settles a bare call on it.
-    #[test]
-    fn a_use_import_settles_a_bare_call() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(&index, "::a::render", "imported_from_a"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "imported_from_a"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(
-                &index,
-                "::a::render",
-                "rename_to_the_same_name_keeps_the_path"
-            ),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    const HEATERS: &str = "\
-pub fn delay(warm: bool) -> u32 {
-    if warm { 5 } else { 50 }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cold_delay() {
-        assert_eq!(delay(false), 50);
-    }
-}
-";
-
-    /// #6537: a bare call in a sibling file's `mod tests` with `use
-    /// super::*` binds that file's own `delay`, not the changed one.
-    #[test]
-    fn a_bare_call_binds_its_own_files_definition_through_use_super_glob() {
-        let coolers = HEATERS.replace("cold_delay", "warm_delay");
-        let index = index(&[
-            ("src/heaters.rs", HEATERS),
-            ("src/coolers.rs", coolers.as_str()),
-        ]);
-        assert_eq!(
-            settle(&index, "heaters.rs::delay", "cold_delay"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "heaters.rs::delay", "warm_delay"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "coolers.rs::delay", "warm_delay"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    /// An integration test reaches the library through the crate's name,
-    /// and an explicit import there settles on the module it names.
-    #[test]
-    fn integration_test_paths_through_the_crate_name_settle() {
-        let tests = "\
-use modules::a::render;
-
-#[test]
-fn from_outside() {
-    assert_eq!(render(1), 2);
-    assert_eq!(modules::b::render(2), 4);
-}
-
-#[test]
-fn only_b_from_outside() {
-    assert_eq!(modules::b::render(2), 4);
-}
-";
-        let index = index(&[("src/lib.rs", RENDER_LIB), ("tests/api.rs", tests)]);
-        assert_eq!(
-            settle(&index, "::a::render", "from_outside"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "only_b_from_outside"),
-            Some(CallTarget::Other)
-        );
-    }
-
-    /// No rival, no rule: the identity applies only among same-named
-    /// module-level functions of one package.
-    #[test]
-    fn a_unique_or_method_owner_has_no_identity() {
-        let index = index(&[(
-            "src/lib.rs",
-            "pub fn solo() -> u32 { 1 }\npub struct S;\nimpl S { pub fn render(&self) -> u32 { 2 } }\npub fn render() -> u32 { 3 }\n",
-        )]);
-        let solo = index.functions().iter().find(|f| f.name == "solo");
-        assert!(solo.is_some());
-        assert!(
-            solo.and_then(|owner| OwnerCallIdentity::new(owner, index.functions().iter(), &index))
-                .is_none()
-        );
-        let free_render = index
-            .functions()
-            .iter()
-            .find(|f| f.name == "render" && f.item.container == FunctionContainer::Free);
-        assert!(free_render.is_some());
-        assert!(
-            free_render
-                .and_then(|owner| OwnerCallIdentity::new(owner, index.functions().iter(), &index))
-                .is_none(),
-            "an inherent method is no module-level rival"
-        );
-    }
-
-    /// Review finding 1: a leading segment is stripped only when it is
-    /// `crate`/`self`/`super` or a name of the owner's own crate. A
-    /// dependency's `other_dep::a::render` is not the local `a::render`,
-    /// and the library cannot name itself by its crate name.
-    #[test]
-    fn a_foreign_crate_namesake_path_is_unsettled() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(&index, "::a::render", "foreign_namesake_path"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "foreign_namesake_path"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "own_name_inside_the_library"),
-            Some(CallTarget::Unsettled)
-        );
-    }
-
-    /// Review finding 1, positive and foreign control from an integration
-    /// test: the own crate's name anchors the path; another crate's does not.
-    #[test]
-    fn an_own_crate_name_path_settles_and_a_foreign_one_does_not() {
-        let tests = "\
-#[test]
-fn own_crate() {
-    assert_eq!(modules::a::render(1), 2);
-}
-
-#[test]
-fn other_crate() {
-    assert_eq!(other_dep::a::render(1), 2);
-}
-";
-        let index = index(&[("src/lib.rs", RENDER_LIB), ("tests/api.rs", tests)]);
-        assert_eq!(
-            settle(&index, "::a::render", "own_crate"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "own_crate"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "other_crate"),
-            Some(CallTarget::Unsettled)
-        );
-    }
-
-    /// A `use <own crate>::*;` at the top of an integration test is the
-    /// usual spelling. It must not hide which module a qualified call names:
-    /// the glob brings in only the crate's own modules, and the crate's name
-    /// still anchors a fully spelled path beside it. A glob of a dependency,
-    /// or an unrelated module, keeps the call unsettled.
-    #[test]
-    fn an_own_crate_glob_does_not_hide_a_qualified_call() {
-        let tests = "\
-use modules::*;
-
-#[test]
-fn glob_module_path() {
-    assert_eq!(b::render(1), 2);
-}
-
-#[test]
-fn glob_crate_path() {
-    assert_eq!(modules::b::render(1), 2);
-}
-
-#[test]
-fn glob_owner_module_path() {
-    assert_eq!(a::render(1), 2);
-}
-
-#[test]
-fn glob_unknown_first_segment() {
-    assert_eq!(other_dep::a::render(1), 2);
-}
-";
-        let own = index(&[("src/lib.rs", RENDER_LIB), ("tests/api.rs", tests)]);
-        for test in ["glob_module_path", "glob_crate_path"] {
-            assert_eq!(settle(&own, "::a::render", test), Some(CallTarget::Other));
-            assert_eq!(settle(&own, "::b::render", test), Some(CallTarget::Owner));
-        }
-        assert_eq!(
-            settle(&own, "::a::render", "glob_owner_module_path"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&own, "::a::render", "glob_unknown_first_segment"),
-            Some(CallTarget::Unsettled)
-        );
-        let dependency_glob = "\
-use other_dep::*;
-
-#[test]
-fn foreign_glob() {
-    assert_eq!(b::render(1), 2);
-}
-";
-        let foreign = index(&[
-            ("src/lib.rs", RENDER_LIB),
-            ("tests/api.rs", dependency_glob),
-        ]);
-        assert_eq!(
-            settle(&foreign, "::a::render", "foreign_glob"),
-            Some(CallTarget::Unsettled),
-            "`b` may come from the dependency's glob"
-        );
-    }
-
-    /// Review finding 2: the first segment of a qualified call is resolved
-    /// through a `use .. as X` or `use path::X` that binds it.
-    #[test]
-    fn a_qualified_call_resolves_through_a_module_alias() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(&index, "::a::render", "alias_to_rival"),
-            Some(CallTarget::Other),
-            "`use crate::b as a;` makes `a::render` b's"
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "alias_to_rival"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "alias_to_owner"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "alias_to_owner"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "imported_module_path"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    /// Review finding 3: a `use` in a nested block binds only in that block,
-    /// so it settles no bare or qualified call of the name in the test; the
-    /// same import at the body's top level does (control).
-    #[test]
-    fn a_block_local_binding_leaves_the_test_unsettled() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(
-                &index,
-                "::a::render",
-                "block_import_does_not_reach_the_assert"
-            ),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(
-                &index,
-                "::b::render",
-                "block_import_does_not_reach_the_assert"
-            ),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "top_level_import"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "top_level_import"),
-            Some(CallTarget::Other)
-        );
-        // `crate::b::render` settles on b; the block's `a::render` alias
-        // leaves its own call unsettled, never the owner's.
-        assert_eq!(
-            settle(&index, "::a::render", "block_alias_of_a_path_segment"),
-            Some(CallTarget::Unsettled)
-        );
-    }
-
-    /// Review finding 4 support: one asserted call is resolved on its own
-    /// spelling, not by what the test's other calls settle on.
-    #[test]
-    fn resolve_call_settles_one_spelled_call() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        let owner = index
-            .functions()
-            .iter()
-            .find(|function| function.id.0.ends_with("::a::render"));
-        let test = index
-            .tests()
-            .iter()
-            .find(|test| test.name == "block_alias_of_a_path_segment");
-        assert!(owner.is_some() && test.is_some());
-        let (Some(owner), Some(test)) = (owner, test) else {
-            return;
-        };
-        let identity = OwnerCallIdentity::new(owner, index.functions().iter(), &index);
-        assert!(identity.is_some());
-        let Some(identity) = identity else { return };
-        assert_eq!(
-            identity.resolve_call(test, &index, &strings(&["crate", "b"])),
-            CallTarget::Other
-        );
-        assert_eq!(
-            identity.resolve_call(test, &index, &strings(&["crate", "a"])),
-            CallTarget::Owner
-        );
-        assert_eq!(
-            identity.resolve_call(test, &index, &strings(&["a"])),
-            CallTarget::Unsettled,
-            "the block-local alias of `a` leaves `a::render` unsettled"
-        );
-    }
-
-    /// Review finding 4: with `use crate::b::render;`, a test that also
-    /// calls `crate::a::render(1)` settles on the owner as a whole (coarse
-    /// related-test selection), but its asserted bare `render(2)` is b's.
-    #[test]
-    fn a_mixed_test_settles_coarsely_on_the_owner_but_its_bare_call_on_the_rival() {
-        let index = index(&[("src/lib.rs", RENDER_LIB)]);
-        let owner = index
-            .functions()
-            .iter()
-            .find(|function| function.id.0.ends_with("::a::render"));
-        let test = index
-            .tests()
-            .iter()
-            .find(|test| test.name == "mixed_owner_path_and_rival_bare");
-        assert!(owner.is_some() && test.is_some());
-        let (Some(owner), Some(test)) = (owner, test) else {
-            return;
-        };
-        let identity = OwnerCallIdentity::new(owner, index.functions().iter(), &index);
-        assert!(identity.is_some());
-        let Some(identity) = identity else { return };
-        assert_eq!(identity.resolve_test(test, &index), CallTarget::Owner);
-        assert_eq!(identity.resolve_call(test, &index, &[]), CallTarget::Other);
-        assert_eq!(
-            identity.resolve_call(test, &index, &strings(&["crate", "a"])),
-            CallTarget::Owner
-        );
-    }
-
-    /// A `#[path]` remap anywhere in the package may move a module file, so
-    /// the physical layout is no module path and the rule switches off.
-    #[test]
-    fn a_path_remapped_package_has_no_identity() {
-        let remapped = format!("{RENDER_LIB}\n#[path = \"elsewhere.rs\"]\nmod moved;\n");
-        let index_remapped = index(&[("src/lib.rs", remapped.as_str())]);
-        assert_eq!(settle(&index_remapped, "::a::render", "doubles_two"), None);
-        let index_plain = index(&[("src/lib.rs", RENDER_LIB)]);
-        assert_eq!(
-            settle(&index_plain, "::a::render", "doubles_two"),
-            Some(CallTarget::Other)
-        );
-        assert!(has_path_attribute("#[path = \"x.rs\"]\nmod x;"));
-        assert!(has_path_attribute(
-            "#[cfg_attr(test, path = \"y.rs\")]\nmod y;"
-        ));
-        assert!(!has_path_attribute("fn f() { let path = 1; }"));
-        assert!(!has_path_attribute("#[doc = \"x\"]\n#[cfg(test)]\nmod z;"));
-    }
-
-    const PAIR_ROOT: &str = "\
-#[cfg(feature = \"parking_lot\")]
-#[path = \"imp_pl.rs\"]
-mod imp;
-#[cfg(not(feature = \"parking_lot\"))]
-#[path = \"imp_std.rs\"]
-mod imp;
-";
-    const PAIR_STD: &str = "\
-pub(crate) fn wait(x: u32) -> u32 {
-    x + 1
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn std_wait() {
-        assert_eq!(super::wait(1), 2);
-    }
-}
-";
-    const PAIR_PL: &str = "\
-pub(crate) fn wait(x: u32) -> u32 {
-    x + 2
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn pl_wait() {
-        assert_eq!(super::wait(1), 3);
-    }
-}
-";
-
-    fn pair_index(root: &str) -> RustIndex {
-        index(&[
-            ("src/lib.rs", root),
-            ("src/imp_std.rs", PAIR_STD),
-            ("src/imp_pl.rs", PAIR_PL),
-        ])
-    }
-
-    /// #8999: a `#[path]` that only picks between `#[cfg(P)]` and
-    /// `#[cfg(not(P))]` files of one module keeps the identity on, so a test
-    /// of the other alternative's own `wait` does not settle on the owner,
-    /// and the owner's own test still does.
-    #[test]
-    fn a_cfg_exclusive_path_pair_tells_the_alternatives_apart() {
-        let index = pair_index(PAIR_ROOT);
-        assert_eq!(
-            settle(&index, "imp_std.rs::wait", "pl_wait"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "imp_std.rs::wait", "std_wait"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    /// Fail-closed controls: every deviation from a plain complementary pair
-    /// keeps the `#[path]` switch-off.
-    #[test]
-    fn other_path_shapes_keep_the_identity_off() {
-        let not_complementary =
-            PAIR_ROOT.replace("not(feature = \"parking_lot\")", "feature = \"std\"");
-        let test_pair = PAIR_ROOT.replace("feature = \"parking_lot\"", "test");
-        let cfg_attr = PAIR_ROOT.replace(
-            "#[path = \"imp_pl.rs\"]",
-            "#[cfg_attr(unix, path = \"imp_pl.rs\")]",
-        );
-        let third = format!("{PAIR_ROOT}#[path = \"elsewhere.rs\"]\nmod moved;\n");
-        let inline = format!("{PAIR_ROOT}mod nested {{\n    #[path = \"x.rs\"]\n    mod x;\n}}\n");
-        let ungated = PAIR_ROOT.replace("#[cfg(feature = \"parking_lot\")]\n", "");
-        let macro_remap =
-            format!("{PAIR_ROOT}cfg_if! {{ if #[cfg(unix)] {{ #[path = \"a.rs\"] mod sys; }} }}\n");
-        for (label, root) in [
-            ("not complementary", not_complementary),
-            ("cfg(test) pair", test_pair),
-            ("cfg_attr path", cfg_attr),
-            ("third remap", third),
-            ("nested path", inline),
-            ("ungated half", ungated),
-            ("macro token-tree path", macro_remap),
-        ] {
-            let index = pair_index(&root);
-            assert_eq!(
-                settle(&index, "imp_std.rs::wait", "pl_wait"),
-                None,
-                "{label}"
-            );
-        }
-    }
-
-    const SPLIT_A: &str = "pub fn render(x: i32) -> i32 {\n    x + 1\n}\n";
-
-    const SPLIT_B: &str = "\
-pub fn render(x: i32) -> i32 {
-    x * 2
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn passes_owner_as_value() {
-        let v: Vec<i32> = [1, 2].iter().copied().map(crate::a::render).collect();
-        assert_eq!(render(3), 6);
-        assert_eq!(v, [2, 3]);
-    }
-
-    #[test]
-    fn renamed_owner_import() {
-        use crate::a::render as fast;
-        assert_eq!(fast(2), render(2) - 1);
-    }
-
-    #[test]
-    fn block_renamed_owner_import() {
-        {
-            use crate::a::render as fast;
-            let _ = fast(1);
-        }
-        assert_eq!(render(2), 4);
-    }
-
-    #[test]
-    fn bare_value_mention() {
-        let f: fn(i32) -> i32 = render;
-        assert_eq!(f(2), render(2));
-    }
-
-    #[test]
-    fn rival_only_value_and_rename() {
-        use crate::b::render as twice;
-        let v: Vec<i32> = [1].iter().copied().map(crate::b::render).collect();
-        assert_eq!(twice(2), render(2));
-        assert_eq!(v, [2]);
-    }
-}
-
-#[cfg(test)]
-mod renamed_in_module {
-    use super::*;
-    use crate::a::render as fast;
-
-    #[test]
-    fn module_renamed_owner_import() {
-        assert_eq!(fast(2), render(2) - 1);
-    }
-}
-";
-
-    /// Review gap 1: a test that reaches the owner without spelling a call
-    /// of its name (a function value, a renaming import at the body, block
-    /// or module level) is unsettled, not settled on the rival; it is never
-    /// credited to the owner either. A test that only reaches the rival by
-    /// value and rename stays `Other` (control).
-    #[test]
-    fn reaching_the_owner_without_a_spelled_call_is_unsettled() {
-        let index = index(&[("src/a.rs", SPLIT_A), ("src/b.rs", SPLIT_B)]);
-        for test in [
-            "passes_owner_as_value",
-            "renamed_owner_import",
-            "block_renamed_owner_import",
-            "module_renamed_owner_import",
-        ] {
-            assert_eq!(
-                settle(&index, "a.rs::render", test),
-                Some(CallTarget::Unsettled),
-                "{test} may reach a::render without a spelled call"
-            );
-        }
-        assert_eq!(
-            settle(&index, "b.rs::render", "passes_owner_as_value"),
-            Some(CallTarget::Owner),
-            "the bare `render(3)` is b's own"
-        );
-        assert_eq!(
-            settle(&index, "a.rs::render", "rival_only_value_and_rename"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "a.rs::render", "bare_value_mention"),
-            Some(CallTarget::Other),
-            "a bare value `render` is resolved like a bare call: b's own"
-        );
-        assert_eq!(
-            settle(&index, "b.rs::render", "rival_only_value_and_rename"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    const NESTED_FN_LIB: &str = "\
-pub mod a {
-    pub fn render(x: i32) -> i32 {
-        x + 1
-    }
-}
-
-pub mod b {
-    pub fn render(x: i32) -> i32 {
-        x * 2
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::b::render;
-
-    #[test]
-    fn helper_imports_a() {
-        fn via_a(x: i32) -> i32 {
-            use crate::a::render;
-            render(x)
-        }
-        assert_eq!(via_a(1), 2);
-    }
-
-    #[test]
-    fn plain_b() {
-        assert_eq!(render(2), 4);
-    }
-}
-";
-
-    /// Review gap 2: a nested fn's own `use` binds only in that fn while
-    /// its calls are in the test's text, so the bare `render(x)` is
-    /// unsettled for both definitions, never settled by the module's
-    /// `use crate::b::render`. Without the nested fn, the module import
-    /// settles the call (control).
-    #[test]
-    fn a_nested_fn_import_leaves_the_test_unsettled() {
-        let index = index(&[("src/lib.rs", NESTED_FN_LIB)]);
-        assert_eq!(
-            settle(&index, "::a::render", "helper_imports_a"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "helper_imports_a"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "plain_b"),
-            Some(CallTarget::Other)
-        );
-        assert_eq!(
-            settle(&index, "::b::render", "plain_b"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    /// Review gap 3: `crate::a::render` in another package's library names
-    /// that package's `a`, not the owner's: unsettled both ways. The same
-    /// spelling inside the owner's package settles (control).
-    #[test]
-    fn crate_paths_in_another_package_are_unsettled() {
-        let other = "\
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn other_package_a() {
-        assert_eq!(crate::a::render(1), 2);
-    }
-
-    #[test]
-    fn other_package_b() {
-        assert_eq!(crate::b::render(2), 4);
-    }
-}
-";
-        let index = index(&[
-            ("crates/x/src/lib.rs", RENDER_LIB),
-            ("crates/y/src/lib.rs", other),
-        ]);
-        assert_eq!(
-            settle(&index, "::a::render", "other_package_a"),
-            Some(CallTarget::Unsettled),
-            "never owner credit from another package's `crate::a`"
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "other_package_b"),
-            Some(CallTarget::Unsettled),
-            "never dropped on another package's `crate::b`"
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "crate_path_names_a"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "doubles_two"),
-            Some(CallTarget::Other)
-        );
-    }
-
-    /// Review gap 4: an unplaced rival matches every module, so a module
-    /// that matches no placed definition is `Any` (unsettled), not a set
-    /// holding only the unplaced rival (`Other`).
-    #[test]
-    fn a_module_matching_no_placed_definition_is_unsettled() {
-        let identity = OwnerCallIdentity {
-            name: "render".to_string(),
-            owner_crate: Some("lib".to_string()),
-            layout: CrateLayout::default(),
-            owner_file: PathBuf::from("src/lib.rs"),
-            owner_package: None,
-            definitions: vec![Some(strings(&["a"])), Some(strings(&["b"])), None],
-            memo: Mutex::new(BTreeMap::new()),
-        };
-        let target =
-            |module: &[&str]| identity.target_of(&identity.matches_module(Some(strings(module))));
-        assert_eq!(target(&["c"]), CallTarget::Unsettled);
-        assert_eq!(
-            target(&["a"]),
-            CallTarget::Unsettled,
-            "the unplaced rival competes"
-        );
-        assert_eq!(target(&["b"]), CallTarget::Other);
-        assert!(matches!(
-            identity.matches_module(Some(strings(&["c"]))),
-            Matches::Any
-        ));
-    }
-
-    #[test]
-    fn value_mentions_skip_calls_uses_fields_and_definitions() {
-        let body = "fn t() {\n    use crate::a::render;\n    render(1);\n    \
-                    let f = crate::b::render;\n    x.render;\n    render!(2);\n    \
-                    S { render: 3 };\n    render::helper();\n    let render = 4;\n    \
-                    [render];\n    // c::render\n}";
-        assert_eq!(
-            value_mentions(body, "render"),
-            vec![Some(strings(&["crate", "b"])), Some(Vec::new())]
-        );
-        assert_eq!(
-            value_mentions("fn t() { assert!(f != a::render); }", "render"),
-            vec![Some(strings(&["a"]))]
-        );
-        assert_eq!(
-            value_mentions("fn t() { assert!(a::render != f); }", "render"),
-            vec![Some(strings(&["a"]))]
-        );
-        assert!(mentions_word("let x = fast(1);", "fast"));
-        assert!(!mentions_word("let x = faster(1); // fast", "fast"));
-    }
-
-    #[test]
-    fn call_qualifiers_read_bare_qualified_method_and_definition_spellings() {
-        let body = "fn t() {\n    assert_eq!(b::render(2), 4);\n    render(1);\n    \
-                    crate::a :: render(3);\n    x.render(4);\n    \
-                    <T as R>::render(5);\n    // c::render(6)\n    let r = rendering(7);\n}";
-        assert_eq!(
-            call_qualifiers(body, "render"),
-            vec![
-                Some(strings(&["b"])),
-                Some(Vec::new()),
-                Some(strings(&["crate", "a"])),
-                None,
-            ]
-        );
-        assert!(call_qualifiers("fn render() { }", "render").is_empty());
-    }
-
-    #[test]
-    fn file_module_segments_follow_the_crate_layout() {
-        assert_eq!(file_module_segments(Path::new("src/lib.rs")), Some(vec![]));
-        assert_eq!(
-            file_module_segments(Path::new("crates/x/src/a/mod.rs")),
-            Some(strings(&["a"]))
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/a/b.rs")),
-            Some(strings(&["a", "b"]))
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/bin/tool.rs")),
-            Some(vec![])
-        );
-        assert_eq!(
-            file_module_segments(Path::new("tests/api.rs")),
-            Some(vec![])
-        );
-        assert_eq!(
-            file_module_segments(Path::new("tests/common/mod.rs")),
-            Some(strings(&["common"]))
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/bin/tool/main.rs")),
-            Some(vec![])
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/bin/tool/fmt.rs")),
-            Some(strings(&["fmt"]))
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/bin/tool/fmt/mod.rs")),
-            Some(strings(&["fmt"]))
-        );
-        assert_eq!(
-            file_module_segments(Path::new("src/bin/tool/fmt/main.rs")),
-            Some(strings(&["fmt", "main"]))
-        );
-        assert_eq!(file_module_segments(Path::new("build.rs")), None);
-    }
-
-    const BIN_LIB: &str = "pub mod util;\n\npub fn render(x: i32) -> i32 {\n    x + 1\n}\n";
-    const BIN_UTIL: &str = "pub fn render(x: i32) -> i32 {\n    x + 2\n}\n";
-    const BIN_MAIN: &str =
-        "mod shell;\n\nfn render(x: i32) -> i32 {\n    x - 1\n}\n\nfn main() {}\n";
-    const BIN_SHELL: &str = "\
-pub fn render(x: i32) -> i32 {
-    x * 2
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn binary_root_render() {
-        assert_eq!(crate::render(2), 1);
-    }
-
-    #[test]
-    fn binary_shell_render() {
-        assert_eq!(crate::shell::render(2), 4);
-    }
-}
-";
-
-    /// #7576 part 1: `src/shell.rs` is declared by `src/main.rs`, so it is the
-    /// binary's module. Its `crate::render` names `src/main.rs`'s `render`,
-    /// never the library's, and its `render` is a rival of the binary root's
-    /// `render` only.
-    #[test]
-    fn binary_owned_modules_compose_into_the_binary() {
-        let index = index(&[
-            ("src/lib.rs", BIN_LIB),
-            ("src/util.rs", BIN_UTIL),
-            ("src/main.rs", BIN_MAIN),
-            ("src/shell.rs", BIN_SHELL),
-        ]);
-        let lib_owner = index
-            .functions()
-            .iter()
-            .find(|function| function.file == Path::new("src/lib.rs"));
-        assert!(lib_owner.is_some(), "the library's render must be indexed");
-        let Some(lib_owner) = lib_owner else {
-            return;
-        };
-        let identity = OwnerCallIdentity::new(lib_owner, index.functions().iter(), &index);
-        assert!(identity.is_some(), "the library's render has util's rival");
-        let Some(identity) = identity else {
-            return;
-        };
-        let test = |name: &str| index.tests().iter().find(|test| test.name == name);
-        assert!(test("binary_root_render").is_some());
-        let Some(root_test) = test("binary_root_render") else {
-            return;
-        };
-        assert_eq!(
-            identity.resolve_test(root_test, &index),
-            CallTarget::Unsettled,
-            "the binary's `crate::render` is never the library's render"
-        );
-        assert_eq!(identity.definitions.len(), 2, "shell's render is no rival");
-
-        let main_owner = index.functions().iter().find(|function| {
-            function.file == Path::new("src/main.rs") && function.name == "render"
-        });
-        assert!(
-            main_owner.is_some(),
-            "the binary root's render must be indexed"
-        );
-        let Some(main_owner) = main_owner else {
-            return;
-        };
-        let identity = OwnerCallIdentity::new(main_owner, index.functions().iter(), &index);
-        assert!(
-            identity.is_some(),
-            "the binary root's render has shell's rival"
-        );
-        let Some(identity) = identity else {
-            return;
-        };
-        assert_eq!(identity.resolve_test(root_test, &index), CallTarget::Owner);
-        assert!(test("binary_shell_render").is_some());
-        let Some(cli_test) = test("binary_shell_render") else {
-            return;
-        };
-        assert_eq!(identity.resolve_test(cli_test, &index), CallTarget::Other);
-    }
-
-    /// A module both roots declare, or one whose root `include!`s more, has
-    /// no settled crate: the rule switches off for its definitions.
-    #[test]
-    fn a_module_both_roots_declare_switches_the_rule_off() {
-        let shared_lib = format!("pub mod shell;\n{BIN_LIB}");
-        let shared = index(&[
-            ("src/lib.rs", shared_lib.as_str()),
-            ("src/util.rs", BIN_UTIL),
-            ("src/main.rs", BIN_MAIN),
-            ("src/shell.rs", BIN_SHELL),
-        ]);
-        // The library's render has util's rival; shell's render may be either
-        // crate's, so the rule switches off.
-        assert!(identity_for(&shared, "src/lib.rs").is_none());
-        // Neither root declares `shell`: an orphan has no settled crate either.
-        let orphan = index(&[
-            ("src/lib.rs", BIN_LIB),
-            ("src/util.rs", BIN_UTIL),
-            ("src/main.rs", "fn main() {}\n"),
-            ("src/shell.rs", BIN_SHELL),
-        ]);
-        assert!(identity_for(&orphan, "src/lib.rs").is_none());
-        // An item-position macro in a root may declare any module.
-        let macro_main =
-            format!("cfg_if::cfg_if! {{ if #[cfg(unix)] {{ mod shell; }} }}\n{BIN_MAIN}");
-        let macro_root = index(&[
-            ("src/lib.rs", BIN_LIB),
-            ("src/util.rs", BIN_UTIL),
-            ("src/main.rs", macro_main.as_str()),
-            ("src/shell.rs", BIN_SHELL),
-        ]);
-        assert!(identity_for(&macro_root, "src/lib.rs").is_none());
-        assert_eq!(
-            declared_first_segments("mod a;\nmod b { mod c; }\n"),
-            Some(["a", "b"].iter().map(|name| name.to_string()).collect())
-        );
-        assert_eq!(
-            declared_first_segments("include!(\"mods.rs\");\nmod a;\n"),
-            None
-        );
-    }
-
-    /// The first `render` in `file`'s identity, `None` when the rule is off.
-    fn identity_for(index: &RustIndex, file: &str) -> Option<OwnerCallIdentity> {
-        let owner = index
-            .functions()
-            .iter()
-            .find(|function| function.file == Path::new(file) && function.name == "render");
-        assert!(owner.is_some(), "a render in `{file}` must be indexed");
-        OwnerCallIdentity::new(owner?, index.functions().iter(), index)
-    }
-
-    /// A body macro in `fn main` (`log::info!`) cannot declare a crate-level
-    /// module, so the roots still settle which crate `shell` is in; an
-    /// integration test never names the binary's crate, so its
-    /// `modules::render` stays unsettled for the binary root's render.
-    #[test]
-    fn a_body_macro_in_main_keeps_the_split_and_tests_never_name_the_binary() {
-        let logged_main = "mod shell;\n\nfn render(x: i32) -> i32 {\n    x - 1\n}\n\nfn main() {\n    log::info!(\"start\");\n}\n";
-        let api = "#[test]\nfn api_render() {\n    assert_eq!(modules::render(2), 1);\n}\n";
-        let index = index(&[
-            ("src/lib.rs", BIN_LIB),
-            ("src/util.rs", BIN_UTIL),
-            ("src/main.rs", logged_main),
-            ("src/shell.rs", BIN_SHELL),
-            ("tests/api.rs", api),
-        ]);
-        let identity = identity_for(&index, "src/main.rs");
-        assert!(
-            identity.is_some(),
-            "shell's render is the binary root's rival"
-        );
-        let Some(identity) = identity else {
-            return;
-        };
-        let test = index.tests().iter().find(|test| test.name == "api_render");
-        assert!(test.is_some());
-        let Some(test) = test else {
-            return;
-        };
-        assert_eq!(identity.resolve_test(test, &index), CallTarget::Unsettled);
-        let lib = identity_for(&index, "src/lib.rs");
-        assert!(lib.is_some(), "the library's render has util's rival");
-        if let Some(lib) = lib {
-            assert_eq!(lib.resolve_test(test, &index), CallTarget::Owner);
-        }
-    }
-
-    /// A package with `src/main.rs` and no `src/lib.rs` composes its `src/`
-    /// modules into the binary: the root's `render` and `shell`'s are
-    /// rivals, so `crate::render` from `shell`'s tests settles on the root.
-    #[test]
-    fn a_binary_only_package_composes_its_modules_into_the_binary() {
-        let index = index(&[("src/main.rs", BIN_MAIN), ("src/shell.rs", BIN_SHELL)]);
-        let identity = identity_for(&index, "src/main.rs");
-        assert!(identity.is_some(), "shell's render is the root's rival");
-        let Some(identity) = identity else {
-            return;
-        };
-        let test = |name: &str| index.tests().iter().find(|test| test.name == name);
-        assert!(test("binary_root_render").is_some());
-        assert!(test("binary_shell_render").is_some());
-        let (Some(root_test), Some(shell_test)) =
-            (test("binary_root_render"), test("binary_shell_render"))
-        else {
-            return;
-        };
-        assert_eq!(identity.resolve_test(root_test, &index), CallTarget::Owner);
-        assert_eq!(identity.resolve_test(shell_test, &index), CallTarget::Other);
-    }
-
-    /// A `src/bin` owner never shares a crate with a library-shaped module,
-    /// so an orphan `src/` namesake leaves its identity on.
-    #[test]
-    fn an_ambiguous_module_leaves_a_bin_owner_alone() {
-        let index = index(&[
-            ("src/lib.rs", BIN_LIB),
-            ("src/main.rs", "fn main() {}\n"),
-            ("src/old.rs", BIN_UTIL),
-            (
-                "src/bin/tool.rs",
-                "mod fmt;\n\nfn render(x: i32) -> i32 {\n    x - 1\n}\n\nfn main() {}\n",
-            ),
-            ("src/bin/tool/fmt.rs", BIN_UTIL),
-        ]);
-        assert!(identity_for(&index, "src/bin/tool.rs").is_some());
-        assert!(identity_for(&index, "src/lib.rs").is_none());
-    }
-
-    /// A `src/bin/<name>/main.rs` root is the crate root: its `crate::render`
-    /// names its own `render`.
-    #[test]
-    fn a_bin_directory_main_is_its_crate_root() {
-        let main = "\
-mod fmt;
-
-fn render(x: i32) -> i32 {
-    x - 1
-}
-
-fn main() {}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tool_root_render() {
-        assert_eq!(crate::render(2), 1);
-    }
-}
-";
-        let index = index(&[
-            ("src/bin/tool/main.rs", main),
-            ("src/bin/tool/fmt.rs", BIN_UTIL),
-        ]);
-        assert_eq!(
-            settle(&index, "src/bin/tool/main.rs::render", "tool_root_render"),
-            Some(CallTarget::Owner)
-        );
-    }
-
-    /// #7576 part 2: two packages under an absolute root without a
-    /// `crates/` directory stay apart, so `crate::a::render` in `b` never
-    /// names `a`'s render. Same shape as
-    /// `crate_paths_in_another_package_are_unsettled`.
-    #[test]
-    fn absolute_packages_outside_a_crates_layout_stay_apart() {
-        let other = "\
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn other_package_a() {
-        assert_eq!(crate::a::render(1), 2);
-    }
-}
-";
-        let index = index(&[("/w/x/src/lib.rs", RENDER_LIB), ("/w/y/src/lib.rs", other)]);
-        assert_eq!(
-            settle(&index, "::a::render", "other_package_a"),
-            Some(CallTarget::Unsettled)
-        );
-        assert_eq!(
-            settle(&index, "::a::render", "crate_path_names_a"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            package_key(Path::new("/w/x/src/a/b.rs")),
-            Some("/w/x/".to_string())
-        );
-        assert_eq!(
-            package_key(Path::new("/w/x/tests/api.rs")),
-            Some("/w/x/".to_string())
-        );
-        assert_eq!(package_key(Path::new("src/lib.rs")), None);
-        // An ancestor `src/` leaves the layout unreadable: the file is its
-        // own package, never the package of `/srv/src/proj/src/lib.rs`.
-        assert_eq!(
-            package_key(Path::new("/srv/src/proj/tests/api.rs")),
-            Some("/srv/src/proj/tests/api.rs?".to_string())
-        );
-        assert_ne!(
-            package_key(Path::new("/srv/src/proj/src/lib.rs")),
-            package_key(Path::new("/srv/src/proj/tests/api.rs"))
-        );
-        // Absolute `crates/<name>/` keeps its workspace directory.
-        assert_ne!(
-            package_key(Path::new("/tmp/one/crates/api/src/a.rs")),
-            package_key(Path::new("/tmp/two/crates/api/src/a.rs"))
-        );
-        assert_eq!(
-            package_key(Path::new("crates/api/src/a.rs")),
-            Some("crates/api/".to_string())
-        );
-    }
-
-    /// An index spelling one same-named definition absolute and another
-    /// relative cannot be split by package: the rule switches off.
-    #[test]
-    fn a_mixed_path_form_index_has_no_identity() {
-        let index = index(&[("src/lib.rs", RENDER_LIB), ("/w/x/src/lib.rs", BIN_UTIL)]);
-        assert_eq!(settle(&index, "src/lib.rs::a::render", "doubles_two"), None);
-    }
-
-    /// `crate::W::dbl` names the test's own crate: it observes a library
-    /// owner from a unit test of that crate, never from a `main.rs` test.
-    #[test]
-    fn crate_qualified_method_observes_the_owner_only_from_its_own_crate() {
-        let w = "pub struct W;\nimpl W {\n    pub fn dbl(x: i32) -> i32 { x }\n}\n";
-        let lib = format!("{w}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn unit() {{}}\n}}\n");
-        let main = "struct W;\nimpl W {\n    fn dbl(x: i32) -> i32 { x }\n}\nfn main() {}\n#[test]\nfn bin() {}\n";
-        let index = index(&[("src/lib.rs", &lib), ("src/main.rs", main)]);
-        let owner = index
-            .functions()
-            .iter()
-            .find(|f| f.file.ends_with("lib.rs") && f.name == "dbl");
-        let unit = index.tests().iter().find(|t| t.name == "unit");
-        let bin = index.tests().iter().find(|t| t.name == "bin");
-        assert!(
-            owner.is_some() && unit.is_some() && bin.is_some(),
-            "fixture items must be indexed"
-        );
-        let (Some(owner), Some(unit), Some(bin)) = (owner, unit, bin) else {
-            return;
-        };
-        assert!(text_calls_owner(&index, owner, unit, "crate::W::dbl(2)"));
-        assert!(!text_calls_owner(&index, owner, bin, "crate::W::dbl(2)"));
-    }
-
-    /// #9218: a qualified call feeds the owner's inputs only when its
-    /// spelled path resolves to the owner's module (no-rival path).
-    #[test]
-    fn qualified_calls_lend_inputs_only_when_they_resolve_to_the_owner() {
-        let lib = "pub mod pricing {\n    pub fn thr(x: i32) -> bool { x > 1 }\n}\n\
-                   pub mod other {\n    pub fn thr2(x: i32) -> bool { x > 1 }\n}\n\
-                   pub fn root(x: i32) -> bool { x > 1 }\n\
-                   #[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::other as alias;\n    use crate::pricing as pm;\n    \
-                   #[test]\n    fn unit() { assert!(pricing::thr(1)); }\n}\n";
-        let index = index(&[("src/lib.rs", lib)]);
-        let owner_of = |suffix: &str| {
-            index
-                .functions()
-                .iter()
-                .find(|function| function.id.0.ends_with(suffix))
-                .cloned()
-        };
-        let thr = owner_of("::pricing::thr");
-        let root = owner_of("::root");
-        let test = index.tests().iter().find(|test| test.name == "unit");
-        assert!(
-            thr.is_some() && root.is_some() && test.is_some(),
-            "fixture items must be indexed"
-        );
-        let (Some(thr), Some(root), Some(test)) = (thr, root, test) else {
-            return;
-        };
-        let resolves = |owner: &FunctionSummary, text: &str| {
-            qualified_owner_calls_resolve(&index, owner, test, text, test.start_line)
-        };
-        // An unbound bare call settles nowhere and no rival claims the name,
-        // so it keeps the historic name-only admission (#9218); a rival
-        // qualifier beside it still declines (below). Type paths keep their
-        // reading.
-        assert!(resolves(&thr, "assert!(thr(1));"));
-        assert!(resolves(&thr, "assert!(Type::thr(1));"));
-        // The owner's module path resolves, spelled absolutely or through
-        // an in-file module name; a different module or an unbound one
-        // declines.
-        assert!(resolves(&thr, "assert!(crate::pricing::thr(1));"));
-        assert!(resolves(&thr, "assert!(pricing::thr(1));"));
-        assert!(resolves(&thr, "assert!(pm::thr(1));"));
-        assert!(!resolves(&thr, "assert!(crate::other::thr(1));"));
-        assert!(!resolves(&thr, "assert!(alias::thr(1));"));
-        assert!(!resolves(&thr, "assert!(rival::thr(1));"));
-        assert!(!resolves(&thr, "assert!(thr(1) + rival::thr(2));"));
-        assert!(!resolves(&thr, "assert!(<T as R>::thr(1));"));
-        // A root-level owner resolves `crate::root`/`super::root` but not
-        // another module's path.
-        assert!(resolves(&root, "assert!(crate::root(1));"));
-        assert!(resolves(&root, "assert!(super::root(1));"));
-        assert!(!resolves(&root, "assert!(rival::root(1));"));
-        assert!(!resolves(&root, "assert!(crate::pricing::root(1));"));
-        assert!(!resolves(&thr, "assert!(super::thr(1));"));
-    }
-
-    /// #12320: a macro-generated test borrows the module scopes at its
-    /// invocation, except when its expansion declares its own import, which
-    /// could rebind the callee. End to end through the production index and
-    /// the call-identity consumer, with a rival owner.
-    #[test]
-    fn macro_generated_test_credit_follows_invocation_scopes_and_fails_closed()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-macro-identity-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"modules\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )?;
-        std::fs::create_dir_all(root.join("tests"))?;
-        std::fs::write(root.join("src/lib.rs"), "pub mod a;\npub mod b;\n")?;
-        std::fs::write(
-            root.join("src/a.rs"),
-            "pub fn render(x: i32) -> i32 {\n    x + 1\n}\n",
-        )?;
-        std::fs::write(
-            root.join("src/b.rs"),
-            "pub fn render(x: i32) -> i32 {\n    x + 2\n}\n",
-        )?;
-        std::fs::write(
-            root.join("tests/gen.rs"),
-            "macro_rules! plain {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            assert_eq!(render(1), 2);\n        }\n    };\n}\n\nmacro_rules! closure_rebinding {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            let apply = |render: fn(i32) -> i32| render(1);\n            assert_eq!(apply(modules::b::render), 3);\n        }\n    };\n}\n\nmacro_rules! rebinding {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            use modules::b::render;\n            assert_eq!(render(1), 3);\n        }\n    };\n}\n\nmacro_rules! external_binding {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            helpers::bind!();\n            assert_eq!(render(1), 3);\n        }\n    };\n}\n\nmod cases {\n    use modules::a::render;\n    external_binding!(external_case);\n    plain!(plain_case);\n    rebinding!(rebinding_case);\n    closure_rebinding!(closure_case);\n}\n",
-        )?;
-        let index = crate::analysis::facts::build_index(
-            &root,
-            &[
-                PathBuf::from("src/lib.rs"),
-                PathBuf::from("src/a.rs"),
-                PathBuf::from("src/b.rs"),
-                PathBuf::from("tests/gen.rs"),
-            ],
-        );
-        let _ = std::fs::remove_dir_all(&root);
-        let index = index?;
-        // Positive control: the invocation-site `use crate::a::render` credits
-        // `a::render` and rules out the rival.
-        assert_eq!(
-            settle(&index, "/a.rs::render", "plain_case"),
-            Some(CallTarget::Owner)
-        );
-        assert_eq!(
-            settle(&index, "/b.rs::render", "plain_case"),
-            Some(CallTarget::Other)
-        );
-        // Rival control: the expansion imports `b::render` locally. No owner
-        // may be credited from the invocation-site import of `a::render`.
-        assert_ne!(
-            settle(&index, "/a.rs::render", "rebinding_case"),
-            Some(CallTarget::Owner)
-        );
-        // An external macro in the body may expand to `use modules::b::render;`
-        // invisibly; the expansion must not borrow the invocation-site scopes.
-        assert!(
-            index
-                .tests()
-                .iter()
-                .any(|test| test.name == "external_case"),
-            "the external-macro case must be indexed, or the assertion below is vacuous"
-        );
-        assert_ne!(
-            settle(&index, "/a.rs::render", "external_case"),
-            Some(CallTarget::Owner)
-        );
-        // A closure parameter named `render` shadows the import without a
-        // `let`; the expansion must not borrow the invocation-site scopes.
-        assert!(
-            index.tests().iter().any(|test| test.name == "closure_case"),
-            "the closure case must be indexed, or the assertion below is vacuous"
-        );
-        assert_ne!(
-            settle(&index, "/a.rs::render", "closure_case"),
-            Some(CallTarget::Owner)
-        );
-        Ok(())
-    }
-}
+mod tests;
