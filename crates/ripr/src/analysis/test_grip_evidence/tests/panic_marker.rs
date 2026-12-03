@@ -89,6 +89,10 @@ fn t() {{ div(1, 0); }}
             evidence_for_seam(seam, &index),
             compact_evidence_for_seam(seam, &context),
         ] {
+            assert_eq!(
+                evidence.discriminate.static_limit_kind,
+                expected.then_some(PANIC)
+            );
             assert_eq!(evidence.names_static_limit(PANIC), expected, "{evidence:?}");
             let entry = ClassifiedSeam {
                 class: classify_seam(seam, &evidence),
@@ -173,8 +177,14 @@ mod tests {
         .find(|test| test.name == "snapshot_panicking_record")
         .ok_or("missing combined panic and snapshot test")?;
     assert!(
-        insta_field_snapshot_limitation(test, "items: items.iter().count(),", &owner.name)
-            .is_some()
+        insta_field_snapshot_limitation(
+            test,
+            "items: items.iter().count(),",
+            owner,
+            owner.start_line,
+            &index
+        )
+        .is_some()
     );
     let seams: Vec<_> = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
         .into_iter()
@@ -210,6 +220,7 @@ mod tests {
             seam,
             &mut evidence,
             Some(owner),
+            &index,
             [test]
         ));
         assert_eq!(
