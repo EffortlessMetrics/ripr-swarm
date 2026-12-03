@@ -2,7 +2,7 @@ use std::ops::{ControlFlow, Range};
 use tree_sitter::{ParseOptions, Parser};
 
 // The byte cap applies before entering C. Node and region caps bound the
-// projection after parsing. No tree or node crosses the module boundary.
+// projection after parsing. The syntax tree stays within the private Go adapter.
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_NODES: usize = 100_000;
 pub(super) const MAX_REGIONS: usize = 256;
@@ -18,7 +18,7 @@ pub(super) enum Outcome {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Limit {
+pub(crate) enum Limit {
     SourceBytes,
     TreeNodes,
     Regions,

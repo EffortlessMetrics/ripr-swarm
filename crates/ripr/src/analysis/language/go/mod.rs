@@ -7,7 +7,15 @@
     )
 )]
 mod imports;
-mod parser;
+pub(crate) mod parser;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Scope facts precede their #6411 and #6425 consumers."
+    )
+)]
+pub(crate) mod scope;
 
 #[cfg_attr(
     not(test),
@@ -25,5 +33,7 @@ impl GoAdapter {
     }
 }
 
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod tests;

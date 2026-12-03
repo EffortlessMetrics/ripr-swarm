@@ -22,7 +22,7 @@
 
 pub(crate) mod adapter;
 #[cfg(feature = "lang-go")]
-mod go;
+pub(crate) mod go;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
