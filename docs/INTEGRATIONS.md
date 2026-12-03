@@ -109,12 +109,15 @@ repos:
         verbose: true   # show findings even when the hook passes
 ```
 
-The shipped hooks select every file type ripr can analyze, so a Python or
+The shipped hooks select every pre-commit file tag ripr can analyze, so a Python or
 TypeScript repository that copies the first snippet is not silently skipped
 (before this, `types_or: [rust]` reported "(no files to check) Skipped" on
 every commit there). [pre-commit's file filters](https://pre-commit.com/#filtering-files-with-types)
 match any listed `types_or` tag, while `types` requires every listed tag, so
-keep one `types_or` list and no separate `types:` line. These tags select when
+keep one `types_or` list and no separate `types:` line. pre-commit's file
+identification gives `.mts` and `.cts` files no language tag, so a commit touching
+only those files still skips the hook; set `types_or: [file]` on the hook
+entry to run it on every commit if that matters. These tags select when
 the hook runs; they do not enable ripr's language adapters. ripr still reads
 the languages it detects or `ripr.toml` enables, and the run is advisory
 (exit 0) and quick (about 0.1 to 0.3 s on small repositories), so the broader

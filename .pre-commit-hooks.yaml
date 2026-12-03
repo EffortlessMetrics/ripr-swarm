@@ -2,8 +2,9 @@
 # Consumers reference this repository with `repo:`/`rev:` and an `id:` below.
 # `language: system`: ripr must already be on PATH. `language: rust` would
 # build the whole crate inside every consumer's hook environment.
-# types_or lists every file type ripr can analyze, so a Python or TypeScript
-# repo is not silently skipped; ripr itself decides what it analyzes (a commit
+# types_or lists every pre-commit file tag ripr can analyze, so a Python or
+# TypeScript repo is not silently skipped (identify gives .mts/.cts no language tag, so
+# a commit touching only those still skips); ripr itself decides what it analyzes (a commit
 # touching only other files exits 0 without findings). pre-commit ORs
 # `types_or` tags and ANDs `types`, so keep this a single OR list.
 # The entries are run against the real CLI by
