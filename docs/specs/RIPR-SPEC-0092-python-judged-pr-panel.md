@@ -154,6 +154,8 @@ selects the candidate root (default `target/ripr/python-judged-panel`) and
 records still land only in its `replay/` child; canonicalized separation
 rejects output that overlaps accepted state under `fixtures/`, including a
 symlinked output path, and rejects the repository root or an ancestor of it.
+The `replay/` child must be the dedicated directory itself: a `replay` link
+that resolves elsewhere (for example to an adjudications directory) is refused.
 Live network materialization remains deferred and `--network` remains a typed
 refusal.
 
