@@ -95,6 +95,7 @@ fn read_layout(root: &Path) -> Result<String, Box<dyn Error>> {
     ] {
         let fact = facts.sources.get(path).ok_or("missing selected source")?;
         assert_eq!(fact.ownership, package(module, dir, name));
+        assert_eq!(fact.ordinary_package, Some("calc"));
         assert_eq!(
             fact.manifest,
             Some(if path.starts_with("other/") {
@@ -255,7 +256,7 @@ fn refuse_incomplete_or_nonportable_snapshot_and_bind_parser_generation() -> Tes
     for path in [
         "../go.mod",
         "/go.mod",
-        "C:/go.mod",
+        concat!("C:", "/go.mod"),
         "a\\go.mod",
         "a/./go.mod",
     ] {
@@ -308,5 +309,33 @@ fn the_cache_key_binds_the_unselected_count() -> Result<(), String> {
     entries.insert("go.work", Input::File(Some(b"use ./changed")));
     let third = resolve(&entries, "fixture.v1", 2, 128).map_err(|e| format!("{e:?}"))?;
     assert_eq!(second.currentness, third.currentness);
+    Ok(())
+}
+
+#[test]
+fn ordinary_package_suffix_is_evidence_from_source_and_never_guessed() -> TestResult {
+    let inputs = BTreeMap::from([
+        ("go.mod", Input::File(Some(b"module example.test/root"))),
+        ("p.go", source(b"package p_test", 14)),
+        ("p_test.go", source(b"package p_test", 14)),
+        ("external_test.go", source(b"package p_test_test", 19)),
+        ("alone/external_test.go", source(b"package p_test", 14)),
+    ]);
+    let facts = resolve(&inputs, "v1", 5, 512).map_err(|e| format!("{e:?}"))?;
+    for (path, declared) in [
+        ("p.go", "p_test"),
+        ("p_test.go", "p_test"),
+        ("external_test.go", "p_test_test"),
+    ] {
+        let row = &facts.sources[path];
+        assert_eq!(row.ordinary_package, Some("p_test"));
+        assert_eq!(row.ownership, package("example.test/root", None, declared));
+    }
+    let alone = &facts.sources["alone/external_test.go"];
+    assert_eq!(alone.ordinary_package, None);
+    assert_eq!(
+        alone.ownership,
+        package("example.test/root", Some("alone"), "p_test")
+    );
     Ok(())
 }

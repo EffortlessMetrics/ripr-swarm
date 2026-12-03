@@ -4,7 +4,7 @@
 //! manifest entries and parser-admitted sources. Package-name
 //! spans come from the caller's Go parser. Nothing here opens paths or invokes Go.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use sha2::{Digest, Sha256};
@@ -65,6 +65,9 @@ pub struct SourceFact<'a> {
     pub manifest: Option<&'a str>,
     /// The original identifier byte range if usable.
     pub name_span: Option<Range<usize>>,
+    /// An admitted non-test file establishes this ordinary package name in
+    /// the same directory. Test-only and limited rows have no such authority.
+    pub ordinary_package: Option<&'a str>,
     /// Package identity or its limitation.
     pub ownership: Ownership<'a>,
 }
@@ -183,7 +186,10 @@ pub fn resolve<'a>(
         }
     }
 
-    let conflicts = conflicting_directories(names);
+    let contexts: BTreeMap<_, _> = names
+        .into_iter()
+        .map(|(dir, names)| (dir, directory_names(&names)))
+        .collect();
     let boundaries: BTreeMap<_, _> = modules
         .iter()
         .map(|(&path, m)| (parent(path), (path, m)))
@@ -199,9 +205,12 @@ pub fn resolve<'a>(
                 .get(dir)
                 .map(|&(file, module)| (dir, file, module))
         });
+        let context = contexts.get(directory);
         let ownership = match (&decl, boundary) {
             (None, _) => Ownership::MissingDeclaration,
-            _ if conflicts.contains(directory) => Ownership::ConflictingDeclarations,
+            _ if matches!(context, Some(DirectoryNames::Conflict)) => {
+                Ownership::ConflictingDeclarations
+            }
             (Some((name, _)), None) => Ownership::Synthetic { directory, name },
             (_, Some((_, _, Err(problem)))) => Ownership::LimitedModule(*problem),
             (Some((name, _)), Some((root, _, Ok(module)))) => {
@@ -224,11 +233,19 @@ pub fn resolve<'a>(
                 }
             }
         };
+        let ordinary_package = match (&ownership, context) {
+            (
+                Ownership::Module(_) | Ownership::Synthetic { .. },
+                Some(DirectoryNames::Consistent(name)),
+            ) => *name,
+            _ => None,
+        };
         sources.insert(
             path,
             SourceFact {
                 manifest: boundary.map(|(_, path, _)| path),
                 name_span: decl.map(|(_, range)| range),
+                ordinary_package,
                 ownership,
             },
         );
@@ -272,22 +289,24 @@ fn parsed_name<'a>(
     .then(|| (name, range.clone()))
 }
 
-fn conflicting_directories<'a>(
-    names: BTreeMap<&'a str, BTreeMap<&'a str, bool>>,
-) -> BTreeSet<&'a str> {
-    names
-        .into_iter()
-        .filter_map(|(dir, names)| {
-            // Go admits an external <base>_test package only in test files.
-            let mut it = names.iter();
-            let compatible = match (it.next(), it.next(), it.next()) {
-                (_, None, _) => true,
-                (Some((&base, _)), Some((&external, true)), None) => {
-                    external.strip_suffix("_test") == Some(base)
-                }
-                _ => false,
-            };
-            (!compatible).then_some(dir)
-        })
-        .collect()
+enum DirectoryNames<'a> {
+    Conflict,
+    Consistent(Option<&'a str>),
+}
+
+fn directory_names<'a>(names: &BTreeMap<&'a str, bool>) -> DirectoryNames<'a> {
+    // Only the optional external <base>_test name may differ, and only in
+    // test files. An ordinary package may itself end in "_test".
+    let mut iter = names.iter();
+    match (iter.next(), iter.next(), iter.next()) {
+        (Some((&base, &test_only)), None, None) => {
+            DirectoryNames::Consistent((!test_only).then_some(base))
+        }
+        (Some((&base, &test_only)), Some((&external, true)), None)
+            if external.strip_suffix("_test") == Some(base) =>
+        {
+            DirectoryNames::Consistent((!test_only).then_some(base))
+        }
+        _ => DirectoryNames::Conflict,
+    }
 }
