@@ -93,6 +93,11 @@ on:
         required: false
         default: ''
         type: string
+      native-formatting-receipt:
+        description: Successful same-attempt hosted formatting; empty retains local formatting.
+        required: false
+        default: ''
+        type: string
       test-shards:
         description: >-
           1 runs the required nextest step in this job. 2 leaves it to
@@ -166,6 +171,9 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.subject-sha || github.sha }}
+
+      - name: Check native queue group before gate setup
+        uses: ./.github/actions/queue-group-current
 
       - name: Verify admitted integration before proof
         id: admitted
@@ -311,7 +319,22 @@ jobs:
 
       - name: Formatting preflight
         id: formatting
-        run: cargo fmt --check
+        env:
+          NATIVE_FORMATTING_RECEIPT: ${{ inputs.native-formatting-receipt }}
+          USE_SCRATCH: ${{ inputs.use-scratch }}
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NATIVE_FORMATTING_RECEIPT" ]; then
+            [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git diff --quiet HEAD --
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.95.0"
+            [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
+            echo 'Formatting bound to the successful check before product allocation'
+          else
+            cargo fmt --check
+          fi
 
       - name: Install CI tools
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -507,6 +530,9 @@ jobs:
           fi
           cd "$GITHUB_WORKSPACE"
 
+      - name: Check native queue group before repository policy
+        uses: ./.github/actions/queue-group-current
+
       - name: Repository policy preflight
         id: precommit
         env:
@@ -557,6 +583,9 @@ jobs:
       # Lint optional-feature code as well as type-checking it (#13152).
       # Keep the default-feature workspace pass below: cfg(not(feature = ...))
       # branches are absent from this all-features build.
+      - name: Check native queue group before Clippy
+        uses: ./.github/actions/queue-group-current
+
       - name: Strict all-features ripr Clippy
         id: all_features_check
         run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
@@ -723,6 +752,9 @@ jobs:
       # finds the fixture step's artifacts current, so it compiles nothing
       # new; it runs cases in parallel and runs no mutation testing. Required runs happen on the merge-ready request and on main
       # pushes, so a verdict move is caught on the PR that makes it.
+      - name: Check native queue group before verdict corpora
+        uses: ./.github/actions/queue-group-current
+
       - name: Verdict corpora
         id: verdict_corpus
         run: cargo xtask verdict-corpus check-all
@@ -815,6 +847,9 @@ jobs:
       # Nextest does not execute Rust doctests; Cargo/rustdoc owns them (#3825).
       - name: Required Rust doctests
         run: cargo test --workspace --doc
+
+      - name: Check native queue group before PR evidence
+        uses: ./.github/actions/queue-group-current
 
       - name: PR evidence
         id: pr_evidence

@@ -321,6 +321,80 @@ def build_observations(paths):
     return phases
 
 
+def executable_footprint(root, paths):
+    """Stat Cargo's recorded executable paths; do not discover or qualify an archive."""
+    result = {"scope": "cargo_compiler_artifact_executable_fields", "status": "unavailable",
+              "nextest_coverage": "not_assessed", "byte_semantics": "logical_size_once_per_unique_path"}
+    try:
+        require(paths and len(paths) == 2, "missing_build_observations")
+        root = canonical_directory(root)
+        target = canonical_directory(root / "target")
+        captures, executables, seen_captures = [], {}, set()
+        for path in paths:
+            capture = Path(os.path.abspath(path))
+            before = regular(capture, capture.parent)
+            require((before.st_dev, before.st_ino) not in seen_captures, "duplicate_build_capture")
+            seen_captures.add((before.st_dev, before.st_ino))
+            require(before.st_size <= CARGO_MESSAGES_LIMIT, "cargo_messages_too_large")
+            raw = capture.read_bytes()
+            # The shard producer emits only native Cargo JSON. Mixed tool output
+            # can still support the existing counters, but not this exact census.
+            require(raw and all(line.startswith(b"{") for line in raw.splitlines() if line),
+                    "non_json_build_capture")
+            rows = cargo_messages([capture])
+            require(rows[-1].get("reason") == "build-finished", "records_after_build_finished")
+            require(all(row.get("reason") in {"compiler-artifact", "compiler-message", "build-script-executed",
+                                              "build-finished"} for row in rows), "unknown_cargo_record_kind")
+            artifacts = [row for row in rows if row.get("reason") == "compiler-artifact"]
+            require(artifacts, "empty_native_artifact_inventory")
+            executable_records = 0
+            for row in artifacts:
+                require(type(row.get("package_id")) is str and type(row.get("fresh")) is bool,
+                        "malformed_native_artifact_record")
+                require("executable" in row, "missing_executable_field")
+                name = row["executable"]
+                if name is None:
+                    continue
+                require(type(name) is str and name and Path(name).is_absolute(), "invalid_executable_path")
+                require(type(row.get("filenames")) is list and name in row["filenames"],
+                        "executable_not_in_artifact_filenames")
+                package, native_target, profile = row.get("package_id"), row.get("target"), row.get("profile")
+                require(type(package) is str and package and type(native_target) is dict
+                        and type(native_target.get("name")) is str and native_target["name"]
+                        and type(native_target.get("kind")) is list and native_target["kind"]
+                        and all(type(kind) is str and kind for kind in native_target["kind"])
+                        and type(profile) is dict and type(profile.get("test")) is bool,
+                        "incomplete_executable_identity")
+                executable = Path(name)
+                info = regular(executable, target)
+                require(info.st_size > 0 and info.st_mode & 0o111, "empty_or_nonexecutable_artifact")
+                relative = executable.relative_to(root).as_posix()
+                observed = {"path": relative, "bytes": info.st_size, "package_id": package,
+                            "target_name": native_target["name"], "target_kind": native_target["kind"],
+                            "profile": profile}
+                require(relative not in executables or executables[relative] == observed,
+                        "conflicting_executable_identity_or_size")
+                executables[relative] = observed
+                require(len(executables) <= MEMBER_LIMIT, "executable_inventory_limit")
+                executable_records += 1
+            after = regular(capture, capture.parent)
+            require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                    "build_capture_changed_during_census")
+            captures.append({"phase": path.name, "sha256": hashlib.sha256(raw).hexdigest(),
+                             "compiler_artifact_records": len(artifacts), "executable_records": executable_records})
+        require(executables, "no_recorded_executables")
+        result.update(status="measured", inventory="complete_for_recorded_executable_fields",
+                      captures=captures, executable_paths=len(executables),
+                      logical_bytes=sum(row["bytes"] for row in executables.values()),
+                      executables=sorted(executables.values(), key=lambda row: (-row["bytes"], row["path"])))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError) as error:
+        # Preserve optional counters and native build status; no partial total
+        # may masquerade as the complete observed executable path inventory.
+        result["reason"] = str(error)
+    return result
+
+
 def select_members(target, metadata, messages, cargo_home):
     target = canonical_directory(target)
     packages = registry_packages(metadata, target, canonical_directory(cargo_home))
@@ -846,6 +920,7 @@ def main():
                            phases=build_observations(args.messages))
         except (ValueError, KeyError, TypeError, OSError) as error:
             receipt.update(status="unavailable", reason=str(error))
+        receipt["executable_footprint"] = executable_footprint(args.root, args.messages)
         receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
         write_receipt(args.receipt, receipt)
         return 0

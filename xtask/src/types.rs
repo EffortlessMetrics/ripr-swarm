@@ -162,6 +162,8 @@ pub(crate) struct TraceBehavior {
     pub(crate) name: Option<String>,
     pub(crate) spec: Option<String>,
     pub(crate) tests: Vec<String>,
+    pub(crate) semantic_intent: Vec<String>,
+    pub(crate) spec_format_only: Vec<String>,
     pub(crate) fixtures: Vec<String>,
     pub(crate) code: Vec<String>,
     pub(crate) outputs: Vec<String>,
