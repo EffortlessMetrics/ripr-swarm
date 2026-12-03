@@ -42,7 +42,23 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.check.outputs.docs_only }}
+      pr_base_at_start: ${{ steps.pr_base.outputs.sha }}
     steps:
+      - name: Pin destination at PR admission start
+        id: pr_base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/heads/$BASE_REF"
+          ref_path="$(jq -rn --arg ref "$BASE_REF" '$ref | split("/") | map(@uri) | join("/")')"
+          sha="$(gh api "repos/$REPOSITORY/git/ref/heads/$ref_path" --jq '.object.sha // empty')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Fetch exact docs comparison history without blobs
         id: docs_history
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -140,6 +156,7 @@ jobs:
     outputs:
       status: ${{ steps.candidate.outputs.status }}
       proof_phase: ${{ steps.phase.outputs.proof_phase }}
+      formatting_receipt: ${{ steps.formatting.outputs.receipt }}
       native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
       reason: ${{ steps.candidate.outputs.reason }}
       detail: ${{ steps.candidate.outputs.detail }}
@@ -167,11 +184,15 @@ jobs:
       request: ${{ steps.entry.outputs.request }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Select trusted admission source
         id: trusted
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_BASE: ${{ needs.detect-docs-only.outputs.pr_base_at_start }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           EVENT_SHA: ${{ github.sha }}
         run: |
@@ -185,6 +206,11 @@ jobs:
               parents="$(git rev-list --parents -n 1 "$EVENT_SHA")"
               read -r _self p1 p2 extra <<<"$parents"
               [ -n "${p1:-}" ] && [ -n "${p2:-}" ] && [ -z "${extra:-}" ] || { echo "::error::trusted admission source is not a two-parent merge commit: $EVENT_SHA"; exit 1; }
+              if [[ ! "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ || ! "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ||
+                    "$p1" != "$EXPECTED_BASE" || "$p2" != "$EXPECTED_HEAD" ]]; then
+                echo "::error::PR preview parents do not match the destination pinned at admission start and the requested head"
+                exit 1
+              fi
               sha="$p1"
               ;;
             merge_group) sha="$GROUP_BASE_SHA" ;;
@@ -606,6 +632,46 @@ jobs:
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
+      # #8198: reject formatting before any product job can be allocated.
+      # H admission and docs-only qualification install no formatting toolchain.
+      - name: Isolate formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - name: Install formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+        id: formatting_toolchain
+
+      - name: Verify formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.formatting_toolchain.outputs.name }}
+
+      - name: Format admitted integration before allocation
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        id: formatting
+        env:
+          EXPECTED_FORMATTING_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$EXPECTED_FORMATTING_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_FORMATTING_SHA" ]]
+          git diff --quiet HEAD --
+          cargo fmt --check
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_FORMATTING_SHA" ]]
+          git diff --quiet HEAD --
+          printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.95.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
     needs: [admission, detect-docs-only]
@@ -618,13 +684,19 @@ jobs:
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       runner-config: '"ubuntu-latest"'
-      cargo-build-jobs: "8"
+      # The reader and actual hosted builds share the shard producer's domain.
+      cargo-build-jobs: "3"
       disk-guard-threshold: 0
       use-scratch: false
       # The hosted gates leave the nextest step to rust-github-tests (#10507).
       test-shards: 2
+      native-formatting-receipt: ${{ needs.admission.outputs.formatting_receipt }}
       pr-labels: ${{ needs.admission.outputs.labels }}
       admission-reason: ${{ needs.admission.outputs.reason }}
       admission-head: ${{ needs.admission.outputs.head }}
@@ -656,6 +728,10 @@ jobs:
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-test-shards.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       artifact-name: ripr-rust-small-github
 
@@ -771,6 +847,24 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+      - name: Freeze docs qualification identities
+        id: docs-scope
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          EXPECTED_G: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_G" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs qualification requires exact event identities"; exit 1; }
+          [ "$(git rev-parse --verify HEAD^{commit})" = "$EXPECTED_G" ] || { echo "::error::Docs checkout differs from the event integration"; exit 1; }
+          [ "$(git rev-parse --verify "$EXPECTED_G^1")" = "$BASE_SHA" ] || { echo "::error::Docs event base differs from the integration's first parent"; exit 1; }
+          # The event base may be provisional. Fetch the protected branch into
+          # FETCH_HEAD only; never rebind origin/main to that speculative base.
+          git fetch --no-tags --refmap= origin refs/heads/main
+          protected_main="$(git rev-parse --verify FETCH_HEAD^{commit})"
+          accepted="$(git merge-base --all "$protected_main" "$BASE_SHA")"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ && "$accepted" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs protected ancestry is incomplete or ambiguous"; exit 1; }
+          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.95.0
@@ -789,6 +883,13 @@ jobs:
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         run: cargo policy preflight
+      - name: Capture authenticated docs qualification inventory
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: cargo policy qualification-scope capture
       # #14986: a docs-only PR edits markdown that Rust tests pin to exact
       # prose, and this is the only lane such a PR runs. #14992 routes the
       # agent-contract skills and docs/agent-context through the Rust lanes, so
@@ -810,6 +911,10 @@ jobs:
       - name: Doc/spec gates (full precommit table)
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
           cargo xtask precommit
       # #14998: the markdown above this step is pinned by xtask tests; these
@@ -825,13 +930,16 @@ jobs:
       # boundary as the precommit step above.
       - name: Markdown contract tests (ripr and repo-policy asserted docs)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
-          # NUL records preserve paths Git C-quotes even with quotePath=false.
-          git -c core.quotePath=false diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" > "$changed"
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
           while IFS= read -r -d '' path; do
             case "$path" in
@@ -858,13 +966,16 @@ jobs:
       # boundary as the precommit step above.
       - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
-          # NUL records preserve paths Git C-quotes even with quotePath=false.
-          git -c core.quotePath=false diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" > "$changed"
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
           while IFS= read -r -d '' path; do
             case "$path" in
@@ -1142,6 +1253,8 @@ jobs:
         env:
           ADMISSION_RESULT: ${{ needs.admission.result }}
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
+          FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
+          EXPECTED_FORMATTING_RECEIPT: ${{ format('rustfmt-v1:{0}:{1}:{2}:{3}:1.95.0', github.repository, github.sha, github.run_id, github.run_attempt) }}
           TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
           REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
@@ -1195,6 +1308,8 @@ jobs:
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
           elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
+          elif [ "$PROOF_PHASE:$DOCS_ONLY" = qualification:false ] && { [ "$FORMATTING_RECEIPT" != "$EXPECTED_FORMATTING_RECEIPT" ] || ! [[ "$FORMATTING_RECEIPT" =~ ^rustfmt-v1:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9a-f]{40}:[1-9][0-9]*:[1-9][0-9]*:1\.95\.0$ ]]; }; then status=fail; message="current formatting receipt is missing or invalid"
+          elif [ "$PROOF_PHASE:$DOCS_ONLY" != qualification:false ] && [ -n "$FORMATTING_RECEIPT" ]; then status=fail; message="H admission and docs-only qualification cannot borrow a formatting receipt"
           elif [ "$PROOF_PHASE" = admission ]; then
             if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
@@ -1249,6 +1364,7 @@ jobs:
           echo "### Ripr Rust Small Result" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- formatting receipt: `%s`\n' "${FORMATTING_RECEIPT:-not_applicable}" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
           for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"

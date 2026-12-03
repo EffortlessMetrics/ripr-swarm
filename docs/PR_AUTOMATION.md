@@ -67,13 +67,17 @@ first Ready, validate the body offline and fix every line it names:
 
 Publish a coherent candidate as Draft. The review, repair and evidence boundaries
 below apply to candidate preparation. Ordinary development does not request CI.
-The selected, reviewed candidate uses the installed qualification route. Apply
-`merge-ready` to request PR qualification, inspect its results, make the final
+The selected, reviewed candidate requests the installed PR Result with
+`merge-ready`. Read its [proof phase](MERGE_FLOW.md#native-h-admission-and-g-qualification):
+the protected-base native admission generation selects metadata-only H admission;
+older bases and history-sync retain full H qualification. Admission establishes
+eligibility to enqueue. Inspect the current Result and findings, make the final
 integration judgment, then use
 [the native-queue procedure](MERGE_FLOW.md#native-queue-landing-procedure)
-for conditional landing and actual-G qualification. Auxiliary event retirement
-does not replace that producer with cheap H admission. Retire its label request
-only after the replacement is qualified and enforced.
+for full selected actual-G qualification and conditional protected landing. The
+label remains the H request until its replacement is qualified and enforced.
+Auxiliary event retirement does not change this phase contract.
+
 The delivery owner completes this preparation order:
 
 1. Bind the exact candidate head and integration basis. Complete directed
@@ -137,14 +141,15 @@ repair/proof/review wave. Preserve unaffected evidence.
 
 ### Retained label-request reconciliation
 
-These details apply while the installed qualification producer still needs its
+These details apply while the installed H Result producer still needs its
 label request. A selected, reviewed candidate may use that route; it is not
 development feedback and cannot restore a retired auxiliary subscriber. Before a label request,
 read the current head, label and admitted run state, including the run subject:
 
 - Preserve a queued or running current-subject run and its link; reapplying the
   label cancels it. Yield the remote wait.
-- A retained label and conflict notice with no admitted run is not qualification.
+- A retained label and conflict notice with no admitted run do not establish a
+  successful H Result.
   Once the conflict and prerequisites are resolved, remove and re-add the label
   to request the current subject. Confirm admission.
 - A terminal infrastructure failure requires diagnosis and the supported retry
@@ -1462,6 +1467,12 @@ depends on the capture preserving the observed links and IDs. The command writes
 only when the local comparison is `in_sync`. The report is evidence about the
 supplied fixture alone. See the [fixture comparison contract](specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md)
 for comparison and refusal rules.
+
+Run `cargo xtask check-release-targets --live` for a bounded read of
+EffortlessMetrics/ripr-swarm through the authenticated GitHub CLI. The live
+report includes all milestones, all issues and open pull requests. A partial
+connection or unavailable repository produces a nonzero exit. Read the result
+in `target/ripr/reports/release-milestone-live.{json,md}`.
 
 ## CI Reports
 
