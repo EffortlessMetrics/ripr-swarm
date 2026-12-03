@@ -20,7 +20,7 @@ archive (about a second on Linux). Pick your platform; the
 [release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0) has
 archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
-hosted runners and records the timings (#5311).
+hosted runners when explicitly dispatched and records the timings (#5311).
 
 Linux and macOS (Bash or zsh):
 
@@ -32,9 +32,10 @@ v=0.10.0; case "$(uname -s)-$(uname -m)" in
   *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
-curl -fsSLO $b/$f && curl -fsSLO $b/$f.sha256
-echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && tar xzf $f && export PATH="$PWD:$PATH"   # ./ripr is now first on PATH for this shell
+curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
+  echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
+  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
 Windows (PowerShell):
@@ -180,6 +181,9 @@ When a finding is selected, copy its printed `ripr explain` command to inspect
 the evidence, or its `ripr context` command for an agent handoff. Those commands
 retain the root, diff selection, mode, and finding ID. Do not substitute an ID
 from a documentation example.
+If you installed the scoped npm launcher in your project, follow the
+[launcher README](../packaging/npm/launcher/README.md) to run the printed
+`ripr explain` command from another directory.
 
 To expand the output:
 
@@ -204,6 +208,11 @@ standalone — it does not chain with `&&`.) To explore a clean repository
 without making a change, use the separate
 [repository exploration](#explore-the-repository) path,
 `ripr pilot --root .`.
+
+To get this advisory check on every commit or push, add the shipped
+[pre-commit hooks](INTEGRATIONS.md#pre-commit-framework) or a
+[lefthook, husky or plain Git hook](INTEGRATIONS.md#lefthook-husky-and-plain-git-hooks).
+Findings exit 0, so a hook never blocks on them.
 
 ### Reference: output mechanics and terms
 
@@ -392,10 +401,12 @@ has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
 under `src/` or `tests/`. Work from a Python repository on a branch with a
 change to inspect.
+To try it first on a small project with a known gap, use the
+[Python starter example](../examples/python-bulk-discount/README.md).
 
-First add `/target/ripr/` (or `/target/`) to `.gitignore`: `check`, `pilot` and
-`agent repair` write reports under `target/ripr`, and ignoring it keeps
-`git add -A` from committing them. Then run:
+`check`, `pilot` and `agent repair` write reports under `target/ripr`. That
+folder ignores itself (ripr puts a `.gitignore` inside it), so `git status`
+stays clean and you do not need to edit your own `.gitignore`. Run:
 
 ```bash
 ripr check
@@ -422,7 +433,14 @@ To enable, add to ripr.toml:
 enabled = ["python"]
 ```
 
-Enable it exactly as printed. Repair routes and evidence limits are in
+When `ripr.toml` already has an `enabled` list, the hint names the adapters to append:
+
+```text
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
+```
+
+Apply it as printed.
+Repair routes and evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
 The repair route is the [shared preview repair route](#python-and-typescript-repair-route)
 below.
@@ -431,16 +449,19 @@ below.
 
 TypeScript analysis is `preview`: its evidence is advisory, not Rust-grade. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
-has a `tsconfig.json` or `jsconfig.json` (or TypeScript source under `src/` or
+has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`
 or `libraries/*` has one. JavaScript-led repositories can also qualify through a
-root `package.json` with eligible JavaScript or TypeScript source; see
+`package.json` with eligible JavaScript or TypeScript source, at the root or in
+one of those workspace packages; see
 [language configuration](CONFIGURATION.md#languages) for the full detection
 rules, including mixed Rust repositories and compiled-adapter requirements.
 Work from a TypeScript repository on a branch with a change to inspect.
-First add `/target/ripr/` (or `/target/`) to `.gitignore`: `check`, `pilot` and
-`agent repair` write reports under `target/ripr`, and ignoring it keeps
-`git add -A` from committing them. Then run:
+To try it first on a small project with a known gap, use the
+[TypeScript starter example](../examples/typescript-discount-threshold/README.md).
+`check`, `pilot` and `agent repair` write reports under `target/ripr`. That
+folder ignores itself (ripr puts a `.gitignore` inside it), so `git status`
+stays clean and you do not need to edit your own `.gitignore`. Run:
 
 ```bash
 ripr check
@@ -505,21 +526,26 @@ extension on the workspace's host. Browser-only VS Code is not supported.
 
 ## CI First Hour
 
-Generate the advisory GitHub workflow:
+For a new GitHub workflow, preview the template with
+`ripr init --ci github --dry-run`. If it pins ripr 0.10.0 and calls
+`ripr reports ci-packet`, stop here. Install a compatible release when
+available and preview again. For an existing workflow, follow the
+[upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
+
+With a compatible pin, generate the advisory workflow:
 
 ```bash
 ripr init --ci github
 ```
 
-Review the generated files before committing them: `init` writes a `ripr.toml`
-beside the workflow. That file pins `[languages] enabled = ["rust"]`, which
-turns off the Python and TypeScript previews for the repository. `init` warns
-when the root looks like a Python or TypeScript project; add that language to
-`enabled` or delete the `[languages]` section. The workflow
-installs the ripr version that generated it. An unreleased development build
-instead pins the latest release and says so in a note; after
-upgrading ripr, refresh with `ripr init --ci github --force`. Preview the
-files first with `--dry-run`. On a PR, read the summary comment it posts on the
+Review the generated files before committing them. `init` writes a `ripr.toml`
+beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
+adds `python` or `typescript` when `init` detects that project (for example
+`enabled = ["rust", "python"]`). Once the file exists that list is
+authoritative: a preview language it does not name is no longer auto-enabled.
+Add a language you start using later. Marker-based detection applies only
+when no `ripr.toml` exists: a file without an `enabled` list analyzes Rust
+alone. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
 The generated workflow is non-blocking by default; a policy gate is a separate,
@@ -576,8 +602,11 @@ to an external coding agent, and change only test files. Run the test yourself:
 ripr does not run it. The attempt refuses any new file outside the allowed test
 files, whether Git ignores it or not, except build output under a `target/`
 that was already gitignored when the before phase ran; a `.gitignore` change
-made mid-attempt is itself refused. Redirect ripr output under `target/ripr/` or
-outside the repository.
+made mid-attempt is itself refused. If you redirect stdout or stderr, use files
+outside the repository for both phases. From the repository root, for example, append
+`> ../ripr-continue.out 2> ../ripr-continue.err` to the continuation command,
+using fresh files in the parent directory. Only the before phase supports
+redirecting under `target/ripr/`.
 
 Then run the after-phase command the before phase printed:
 `ripr continue --root ... --attempt <id>` (the advanced spelling is
@@ -647,8 +676,8 @@ Reference details for driving ripr from a coding agent:
   one module; any other change to the file fails the attempt. Build output under a
   gitignored `target/` is the exception. Before starting a repair, make sure
   `target/` is in a committed `.gitignore`; changing `.gitignore` mid-attempt is
-  itself refused. Redirect ripr output under `target/ripr/` or outside the
-  repository.
+  itself refused. Keep redirected stdout and stderr outside the repository when
+  running `ripr continue`, including outside `target/ripr/`.
 - Exit `0` means the command completed and `2` means it could not, which includes
   the file refusal above; `3` means ripr declined: a gate blocked, or it refused a
   request, such as a repair after phase refused for a named cause. See
@@ -690,6 +719,9 @@ It also appears when no repairable PR-local gap was selected; read the printed
 `Reason:` line to tell which.
 
 ## Troubleshooting
+
+The [troubleshooting guide](TROUBLESHOOTING.md) lists each situation by the
+line `ripr` prints. The common ones:
 
 | Symptom | Next step |
 | --- | --- |
@@ -745,4 +777,4 @@ and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md) for supported cases.
 
 [Command guide](COMMAND_HIERARCHY.md) · [Configuration](CONFIGURATION.md) ·
 [Targeted tests](TARGETED_TEST_WORKFLOW.md) · [Output formats](OUTPUT_SCHEMA.md) ·
-[Terminology](TERMINOLOGY.md)
+[Integrations and Git hooks](INTEGRATIONS.md) · [Terminology](TERMINOLOGY.md)

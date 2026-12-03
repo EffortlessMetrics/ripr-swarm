@@ -143,20 +143,41 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
         config,
         selector,
     ) {
-        FindingSelection::Unique(finding) => Ok(render_selected(
-            format,
-            finding,
-            config,
-            &navigation.context_command(selector),
-            &output.root,
-            output.source_value_files(finding),
-            output.suppression.as_ref().is_some_and(|outcome| {
-                outcome
-                    .suppressed
-                    .iter()
-                    .any(|entry| entry.finding_id == finding.id)
-            }),
-        )),
+        FindingSelection::Unique(finding) => {
+            let opt_out = output
+                .owner_opt_outs
+                .iter()
+                .find(|entry| entry.finding_id == finding.id);
+            let context_command = navigation.context_command(selector);
+            if let (ExplainFormat::Agent, Some(opt_out)) = (format, opt_out) {
+                return Ok(format.render_withheld(
+                    opt_out,
+                    finding,
+                    &output.root,
+                    &context_command,
+                ));
+            }
+            let rendered = render_selected(
+                format,
+                finding,
+                config,
+                &context_command,
+                &output.root,
+                output.source_value_files(finding),
+                output.suppression.as_ref().is_some_and(|outcome| {
+                    outcome
+                        .suppressed
+                        .iter()
+                        .any(|entry| entry.finding_id == finding.id)
+                }),
+            );
+            Ok(match opt_out {
+                Some(opt_out) => {
+                    output::human::render_owner_opt_out_explain_line(opt_out) + &rendered
+                }
+                None => rendered,
+            })
+        }
         FindingSelection::Ambiguous(candidates) => Err(refuse_selector_miss(
             sink,
             ambiguous_finding_match(
@@ -277,13 +298,31 @@ pub(crate) fn ambiguous_finding_match(
     list_command: &str,
 ) -> String {
     const MAX_LISTED: usize = 8;
-    let mut ids: Vec<&str> = candidates
+    // #15271: a changed line often carries both the new code's finding and
+    // the deleted code's base-side one under the same location. Mark the
+    // base-side ids so the reader can tell which one is an edit target.
+    let mut ids: Vec<(&str, bool)> = candidates
         .iter()
-        .map(|finding| finding.id.as_str())
+        .map(|finding| {
+            (
+                finding.id.as_str(),
+                finding.source_currentness.is_base_side(),
+            )
+        })
         .collect();
     ids.sort_unstable();
-    ids.dedup();
-    let listed: Vec<&str> = ids.iter().take(MAX_LISTED).copied().collect();
+    ids.dedup_by(|a, b| a.0 == b.0);
+    let listed: Vec<String> = ids
+        .iter()
+        .take(MAX_LISTED)
+        .map(|(id, base_side)| {
+            if *base_side {
+                format!("{id} (base-side: deleted or moved code, not an edit target)")
+            } else {
+                (*id).to_string()
+            }
+        })
+        .collect();
     let mut message = format!(
         "selector {selector:?} matched {} findings; select one explicitly: {}",
         candidates.len(),
@@ -377,8 +416,349 @@ pub(crate) fn no_finding_matched_fresh_run(
         }
         message
     };
+    // #14077: one cause clause from facts the run holds. When it already
+    // names the other finding lines of the same file, the #14384 hint
+    // would repeat it; otherwise the hint adds where this scope's findings
+    // are (and the column note), so the next selector needs no listing run.
+    let cause = location_miss_cause(selector, output);
+    let names_same_file_lines = cause
+        .as_ref()
+        .is_some_and(|cause| cause.names_same_file_lines);
+    let names_incomplete = cause.as_ref().is_some_and(|cause| cause.names_incomplete);
+    if let Some(LocationMissCause { text: cause, .. }) = cause {
+        message.push_str(". ");
+        message.push_str(&cause);
+    }
+    // #14406: an incomplete run never reads as an all-clear; when the cause
+    // already said so, the hint keeps its wording without repeating it.
+    let completeness = if names_incomplete {
+        super::selector::ScopeCompleteness::IncompleteDisclosed
+    } else if fresh_run_incomplete(output) {
+        super::selector::ScopeCompleteness::Incomplete
+    } else {
+        super::selector::ScopeCompleteness::Complete
+    };
+    if !names_same_file_lines
+        && let Some(hint) =
+            super::selector::location_miss_hint(&output.findings, root, selector, completeness)
+    {
+        message.push('.');
+        message.push_str(&hint);
+    }
     append_fresh_run_language_limits(&mut message, output);
     message
+}
+
+/// Whether a fresh run left part of its scope unanalyzed: an incomplete
+/// producer outcome (`partial_with_limitations`, `unsupported_input`,
+/// `analysis_failed`, for example an oversized or malformed diff), a
+/// language run that did not complete, or preview-language files no adapter
+/// analyzed (#14406).
+fn fresh_run_incomplete(output: &CheckOutput) -> bool {
+    output
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| !outcome.kind.is_complete())
+        // A diff degraded to a partial scope (`limited_partial_scope`), the
+        // same signal #14077's miss cause reads as incomplete.
+        || output.partial_scope.is_some()
+        || output
+            .language_runs
+            .iter()
+            .any(|run| run.status != crate::analysis::LanguageRunStatus::Ok)
+        || output
+            .preview_language_advisories
+            .iter()
+            .any(|advisory| !advisory.analyzed(&output.language_runs))
+}
+
+/// How many same-file finding locations a location miss names.
+const MAX_NEARBY_FINDING_LOCATIONS: usize = 5;
+
+/// Why a well-formed `file:line` selector matched nothing (#14077), from
+/// facts this run already holds: its finding list, its analyzed root and the
+/// producer's outcome counts. One message used to answer six different
+/// causes, so a typo, an unchanged line and a finding one line up were
+/// indistinguishable.
+///
+/// For a file without findings a complete run also says whether the named
+/// line changed (#15039), from the outcome's run-local changed-line index.
+/// Finding ids, seam ids and malformed locations return `None`: they keep
+/// their own wording.
+fn location_miss_cause(selector: &str, output: &CheckOutput) -> Option<LocationMissCause> {
+    location_miss_cause_text(selector, output)
+}
+
+/// The [`MAX_NEARBY_FINDING_LOCATIONS`] locations nearest `wanted_line`,
+/// listed in file/line order, and how many were listed.
+fn nearest_locations(mut locations: Vec<(usize, String)>, wanted_line: usize) -> (String, usize) {
+    locations.sort_by_key(|(line, file)| (line.abs_diff(wanted_line), *line, file.clone()));
+    locations.truncate(MAX_NEARBY_FINDING_LOCATIONS);
+    locations.sort();
+    let listed = locations
+        .iter()
+        .map(|(line, file)| format!("{file}:{line}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (listed, locations.len())
+}
+
+/// A [`location_miss_cause`] clause, whether it already names the same
+/// file's other finding lines (so the #14384 hint must not repeat them),
+/// and whether it already says the analysis was incomplete (so the hint
+/// must not repeat that either, #14406).
+struct LocationMissCause {
+    text: String,
+    names_same_file_lines: bool,
+    names_incomplete: bool,
+}
+
+impl LocationMissCause {
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            names_same_file_lines: false,
+            names_incomplete: false,
+        }
+    }
+}
+
+fn location_miss_cause_text(selector: &str, output: &CheckOutput) -> Option<LocationMissCause> {
+    if selector.starts_with("probe:")
+        || selector.starts_with("repo-probe:")
+        || selector.starts_with("gap:")
+        || seam_id_of(selector).is_some()
+        || super::selector::location_selector_needs_syntax_hint(selector)
+    {
+        return None;
+    }
+    let (selector_file, selector_line) = selector.rsplit_once(':')?;
+    let wanted_line = selector_line.parse::<usize>().ok()?;
+    // A `file:line:column` selector would read its line as part of the path
+    // and be told the path is misspelled; the #14384 hint names the column
+    // form instead, through the same detector (#14511).
+    if super::selector::location_column_form_file(selector_file).is_some() {
+        return None;
+    }
+    let wanted_file = super::selector::normalize_locator_path(selector_file);
+    if wanted_file.is_empty() {
+        return None;
+    }
+
+    // Same file, another line: the user is one retry away from the finding.
+    let mut nearby: Vec<(usize, String)> = output
+        .findings
+        .iter()
+        .filter_map(|finding| {
+            let stored = crate::analysis::stable_path_text(&finding.probe.location.file);
+            super::selector::locator_paths_match(stored.as_ref(), selector_file).then(|| {
+                (
+                    finding.probe.location.line,
+                    // Shown root-relative, as every rendered location is: a
+                    // fresh run stores absolute (on Windows, verbatim) paths.
+                    super::selector::normalize_locator_path(
+                        &crate::analysis::finding_location_text(
+                            &output.root,
+                            &finding.probe.location.file,
+                        ),
+                    ),
+                )
+            })
+        })
+        .collect();
+    nearby.sort();
+    nearby.dedup();
+    if !nearby.is_empty() {
+        // #14492: retry advice names only a location that selects exactly
+        // one finding; a line several findings share would refuse the retry
+        // as ambiguous, so those lines point at probe ids instead.
+        let (unique, shared): (Vec<_>, Vec<_>) = nearby.into_iter().partition(|(line, file)| {
+            matches!(
+                super::selector::select_finding(&output.findings, &format!("{file}:{line}")),
+                super::selector::FindingSelection::Unique(_)
+            )
+        });
+        let shared_count = shared.len();
+        let noun = match (unique.len() + shared_count, shared_count) {
+            (1, 0) => "a finding at another line",
+            (1, _) => "findings at another line",
+            _ => "findings at other lines",
+        };
+        let shared_note = if shared_count == 0 {
+            String::new()
+        } else {
+            let verb = if shared_count == 1 {
+                "holds"
+            } else {
+                "each hold"
+            };
+            let (listed, _) = nearest_locations(shared, wanted_line);
+            let lead = if unique.is_empty() { "" } else { "; " };
+            format!("{lead}{listed} {verb} several findings, so select one there by its probe id")
+        };
+        let text = if unique.is_empty() {
+            format!(
+                "No finding is at line {wanted_line}, but this run has {noun} of that file: {shared_note}"
+            )
+        } else {
+            let count = unique.len();
+            let (listed, shown) = nearest_locations(unique, wanted_line);
+            let scope = if count > shown {
+                format!("the {shown} nearest of {count} are")
+            } else if count == 1 {
+                "it is at".to_string()
+            } else {
+                "they are at".to_string()
+            };
+            format!(
+                "No finding is at line {wanted_line}, but this run has {noun} of that file: {scope} {listed}. Retry with one of those locations{shared_note}"
+            )
+        };
+        return Some(LocationMissCause {
+            text,
+            names_same_file_lines: true,
+            names_incomplete: false,
+        });
+    }
+
+    // #14676: a finding file that matches only ignoring ASCII case is the
+    // file the user meant. The #14416 hint names its correct spelling and
+    // lines; a disk probe here would answer differently by filesystem (on a
+    // case-insensitive one the wrong-case path "exists" with "no finding"),
+    // contradicting that hint, so the cause defers before probing. The hint
+    // speaks only for a path-shaped selector, so a bare `MAKEFILE:3` keeps
+    // its cause rather than getting neither sentence.
+    if wanted_file.contains(['/', '.'])
+        && output.findings.iter().any(|finding| {
+            super::selector::locator_paths_match_ignoring_ascii_case(
+                &crate::analysis::stable_path_text(&finding.probe.location.file),
+                selector_file,
+            )
+        })
+    {
+        return None;
+    }
+
+    // Only a plain relative path is probed on disk, so a selector can never
+    // be used to ask whether something outside the analyzed root exists.
+    // Selection also accepts a path suffix (`lib.rs` for `src/lib.rs`), which
+    // only finding files can resolve; with none matching, the miss says the
+    // text is not a path from the root rather than that no such file exists.
+    let relative = Path::new(&wanted_file);
+    let confined = relative
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !confined {
+        return None;
+    }
+    let root = output.root.display();
+    if !output.root.join(relative).is_file() {
+        return Some(LocationMissCause::plain(format!(
+            "{wanted_file:?} is not the path of a file from the analyzed root `{root}`, and no finding is in a file whose path ends with it; give the file's path from that root, check the spelling, or pass `--root`"
+        )));
+    }
+    let mut cause = format!("{wanted_file:?} exists, but this run has no finding anywhere in it");
+    // Only a complete run supports "nothing there to report": an incomplete
+    // or partitioned run may never have analyzed the file, and a run with no
+    // producer outcome establishes neither.
+    let Some(outcome) = &output.analysis_outcome else {
+        return Some(LocationMissCause::plain(cause));
+    };
+    if !outcome.kind.is_complete() || output.partial_scope.is_some() {
+        cause.push_str(
+            ". The analysis was incomplete, so that file may not have been analyzed; `ripr check` for the same scope lists what was left out",
+        );
+        return Some(LocationMissCause {
+            text: cause,
+            names_same_file_lines: false,
+            names_incomplete: true,
+        });
+    }
+    let counts = &outcome.counts;
+    // #15039: a complete run knows which lines its diff changed, so say
+    // which of the three reasons applies to the named line. The index holds
+    // the producer's own parsed diff; an outcome without one (an older
+    // carrier) keeps the general sentence.
+    let reason = match outcome.changed_lines.as_ref() {
+        Some(index) => changed_line_reason(index, &wanted_file, wanted_line),
+        None => "ripr reports a finding only on a changed line whose behavior it checks, so an unchanged line, a comment or a line of test code has none".to_string(),
+    };
+    cause.push_str(&format!(
+        ". {reason}. This run read {} changed file(s) and {} changed line(s), {} of them candidate line(s) ripr considers",
+        counts.changed_file_count, counts.changed_line_count, counts.candidate_line_count
+    ));
+    Some(LocationMissCause::plain(cause))
+}
+
+/// How many changed lines of the file a location miss names.
+const MAX_NEARBY_CHANGED_LINES: usize = 5;
+
+/// Which of the three reasons a file without findings has none at
+/// `wanted_line` (#15039): the diff changes no text line of the file, the
+/// line is not one the diff changed, or the line changed and has no finding.
+/// `index` is the complete run's own changed-line set. It holds added text
+/// lines only, so a binary or mode-only change is absent from it and the
+/// first sentence claims no more than that. Nor does a changed line without
+/// a finding establish why, so that sentence lists the possible reasons. A
+/// file the operator's configuration left out is named as such first
+/// (#16250).
+fn changed_line_reason(
+    index: &crate::analysis_outcome::ChangedLineIndex,
+    wanted_file: &str,
+    wanted_line: usize,
+) -> String {
+    // The index is keyed by the producer's stable path text, which escapes
+    // reserved bytes the selector spells literally. The diff parser builds
+    // its paths from normal components, so `a/./b` and `a//b` are respelled
+    // the same way here.
+    let respelled: std::path::PathBuf = Path::new(wanted_file)
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .collect();
+    let key = crate::analysis::stable_path_text(&respelled);
+    // #16250: a file the operator's own configuration left out was never
+    // analyzed, so no line-level reason applies to it.
+    if let Some(setting) = index.configured_exclusion_of(&key) {
+        return format!(
+            "That file is left out by the configured `{setting}` in ripr.toml, so this run did not analyze it; removing or narrowing that pattern lifts that exclusion, though a built-in generated-file rule can still leave the file out"
+        );
+    }
+    let Some(lines) = index.lines_of(&key) else {
+        return "This run's diff changes no text line of that file, and ripr reports a finding only on a changed line".to_string();
+    };
+    if lines.contains(&wanted_line) {
+        return format!(
+            "Line {wanted_line} changed, but this run has no finding on it: a comment, blank line, test code, a file the configuration leaves out or a kind of change ripr does not model has none"
+        );
+    }
+    if lines.is_empty() {
+        return format!(
+            "The diff only removes lines from that file, so line {wanted_line} is not a changed line, and ripr reports a finding only on a changed line"
+        );
+    }
+    let mut nearest: Vec<usize> = lines.iter().copied().collect();
+    nearest.sort_by_key(|line| (line.abs_diff(wanted_line), *line));
+    nearest.truncate(MAX_NEARBY_CHANGED_LINES);
+    nearest.sort_unstable();
+    let listed = nearest
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let scope = if lines.len() > nearest.len() {
+        format!(
+            "the {} nearest of its {} changed lines are",
+            nearest.len(),
+            lines.len()
+        )
+    } else if lines.len() == 1 {
+        "its one changed line is".to_string()
+    } else {
+        "its changed lines are".to_string()
+    };
+    format!(
+        "Line {wanted_line} is not a line this run's diff changed ({scope} {listed}), and ripr reports a finding only on a changed line"
+    )
 }
 
 /// Preserve the check producer's scope limitations on a fresh lookup miss.
@@ -476,35 +856,41 @@ pub(crate) fn explain_finding_from_artifact_with_navigation_mode(
     format: ExplainFormat,
 ) -> Result<String, String> {
     let navigation = super::finding_navigation(&input, Some(artifact_path), mode_explicit);
-    let findings = super::check_artifact::load_findings_for_reuse(
-        artifact_path,
-        &input,
-        config,
-        asserted_base,
-    )?;
+    let artifact =
+        super::check_artifact::load_for_reuse(artifact_path, &input, config, asserted_base)?;
     // The artifact path reuses the same seam-side reverse lookups as the
     // fresh path: seam IDs and hash-form canonical gap IDs bind through the
     // current root's classified seams, so one ID spells the same finding on
     // every explain surface (#8688).
     match super::selector::select_finding_with_seam_reverse(
-        &findings,
+        &artifact.findings,
         &input.root,
         config,
         selector,
     ) {
-        FindingSelection::Unique(finding) => Ok(render_selected(
-            format,
-            finding,
-            config,
-            &navigation.context_command(selector),
-            // The artifact was identity-verified against this root; the
-            // location renders against it like every fresh route (#5996).
-            &input.root,
-            None,
-            // `--from` replay applies no suppression policy; the CLI refuses
-            // the agent format when one is supplied (fail closed).
-            false,
-        )),
+        FindingSelection::Unique(finding) => {
+            let context_command = navigation.context_command(selector);
+            if let Some(opt_out) = artifact
+                .owner_opt_outs
+                .iter()
+                .find(|entry| entry.finding_id == finding.id)
+            {
+                return Ok(format.render_withheld(opt_out, finding, &input.root, &context_command));
+            }
+            Ok(render_selected(
+                format,
+                finding,
+                config,
+                &context_command,
+                // The artifact was identity-verified against this root; the
+                // location renders against it like every fresh route (#5996).
+                &input.root,
+                None,
+                // `--from` replay applies no suppression policy; the CLI refuses
+                // the agent format when one is supplied (fail closed).
+                false,
+            ))
+        }
         FindingSelection::Ambiguous(candidates) => Err(ambiguous_finding_match(
             selector,
             &candidates,
@@ -518,323 +904,26 @@ pub(crate) fn explain_finding_from_artifact_with_navigation_mode(
             &explain_navigation_list_command(&navigation),
             &limitation,
         )),
-        FindingSelection::NoMatch => Err(no_finding_matched(
-            selector,
-            &explain_navigation_list_command(&navigation),
-            None,
-        )),
+        FindingSelection::NoMatch => {
+            let mut message = no_finding_matched(
+                selector,
+                &explain_navigation_list_command(&navigation),
+                None,
+            );
+            if let Some(hint) = super::selector::location_miss_hint(
+                &artifact.findings,
+                &input.root,
+                selector,
+                // #14440: the artifact records findings, not whether
+                // its run was complete.
+                super::selector::ScopeCompleteness::Unrecorded,
+            ) {
+                message.push('.');
+                message.push_str(&hint);
+            }
+            Err(message)
+        }
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::Mode;
-    use std::path::PathBuf;
-
-    const SAMPLE_LIST_COMMAND: &str = "ripr check --format json";
-
-    fn sample_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/sample")
-    }
-
-    fn sample_diff_input() -> CheckInput {
-        let root = sample_root();
-        CheckInput {
-            root: root.clone(),
-            diff_file: Some(root.join("example.diff")),
-            mode: Mode::Draft,
-            ..CheckInput::default()
-        }
-    }
-
-    fn fixture_diff_input(name: &str) -> CheckInput {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("fixtures")
-            .join(name);
-        CheckInput {
-            root: fixture.join("input"),
-            diff_file: Some(fixture.join("diff.patch")),
-            mode: Mode::Draft,
-            ..CheckInput::default()
-        }
-    }
-
-    fn require_contains(rendered: &str, needle: &str) -> Result<(), String> {
-        if rendered.contains(needle) {
-            Ok(())
-        } else {
-            Err(format!(
-                "expected rendered explain output to contain {needle:?}"
-            ))
-        }
-    }
-
-    fn require_not_contains(rendered: &str, needle: &str) -> Result<(), String> {
-        if rendered.contains(needle) {
-            Err(format!(
-                "expected rendered explain output to omit {needle:?}"
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn explain_fixture(name: &str, selector: &str) -> Result<String, String> {
-        let mut input = fixture_diff_input(name);
-        let config = crate::config::load_for_root(&input.root)?;
-        crate::config::apply_to_check_input(
-            &mut input,
-            &config,
-            crate::config::CheckInputExplicit::default(),
-        );
-        explain_finding_with_config(input, selector, &config)
-    }
-
-    #[test]
-    fn explain_finding_with_input_renders_selected_finding() -> Result<(), String> {
-        let rendered = explain_finding_with_input(
-            sample_diff_input(),
-            "probe:crates_ripr_examples_sample_src_lib.rs:error_path:a776c683",
-        )?;
-
-        assert!(rendered.contains("Static exposure"));
-        assert!(rendered.contains("no_static_path"));
-        assert!(rendered.contains("InvoiceError::InvalidCurrency"));
-        // #7937: the expectation goes through the same rendering owners the
-        // drill-in builder uses (`bound_root` for the analyzed root,
-        // `bound_root_path` + `root_path_display` for the diff file, then
-        // `shell_arg`). Re-deriving the spelling from `Path::display`
-        // asserted the renderer's POSIX form against the renderer's own
-        // Windows form: a native-separator display spelling versus the
-        // stable-separator bound spelling, so the pin failed only where it
-        // was already honest.
-        let root = crate::agent::loop_commands::shell_arg(
-            &crate::agent::loop_commands::bound_root(&sample_root().display().to_string()),
-        );
-        let diff = crate::agent::loop_commands::shell_arg(
-            &crate::agent::loop_commands::root_path_display(
-                &crate::agent::loop_commands::bound_root_path(&sample_root().join("example.diff")),
-            ),
-        );
-        assert!(rendered.contains(
-            &format!(
-                "Next: ripr context --root {root} --diff {diff} --at probe:crates_ripr_examples_sample_src_lib.rs:error_path:a776c683"
-            )
-        ));
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "lang-typescript")]
-    fn explain_finding_renders_typescript_actionable_packet_field_note() -> Result<(), String> {
-        let rendered = explain_fixture(
-            "ts_repair_packet_complete",
-            "probe:src_discount.ts:typescript_preview:2396aec1",
-        )?;
-
-        require_contains(&rendered, "TypeScript repair packet (advisory)")?;
-        require_contains(&rendered, "repair packet ready: true")?;
-        require_contains(
-            &rendered,
-            "canonical gap: gap:typescript:typescript_preview:2396aec1",
-        )?;
-        require_contains(&rendered, "edit surface: tests/discount.test.ts")?;
-        require_contains(
-            &rendered,
-            "verify: npx --no-install jest tests/discount.test.ts",
-        )?;
-        require_contains(
-            &rendered,
-            "receipt: ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 ",
-        )?;
-        require_not_contains(&rendered, "ripr outcome")?;
-        require_contains(&rendered, "authority: preview_advisory_only")?;
-        require_not_contains(&rendered, "status: not actionable")?;
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "lang-typescript")]
-    fn explain_finding_renders_typescript_blocked_packet_limitation() -> Result<(), String> {
-        let rendered = explain_fixture(
-            "ts_static_limit",
-            "probe:src_cache.ts:typescript_preview:bac50022",
-        )?;
-
-        require_contains(&rendered, "TypeScript repair packet (advisory)")?;
-        require_contains(&rendered, "repair packet ready: false")?;
-        require_contains(&rendered, "status: not actionable")?;
-        require_contains(
-            &rendered,
-            "limitation: static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance",
-        )?;
-        require_contains(
-            &rendered,
-            "next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction",
-        )?;
-        require_not_contains(
-            &rendered,
-            "canonical gap: gap:typescript:typescript_preview:bac50022",
-        )?;
-        Ok(())
-    }
-
-    /// #8166 Slice B: `collection_argument_plain` carries two findings at
-    /// `src/lib.rs:3` (`call_deletion` and `side_effect`). A location
-    /// selector naming that line must refuse as ambiguous with the bounded
-    /// candidate set, never silently render the first match.
-    #[test]
-    fn explain_shared_location_refuses_as_ambiguous_naming_candidates() {
-        let result = explain_fixture("collection_argument_plain", "src/lib.rs:3");
-        let message = result
-            .err()
-            .unwrap_or_else(|| "ambiguous location must refuse, not render".to_string());
-        assert!(
-            message.contains("matched 2 findings"),
-            "ambiguous refusal must name the match count: {message}"
-        );
-        assert!(
-            message.contains("probe:src_lib.rs:call_deletion:1f64eda5"),
-            "ambiguous refusal must name the first candidate: {message}"
-        );
-        assert!(
-            message.contains("probe:src_lib.rs:side_effect:3ceb2918"),
-            "ambiguous refusal must name the second candidate: {message}"
-        );
-    }
-
-    /// #8166 Slice B: a unique canonical gap identity resolves exactly the
-    /// finding that carries it.
-    #[test]
-    fn explain_gap_identity_resolves_its_unique_finding() -> Result<(), String> {
-        let rendered = explain_fixture(
-            "collection_argument_plain",
-            "gap:rust:src/lib.rs:add:call_deletion:call_deletion:v.push_x*1",
-        )?;
-        require_contains(&rendered, "probe:src_lib.rs:call_deletion:1f64eda5")?;
-        require_not_contains(&rendered, "probe:src_lib.rs:side_effect:3ceb2918")
-    }
-
-    /// #8166 Slice B: zero matches still refuse with the no-match message,
-    /// including a 16-hex seam-shaped selector that names no finding in the
-    /// selected diff.
-    #[test]
-    fn crafted_seam_prefixed_selector_never_reaches_a_suggested_command() {
-        for selector in ["seam:$(touch pwned)", "seam:0123456789abcdeg", "seam:`id`"] {
-            let message = no_finding_matched(selector, SAMPLE_LIST_COMMAND, None);
-            assert!(!message.contains("ripr repair"), "{message}");
-            assert!(
-                message.contains("to list available finding ids"),
-                "{message}"
-            );
-        }
-        let message = no_finding_matched("seam:0123456789abcdef", SAMPLE_LIST_COMMAND, None);
-        assert!(
-            message.contains("`ripr repair 0123456789abcdef`"),
-            "{message}"
-        );
-    }
-
-    /// #9244 item 10: a bare word with no colon names neither a finding id
-    /// nor a location, so the miss says what a selector looks like. Ids and
-    /// well-formed `file:line` selectors keep their existing wording.
-    #[test]
-    fn bare_word_selector_miss_names_the_accepted_selector_forms() {
-        let message = no_finding_matched("nocolon", SAMPLE_LIST_COMMAND, None);
-        assert!(
-            message.contains(
-                "give a finding id from `ripr check`, or a file location like src/lib.rs:12"
-            ),
-            "{message}"
-        );
-        assert!(message.contains("src/lib.rs:12"), "{message}");
-        assert!(
-            message.contains("to list available finding ids"),
-            "{message}"
-        );
-        for selector in ["probe:not-a-real-id", "src/lib.rs:12"] {
-            let message = no_finding_matched(selector, SAMPLE_LIST_COMMAND, None);
-            assert!(
-                !message.contains("give a finding id from"),
-                "{selector}: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn explain_unmatched_and_seam_shaped_selectors_refuse_as_no_match() {
-        for selector in ["probe:not-a-real-id", "0123456789abcdef"] {
-            let result = explain_fixture("collection_argument_plain", selector);
-            let message = result.err().unwrap_or_default();
-            let seam_shaped = selector == "0123456789abcdef";
-            assert_eq!(
-                message.contains("this looks like a seam id"),
-                seam_shaped,
-                "seam-id hint only for seam-shaped selectors: {message}"
-            );
-            assert_eq!(
-                message.contains("to list available finding ids"),
-                !seam_shaped,
-                "finding-id miss keeps the check hint, seam id drops it: {message}"
-            );
-            if !seam_shaped {
-                assert!(
-                    message.contains("--format json"),
-                    "finding-id miss must suggest documented json format flag: {message}"
-                );
-                assert!(
-                    !message.contains(" --json`"),
-                    "explain must not suggest bare --json alias in list hint: {message}"
-                );
-            }
-            if seam_shaped {
-                assert!(
-                    message.contains("ripr repair 0123456789abcdef"),
-                    "{message}"
-                );
-                assert!(
-                    message.contains("ripr agent repair --seam-id 0123456789abcdef")
-                        && message.contains("--phase before"),
-                    "{message}"
-                );
-                assert!(message.contains("--root "), "{message}");
-            }
-        }
-        for selector in ["probe:not-a-real-id", "0123456789abcdef"] {
-            let result = explain_fixture("collection_argument_plain", selector);
-            let message = result
-                .err()
-                .unwrap_or_else(|| format!("unmatched selector {selector} must refuse"));
-            assert!(
-                message.contains(&format!("no finding matched {selector:?}")),
-                "zero-match refusal must keep the no-match message for {selector}: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn explain_list_command_rewrites_json_alias_suffix() {
-        assert_eq!(
-            explain_list_command("ripr check --root ./x --json"),
-            "ripr check --root ./x --format json"
-        );
-        assert_eq!(
-            explain_list_command("ripr check --format json"),
-            "ripr check --format json"
-        );
-    }
-
-    #[test]
-    fn explain_finding_public_wrapper_reports_invalid_root() {
-        let result = explain_finding(Path::new("missing-ripr-root-for-explain"), "probe:missing");
-
-        // #3952: a missing root must fail as a missing root, not as an
-        // unresolvable default base.
-        assert!(
-            result
-                .err()
-                .is_some_and(|err| err.contains("does not exist or is not a directory"))
-        );
-    }
-}
+mod tests;

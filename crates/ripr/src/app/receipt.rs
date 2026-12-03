@@ -133,7 +133,17 @@ pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String
         .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?;
     let actual_head =
         crate::agent::artifact::current_git_head(&repository_root).map_err(|err| {
-            format!("receipt requires a Git repository with a resolvable HEAD: {err}")
+            // Git resolved HEAD, but to an id receipts cannot bind (for
+            // example a SHA-256 object id). `current_git_head` names its own
+            // repair; the checkout advice below would send the user back to a
+            // condition their repository already meets.
+            if err.contains("returned an invalid commit") {
+                return err;
+            }
+            format!(
+                "receipt requires a Git repository with a resolvable HEAD: {err}; \
+                 run ripr from inside a Git checkout that has at least one commit"
+            )
         })?;
     if let Some(declared_head) = opts.current_head.as_deref()
         && !declared_head.eq_ignore_ascii_case(&actual_head)
@@ -186,14 +196,22 @@ pub(crate) fn check_receipt(
     opts: &ReceiptCheckOptions,
 ) -> Result<(String, ReceiptCrossRefResult), String> {
     let path = resolve_check_path(opts)?;
-    let displayed = crate::output::path::display_path(&path);
+    // The path as ripr opens it. `display_path` is a stable identity encoding
+    // that escapes `%` again, and a default receipt file name already contains
+    // `%XX`; it printed a name no file has (#15899).
+    let displayed = crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows));
 
-    let content = std::fs::read_to_string(&path).map_err(|err| {
+    let content = crate::bounded_input::read_artifact_text(&path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
+            let pass_path = if opts.path.is_none() {
+                "or pass the receipt file with `--path` if it is stored under another name"
+            } else {
+                "or pass the correct path"
+            };
             format!(
                 "receipt at {displayed} not found or unreadable. Write one first with \
                  `ripr receipt write` (see `ripr receipt write --help` for the required flags), \
-                 or pass the correct path"
+                 {pass_path}"
             )
         } else {
             format!("receipt at {displayed} not found or unreadable: {err}")
@@ -202,7 +220,7 @@ pub(crate) fn check_receipt(
 
     let value: serde_json::Value = serde_json::from_str(&content).map_err(|err| {
         format!(
-            "receipt at {} is malformed: invalid JSON: {err}",
+            "receipt at {} is malformed: invalid JSON: {err}; rewrite it with `ripr receipt write`",
             path.display()
         )
     })?;
@@ -252,7 +270,7 @@ fn cross_reference_receipt(
         return Ok(ReceiptCrossRefResult::NotAvailable);
     };
 
-    let contents = std::fs::read_to_string(path).map_err(|err| {
+    let contents = crate::bounded_input::read_artifact_text(path).map_err(|err| {
         let displayed = crate::output::path::display_path(path);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -268,7 +286,7 @@ fn cross_reference_receipt(
 
     let records = parse_gap_records_json(&contents).map_err(|err| {
         format!(
-            "receipt check --ledger {} is not a gap decision ledger: {err}",
+            "receipt check --ledger {} is not a gap decision ledger: {err}; pass the ledger written by `ripr reports gap-ledger`",
             path.display()
         )
     })?;
@@ -417,7 +435,7 @@ fn validate_write_options(opts: &ReceiptWriteOptions) -> Result<(), String> {
         {
             return Err(format!(
                 "receipt --current-head {current_head} does not match the actual git HEAD at {} ({actual_head}); \
-                 the receipt must bind to the real commit, not a caller-provided value (#1941); pass the output of `git rev-parse HEAD`",
+                 the receipt must bind to the real commit, not a caller-provided value; pass the output of `git rev-parse HEAD`",
                 root.display()
             ));
         }
@@ -488,6 +506,26 @@ fn validate_receipt_structure(value: &serde_json::Value, path: &Path) -> Result<
         }
     }
 
+    // #14291: the identity fields must name exactly the record this ripr
+    // writes and reads. The receipt lifecycle reader already requires these
+    // values, so a receipt that passed here on shape alone would read as no
+    // receipt there.
+    for (field, expected) in [
+        ("kind", "receipt"),
+        ("tool", "ripr"),
+        ("schema_version", RECEIPT_SCHEMA_VERSION),
+    ] {
+        let found = &value[field];
+        if found.as_str() != Some(expected) {
+            return Err(format!(
+                "receipt at {} is not a ripr receipt this version reads: `{field}` is {}, expected {expected:?}; {}; check the path, or rewrite the receipt with `ripr receipt write`",
+                path.display(),
+                describe_untrusted_value(found),
+                identity_refusal_reason(field)
+            ));
+        }
+    }
+
     // A present `canonical_gap_id` must be a nonblank string: SPEC-0079 binds
     // a receipt to a gap identity, and `check_receipt` must not coerce a
     // null/numeric/blank value to "" and then report structural validity.
@@ -507,10 +545,20 @@ fn validate_receipt_structure(value: &serde_json::Value, path: &Path) -> Result<
         }
     }
 
+    if value["verify_command"]
+        .as_str()
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return Err(format!(
+            "receipt at {} is malformed: `verify_command` must be a nonblank string; see `ripr receipt write --help` to rewrite the receipt",
+            path.display()
+        ));
+    }
+
     // Validate verify_status is a known value.
     let status = value["verify_status"].as_str().ok_or_else(|| {
         format!(
-            "receipt at {} is malformed: `verify_status` must be a string",
+            "receipt at {} is malformed: `verify_status` must be a string; rewrite it with `ripr receipt write`",
             path.display()
         )
     })?;
@@ -526,18 +574,49 @@ fn validate_receipt_structure(value: &serde_json::Value, path: &Path) -> Result<
 
     let current_head = value["current_head"].as_str().ok_or_else(|| {
         format!(
-            "receipt at {} is malformed: `current_head` must be a string",
+            "receipt at {} is malformed: `current_head` must be a string; rewrite it with `ripr receipt write`",
             path.display()
         )
     })?;
     validate_current_head(current_head).map_err(|err| {
         format!(
-            "receipt at {} is malformed: invalid `current_head`: {err}",
+            "receipt at {} is malformed: invalid `current_head`: {err}; rewrite it with `ripr receipt write`",
             path.display()
         )
     })?;
 
     Ok(())
+}
+
+/// A short, printable description of an untrusted JSON value for an error
+/// message: a short printable string is echoed, anything else is named by its
+/// shape so the file's content never floods or corrupts the terminal.
+fn describe_untrusted_value(value: &serde_json::Value) -> String {
+    const MAX_ECHO_CHARS: usize = 32;
+    match value {
+        serde_json::Value::String(text)
+            if text.chars().count() <= MAX_ECHO_CHARS
+                && text.chars().all(|ch| !ch.is_control()) =>
+        {
+            format!("{text:?}")
+        }
+        serde_json::Value::String(_) => "a long or non-printable string".to_string(),
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(_) => "a boolean".to_string(),
+        serde_json::Value::Number(_) => "a number".to_string(),
+        serde_json::Value::Array(_) => "an array".to_string(),
+        serde_json::Value::Object(_) => "an object".to_string(),
+    }
+}
+
+/// Why a receipt whose identity field names another record is refused.
+fn identity_refusal_reason(field: &str) -> &'static str {
+    match field {
+        "schema_version" => "this ripr reads only that schema",
+        _ => {
+            "`receipt check` reads only receipts written by `ripr receipt write`, not an agent repair receipt or another tool's record"
+        }
+    }
 }
 
 /// A receipt without `current_head` predates HEAD binding: ripr 0.10 and
@@ -561,19 +640,45 @@ fn missing_current_head_error(value: &serde_json::Value, path: &Path) -> String 
     )
 }
 
-/// The file name `ripr receipt write` used before default paths were
-/// percent-encoded (0.10 and earlier): the raw canonical gap id. Only ids
-/// that cannot name another directory qualify.
+/// The path `ripr receipt write` used before default file names were
+/// percent-encoded (0.10 and earlier): the raw canonical gap id joined onto
+/// the receipts directory. 0.10 created a directory for every `/` in the id,
+/// so the receipt for an ordinary Rust gap (`gap:rust:src/lib.rs:...`) sits
+/// in a nested path below the receipts directory (#15899).
+///
+/// Only an id whose every component is an ordinary name qualifies: no empty
+/// id, no root, drive prefix or `..`, no backslash and no control character.
+/// That is the lexical half of the confinement; `legacy_receipt_is_confined`
+/// is the filesystem half.
 fn legacy_receipt_default_path(canonical_gap_id: &str) -> Option<PathBuf> {
-    let unsafe_component = canonical_gap_id.is_empty()
-        || canonical_gap_id.contains(['/', '\\'])
-        || canonical_gap_id.contains("..")
-        || canonical_gap_id.chars().any(|c| c.is_control());
-    if unsafe_component {
+    if canonical_gap_id.is_empty()
+        || canonical_gap_id
+            .chars()
+            .any(|c| c == '\\' || c.is_control())
+    {
+        return None;
+    }
+    let ordinary_names_only = Path::new(canonical_gap_id)
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !ordinary_names_only {
         return None;
     }
     let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join(format!("{canonical_gap_id}.json"));
     (legacy != receipt_default_path(canonical_gap_id)).then_some(legacy)
+}
+
+/// Whether the 0.10 receipt at `legacy` is a file that really lives inside
+/// the receipts directory. Both sides are canonicalized, so a link anywhere
+/// on the nested path that leads out of the directory is refused, while a
+/// `target` directory that is itself a link still works.
+fn legacy_receipt_is_confined(base: &Path, legacy: &Path) -> bool {
+    let directory = std::fs::canonicalize(base.join(RECEIPT_DEFAULT_DIRECTORY));
+    let receipt = std::fs::canonicalize(base.join(legacy));
+    match (directory, receipt) {
+        (Ok(directory), Ok(receipt)) => receipt.starts_with(&directory) && receipt.is_file(),
+        _ => false,
+    }
 }
 
 fn resolve_check_path(opts: &ReceiptCheckOptions) -> Result<PathBuf, String> {
@@ -593,11 +698,11 @@ fn resolve_check_path_from(opts: &ReceiptCheckOptions, base: &Path) -> Result<Pa
             if std::fs::symlink_metadata(base.join(&current)).is_ok() {
                 return Ok(current);
             }
-            // #4737: a receipt written by ripr 0.10 sits at the raw gap-id
-            // file name. Resolve it so the check reports what is wrong with
+            // #4737, #15899: a receipt written by ripr 0.10 sits at the raw
+            // gap-id path. Resolve it so the check reports what is wrong with
             // it rather than claiming no receipt exists.
             Ok(legacy_receipt_default_path(gap)
-                .filter(|legacy| base.join(legacy).exists())
+                .filter(|legacy| legacy_receipt_is_confined(base, legacy))
                 .unwrap_or(current))
         }
         (None, None) => Err(
@@ -606,12 +711,25 @@ fn resolve_check_path_from(opts: &ReceiptCheckOptions, base: &Path) -> Result<Pa
     }
 }
 
+/// Last second `written_at` can spell with a four-digit year.
+const MAX_WRITTEN_AT_SECS: u64 = 253_402_300_799;
+
+/// The receipt's `written_at`: the `RIPR_GENERATED_AT` pin when set, so two
+/// writes of one receipt repeat byte for byte (#14230), else the wall clock.
 fn written_at_rfc3339() -> Result<String, String> {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| format!("system clock before unix epoch: {err}"))?
-        .as_secs();
+    let secs = match crate::agent::artifact::pinned_generated_at_unix_ms()? {
+        Some(millis) if millis / 1_000 > MAX_WRITTEN_AT_SECS => {
+            return Err(format!(
+                "RIPR_GENERATED_AT=unix_ms:{millis} is past year 9999, which a receipt's written_at cannot spell; use an earlier stamp or unset it"
+            ));
+        }
+        Some(millis) => millis / 1_000,
+        None => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| format!("system clock before unix epoch: {err}"))?
+            .as_secs(),
+    };
     // Format as ISO 8601 / RFC 3339 UTC without external deps.
     let (year, month, day, hour, minute, second) = seconds_to_ymdhms(secs);
     Ok(format!(
@@ -670,1130 +788,4 @@ fn is_leap(year: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
-        ReceiptWriteOptions {
-            canonical_gap_id: gap.to_string(),
-            packet_id: None,
-            verify_command: "cargo test -p ripr".to_string(),
-            verify_status: status.to_string(),
-            current_head: None,
-            out: None,
-            json: true,
-            root: None,
-        }
-    }
-
-    // ── write happy path ──────────────────────────────────────────────────────
-
-    #[test]
-    fn receipt_write_valid_args_writes_json() -> Result<(), String> {
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "crates_ripr_src_lib.rs:error_path:c1a03250".to_string(),
-            packet_id: Some("packet-abc123".to_string()),
-            verify_command: "cargo test -p ripr".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: Some(crate::agent::artifact::current_git_head(
-                &std::env::current_dir().map_err(|err| err.to_string())?,
-            )?),
-            out: None,
-            json: true,
-            root: None,
-        };
-        let rendered = write_receipt(&opts)?;
-        let value: serde_json::Value = serde_json::from_str(&rendered)
-            .map_err(|err| format!("receipt JSON should parse: {err}"))?;
-
-        assert_eq!(value["schema_version"], "0.1");
-        assert_eq!(value["tool"], "ripr");
-        assert_eq!(value["kind"], "receipt");
-        assert_eq!(
-            value["canonical_gap_id"],
-            "crates_ripr_src_lib.rs:error_path:c1a03250"
-        );
-        assert_eq!(value["packet_id"], "packet-abc123");
-        assert_eq!(value["packet_id_available"], true);
-        assert_eq!(value["verify_command"], "cargo test -p ripr");
-        assert_eq!(value["verify_status"], "passed");
-        assert_eq!(
-            value["current_head"],
-            crate::agent::artifact::current_git_head(
-                &std::env::current_dir().map_err(|err| err.to_string())?
-            )?
-        );
-        assert!(value["written_at"].as_str().unwrap_or("").contains('T'));
-        assert!(
-            value["limits_note"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Static evidence")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
-        let opts = write_opts("crates_ripr_src_lib.rs:error_path:c1a03250", "not_run");
-        let rendered = write_receipt(&opts)?;
-        let value: serde_json::Value = serde_json::from_str(&rendered)
-            .map_err(|err| format!("receipt JSON should parse: {err}"))?;
-        assert_eq!(value["packet_id"], serde_json::Value::Null);
-        assert_eq!(value["packet_id_available"], false);
-        assert_eq!(
-            value["current_head"],
-            crate::agent::artifact::current_git_head(
-                &std::env::current_dir().map_err(|err| err.to_string())?
-            )?
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
-        for status in VALID_VERIFY_STATUSES {
-            write_receipt(&write_opts("gap:test:aabbccdd", status))
-                .map_err(|e| format!("status {status:?} should be accepted: {e}"))?;
-        }
-        Ok(())
-    }
-
-    // ── write fail-closed ─────────────────────────────────────────────────────
-
-    #[test]
-    fn receipt_write_missing_gap_exits_nonzero() -> Result<(), String> {
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "".to_string(),
-            packet_id: None,
-            verify_command: "cargo test".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: None,
-            out: None,
-            json: true,
-            root: None,
-        };
-        match write_receipt(&opts) {
-            Ok(_) => Err("write_receipt should have failed with missing gap".to_string()),
-            Err(err) => {
-                if err.contains("canonical_gap_id") {
-                    Ok(())
-                } else {
-                    Err(format!("error should mention canonical_gap_id, got: {err}"))
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
-        let opts = write_opts("gap:demo:aabbccdd", "bogus");
-        match write_receipt(&opts) {
-            Ok(_) => Err("write_receipt should have failed with invalid status".to_string()),
-            Err(err) => {
-                if !err.contains("bogus") {
-                    return Err(format!("error should echo the bad status, got: {err}"));
-                }
-                if !err.contains("passed") {
-                    return Err(format!("error should list valid values, got: {err}"));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_write_invalid_current_head_exits_nonzero() -> Result<(), String> {
-        for current_head in ["abc1234567890", "0123456789abcdef0123456789abcdef0123456g"] {
-            let mut opts = write_opts("gap:demo:aabbccdd", "passed");
-            opts.current_head = Some(current_head.to_string());
-            match write_receipt(&opts) {
-                Ok(_) => {
-                    return Err(format!(
-                        "write_receipt should reject invalid current head {current_head:?}"
-                    ));
-                }
-                Err(err) if err.contains("40-character hexadecimal SHA") => {}
-                Err(err) => {
-                    return Err(format!(
-                        "error should explain current-head format, got: {err}"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String> {
-        let mut opts = write_opts("gap:demo:aabbccdd", "passed");
-        opts.current_head = Some("0123456789abcdef0123456789abcdef01234567".to_string());
-        match write_receipt(&opts) {
-            Ok(_) => Err("write_receipt should reject a stale current head".to_string()),
-            Err(err) if err.contains("does not match actual repository HEAD") => Ok(()),
-            Err(err) => Err(format!(
-                "error should identify the HEAD mismatch, got: {err}"
-            )),
-        }
-    }
-
-    #[test]
-    fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "gap:demo:aabbccdd".to_string(),
-            packet_id: None,
-            verify_command: "".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: None,
-            out: None,
-            json: true,
-            root: None,
-        };
-        match write_receipt(&opts) {
-            Ok(_) => {
-                Err("write_receipt should have failed with missing verify-command".to_string())
-            }
-            Err(err) => {
-                if err.contains("--verify-command") {
-                    Ok(())
-                } else {
-                    Err(format!("error should mention --verify-command, got: {err}"))
-                }
-            }
-        }
-    }
-
-    // ── check happy path ──────────────────────────────────────────────────────
-
-    #[test]
-    fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
-        let dir =
-            std::env::temp_dir().join(format!("ripr-receipt-check-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("receipt.json");
-
-        let opts = write_opts("gap:check:aabbccdd", "passed");
-        let rendered = write_receipt(&opts)?;
-        std::fs::write(&path, &rendered).map_err(|e| format!("write temp receipt failed: {e}"))?;
-
-        let check_opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(path.clone()),
-            ledger: None,
-            json: false,
-        };
-        let (result, cross_ref) = check_receipt(&check_opts)?;
-        assert!(
-            result.contains("structurally valid"),
-            "should report valid, got: {result}"
-        );
-        // No ledger provided → cross-reference must be not_available (fail-closed).
-        assert_eq!(
-            cross_ref,
-            ReceiptCrossRefResult::NotAvailable,
-            "cross_ref should be not_available when no ledger given"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    // ── check fail-closed ─────────────────────────────────────────────────────
-
-    #[test]
-    fn receipt_check_missing_file_exits_nonzero() -> Result<(), String> {
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(PathBuf::from(
-                "target/ripr/receipts/nonexistent-receipt.json",
-            )),
-            ledger: None,
-            json: false,
-        };
-        match check_receipt(&opts) {
-            Ok(_) => Err("check_receipt should have failed for missing file".to_string()),
-            Err(err) => {
-                if !(err.contains("not found") || err.contains("unreadable")) {
-                    return Err(format!(
-                        "error should say not found or unreadable, got: {err}"
-                    ));
-                }
-                // The recovery route names the producing command in plain
-                // words, and the raw OS errno must not leak (#9851).
-                if !err.contains("ripr receipt write") {
-                    return Err(format!(
-                        "error should name the `ripr receipt write` recovery route, got: {err}"
-                    ));
-                }
-                if err.contains("os error") {
-                    return Err(format!("error should not leak a raw OS errno, got: {err}"));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_check_missing_ledger_names_recovery_route() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-missing-ledger-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let receipt_path = dir.join("receipt.json");
-        std::fs::write(
-            &receipt_path,
-            serde_json::json!({
-                "schema_version": "0.1",
-                "tool": "ripr",
-                "kind": "receipt",
-                "canonical_gap_id": "gap:demo",
-                "verify_command": "cargo test",
-                "verify_status": "passed",
-                "current_head": "0123456789abcdef0123456789abcdef01234567",
-                "written_at": "2026-10-01T00:00:00Z"
-            })
-            .to_string(),
-        )
-        .map_err(|e| format!("write receipt failed: {e}"))?;
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(receipt_path),
-            ledger: Some(dir.join("missing-ledger.json")),
-            json: false,
-        };
-        match check_receipt(&opts) {
-            Ok(_) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                Err("check_receipt should have failed for a missing --ledger".to_string())
-            }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                if !err.contains("receipt check --ledger") || !err.contains("not found") {
-                    return Err(format!(
-                        "error should name the missing ledger path, got: {err}"
-                    ));
-                }
-                if !err.contains("reports gap-ledger") {
-                    return Err(format!(
-                        "error should name the gap-ledger recovery route, got: {err}"
-                    ));
-                }
-                if err.contains("os error") {
-                    return Err(format!("error should not leak a raw OS errno, got: {err}"));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_check_malformed_json_exits_nonzero() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-malformed-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("bad.json");
-        std::fs::write(&path, b"{ not valid json")
-            .map_err(|e| format!("write bad json failed: {e}"))?;
-
-        let check_opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(path),
-            ledger: None,
-            json: false,
-        };
-        match check_receipt(&check_opts) {
-            Ok(_) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                Err("check_receipt should have failed for malformed JSON".to_string())
-            }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                if err.contains("malformed") {
-                    Ok(())
-                } else {
-                    Err(format!("error should say malformed, got: {err}"))
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_check_missing_required_field_exits_nonzero() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-missing-field-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("missing_field.json");
-        // Missing canonical_gap_id
-        let json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt",
-            "verify_command": "cargo test",
-            "verify_status": "passed",
-            "written_at": "2026-06-11T00:00:00Z"
-        });
-        std::fs::write(&path, json.to_string()).map_err(|e| format!("write json failed: {e}"))?;
-
-        let check_opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(path),
-            ledger: None,
-            json: false,
-        };
-        match check_receipt(&check_opts) {
-            Ok(_) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                Err("check_receipt should have failed for missing field".to_string())
-            }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                if err.contains("canonical_gap_id") {
-                    Ok(())
-                } else {
-                    Err(format!("error should mention canonical_gap_id, got: {err}"))
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_check_missing_current_head_exits_nonzero() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-missing-head-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("missing_head.json");
-        let json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt",
-            "canonical_gap_id": "gap:test:aabbccdd",
-            "verify_command": "cargo test",
-            "verify_status": "passed",
-            "written_at": "2026-06-11T00:00:00Z"
-        });
-        std::fs::write(&path, json.to_string()).map_err(|e| format!("write json failed: {e}"))?;
-        // The rewrite targets the file that was checked, so following it
-        // repairs an explicit `--path` receipt instead of writing elsewhere.
-        let out_arg = format!("--out {}", shell_arg(&path.display().to_string()));
-
-        let result = check_receipt(&ReceiptCheckOptions {
-            gap: None,
-            path: Some(path),
-            ledger: None,
-            json: false,
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-        match result {
-            Ok(_) => Err("check_receipt should reject a receipt without current_head".to_string()),
-            // #4737: the rejection names why (a pre-HEAD-binding receipt)
-            // and the rewrite command, not only the missing field. The
-            // verify-command token is host-quoted (#7729).
-            Err(err)
-                if err.contains("missing required field `current_head`")
-                    && err.contains("ripr 0.10 or earlier")
-                    && err.contains(
-                        &format!(
-                            "ripr receipt write --gap gap:test:aabbccdd --verify-command {} --status <passed|failed|not_run|unknown>",
-                            shell_arg("cargo test")
-                        ),
-                    )
-                    && err.ends_with(&out_arg) =>
-            {
-                Ok(())
-            }
-            Err(err) => Err(format!("error should explain the missing current_head, got: {err}")),
-        }
-    }
-
-    #[test]
-    fn receipt_check_invalid_current_head_exits_nonzero() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-invalid-head-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("invalid_head.json");
-        let json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt",
-            "canonical_gap_id": "gap:test:aabbccdd",
-            "verify_command": "cargo test",
-            "verify_status": "passed",
-            "current_head": "not-a-sha",
-            "written_at": "2026-06-11T00:00:00Z"
-        });
-        std::fs::write(&path, json.to_string()).map_err(|e| format!("write json failed: {e}"))?;
-
-        let result = check_receipt(&ReceiptCheckOptions {
-            gap: None,
-            path: Some(path),
-            ledger: None,
-            json: false,
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-        match result {
-            Ok(_) => Err("check_receipt should reject an invalid current_head".to_string()),
-            Err(err) if err.contains("current_head") => Ok(()),
-            Err(err) => Err(format!("error should mention current_head, got: {err}")),
-        }
-    }
-
-    #[test]
-    fn receipt_check_invalid_status_in_file_exits_nonzero() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-receipt-check-bad-status-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let path = dir.join("bad_status.json");
-        let json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt",
-            "canonical_gap_id": "gap:test:aabbccdd",
-            "verify_command": "cargo test",
-            "verify_status": "invalid_status",
-            "current_head": "0123456789abcdef0123456789abcdef01234567",
-            "written_at": "2026-06-11T00:00:00Z"
-        });
-        std::fs::write(&path, json.to_string()).map_err(|e| format!("write json failed: {e}"))?;
-
-        let check_opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(path),
-            ledger: None,
-            json: false,
-        };
-        match check_receipt(&check_opts) {
-            Ok(_) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                Err("check_receipt should have failed for invalid status".to_string())
-            }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                if err.contains("invalid_status") {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "error should mention the bad status value, got: {err}"
-                    ))
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_check_no_path_no_gap_exits_nonzero() -> Result<(), String> {
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: None,
-            ledger: None,
-            json: false,
-        };
-        match check_receipt(&opts) {
-            Ok(_) => Err("check_receipt should have failed with no path and no gap".to_string()),
-            Err(err) => {
-                if err.contains("--path") || err.contains("--gap") {
-                    Ok(())
-                } else {
-                    Err(format!("error should require path or gap, got: {err}"))
-                }
-            }
-        }
-    }
-
-    // ── RIPR-SPEC-0110 controls: cross-reference tests ────────────────────────
-
-    fn make_receipt_file(dir: &std::path::Path, gap_id: &str) -> Result<PathBuf, String> {
-        let path = dir.join("receipt.json");
-        let json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt",
-            "canonical_gap_id": gap_id,
-            "verify_command": "cargo test",
-            "verify_status": "passed",
-            "current_head": crate::agent::artifact::current_git_head(
-                &std::env::current_dir().map_err(|err| err.to_string())?
-            )?,
-            "written_at": "2026-06-14T00:00:00Z"
-        });
-        std::fs::write(&path, json.to_string())
-            .map_err(|e| format!("write receipt failed: {e}"))?;
-        Ok(path)
-    }
-
-    fn make_ledger_file(dir: &std::path::Path, gap_ids: &[&str]) -> Result<PathBuf, String> {
-        let path = dir.join("ledger.json");
-        let records: Vec<serde_json::Value> = gap_ids
-            .iter()
-            .map(|id| {
-                serde_json::json!({
-                    "gap_id": id,
-                    "canonical_gap_id": id,
-                    "kind": "MissingValueAssertion",
-                    "language": "rust",
-                    "language_status": "stable",
-                    "scope": "repo_scoped",
-                    "evidence_class": "return_value",
-                    "gap_state": "actionable",
-                    "policy_state": "new",
-                    "repairability": "repairable",
-                    "authority_boundary": "gate_decision_artifact_only"
-                })
-            })
-            .collect();
-        let ledger = serde_json::json!(records);
-        std::fs::write(&path, ledger.to_string())
-            .map_err(|e| format!("write ledger failed: {e}"))?;
-        Ok(path)
-    }
-
-    /// Control 1 (RIPR-SPEC-0110): receipt's canonical_gap_id NOT in the live
-    /// gap set → `orphan_receipt`.
-    #[test]
-    fn receipt_check_orphan_when_gap_absent_from_ledger() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("ripr-xref-orphan-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-
-        let receipt_path = make_receipt_file(&dir, "gap:missing:aabbccdd")?;
-        // Ledger contains a DIFFERENT gap — the receipt's gap is absent.
-        let ledger_path = make_ledger_file(&dir, &["gap:other:1234abcd"])?;
-
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(receipt_path),
-            ledger: Some(ledger_path),
-            json: false,
-        };
-        let (msg, cross_ref) = check_receipt(&opts)?;
-        assert_eq!(
-            cross_ref,
-            ReceiptCrossRefResult::OrphanReceipt,
-            "gap absent from ledger → orphan_receipt; msg: {msg}"
-        );
-        assert!(
-            msg.contains("orphan_receipt"),
-            "message should mention orphan_receipt, got: {msg}"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// Control 2 (RIPR-SPEC-0110): no `--ledger` → cross-reference is
-    /// `not_available` (NEVER `receipt_ok`); structural check still exits 0.
-    /// This is the fail-closed core: ledger-absent ≠ receipt valid.
-    #[test]
-    fn receipt_check_cross_reference_not_available_when_ledger_absent() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("ripr-xref-noledger-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-
-        let receipt_path = make_receipt_file(&dir, "gap:demo:aabbccdd")?;
-
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(receipt_path),
-            ledger: None, // ← no ledger
-            json: false,
-        };
-        let (msg, cross_ref) = check_receipt(&opts)?;
-
-        // Must be not_available, NEVER receipt_ok.
-        assert_eq!(
-            cross_ref,
-            ReceiptCrossRefResult::NotAvailable,
-            "ledger absent → must be not_available, not receipt_ok; msg: {msg}"
-        );
-        assert_ne!(
-            cross_ref,
-            ReceiptCrossRefResult::ReceiptOk,
-            "ledger absent must NEVER produce receipt_ok"
-        );
-        assert!(
-            msg.contains("not_available"),
-            "message should contain not_available, got: {msg}"
-        );
-        // Structural check succeeds → check_receipt returns Ok (exit 0 semantics).
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// #4727: a `--ledger` that was named but cannot be read or parsed is an
-    /// error (exit 2), not `not_available` with exit 0. Only an absent
-    /// `--ledger` yields `not_available`.
-    #[test]
-    fn receipt_check_fails_when_named_ledger_is_unreadable_or_unparsable() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-xref-badledger-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|err| err.to_string())?
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let receipt_path = make_receipt_file(&dir, "gap:demo:aabbccdd")?;
-        let garbage = dir.join("garbage.json");
-        std::fs::write(&garbage, "not json").map_err(|e| format!("write garbage: {e}"))?;
-        let check = |ledger: PathBuf| {
-            check_receipt(&ReceiptCheckOptions {
-                gap: None,
-                path: Some(receipt_path.clone()),
-                ledger: Some(ledger),
-                json: true,
-            })
-        };
-        let missing_result = check(dir.join("nope.json"));
-        let garbage_result = check(garbage);
-        let _ = std::fs::remove_dir_all(&dir);
-        match missing_result {
-            Err(err) if err.contains("unreadable") => {}
-            other => return Err(format!("missing ledger must fail, got {other:?}")),
-        }
-        match garbage_result {
-            Err(err) if err.contains("is not a gap decision ledger") => Ok(()),
-            other => Err(format!("unparsable ledger must fail, got {other:?}")),
-        }
-    }
-
-    /// #4727: `--gap` names which gap the receipt must be for. A receipt for
-    /// a different gap, reached via `--path`, must not pass as its check.
-    #[test]
-    fn receipt_check_refuses_receipt_for_a_different_gap() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-xref-gapmismatch-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|err| err.to_string())?
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-        let receipt_path = make_receipt_file(&dir, "gap:one:aabbccdd")?;
-        let check = |gap: &str| {
-            check_receipt(&ReceiptCheckOptions {
-                gap: Some(gap.to_string()),
-                path: Some(receipt_path.clone()),
-                ledger: None,
-                json: false,
-            })
-        };
-        let other = check("gap:two:aabbccdd");
-        let same = check("gap:one:aabbccdd");
-        let _ = std::fs::remove_dir_all(&dir);
-        match other {
-            Err(err) if err.contains("not the requested --gap `gap:two:aabbccdd`") => {}
-            other => return Err(format!("mismatched --gap must fail, got {other:?}")),
-        }
-        match same {
-            Ok((_, ReceiptCrossRefResult::NotAvailable)) => Ok(()),
-            other => Err(format!(
-                "matching --gap must pass structurally, got {other:?}"
-            )),
-        }
-    }
-
-    /// Control 3 (RIPR-SPEC-0110): receipt's canonical_gap_id IS in the live
-    /// gap set → `receipt_ok`.
-    #[test]
-    fn receipt_check_ok_when_gap_present() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("ripr-xref-ok-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
-
-        let gap_id = "gap:present:aabbccdd";
-        let receipt_path = make_receipt_file(&dir, gap_id)?;
-        let ledger_path = make_ledger_file(&dir, &[gap_id])?;
-
-        let opts = ReceiptCheckOptions {
-            gap: None,
-            path: Some(receipt_path),
-            ledger: Some(ledger_path),
-            json: false,
-        };
-        let (msg, cross_ref) = check_receipt(&opts)?;
-        assert_eq!(
-            cross_ref,
-            ReceiptCrossRefResult::ReceiptOk,
-            "gap present in ledger → receipt_ok; msg: {msg}"
-        );
-        assert!(
-            msg.contains("receipt_ok"),
-            "message should mention receipt_ok, got: {msg}"
-        );
-        // The state must not read as a closure verdict (RC walk).
-        assert!(
-            msg.contains("does not say the gap is closed"),
-            "receipt_ok must say what it does not establish, got: {msg}"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    // ── receipt_out_path resolution ───────────────────────────────────────────
-
-    #[test]
-    fn receipt_out_path_uses_explicit_path_when_provided() {
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "gap:test:aabbccdd".to_string(),
-            packet_id: None,
-            verify_command: "cargo test".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: None,
-            out: Some(PathBuf::from("custom/path/r.json")),
-            json: true,
-            root: None,
-        };
-        assert_eq!(receipt_out_path(&opts), PathBuf::from("custom/path/r.json"));
-    }
-
-    #[test]
-    fn receipt_out_path_defaults_to_canonical_location() {
-        let opts = write_opts("gap:test:aabbccdd", "passed");
-        assert_eq!(
-            receipt_out_path(&opts),
-            PathBuf::from("target/ripr/receipts/gap%3Atest%3Aaabbccdd.json")
-        );
-    }
-
-    // ── receipt_file_stem portability ─────────────────────────────────────────
-
-    #[test]
-    fn receipt_file_stem_percent_encodes_filesystem_unsafe_characters() {
-        assert_eq!(
-            receipt_file_stem("gap:rust:pricing:aabbccdd"),
-            "gap%3Arust%3Apricing%3Aaabbccdd"
-        );
-        assert_eq!(
-            receipt_file_stem("a<b>c:d\"e/f\\g|h?i*j"),
-            "a%3Cb%3Ec%3Ad%22e%2Ff%5Cg%7Ch%3Fi%2Aj"
-        );
-        assert_eq!(receipt_file_stem("gap\u{0007}bell"), "gap%07bell");
-        assert_eq!(receipt_file_stem("100%certain"), "100%25certain");
-        assert_eq!(receipt_file_stem("gap.test_ok-1"), "gap.test_ok-1");
-    }
-
-    #[test]
-    fn receipt_file_stem_is_collision_free_for_distinct_gap_ids() {
-        // A lossy `-` mapping would collapse these pairs onto one file name,
-        // letting a default write overwrite another gap's receipt.
-        for (left, right) in [
-            ("gap:rust:a-b", "gap:rust:a:b"),
-            ("gap:rust:a%3Ab", "gap:rust:a:b"),
-            ("gap:rust:a b", "gap:rust:a%20b"),
-        ] {
-            assert_ne!(
-                receipt_file_stem(left),
-                receipt_file_stem(right),
-                "distinct gap ids must not share a default receipt file: {left} vs {right}"
-            );
-        }
-    }
-
-    #[test]
-    fn receipt_write_and_check_resolve_the_same_default_path() -> Result<(), String> {
-        let gap = "gap:rust:pricing:discount:threshold-boundary";
-        let write_path = receipt_out_path(&write_opts(gap, "passed"));
-        let check_opts = ReceiptCheckOptions {
-            gap: Some(gap.to_string()),
-            path: None,
-            ledger: None,
-            json: false,
-        };
-        let check_path = resolve_check_path(&check_opts)?;
-        assert_eq!(write_path, check_path);
-        let file_name = check_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                format!("default receipt path has no UTF-8 file name: {check_path:?}")
-            })?;
-        assert!(
-            !file_name.chars().any(|c| matches!(
-                c,
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-            ) || c.is_ascii_control()),
-            "default receipt file name must be filesystem-portable: {file_name}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn receipt_check_resolves_a_0_10_raw_gap_id_file_name() -> Result<(), String> {
-        let base =
-            std::env::temp_dir().join(format!("ripr-receipt-legacy-path-{}", std::process::id()));
-        let receipts = base.join(RECEIPT_DEFAULT_DIRECTORY);
-        std::fs::create_dir_all(&receipts).map_err(|e| format!("create dir failed: {e}"))?;
-        let gap = "gap:4b5fdc1a2a157b0d";
-        let opts = ReceiptCheckOptions {
-            gap: Some(gap.to_string()),
-            path: None,
-            ledger: None,
-            json: false,
-        };
-        let encoded = receipt_default_path(gap);
-        let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
-
-        // Nothing on disk: the current encoded path is reported as missing.
-        let nothing = resolve_check_path_from(&opts, &base);
-        // Only the 0.10 file name exists: resolve it.
-        let legacy_written = std::fs::write(base.join(&legacy), "{}");
-        let only_legacy = resolve_check_path_from(&opts, &base);
-        // Both exist: the current encoded file wins.
-        let encoded_written = std::fs::write(base.join(&encoded), "{}");
-        let both = resolve_check_path_from(&opts, &base);
-        let _ = std::fs::remove_dir_all(&base);
-
-        legacy_written.map_err(|e| format!("write legacy failed: {e}"))?;
-        encoded_written.map_err(|e| format!("write encoded failed: {e}"))?;
-        assert_eq!(nothing?, encoded);
-        assert_eq!(only_legacy?, legacy);
-        assert_eq!(both?, encoded);
-        Ok(())
-    }
-
-    /// A dangling link at the current encoded path is still the current
-    /// receipt: the check must report it, not fall back to a 0.10 file.
-    #[cfg(unix)]
-    #[test]
-    fn receipt_check_keeps_a_dangling_current_path_over_the_0_10_name() -> Result<(), String> {
-        let base = std::env::temp_dir().join(format!(
-            "ripr-receipt-dangling-current-{}",
-            std::process::id()
-        ));
-        let receipts = base.join(RECEIPT_DEFAULT_DIRECTORY);
-        std::fs::create_dir_all(&receipts).map_err(|e| format!("create dir failed: {e}"))?;
-        let gap = "gap:4b5fdc1a2a157b0d";
-        let opts = ReceiptCheckOptions {
-            gap: Some(gap.to_string()),
-            path: None,
-            ledger: None,
-            json: false,
-        };
-        let encoded = receipt_default_path(gap);
-        let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
-        let legacy_written = std::fs::write(base.join(&legacy), "{}");
-        let linked = std::os::unix::fs::symlink(base.join("missing-target"), base.join(&encoded));
-        let resolved = resolve_check_path_from(&opts, &base);
-        let _ = std::fs::remove_dir_all(&base);
-
-        legacy_written.map_err(|e| format!("write legacy failed: {e}"))?;
-        linked.map_err(|e| format!("symlink failed: {e}"))?;
-        assert_eq!(resolved?, encoded);
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_receipt_path_refuses_ids_that_name_another_directory() {
-        for gap in ["", "gap/../../etc", "..", "gap\\x", "gap\nx"] {
-            assert_eq!(legacy_receipt_default_path(gap), None, "{gap:?}");
-        }
-        // An id the encoding leaves unchanged has no separate legacy name.
-        assert_eq!(legacy_receipt_default_path("gap-plain-id"), None);
-        assert_eq!(
-            legacy_receipt_default_path("gap:rust:a"),
-            Some(PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:rust:a.json"))
-        );
-    }
-
-    #[test]
-    fn bounded_receipt_file_stem_caps_the_complete_default_path() {
-        let at_limit = "1".repeat(MAX_RECEIPT_FILENAME_STEM_LEN);
-        let beyond_limit = format!("{at_limit}0");
-        let distinct_beyond_limit = format!("{at_limit}1");
-        let at_limit_path = receipt_default_path(&at_limit);
-        let beyond_limit_path = receipt_default_path(&beyond_limit);
-        let distinct_beyond_limit_path = receipt_default_path(&distinct_beyond_limit);
-
-        assert_eq!(
-            at_limit_path.to_string_lossy().len(),
-            MAX_RECEIPT_DEFAULT_PATH_LEN
-        );
-        assert_eq!(
-            beyond_limit_path.to_string_lossy().len(),
-            MAX_RECEIPT_DEFAULT_PATH_LEN
-        );
-        assert_ne!(at_limit_path, beyond_limit_path);
-        assert_ne!(beyond_limit_path, distinct_beyond_limit_path);
-        assert!(
-            beyond_limit_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains('~'))
-        );
-    }
-
-    #[test]
-    fn bounded_receipt_file_stem_preserves_short_and_percent_boundaries() {
-        let short = "gap:rust:pricing:aabbccdd";
-        assert_eq!(bounded_receipt_file_stem(short), receipt_file_stem(short));
-
-        let prefix = "1".repeat(MAX_RECEIPT_FILENAME_STEM_LEN - 1 - RECEIPT_FILENAME_HASH_HEX_LEN);
-        let percent_boundary = format!("{prefix}:{}", "tail".repeat(100));
-        let bounded = bounded_receipt_file_stem(&percent_boundary);
-        assert_eq!(bounded.as_bytes().get(prefix.len()), Some(&b'~'));
-    }
-
-    #[test]
-    fn bounded_receipt_file_stem_handles_multibyte_prefix_boundaries() {
-        let value = format!(
-            "{}é{}",
-            "1".repeat(MAX_RECEIPT_FILENAME_STEM_LEN - RECEIPT_FILENAME_HASH_HEX_LEN - 2),
-            "1".repeat(100)
-        );
-        let path = receipt_default_path(&value);
-        assert!(path.to_string_lossy().len() <= MAX_RECEIPT_DEFAULT_PATH_LEN);
-    }
-
-    // ── written_at format ─────────────────────────────────────────────────────
-
-    #[test]
-    fn written_at_rfc3339_produces_valid_timestamp() -> Result<(), String> {
-        let ts = written_at_rfc3339()?;
-        // Should look like 2026-06-11T12:34:56Z
-        assert!(
-            ts.len() == 20 && ts.ends_with('Z') && ts.contains('T'),
-            "timestamp should be RFC3339 UTC: {ts}"
-        );
-        Ok(())
-    }
-
-    // ── HEAD binding (#1941, #2329) ──────────────────────────────────────────
-
-    /// Create a temp git repo with one commit and return (root, head_sha).
-    fn temp_git_repo() -> Result<(std::path::PathBuf, String), String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|err| err.to_string())?
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ripr-receipt-head-{stamp}"));
-        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        let run = |args: &[&str]| -> Result<(), String> {
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(args)
-                .output()
-                .map_err(|err| format!("git {:?}: {err}", args))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "git {:?} failed: {}",
-                    args,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            Ok(())
-        };
-        run(&["init"])?;
-        run(&["config", "user.email", "test@example.com"])?;
-        run(&["config", "user.name", "Test"])?;
-        std::fs::write(dir.join("README"), "init").map_err(|err| err.to_string())?;
-        run(&["add", "."])?;
-        run(&["commit", "-m", "init"])?;
-        let head = resolve_git_head(&dir)
-            .ok_or_else(|| "resolve_git_head returned None for a fresh repo".to_string())?;
-        Ok((dir, head))
-    }
-
-    #[test]
-    fn resolve_git_head_forwards_its_deadline_to_git() -> Result<(), String> {
-        // #4363: a zero deadline is refused before spawn, so the probe must
-        // fail open even on a repo where HEAD resolves. Dropping the
-        // deadline (passing `None`) would return the head and fail here.
-        let (dir, head) = temp_git_repo()?;
-        let bounded = resolve_git_head_within(&dir, std::time::Duration::from_mins(1));
-        let refused = resolve_git_head_within(&dir, std::time::Duration::ZERO);
-        let _ = std::fs::remove_dir_all(&dir);
-        if bounded.as_deref() != Some(head.as_str()) {
-            return Err(format!("control: expected {head}, got {bounded:?}"));
-        }
-        if refused.is_some() {
-            return Err(format!("zero deadline must fail open, got {refused:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_git_head_fails_open_for_a_missing_root() -> Result<(), String> {
-        // #4363: the shared git authority spawns with `current_dir(root)`,
-        // so a missing root now fails the spawn rather than exiting non-zero.
-        // Both must land in the same fail-open `None`.
-        let missing = std::env::temp_dir().join(format!(
-            "ripr-receipt-missing-root-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or(0)
-        ));
-        if missing.exists() {
-            return Err(format!(
-                "fixture root unexpectedly exists: {}",
-                missing.display()
-            ));
-        }
-        match resolve_git_head(&missing) {
-            None => Ok(()),
-            Some(head) => Err(format!("missing root resolved a HEAD: {head}")),
-        }
-    }
-
-    #[test]
-    fn head_binding_accepts_matching_head() -> Result<(), String> {
-        // #2329: when --root and --current-head are both provided, and the
-        // head matches git rev-parse HEAD, validation succeeds.
-        let (root, head) = temp_git_repo()?;
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "gap:test".to_string(),
-            packet_id: None,
-            verify_command: "cargo test".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: Some(head),
-            out: None,
-            json: true,
-            root: Some(root.clone()),
-        };
-        let result = validate_write_options(&opts);
-        let _ = std::fs::remove_dir_all(&root);
-        result
-    }
-
-    #[test]
-    fn head_binding_rejects_mismatched_head() -> Result<(), String> {
-        // #2329: when --current-head does not match the actual git HEAD at
-        // --root, validation fails with a #1941 message.
-        let (root, _real_head) = temp_git_repo()?;
-        let fake_head = "0".repeat(40);
-        let opts = ReceiptWriteOptions {
-            canonical_gap_id: "gap:test".to_string(),
-            packet_id: None,
-            verify_command: "cargo test".to_string(),
-            verify_status: "passed".to_string(),
-            current_head: Some(fake_head),
-            out: None,
-            json: true,
-            root: Some(root.clone()),
-        };
-        let result = validate_write_options(&opts);
-        let _ = std::fs::remove_dir_all(&root);
-        let err = match result {
-            Ok(()) => return Err("mismatched head must be rejected".to_string()),
-            Err(e) => e,
-        };
-        assert!(
-            err.contains("#1941") && err.contains("does not match"),
-            "error must reference #1941 and explain the mismatch: {err}"
-        );
-        Ok(())
-    }
-}
+mod tests;
