@@ -10299,8 +10299,14 @@ pub(crate) fn classify_resolved_owner(
     // static_limit_kind, or repair_packet_ready. At most one assertion's
     // metadata is emitted (the strongest, by oracle_strength rank) to avoid
     // redundant evidence.
-    let oracle_metadata_lines: Vec<String> =
-        collect_oracle_metadata_evidence_lines(&probe_shape.family, related_candidates);
+    let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
+        &probe_shape.family,
+        related_candidates,
+        owner,
+        reexport_index,
+        alias_map,
+        workspace_root,
+    );
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
