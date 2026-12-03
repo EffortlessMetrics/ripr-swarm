@@ -550,6 +550,16 @@ fn validate_receipt_structure(value: &serde_json::Value, path: &Path) -> Result<
         }
     }
 
+    if value["verify_command"]
+        .as_str()
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return Err(format!(
+            "receipt at {} is malformed: `verify_command` must be a nonblank string; see `ripr receipt write --help` to rewrite the receipt",
+            path.display()
+        ));
+    }
+
     // Validate verify_status is a known value.
     let status = value["verify_status"].as_str().ok_or_else(|| {
         format!(
