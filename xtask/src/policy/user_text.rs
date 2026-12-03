@@ -586,8 +586,8 @@ pub(crate) fn is_golden_human_path(path: &str) -> bool {
 
 /// Parse NUL-separated `ls-tree` records and accept only regular-file goldens.
 /// Git symlinks are blobs containing target paths, not the output they point at.
-pub(crate) fn golden_paths_from_ls_tree_z(listing: &str) -> Result<Vec<&str>, String> {
-    let mut paths = Vec::new();
+fn golden_blobs_from_ls_tree_z(listing: &str) -> Result<Vec<(&str, &str)>, String> {
+    let mut blobs = Vec::new();
     for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
         let (metadata, path) = entry
             .split_once('\t')
@@ -598,19 +598,20 @@ pub(crate) fn golden_paths_from_ls_tree_z(listing: &str) -> Result<Vec<&str>, St
         let mut fields = metadata.split_whitespace();
         let mode = fields.next();
         let kind = fields.next();
-        let object = fields.next();
+        let object = fields.next().unwrap_or_default();
         if !matches!(mode, Some("100644" | "100755"))
             || kind != Some("blob")
-            || object.is_none()
+            || !matches!(object.len(), 40 | 64)
+            || !object.bytes().all(|b| b.is_ascii_hexdigit())
             || fields.next().is_some()
         {
             return Err(format!(
                 "golden {path} is not a regular Git blob ({metadata})"
             ));
         }
-        paths.push(path);
+        blobs.push((path, object));
     }
-    Ok(paths)
+    Ok(blobs)
 }
 
 /// Scan `git cat-file --batch` output for `paths` (in request order) into
@@ -694,14 +695,17 @@ fn resolve_sha(root: &Path, args: &[&str]) -> Result<String, String> {
 /// the commit `sha`, read through Git objects only.
 fn golden_counts_at(root: &Path, sha: &str) -> Result<(Counts, BTreeSet<String>), String> {
     let listing = git_text(root, &["ls-tree", "-r", "-z", sha, "--", "fixtures"])?;
-    let paths = golden_paths_from_ls_tree_z(&listing)?;
+    let (paths, objects): (Vec<_>, Vec<_>) =
+        golden_blobs_from_ls_tree_z(&listing)?.into_iter().unzip();
     if paths.is_empty() {
         return Err(format!("no default human.txt goldens found at {sha}"));
     }
     if paths.iter().any(|path| path.contains('\n')) {
         return Err("a golden path contains a newline; cannot batch-read it".to_string());
     }
-    let request: String = paths.iter().map(|path| format!("{sha}:{path}\n")).collect();
+    // The exact tree walk already resolved each path to its blob. Preserve its
+    // order so the batch reader attributes repeated blobs to every owning path.
+    let request: String = objects.into_iter().map(|oid| format!("{oid}\n")).collect();
     let output = git_run(root, &["cat-file", "--batch"], Some(request.into_bytes()))?;
     let files = paths.iter().map(|path| path.to_string()).collect();
     Ok((scan_cat_file_batch(&output, &paths)?, files))
@@ -2241,25 +2245,38 @@ mod tests {
 
     #[test]
     fn ls_tree_z_listing_keeps_quoted_and_non_ascii_golden_paths() -> Result<(), String> {
-        let listing = "100644 blob abc\tfixtures/a/expected/human.txt\x00100755 blob def\tfixtures/caf\u{e9} \"q\"/expected/human.txt\x00120000 blob ghi\tfixtures/a/expected/human-full.txt\x00100644 blob jkl\tfixtures/a/input.rs\0";
+        let first = "a".repeat(40);
+        let second = "b".repeat(64);
+        let quoted_path = "fixtures/caf\u{e9} \"q\"/expected/human.txt";
+        let listing = format!(
+            "100644 blob {first}\t{A}\0\
+             100755 blob {second}\t{quoted_path}\0\
+             120000 blob ghi\tfixtures/a/expected/human-full.txt\0\
+             100644 blob jkl\tfixtures/a/input.rs\0"
+        );
         assert_eq!(
-            golden_paths_from_ls_tree_z(listing)?,
-            vec![
-                "fixtures/a/expected/human.txt",
-                "fixtures/caf\u{e9} \"q\"/expected/human.txt"
-            ]
+            golden_blobs_from_ls_tree_z(&listing)?,
+            vec![(A, first.as_str()), (quoted_path, second.as_str())]
         );
         Ok(())
     }
 
     #[test]
     fn ls_tree_rejects_nonregular_selected_goldens() {
-        assert!(
-            matches!(golden_paths_from_ls_tree_z("120000 blob abc\tfixtures/a/expected/human.txt\0"), Err(ref e) if e.contains("not a regular Git blob"))
-        );
-        assert!(
-            matches!(golden_paths_from_ls_tree_z("160000 commit abc\tfixtures/a/expected/human.txt\0"), Err(ref e) if e.contains("not a regular Git blob"))
-        );
+        let oid = "a".repeat(40);
+        for metadata in [
+            format!("120000 blob {oid}"),
+            format!("160000 commit {oid}"),
+            "100644 blob HEAD".to_string(),
+            "100644 blob abc".to_string(),
+            format!("100644 blob {}", "z".repeat(40)),
+        ] {
+            let entry = format!("{metadata}\t{A}\0");
+            assert!(
+                matches!(golden_blobs_from_ls_tree_z(&entry), Err(ref e) if e.contains("not a regular Git blob")),
+                "{metadata}"
+            );
+        }
     }
 
     #[test]
