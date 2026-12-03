@@ -370,7 +370,7 @@ impl LspDiagnosticProfile {
             "actionable" => Ok(Self::Actionable),
             "full" => Ok(Self::Full),
             other => Err(format!(
-                "invalid lsp.diagnostic_profile {other:?}; expected \"actionable\" or \"full\""
+                "invalid lsp.diagnostic_profile {other:?}; set it to \"actionable\" or \"full\""
             )),
         }
     }
@@ -503,6 +503,11 @@ pub struct LanguagesConfig {
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
+    /// Languages an inherited `ripr.toml` enables that this binary was built
+    /// without (#16130). They are not in `enabled`; the diff pipeline names
+    /// their changed files in a `language_adapter_unavailable` limitation so
+    /// the run does not read as complete over them.
+    pub(crate) uncompiled_configured: Vec<LanguageId>,
 }
 
 impl Default for LanguagesConfig {
@@ -512,6 +517,7 @@ impl Default for LanguagesConfig {
             rust: RustLanguageConfig::default(),
             python: PythonLanguageConfig::default(),
             typescript: TypescriptLanguageConfig::default(),
+            uncompiled_configured: Vec::new(),
         }
     }
 }
@@ -994,6 +1000,10 @@ impl RiprConfig {
         let SuppressionsConfig { path: _ } = suppressions;
         let LanguagesConfig {
             enabled,
+            // Recorded as the artifact identity
+            // `uncompiled_configured_languages` (#16130), beside the resolved
+            // `enabled_languages`.
+            uncompiled_configured: _,
             rust:
                 RustLanguageConfig {
                     generated_file_patterns,

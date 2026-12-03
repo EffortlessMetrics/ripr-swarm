@@ -4568,6 +4568,22 @@ impl<'a> PythonHiddenCode<'a> {
         self.last = idx;
         self.line.hides(&self.text[self.line_start..idx]) || self.triple.hides(self.text, idx)
     }
+
+    /// Whether the text holds a place after which this reader hides
+    /// everything: a single-line f-string whose quote pairing cannot be
+    /// followed, or a field of a triple-quoted f-string it cannot prove
+    /// closed. A call or a name after that place is a miss. A reader that
+    /// must not miss (#16203's first-mention scan) takes such a text as not
+    /// read.
+    pub(super) fn hides_unproven_rest(&mut self) -> bool {
+        let end = self.text.len();
+        if self.last < end {
+            self.triple.hides(self.text, end);
+            // The lexer now stands at the end: an earlier offset starts over.
+            self.last = end;
+        }
+        self.triple.hides_rest || self.triple.unproven
+    }
 }
 
 /// Whether `idx` falls inside an open triple-quoted string. A small lexer:
@@ -4592,6 +4608,9 @@ struct TripleScan {
     /// The step at `cursor` is a single-line f-string whose quote pairing
     /// cannot be followed: every later offset is hidden.
     hides_rest: bool,
+    /// A field of a triple-quoted f-string at `cursor` cannot be proved
+    /// closed: the reader stays on it, so every later offset is hidden.
+    unproven: bool,
 }
 
 impl TripleScan {
@@ -4621,6 +4640,7 @@ impl TripleScan {
                     // comment, or the string's own delimiter nested inside it)
                     // hides the rest of the text: a miss, never an invented call.
                     let Some(field) = fstring_field_scan(rest, delimiter, idx - cursor, 0) else {
+                        self.unproven = true;
                         return true;
                     };
                     if field.target_hidden {
@@ -5118,150 +5138,7 @@ pub(super) fn similarity_key_contains(haystack: &str, needle: &str) -> bool {
 }
 
 #[cfg(test)]
-mod oracle_operand_tests {
-    use super::{exception_body_calls, oracle_operand_calls, oracle_operand_names};
-
-    #[test]
-    fn exception_body_call_is_read_after_the_assertion_item() {
-        let item = "pytest.raises(ValueError, match=\"blank\")";
-        for (body, expected) in [
-            ("\nutils.sign(0)", true),
-            ("\nvalue = 1\n        utils.sign(value)", true),
-            ("\nwrap(utils.sign(0))", true),
-            (
-                "\nutils.sign(0)\nassert str(excinfo.value) == \"blank\"",
-                true,
-            ),
-            ("\nutils.sign(\n            0\n        )", true),
-            ("\nnote = \"lambda\"\n        utils.sign(0)", true),
-            ("\nnote = 1  # lambda\n        utils.sign(0)", true),
-            ("", false),
-            // The rule 14 comparison runs after the error was raised.
-            (
-                "\nother(0)\nassert str(excinfo.value) == utils.sign(1)",
-                false,
-            ),
-            (
-                "\nother(0)\n        more(0)\nassert utils.sign(1) == str(excinfo.value)",
-                false,
-            ),
-            // A triple-quoted string opened on an earlier line.
-            (
-                "\nnote = \"\"\"\n        utils.sign(0)\n        \"\"\"\n        other(0)",
-                false,
-            ),
-            ("\nmyutils.sign(0)", false),
-            ("\nother.utils.sign(0)", false),
-            ("\nutils.signed(0)", false),
-            ("\n# utils.sign(0)\nother(0)", false),
-            ("\nother(\"utils.sign(0)\")", false),
-            ("\ncheck = lambda: utils.sign(0)", false),
-            ("\ndef check():\n    utils.sign(0)", false),
-            ("\nasync def check():\n    utils.sign(0)", false),
-            ("\nclass Check:\n    value = utils.sign(0)", false),
-        ] {
-            let gate = format!("{item}{body}");
-            assert_eq!(
-                exception_body_calls(&gate, item, None, "utils.sign"),
-                expected,
-                "{gate}"
-            );
-        }
-        // The item's own arguments are not its body, and a gate text that
-        // does not start with the item is not read.
-        assert!(!exception_body_calls(
-            "pytest.raises(ValueError, utils.sign(0))",
-            "pytest.raises(ValueError, utils.sign(0))",
-            None,
-            "utils.sign"
-        ));
-        assert!(!exception_body_calls(
-            "assert utils.sign(0) == 0",
-            "assert utils.sign(0) == 0, \"message\"",
-            None,
-            "utils.sign"
-        ));
-    }
-
-    #[test]
-    fn owner_call_or_local_must_be_an_asserted_operand() {
-        for (text, expected) in [
-            ("assert utils.sign(0) == 0", true),
-            ("assert utils.sign(0)[\"k\"] == 0", true),
-            ("self.assertEqual(utils.sign(0), 0)", true),
-            ("assert always_true(utils.sign(0)) == True", false),
-            ("self.assertTrue(always_true(utils.sign(0)))", false),
-            ("assert myutils.sign(0) == 0", false),
-            ("assert list(utils.sign(0)) == []", true),
-            ("self.assertEqual(list(utils.sign(0)), [])", true),
-            ("self.assertEqual(sorted(list(utils.sign(0))), [])", true),
-            ("assert always_true(list(utils.sign(0))) == True", false),
-            ("assert list(always_true(utils.sign(0))) == []", false),
-            ("assert list(utils.sign(0), 1) == []", false),
-            ("assert x.list(utils.sign(0)) == []", false),
-            ("assert list(utils.sign(0),) == []", false),
-            ("assert list(*utils.sign(0)) == []", false),
-            ("assert sorted(utils.sign(0), reverse=True) == []", false),
-            ("assert tuple(utils.sign(0), 1) == ()", false),
-            ("assert set(utils.sign(0))", true),
-            ("assert frozenset(utils.sign(0)) == frozenset()", true),
-            ("assert list(utils.sign(0))[0] == 1", true),
-        ] {
-            assert_eq!(oracle_operand_calls(text, "utils.sign"), expected, "{text}");
-        }
-        for (text, expected) in [
-            ("assert rate == 0.15", true),
-            ("self.assertEqual(rate, 0.15)", true),
-            ("assert always_true(rate)", false),
-            ("assert self.rate == 0.15", false),
-            ("assert rated == 0.15", false),
-        ] {
-            assert_eq!(oracle_operand_names(text, "rate"), expected, "{text}");
-        }
-    }
-}
+mod oracle_operand_tests;
 
 #[cfg(test)]
-mod route_template_tests {
-    use super::python_route_matches_call_path;
-
-    #[test]
-    fn path_parameter_segments_match_one_concrete_segment() {
-        for (route, call, expected) in [
-            ("/items", "/items", true),
-            ("/items/{id}", "/items/1", true),
-            ("/items/{id:int}", "/items/1", true),
-            ("/items/<id>", "/items/1", true),
-            ("/items/<int:id>", "/items/1?verbose=1", true),
-            ("/items/<int:id>", "/items/nope", false),
-            ("/items/{id:int}", "/items/-1", false),
-            ("/items/{id:int}", "/items/1.5", false),
-            ("/items/<float:x>", "/items/1.5", true),
-            ("/items/<float:x>", "/items/abc", false),
-            (
-                "/items/{id:uuid}",
-                "/items/123e4567-e89b-12d3-a456-426614174000",
-                true,
-            ),
-            ("/items/{id:uuid}", "/items/1", false),
-            ("/items/<slug:s>", "/items/a", false),
-            ("/items/{id:int:x}", "/items/1", false),
-            ("/checkout", "/checkout?verbose=1", true),
-            ("/users/{uid}/posts/{pid}", "/users/3/posts/9", true),
-            ("/items/{id}", "/items/", false),
-            ("/items/{id}", "/items", false),
-            ("/items/{id}", "/items/1/extra", false),
-            ("/items/{id}", "/orders/1", false),
-            ("/items/{rest:path}", "/items/a/b", false),
-            ("/items/<path:rest>", "/items/a", false),
-            ("/items/x{id}", "/items/x1", false),
-            ("/items/{}", "/items/1", false),
-        ] {
-            assert_eq!(
-                python_route_matches_call_path(route, call),
-                expected,
-                "{route} vs {call}"
-            );
-        }
-    }
-}
+mod route_template_tests;

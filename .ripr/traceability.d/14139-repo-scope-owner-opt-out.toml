@@ -4,14 +4,14 @@
 [[extend]]
 id = "RIPR-SPEC-0005"
 tests = [
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::parser_backed_owner_decision_reads_only_a_real_mutants_skip",
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::lexically_read_owner_is_never_opted_out",
-  "crates/ripr/src/analysis/seams.rs::tests::owner_opt_out_is_absent_by_default_and_survives_a_cache_round_trip",
-  "crates/ripr/src/analysis/rust_index.rs::tests::owns_lines_alone_refuses_lines_shared_with_another_function",
-  "crates/ripr/src/output/outcome/mod.rs::tests::owner_opt_out_withheld_seams_are_excluded_not_resolved",
-  "crates/ripr/src/output/outcome/mod.rs::tests::owner_opt_out_owner_match_excludes_seams_whose_ids_moved",
-  "crates/ripr/src/output/outcome/mod.rs::tests::owner_opt_out_suffixed_owner_excludes_its_base_key_on_both_sides",
-  "crates/ripr/src/output/outcome/mod.rs::tests::owner_opt_out_count_without_ids_refuses_the_comparison",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::parser_backed_owner_decision_reads_only_a_real_mutants_skip",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::lexically_read_owner_is_never_opted_out",
+  "crates/ripr/src/analysis/seams/tests.rs::owner_opt_out_is_absent_by_default_and_survives_a_cache_round_trip",
+  "crates/ripr/src/analysis/rust_index/tests.rs::owns_lines_alone_refuses_lines_shared_with_another_function",
+  "crates/ripr/src/output/outcome/tests.rs::owner_opt_out_withheld_seams_are_excluded_not_resolved",
+  "crates/ripr/src/output/outcome/tests.rs::owner_opt_out_owner_match_excludes_seams_whose_ids_moved",
+  "crates/ripr/src/output/outcome/tests.rs::owner_opt_out_suffixed_owner_excludes_its_base_key_on_both_sides",
+  "crates/ripr/src/output/outcome/tests.rs::owner_opt_out_count_without_ids_refuses_the_comparison",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::repo_exposure_json_and_summary_withhold_mutants_skip_owner_seams",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::repo_scope_formats_agree_on_the_withheld_count",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::doc_string_naming_mutants_skip_does_not_withhold",
