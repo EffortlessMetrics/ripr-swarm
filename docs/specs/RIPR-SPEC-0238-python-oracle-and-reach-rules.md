@@ -371,12 +371,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    used for reach, plus `bool(` for `__bool__` and `__nonzero__`), the change
    is `static_unknown` with static limit `dynamic_dispatch`, not `exposed`.
    Otherwise the existing verdict stands. Mentions in comments, strings and
-   docstrings do not count. `__eq__`, `__ne__`, `__hash__` and `__str__`
-   need the dunder spelled, because `==`, `!=`, `hash(` and `str(` on any
-   value do not show dispatch through the class. Implicit truthiness
+   docstrings do not count. `__eq__`, `__ne__`, `__hash__`, `__str__`,
+   `__contains__`, `__enter__` and `__exit__` need the dunder spelled,
+   because `==`, `!=`, `hash(`, `str(`, `in` and `with` on any value do not
+   show dispatch through the class. Known limit: the remaining protocol
+   readings (`len(`, `iter(`, `next(`, subscripts) still credit any use. Implicit truthiness
    (`if obj:`, `assert obj`, `not obj`) is not read as dispatch through
-   `__bool__`, so a test that only uses it also gets the limit. A decorated,
-   nested or conditionally defined class is not read, and keeps its verdict.
+   `__bool__`, so a test that only uses it also gets the limit. A class
+   whose owner does not start at its `class` header (such as a decorated
+   class) is not read, and keeps its verdict.
    Recorded container (#16010): when the changed line rewrites a
    `self.name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
    `extendleft`, `insert`, `add`, `update`) of an ordinary method, or a

@@ -388,3 +388,18 @@ fn a_dunder_binding_mention_in_a_comment_or_string_is_not_dispatch() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_context_dunder_binding_needs_its_name_not_any_with_block() -> Result<(), String> {
+    // `with pytest.raises(..)` runs `__exit__` of the raises context, not of
+    // `Delta`, so it does not show dispatch through the changed binding.
+    let source = DELTA.replace("    __bool__ = empty\n", "    __exit__ = empty\n");
+    let finding = classify_binding(
+        &source,
+        Some("    __exit__ = nonempty"),
+        "    __exit__ = empty",
+        "import pytest\nfrom delta import Delta\n\n\ndef test_n():\n    with pytest.raises(ValueError):\n        Delta(\"x\").check()\n    assert Delta(1).n == 1\n",
+    )?;
+    assert!(names_dunder_binding_limit(&finding), "{finding:?}");
+    Ok(())
+}

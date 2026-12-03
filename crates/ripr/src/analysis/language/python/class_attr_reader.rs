@@ -134,8 +134,9 @@ pub(super) fn python_class_attr_reader_gap(
 /// establish that it observes the binding, so the edit reads as a static
 /// limit instead of `exposed`. An added or renamed binding reads the same
 /// way. Fails open (returns `None`) when the line is not a plain dunder
-/// binding directly in the owner's class body (a decorated, nested or
-/// conditionally defined class is not read), when the binding did not
+/// binding directly in the owner's class body (a class whose owner does not
+/// start at its `class` header, such as a decorated one, is not read), when
+/// the binding did not
 /// change, when no related test has an oracle, or when one names the dunder
 /// in code or exercises a protocol specific enough to show dispatch.
 pub(super) fn python_dunder_alias_dispatch_limit(
@@ -192,11 +193,14 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     oracle_tests.peek()?;
     let protocol = std::slice::from_ref(&name);
     let truthiness = matches!(name.as_str(), "__bool__" | "__nonzero__");
-    // `==`, `!=`, `hash(..)` and `str(..)` appear in nearly every test on any
-    // value, so their syntax does not show dispatch through this class; those
-    // dunders keep the reading only when a test spells the name.
-    let protocol_reads_class =
-        !matches!(name.as_str(), "__eq__" | "__ne__" | "__hash__" | "__str__");
+    // `==`, `!=`, `hash(..)`, `str(..)`, `in` and `with` (`pytest.raises`)
+    // appear in nearly every test on any value, so their syntax does not show
+    // dispatch through this class; those dunders keep the reading only when a
+    // test spells the name.
+    let protocol_reads_class = !matches!(
+        name.as_str(),
+        "__eq__" | "__ne__" | "__hash__" | "__str__" | "__contains__" | "__enter__" | "__exit__"
+    );
     if oracle_tests.any(|candidate| {
         // Comments, strings and docstrings are not dispatch.
         let body = visible_code(&candidate.test.body_text);
@@ -209,7 +213,7 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     Some(PythonStaticLimit {
         kind: StaticLimitKind::DynamicDispatch,
         evidence: format!(
-            "static_limit dynamic_dispatch: class dunder binding `{name}` changed {change} and no related test spells `{name}` or its protocol"
+            "static_limit dynamic_dispatch: class dunder binding `{name}` changed ({change}) and no related test spells `{name}` or its protocol"
         ),
         missing: format!(
             "Static limit `dynamic_dispatch`: `{name}` on `{}` is a dunder Python invokes through syntax on an instance; the related tests reach the class but neither name `{name}` nor use a protocol the preview adapter reads for it, so it does not claim they observe the change {change}.",
