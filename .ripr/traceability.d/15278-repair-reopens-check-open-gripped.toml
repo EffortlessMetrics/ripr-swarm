@@ -6,5 +6,5 @@
 id = "RIPR-SPEC-0217"
 tests = [
   "crates/ripr/tests/check_repair_agree.rs::repair_never_says_check_reports_the_same_while_check_reports_a_weak_gap",
-  "crates/ripr/src/app/task_first.rs::tests::reopen_opens_only_changed_gripped_seams_check_reads_open",
+  "crates/ripr/src/app/task_first/tests.rs::reopen_opens_only_changed_gripped_seams_check_reads_open",
 ]

@@ -327,17 +327,29 @@ mod stub {
         );
     }
 
-    /// #12244: a synthetic pin whose baseline takes ~4 s (a 1.6x delta of 2.4 s clears the 2 s noise
-    /// floor). The control scales with that baseline, so it can fail a pin that
-    /// a fixed sleep would not, and the same pin passes with no control.
-    const SLOW: &str = "sleep 4\nprintf '%s' '{\"findings\":[{\"id\":1}]}'\nexit 0";
+    // The cold check primes each side's private cache. Only the warm checks
+    // enter the ratio and noise-floor comparison (#12244).
+    fn warm_check_stub(seconds: u8) -> String {
+        format!(
+            r#"set -eu
+marker="${{RIPR_CACHE_DIR:?}}/warm-check-started"
+if [ -f "$marker" ]; then
+    command -p sleep {seconds}
+else
+    : > "$marker"
+fi
+{HEALTHY}"#
+        )
+    }
 
     #[test]
     fn control_slowdown_fails_a_pin_at_1_6x_and_a_clean_run_passes_at_1_0x() -> TestResult {
-        let clean = packet_for("control-clean", SLOW, SLOW)?;
+        // A 1.6x control on a 4 s warm baseline clears the 2 s noise floor.
+        let slow = warm_check_stub(4);
+        let clean = packet_for("control-clean", &slow, &slow)?;
         assert!(clean.passed, "no control must pass: {}", clean.detail);
         assert!(clean.control_slowdown.is_none());
-        let control = packet_with("control-1-6", SLOW, SLOW, &["--control-slowdown", "1.6"])?;
+        let control = packet_with("control-1-6", &slow, &slow, &["--control-slowdown", "1.6"])?;
         assert!(
             !control.passed,
             "1.6x control passed (ratio {:?}): {}",
@@ -419,8 +431,9 @@ mod stub {
 
     #[test]
     fn a_fast_candidate_still_fails_the_control() -> TestResult {
-        const FAST: &str = "sleep 1\nprintf '%s' '{\"findings\":[{\"id\":1}]}'\nexit 0";
-        let control = packet_with("control-fast", SLOW, FAST, &["--control-slowdown", "1.6"])?;
+        let slow = warm_check_stub(4);
+        let fast = warm_check_stub(1);
+        let control = packet_with("control-fast", &slow, &fast, &["--control-slowdown", "1.6"])?;
         assert!(!control.passed, "{}", control.detail);
         assert!(
             control.ratio.is_some_and(|ratio| ratio >= 1.55),
