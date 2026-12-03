@@ -43,11 +43,24 @@ pub(super) fn proof_preflight(args: &[String]) -> Result<(), String> {
     let options = parse_route_options(args)?;
     let packs = load_proof_packs()?;
     let lanes = load_ci_lanes()?;
-    let base_sha = resolve_commit_sha(&options.base)?;
+    let root = std::path::Path::new(".");
     let head_sha = resolve_commit_sha(&options.head)?;
     if resolve_commit_sha("HEAD")? != head_sha {
         return Err("proof preflight selected head is not the executing HEAD".to_string());
     }
+    let selection =
+        crate::evidence_promotion::preflight_base(root, &options.base).and_then(|base| {
+            let tree =
+                crate::evidence_promotion::check_preflight_composition(root, &base, &head_sha)?;
+            Ok((base, tree))
+        });
+    let (base_sha, composition) = match selection {
+        Ok(selection) => selection,
+        Err(error) => {
+            write_blocked_receipt(&options, &head_sha, &error)?;
+            return Err(error);
+        }
+    };
     let changed = changed_files(&base_sha, &head_sha)?;
     let route = route_proof(&packs, &lanes, &changed);
     let plan = preflight_plan(&route);
@@ -69,7 +82,8 @@ pub(super) fn proof_preflight(args: &[String]) -> Result<(), String> {
     let before = observe_binding(&base_sha, &head_sha, &route);
     let results = execute_required(&plan.required, &mut runner);
     let after = observe_binding(&base_sha, &head_sha, &route);
-    let mut receipt = assemble_receipt(&options, &base_sha, &head_sha, &plan, results);
+    let mut receipt =
+        assemble_receipt(&options, &base_sha, &head_sha, &composition, &plan, results);
     (receipt.reuse_binding, receipt.reuse_unavailable_reason) = retained_binding(before, after);
     write_receipt(&receipt)?;
 
@@ -300,6 +314,7 @@ struct PreflightReceipt {
     base_sha: String,
     head_rev: String,
     head_sha: String,
+    composition_tree: String,
     routed_pack_ids: Vec<String>,
     full_proof: bool,
     release_proof_required: bool,
@@ -314,6 +329,7 @@ fn assemble_receipt(
     options: &ProofRouteOptions,
     base_sha: &str,
     head_sha: &str,
+    composition_tree: &str,
     plan: &PreflightPlan,
     commands: Vec<CommandResult>,
 ) -> PreflightReceipt {
@@ -327,6 +343,7 @@ fn assemble_receipt(
         base_sha: base_sha.to_string(),
         head_rev: options.head.clone(),
         head_sha: head_sha.to_string(),
+        composition_tree: composition_tree.to_string(),
         routed_pack_ids: plan.routed_pack_ids.clone(),
         full_proof: plan.full_proof,
         release_proof_required: plan.release_proof_required,
@@ -372,6 +389,29 @@ fn retained_binding(
     }
 }
 
+fn write_blocked_receipt(
+    options: &ProofRouteOptions,
+    head_sha: &str,
+    error: &str,
+) -> Result<(), String> {
+    // Replace the previous pack receipt, including one on this same head.
+    // This run stopped before any pack command or reusable binding existed.
+    let blocked = json!({
+        "schema_version": PROOF_PREFLIGHT_SCHEMA_VERSION,
+        "mode": PROOF_PREFLIGHT_MODE,
+        "base": {"rev": options.base}, "head": {"rev": options.head, "sha": head_sha},
+        "overall_status": "blocked", "commands": [], "reuse_binding": null,
+        "evidence_currentness_tree": null, "reuse_unavailable_reason": error,
+    });
+    let json = serde_json::to_string_pretty(&blocked).map_err(|e| e.to_string())?;
+    let markdown = format!(
+        "# ripr proof preflight receipt\n\nStatus: blocked before routed commands\n\n{}\n",
+        crate::md_escape(error)
+    );
+    crate::write_report(PROOF_PREFLIGHT_JSON, &format!("{json}\n"))?;
+    crate::write_report(PROOF_PREFLIGHT_MD, &markdown)
+}
+
 fn write_receipt(receipt: &PreflightReceipt) -> Result<(), String> {
     let json_text = serde_json::to_string_pretty(&preflight_json(receipt))
         .map_err(|err| format!("serialize proof preflight receipt: {err}"))?;
@@ -412,6 +452,7 @@ fn preflight_json(receipt: &PreflightReceipt) -> Value {
         "mode": PROOF_PREFLIGHT_MODE,
         "base": {"rev": receipt.base_rev, "sha": receipt.base_sha},
         "head": {"rev": receipt.head_rev, "sha": receipt.head_sha},
+        "evidence_currentness_tree": receipt.composition_tree,
         "routed_packs": receipt.routed_pack_ids,
         "full_proof": receipt.full_proof,
         "release_proof_required": receipt.release_proof_required,
@@ -454,6 +495,10 @@ fn preflight_markdown(receipt: &PreflightReceipt) -> String {
     body.push_str(&format!(
         "- head: `{}` (`{}`)\n\n",
         receipt.head_rev, receipt.head_sha
+    ));
+    body.push_str(&format!(
+        "Evidence currentness checked tree `{}`.\n\n",
+        receipt.composition_tree
     ));
 
     body.push_str(&format!(
@@ -693,7 +738,7 @@ mod tests {
         for release_command in [
             "cargo xtask check-pr",
             "cargo package -p ripr --list",
-            "cargo publish -p ripr --dry-run",
+            "cargo xtask publish-dry-run",
         ] {
             assert!(
                 !commands.contains(&release_command),
@@ -725,7 +770,7 @@ mod tests {
                 "cargo clippy --workspace --all-targets -- -D warnings",
                 "cargo xtask check-pr",
                 "cargo package -p ripr --list",
-                "cargo publish -p ripr --dry-run",
+                "cargo xtask publish-dry-run",
                 "cargo xtask release-readiness",
             ]
         );
@@ -758,7 +803,7 @@ mod tests {
             "cargo xtask check-output-contracts",
             "cargo test --workspace",
             "cargo xtask vscode-compile",
-            "cargo publish -p ripr --dry-run",
+            "cargo xtask publish-dry-run",
             "cargo xtask check-identity-registry",
         ] {
             assert!(
@@ -771,7 +816,7 @@ mod tests {
 
     #[test]
     fn identity_registry_file_plan_runs_the_registry_check() -> Result<(), String> {
-        let plan = plan_for(&["crates/ripr/src/domain/identity/catalog.rs"])?;
+        let plan = plan_for(&["crates/ripr-contract/src/domain/identity/catalog.rs"])?;
         assert_eq!(plan.routed_pack_ids, vec!["identity-registry"]);
         assert!(!plan.full_proof);
         assert!(!plan.release_proof_required);
@@ -887,7 +932,8 @@ mod tests {
             base: "origin/main".to_string(),
             head: "HEAD".to_string(),
         };
-        let receipt = assemble_receipt(&options, "base-sha", "head-sha", &plan, results);
+        let receipt =
+            assemble_receipt(&options, "base-sha", "head-sha", "tree-sha", &plan, results);
         assert_eq!(receipt.overall_status, STATUS_FAIL);
 
         let json_value = preflight_json(&receipt);
@@ -945,7 +991,8 @@ mod tests {
             base: "origin/main".to_string(),
             head: "HEAD".to_string(),
         };
-        let receipt = assemble_receipt(&options, "base-sha", "head-sha", &plan, results);
+        let receipt =
+            assemble_receipt(&options, "base-sha", "head-sha", "tree-sha", &plan, results);
         assert_eq!(receipt.overall_status, STATUS_PASS);
         assert!(receipt.release_proof_required);
         assert!(receipt.commands.iter().all(|r| r.status == STATUS_PASS));

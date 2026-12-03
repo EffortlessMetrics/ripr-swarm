@@ -1,4 +1,6 @@
-use crate::analysis::facts::{FileFacts, FunctionFact, FunctionSourceRole, SourceText, TestFact};
+use crate::analysis::facts::{
+    FileFacts, FunctionFact, FunctionSourceRole, SharedFactSlice, SourceText, TestFact,
+};
 use crate::analysis::rust_index::{
     extract_assertions_in, extract_call_facts, extract_literal_facts, extract_return_facts,
 };
@@ -45,6 +47,7 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
             mentioned_identifiers: crate::analysis::extract::property_macros::mentioned_identifiers(
                 &text[item.body_start..item.range.end],
             ),
+            binding_only_identifiers: Vec::new(),
         });
     }
     // Only macro-bearing fallback files need offsets; ordinary fallback keeps
@@ -62,6 +65,17 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
             .collect::<Vec<_>>()
     };
     let lines: Vec<&str> = text.lines().collect();
+    // Braces inside string literals and comments must not move a body's end:
+    // `"hello {"` opened a body that ran to the end of the file, which then
+    // was re-parsed for every seam and oracle (#11895). The mask preserves
+    // length and newlines, so its lines align with `lines`.
+    let masked = crate::analysis::extract::mask_comments_and_strings(&text);
+    let masked_lines: Vec<&str> = masked.lines().collect();
+    let brace_lines: &[&str] = if masked_lines.len() == lines.len() {
+        &masked_lines
+    } else {
+        &lines
+    };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     let mut file_returns = Vec::new();
@@ -70,7 +84,11 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
     let mut i = 0usize;
 
     while i < lines.len() {
-        let trimmed = lines[i].trim();
+        // Attributes and function starts are read from the masked line, so a
+        // `fn decoy() {` or `#[test]` inside a string literal or comment is
+        // not a declaration whose masked braces would then swallow the next
+        // real function.
+        let trimmed = brace_lines[i].trim();
         let first_token = line_starts
             .get(i)
             .map(|start| start + lines[i].len() - lines[i].trim_start().len());
@@ -80,9 +98,12 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
             i += 1;
             continue;
         }
-        if trimmed.starts_with("#[test]")
-            || trimmed.starts_with("#[tokio::test")
-            || trimmed.starts_with("#[async_std::test")
+        if trimmed_declares_test_attribute(trimmed, "test")
+            || trimmed_declares_test_attribute(trimmed, "tokio::test")
+            || trimmed_declares_test_attribute(trimmed, "async_std::test")
+            || trimmed_declares_test_attribute(trimmed, "actix_rt::test")
+            || trimmed_declares_test_attribute(trimmed, "actix_web::test")
+            || trimmed_declares_test_attribute(trimmed, "test_log::test")
             || trimmed.starts_with("#[rstest")
         {
             pending_test = true;
@@ -100,7 +121,7 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
 
         if let Some(name) = function_name(trimmed) {
             let start_line = i + 1;
-            let (end_line, body) = collect_function_body(&lines, i);
+            let (end_line, body) = collect_function_body(&lines, brace_lines, i);
             let calls = extract_call_facts(&body, start_line);
             let returns = extract_return_facts(&body, start_line);
             let literals = extract_literal_facts(&body, start_line);
@@ -110,6 +131,8 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
             let linked_body = SourceText::owned(body.as_str());
             file_returns.extend(returns.clone());
             file_literals.extend(literals.clone());
+            let shared_calls = SharedFactSlice::from_vec(calls.clone());
+            let shared_literals = SharedFactSlice::from_vec(literals.clone());
             let function = FunctionFact {
                 // Same stable projection as the parser producer: lossy
                 // display would merge distinct raw-byte filenames in the
@@ -123,9 +146,9 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
                 start_line,
                 end_line,
                 body: linked_body.clone(),
-                calls: calls.clone(),
+                calls: shared_calls.clone(),
                 returns: returns.clone(),
-                literals: literals.clone(),
+                literals: shared_literals.clone(),
                 // Lexical fallback: the scanner only sees exact test-defining
                 // attribute prefixes, so it grants the executable-test role
                 // and never a cfg-test-module membership. The parser-fallback
@@ -138,15 +161,15 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
                 // Lexical fallback path: no parser, no AST attrs
                 // iterator, so attrs stay empty. Value-extraction-v2's
                 // rstest support is parser-only.
-                attrs: Vec::new(),
+                attrs: crate::analysis::facts::SharedFactSlice::empty(),
                 impl_attrs: Vec::new(),
                 // #3727 Slice A: shadow facts are parser-only, mirroring
                 // probe_shapes. Consumers route this file's shadow decisions
                 // through the lexical scanners because
                 // `used_lexical_fallback` is true — the flag, not the
                 // emptiness, is the discriminator.
-                nested_fn_names: Vec::new(),
-                let_bindings: Vec::new(),
+                nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+                let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
                 // #4478: the item container is parser-only; `Unknown` makes
                 // every consumer that needs it fail closed.
                 item: crate::analysis::facts::FunctionItemFact::default(),
@@ -159,15 +182,16 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
                     file: path.clone(),
                     start_line,
                     end_line,
-                    body: linked_body.clone(),
-                    calls,
+                    body: linked_body,
+                    calls: shared_calls,
                     assertions: property_safe_lexical_assertions(&body, start_line, &file_decls),
-                    literals,
-                    attrs: Vec::new(),
+                    literals: shared_literals,
+                    attrs: crate::analysis::facts::SharedFactSlice::empty(),
                     // Parser-only shadow facts (#3727 Slice A): empty under
                     // the lexical fallback, like `FunctionFact` above.
-                    nested_fn_names: Vec::new(),
-                    let_bindings: Vec::new(),
+                    nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+                    let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+                    generated: None,
                 });
             }
             functions.push(function);
@@ -206,10 +230,13 @@ pub(crate) fn summarize_file_lexically(path: PathBuf, text: String) -> FileFacts
         // fail-closed standalone roles (#3533).
         module_declarations: Vec::new(),
         unresolved_property_macros,
+        verus_guard_facts: crate::analysis::verus::verus_guard_facts(source.as_ref()),
         role_provenance: super::super::facts::SourceRoleProvenance::default(),
         source,
         item_scopes: None,
         macro_candidates: None,
+        external_docs: None,
+        constant_syntax: None,
     }
 }
 
@@ -308,6 +335,42 @@ fn ranges_overlap(
     left_start <= right_end && right_start <= left_end
 }
 
+fn trimmed_declares_test_attribute(trimmed: &str, path: &str) -> bool {
+    let compact = attribute_source_compact(trimmed.trim());
+    ["#[", "#[::"].into_iter().any(|prefix| {
+        let head = format!("{prefix}{path}]");
+        compact == head || compact.starts_with(&format!("{prefix}{path}("))
+    })
+}
+
+fn attribute_source_compact(source: &str) -> String {
+    let mut compact = String::new();
+    let mut chars = source.chars().peekable();
+    let mut in_block = false;
+    while let Some(ch) = chars.next() {
+        if in_block {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_block = false;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            in_block = true;
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        compact.push(ch);
+    }
+    compact
+}
+
 fn function_name(trimmed: &str) -> Option<String> {
     let mut cleaned = trimmed;
     if let Some(rest) = cleaned.strip_prefix("pub(crate) ") {
@@ -330,7 +393,10 @@ fn function_name(trimmed: &str) -> Option<String> {
     if name.is_empty() { None } else { Some(name) }
 }
 
-fn collect_function_body(lines: &[&str], start: usize) -> (usize, String) {
+/// The body of the function opening at `lines[start]`, ending where its
+/// braces balance. `brace_lines` is the same text with comments and string
+/// contents blanked; only it is counted for braces.
+fn collect_function_body(lines: &[&str], brace_lines: &[&str], start: usize) -> (usize, String) {
     let mut body = String::new();
     let mut depth = 0isize;
     let mut saw_open = false;
@@ -339,7 +405,7 @@ fn collect_function_body(lines: &[&str], start: usize) -> (usize, String) {
     for (idx, line) in lines.iter().enumerate().skip(start) {
         body.push_str(line);
         body.push('\n');
-        for ch in line.chars() {
+        for ch in brace_lines[idx].chars() {
             if ch == '{' {
                 depth += 1;
                 saw_open = true;
@@ -357,196 +423,4 @@ fn collect_function_body(lines: &[&str], start: usize) -> (usize, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::OracleKind;
-
-    /// #10363: the declaration table is built once per file, not once per
-    /// function or assertion, so a large test file stays linear.
-    #[test]
-    fn declaration_table_is_built_once_per_file_by_the_lexical_adapter() -> Result<(), String> {
-        let mut source = String::from("enum Only { Value }\n");
-        for index in 0..40 {
-            let test = "#[test]\nfn tN() {\n    assert_eq!(N, N);\n    assert!(matches!(make(), Only::Value));\n}\n";
-            source.push_str(&test.replace('N', &index.to_string()));
-        }
-        let before = crate::analysis::extract::table_builds();
-        let facts = LexicalRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), &source)?;
-        let builds = crate::analysis::extract::table_builds() - before;
-        if builds != 1 {
-            return Err(format!("40 tests built {builds} declaration tables"));
-        }
-        // The table must be the file's own: `Only` is a single-variant enum there,
-        // so the matches! assertion reads as a weak relational check.
-        let weak = facts.tests.iter().all(|test| {
-            test.assertions
-                .iter()
-                .any(|fact| fact.kind == crate::domain::OracleKind::RelationalCheck)
-        });
-        if !weak {
-            return Err("an assertion was not read against the file's own enum".to_string());
-        }
-        // A file with no assertion never needs a table.
-        let before = crate::analysis::extract::table_builds();
-        LexicalRustSyntaxAdapter
-            .summarize_file(Path::new("src/lib.rs"), "pub fn f() -> i32 { 1 }\n")?;
-        if crate::analysis::extract::table_builds() != before {
-            return Err("a file without assertions built a declaration table".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lexical_adapter_summarizes_functions_tests_and_file_facts() -> Result<(), String> {
-        let adapter = LexicalRustSyntaxAdapter;
-        let facts = adapter.summarize_file(
-            Path::new("src/lib.rs"),
-            r#"
-pub async fn load_value() -> Result<i32, String> {
-    let value = helper(42);
-    Ok(value)
-}
-
-#[test]
-#[cfg(feature = "fast")]
-
-fn checks_value() {
-    let result = load_value();
-    assert!(result.is_ok());
-}
-"#,
-        )?;
-
-        assert_eq!(facts.functions.len(), 2);
-        assert!(
-            facts
-                .functions
-                .iter()
-                .any(|function| function.name == "load_value")
-        );
-        assert!(facts.tests.iter().any(|test| test.name == "checks_value"));
-        assert!(facts.file_calls().iter().any(|call| call.name == "helper"));
-        assert!(
-            facts
-                .returns
-                .iter()
-                .any(|ret| ret.text.contains("Ok(value)"))
-        );
-        assert!(facts.literals.iter().any(|literal| literal.value == "42"));
-        assert!(
-            facts
-                .tests
-                .iter()
-                .flat_map(|test| test.assertions.iter())
-                .any(|assertion| assertion.kind == OracleKind::SmokeOnly)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn lexical_adapter_discloses_fallback_and_empty_probe_shapes() -> Result<(), String> {
-        // #2698: the lexical adapter must honestly report used_lexical_fallback
-        // and must not fabricate probe_shapes (shape extraction is parser-only).
-        let adapter = LexicalRustSyntaxAdapter;
-        let facts = adapter.summarize_file(
-            Path::new("src/lib.rs"),
-            "pub fn example() -> bool { true }\n",
-        )?;
-        assert!(
-            facts.used_lexical_fallback,
-            "lexical adapter must set used_lexical_fallback = true"
-        );
-        assert!(
-            facts.probe_shapes.is_empty(),
-            "lexical adapter must not fabricate probe_shapes (parser-only extraction)"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn lexical_adapter_ignores_unannotated_helpers_in_test_files() -> Result<(), String> {
-        let adapter = LexicalRustSyntaxAdapter;
-        let facts = adapter.summarize_file(
-            Path::new("tests/integration.rs"),
-            r#"
-fn helper() {
-    run().unwrap();
-}
-
-#[test]
-fn integration_smoke() {
-    run().unwrap();
-}
-"#,
-        )?;
-
-        assert_eq!(facts.functions.len(), 2);
-        assert_eq!(facts.tests.len(), 1);
-        assert_eq!(facts.tests[0].name, "integration_smoke");
-        assert!(
-            facts.tests[0]
-                .assertions
-                .iter()
-                .any(|assertion| assertion.kind == OracleKind::SmokeOnly)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn lexical_adapter_changed_nodes_deduplicates_overlapping_test_ranges() -> Result<(), String> {
-        let adapter = LexicalRustSyntaxAdapter;
-        let facts = adapter.summarize_file(
-            Path::new("src/lib.rs"),
-            r#"
-#[test]
-fn checks_value() {
-    assert_eq!(1, 1);
-}
-"#,
-        )?;
-
-        let ranges = [
-            TextRange {
-                start_line: 3,
-                start_column: 1,
-                end_line: 3,
-                end_column: 40,
-            },
-            TextRange {
-                start_line: 4,
-                start_column: 1,
-                end_line: 4,
-                end_column: 40,
-            },
-        ];
-        let nodes = adapter.changed_nodes(
-            crate::analysis::facts::FactSlice::from_slice(&facts.functions),
-            &ranges,
-        );
-
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].kind, "test_function");
-        assert_eq!(
-            nodes[0].owner.as_ref().map(|owner| owner.0.as_str()),
-            Some("src/lib.rs::checks_value")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn lexical_bodies_keep_normalized_text_without_sharing() {
-        // #5415 step 2: lexical bodies rejoin line slices with `\n`, so a
-        // CRLF file's body is not a verbatim substring. It stays owned
-        // with byte-identical content rather than sharing a wrong span.
-        let facts = summarize_file_lexically(
-            PathBuf::from("src/lib.rs"),
-            "fn alpha() -> i32 {\r\n    7\r\n}\r\n".to_string(),
-        );
-        assert_eq!(facts.functions.len(), 1);
-        assert_eq!(
-            facts.functions[0].body.as_str(),
-            "fn alpha() -> i32 {\n    7\n}\n"
-        );
-        assert_eq!(facts.functions[0].body.shared_source(), None);
-    }
-}
+mod tests;

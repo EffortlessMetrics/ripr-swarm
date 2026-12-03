@@ -5,6 +5,9 @@ use super::*;
 pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) {
     match matcher {
         "toBe" | "toEqual" | "toStrictEqual" => (OracleKind::ExactValue, OracleStrength::Strong),
+        // Jasmine `toBeTrue()` / `toBeFalse()` pass only for the exact boolean
+        // (`=== true` / `=== false`): the same strength as `toBe(true)`.
+        "toBeTrue" | "toBeFalse" => (OracleKind::ExactValue, OracleStrength::Strong),
         "toThrow" | "toThrowError" => (OracleKind::BroadError, OracleStrength::Weak),
         "toMatchSnapshot" | "toMatchInlineSnapshot" => {
             (OracleKind::Snapshot, OracleStrength::Medium)
@@ -24,6 +27,8 @@ pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) 
         | "toBeLessThan"
         | "toBeLessThanOrEqual"
         | "toHaveLength"
+        // Jasmine `toHaveSize(n)` is the `toHaveLength` analogue.
+        | "toHaveSize"
         | "toHaveProperty"
         // RIPR-SPEC-0249: passes for any instance of the class or a subclass;
         // a predicate change can read it strong (`ts_instance_class_facts`).
@@ -81,7 +86,7 @@ pub(crate) fn weak_oracle_missing_summary(
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
-            "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed discriminator before routing a repair packet."
+            "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed behavior before routing a repair packet."
         ),
         OracleKind::SmokeOnly => format!(
             "Related test reaches `{owner_name}` with a smoke-only oracle; replace or augment the truthiness check with an exact-value assertion for the changed discriminator before routing a repair packet."
@@ -215,6 +220,11 @@ pub(crate) fn collect_test_arrow_expression_assertions(
     };
     let mut out = Vec::new();
     collect_assertions_in_expression(&statement.expression, true, source, &context, &mut out);
+    if let Some(assertion) =
+        super::fast_check::assertions_from_expression(&statement.expression, source, bindings, true)
+    {
+        out.push(assertion);
+    }
     Some(out)
 }
 
@@ -257,6 +267,13 @@ pub(crate) fn collect_callback_assertions(
             break;
         }
     }
+    super::fast_check::append_fast_check_assertions(
+        statements,
+        source,
+        bindings,
+        returns_to_runner,
+        &mut out,
+    );
     out
 }
 
@@ -1567,6 +1584,33 @@ pub(crate) fn expect_assertion_from_expression(
         None
     };
 
+    // Jasmine-only built-in names (`toBeTrue`, `toBeFalse`, `toHaveSize`) are
+    // also common names for home-grown matchers. Credit them only in their
+    // documented built-in shape: no matcher registration in the file, no
+    // `.rejects` (Jasmine has none; the reason is not the returned value),
+    // and no argument to the boolean pair. Anything else stays `unknown`.
+    let refused_builtin_name = matches!(matcher, "toBeTrue" | "toBeFalse" | "toHaveSize")
+        && (bindings.registers_matchers
+            || async_modifier == Some("rejects")
+            || (matcher != "toHaveSize" && !outer_call.arguments.is_empty()));
+    if refused_builtin_name {
+        oracle_kind = OracleKind::Unknown;
+        oracle_strength = OracleStrength::Unknown;
+    }
+    // The rejection-literal rendering above describes a credit this refusal
+    // withdrew; drop it so the evidence text does not name it.
+    let rendered_call = rendered_call.filter(|_| !refused_builtin_name);
+
+    // Jasmine `toBeTrue()` / `toBeFalse()` carry their expected boolean in the
+    // matcher name, so they read the same expected value as `toBe(true)` /
+    // `toBe(false)`. A negated assertion carries no expected value (#8712).
+    let expected_value_or_variant =
+        match (negated, matcher, outer_call.arguments.len(), &oracle_kind) {
+            (false, "toBeTrue", 0, OracleKind::ExactValue) => Some("true".to_string()),
+            (false, "toBeFalse", 0, OracleKind::ExactValue) => Some("false".to_string()),
+            _ => expected_value_or_variant,
+        };
+
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, matcher);
 
@@ -1783,6 +1827,38 @@ const NODE_ASSERT_MODULES: [&str; 4] = [
     "node:assert/strict",
 ];
 
+/// Whether `module` is Deno's standard assertion module: `@std/assert` (an
+/// import-map name), `jsr:@std/assert[@range][/subpath]`, or a
+/// `https://deno.land/std[@version]/assert/...` or `/testing/asserts.ts` URL.
+fn is_deno_std_assert_module(module: &str) -> bool {
+    let name = module.strip_prefix("jsr:").unwrap_or(module);
+    if let Some(rest) = name.strip_prefix("@std/assert") {
+        return rest.is_empty() || rest.starts_with(['@', '/']);
+    }
+    module
+        .strip_prefix("https://deno.land/std")
+        .is_some_and(|rest| {
+            rest.starts_with(['@', '/'])
+                && (rest.contains("/assert/") || rest.ends_with("/testing/asserts.ts"))
+        })
+}
+
+/// The `node:assert/strict` method a Deno std assertion reads as. Only the
+/// truthy, equality and error assertions with an exact node counterpart are
+/// mapped; every other export stays unbound (fail-closed). Deno's `assert` is
+/// a plain function with no `.equal`-style members, so it binds as the `ok`
+/// method rather than as a node assert object.
+fn deno_assert_method(export: &str) -> Option<&'static str> {
+    match export {
+        "assert" => Some("ok"),
+        "assertEquals" => Some("deepStrictEqual"),
+        "assertStrictEquals" => Some("strictEqual"),
+        "assertThrows" => Some("throws"),
+        "assertRejects" => Some("rejects"),
+        _ => None,
+    }
+}
+
 /// The chai module specifier.
 const CHAI_MODULE: &str = "chai";
 
@@ -1846,6 +1922,17 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// Custom matchers the file registers with `expect.extend` that pass
     /// only on strict equality (RIPR-SPEC-0262).
     strict_matchers: Vec<String>,
+    /// Whether the file may register its own matchers (`expect.extend`,
+    /// `addMatchers`), which can redefine a Jasmine-only built-in name.
+    registers_matchers: bool,
+    /// Namespace binding for audited `fast-check` (`import * as fc` / default).
+    pub(crate) fast_check_namespace: Option<String>,
+    /// Named `assert` imports from `fast-check`.
+    pub(crate) fast_check_assert_locals: Vec<String>,
+    /// Named `property` imports from `fast-check`.
+    pub(crate) fast_check_property_locals: Vec<String>,
+    /// Named `asyncProperty` imports from `fast-check`.
+    pub(crate) fast_check_async_property_locals: Vec<String>,
     /// Whether the file is a module or a strict script, so a block-level
     /// function declaration stays inside its block. A sloppy script (`.cjs`)
     /// hoists it to the enclosing function scope (Annex B).
@@ -1991,6 +2078,24 @@ impl TypeScriptAssertionBindings {
                 }
                 Some(_) => {}
             }
+        } else if is_deno_std_assert_module(module) {
+            // Deno's std assertions read like their `node:assert/strict`
+            // counterparts: `assertEquals` is a deep strict equality,
+            // `assertStrictEquals` an identity-strict one, `assert` a truthy
+            // check and `assertThrows` / `assertRejects` a broad error check.
+            // A namespace import and any other export stay unbound.
+            match imported {
+                Some(name) if !namespace => {
+                    if let Some(method) = deno_assert_method(name) {
+                        self.assert_methods.push((
+                            local,
+                            method.to_string(),
+                            AssertFlavor::NodeStrict,
+                        ));
+                    }
+                }
+                _ => {}
+            }
         } else if module == CHAI_MODULE {
             match imported {
                 None | Some("default") => self.chai_modules.push(local),
@@ -1998,7 +2103,27 @@ impl TypeScriptAssertionBindings {
                 Some("expect") => self.chai_expects.push(local),
                 Some(_) => {}
             }
+        } else if module == "fast-check" {
+            match imported {
+                None if namespace => self.fast_check_namespace = Some(local),
+                Some("default") if !namespace => self.fast_check_namespace = Some(local),
+                Some("assert") if !namespace => self.fast_check_assert_locals.push(local),
+                Some("property") if !namespace => self.fast_check_property_locals.push(local),
+                Some("asyncProperty") if !namespace => {
+                    self.fast_check_async_property_locals.push(local);
+                }
+                _ => {}
+            }
         }
+    }
+
+    /// Runners such as tap do not supply Jest's ambient `expect`. Explicit
+    /// assertion imports retain their own independently established bindings.
+    pub(crate) fn without_ambient_expect(mut self) -> Self {
+        if self.expect_binding == ExpectBinding::Global {
+            self.expect_binding = ExpectBinding::Other;
+        }
+        self
     }
 
     /// These bindings minus every local name `is_shadowed` reports as
@@ -2064,6 +2189,30 @@ impl TypeScriptAssertionBindings {
                 .collect(),
             ava_runner: self.ava_runner,
             strict_matchers: self.strict_matchers.clone(),
+            registers_matchers: self.registers_matchers,
+            fast_check_namespace: self
+                .fast_check_namespace
+                .as_ref()
+                .filter(|local| !is_shadowed(local))
+                .cloned(),
+            fast_check_assert_locals: self
+                .fast_check_assert_locals
+                .iter()
+                .filter(|local| !is_shadowed(local))
+                .cloned()
+                .collect(),
+            fast_check_property_locals: self
+                .fast_check_property_locals
+                .iter()
+                .filter(|local| !is_shadowed(local))
+                .cloned()
+                .collect(),
+            fast_check_async_property_locals: self
+                .fast_check_async_property_locals
+                .iter()
+                .filter(|local| !is_shadowed(local))
+                .cloned()
+                .collect(),
             block_functions_are_lexical: self.block_functions_are_lexical,
         }
     }
@@ -2098,6 +2247,13 @@ impl TypeScriptAssertionBindings {
     /// (RIPR-SPEC-0262).
     pub(crate) fn with_strict_matchers(mut self, names: Vec<String>) -> Self {
         self.strict_matchers = names;
+        self
+    }
+
+    /// These bindings with whether the file may register its own matchers
+    /// ([`file_may_register_matchers`]).
+    pub(crate) fn with_registers_matchers(mut self, registers: bool) -> Self {
+        self.registers_matchers = registers;
         self
     }
 
@@ -2717,6 +2873,7 @@ fn oracle_for_chai_terminal(
             | "below" | "least" | "most" | "lengthOf",
             true,
         ) => (OracleKind::RelationalCheck, OracleStrength::Weak),
+        ("empty", false) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         ("true" | "false" | "ok" | "null" | "undefined" | "exist", false) => {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
@@ -2916,6 +3073,9 @@ pub(crate) fn expect_assertion_chain<'a>(
 fn negated_oracle_cap(matcher: &str) -> (OracleKind, OracleStrength) {
     match matcher {
         "toBe"
+        | "toBeTrue"
+        | "toBeFalse"
+        | "toHaveSize"
         | "toEqual"
         | "toStrictEqual"
         | "toContain"
@@ -3200,7 +3360,8 @@ pub(crate) fn mock_call_count_assertions(test: &TypeScriptTest) -> Vec<bool> {
     .unwrap_or(fallback)
 }
 
-/// `<path>.mock.callCount()` or `<path>.mock.calls.length` on a plain
+/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon-style
+/// `<path>.callCount` / `.callCount()` / `.getCalls().length` on a plain
 /// identifier path (no optional chaining, indexing or alias). Used only
 /// when the parse worker refuses, so a worker failure cannot restore the
 /// exact argument credit this demotion exists to withhold.
@@ -3209,6 +3370,9 @@ fn is_mock_call_count_expression(text: &str) -> bool {
     let Some(path) = text
         .strip_suffix(".mock.callCount()")
         .or_else(|| text.strip_suffix(".mock.calls.length"))
+        .or_else(|| text.strip_suffix(".callCount()"))
+        .or_else(|| text.strip_suffix(".callCount"))
+        .or_else(|| text.strip_suffix(".getCalls().length"))
     else {
         return false;
     };
@@ -3409,6 +3573,15 @@ fn mock_count_suffix(path: &[MockCountPart]) -> bool {
     use MockCountPart::{Call, Property};
     matches!(path, [.., Property(mock), Property(calls), Property(length)] if mock == "mock" && calls == "calls" && length == "length")
         || matches!(path, [.., Property(mock), Property(count), Call] if mock == "mock" && count == "callCount")
+        // Sinon-style spies (#10174) record the count on the spy itself, so
+        // there is no `.mock` segment to bind a receiver to. Fail closed: any
+        // receiver whose final member is `callCount` (read or called) or whose
+        // `getCalls()` length is taken is treated as a mock count. A plain
+        // counter named `callCount` loses argument credit, which is a miss;
+        // crediting a spy count as an exact value would be wrong credit.
+        || matches!(path, [.., Property(count)] if count == "callCount")
+        || matches!(path, [.., Property(count), Call] if count == "callCount")
+        || matches!(path, [.., Property(calls), Call, Property(length)] if calls == "getCalls" && length == "length")
 }
 
 /// Retain a bounded suffix, rather than refusing long receiver paths and
@@ -4203,14 +4376,4 @@ fn js_double_quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod js_literal_tests {
-    use super::js_double_quoted;
-
-    #[test]
-    fn js_double_quoted_writes_javascript_escapes() {
-        assert_eq!(js_double_quoted("a-b"), "\"a-b\"");
-        assert_eq!(js_double_quoted("say \"hi\"\\"), "\"say \\\"hi\\\"\\\\\"");
-        assert_eq!(js_double_quoted("é"), "\"é\"");
-        assert_eq!(js_double_quoted("a\u{0}b\u{2028}"), "\"a\\u0000b\\u2028\"");
-    }
-}
+mod js_literal_tests;
