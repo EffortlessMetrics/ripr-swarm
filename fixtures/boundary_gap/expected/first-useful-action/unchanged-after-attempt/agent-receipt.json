@@ -10,12 +10,12 @@
   "provenance": {
     "after_artifact": {
       "path": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/after.repo-exposure.json",
-      "sha256": "sha256:811805419ce03fec9a473d4c689a6d74f767782637140e5e23cc88c36a1d7237"
+      "sha256": "sha256:0f8975b5692425788c942938fad0fb82c2630f29cf6ac346ebcca10277e54bae"
     },
     "after_class": "weakly_gripped",
     "before_artifact": {
       "path": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/before.repo-exposure.json",
-      "sha256": "sha256:811805419ce03fec9a473d4c689a6d74f767782637140e5e23cc88c36a1d7237"
+      "sha256": "sha256:0f8975b5692425788c942938fad0fb82c2630f29cf6ac346ebcca10277e54bae"
     },
     "before_class": "weakly_gripped",
     "command_template_version": "0.1",
@@ -32,7 +32,7 @@
     "seam_id": "67fc764ba37d77bd",
     "verify_artifact": {
       "path": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-verify.json",
-      "sha256": "sha256:4a8fb4bf564fe7589550d74e79dd97e3ec207c3dbd4cd6e208a43613fa8beb47"
+      "sha256": "sha256:bca3d55fc3caf04ac9e3697c382bf7e99c6df6d0dfdb68f4a355a472c3f68dee"
     },
     "workflow_artifact": null
   },
