@@ -8,6 +8,9 @@ tests = [
   "crates/ripr/src/app/check/tests/go_core.rs::missing_go_source_is_a_read_failure_in_diff_and_absent_from_discovery",
 ]
 fixtures = [
+  "fixtures/go_core_module/dispatch.json",
+  "fixtures/go_core_malformed_mixed/dispatch.json",
+  "fixtures/go_core_valid_zero/dispatch.json",
   "fixtures/go_core_module/subject.json",
   "fixtures/go_core_malformed_mixed/subject.json",
   "fixtures/go_core_valid_zero/subject.json",

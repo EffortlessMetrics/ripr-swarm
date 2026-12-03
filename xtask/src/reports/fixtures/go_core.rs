@@ -22,7 +22,8 @@ pub(super) fn validate(workspace: &Path, fixture: &Path) -> Result<(), String> {
         return Err(format!("{}: diff.patch digest changed", fixture.display()));
     }
     let input = subject.join("input");
-    let store = workspace.join("go-core.git");
+    // Keep the auxiliary object store out of the CLI worktree and Git status.
+    let store = workspace.join(".git/go-core-fixture");
     let git = |args: &[&str]| -> Result<String, String> {
         let mut full = vec![
             format!("--git-dir={}", store.display()),
