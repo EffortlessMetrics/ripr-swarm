@@ -1,0 +1,2 @@
+crates/ripr/tests/inherited_config_reduced_build.rs|Command::new|1|ripr-cli-tests|#16130: runs the built `ripr` binary (`CARGO_BIN_EXE_ripr`) on a temporary repository: `check --json` loads `ripr.toml` only through the CLI, and config discovery is the subject; no network or checkout mutation.
+crates/ripr/tests/inherited_config_reduced_build.rs|use std::process::Command|1|ripr-cli-tests|#16130: import for the single bounded `ripr` CLI invocation above.

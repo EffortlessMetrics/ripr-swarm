@@ -56,7 +56,8 @@ pub(super) struct Inventory {
     pub(super) enum_languages: BTreeSet<String>,
     /// `lang-*` feature names declared in `crates/ripr/Cargo.toml`.
     pub(super) lang_features: BTreeSet<String>,
-    /// Adapter directory names under `analysis/language/`.
+    /// Adapter directory names under `analysis/language/`, excluding
+    /// directories that hold only a module's out-of-line `tests.rs`.
     pub(super) adapter_dirs: BTreeSet<String>,
     /// `RIPR-SPEC-NNNN` ids that have a spec file.
     pub(super) spec_ids: BTreeSet<String>,
@@ -211,7 +212,8 @@ fn read_inventory(root: &Path) -> Result<Inventory, String> {
         .map_err(|err| format!("failed to read {ADAPTER_ROOT}: {err}"))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("failed to read {ADAPTER_ROOT} entry: {err}"))?;
-        if entry.path().is_dir() {
+        let path = entry.path();
+        if path.is_dir() && !is_owner_test_dir(&path)? {
             adapter_dirs.insert(entry.file_name().to_string_lossy().into_owned());
         }
     }
@@ -233,6 +235,20 @@ fn read_inventory(root: &Path) -> Result<Inventory, String> {
         adapter_dirs,
         spec_ids,
     })
+}
+
+/// A directory holding only `tests.rs` is a module's out-of-line test file
+/// (`analysis/language/router.rs` + `router/tests.rs`, #15193), not an adapter.
+fn is_owner_test_dir(dir: &Path) -> Result<bool, String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("failed to read {} entry: {err}", dir.display()))?;
+        names.push(entry.file_name());
+    }
+    Ok(names.len() == 1 && names[0] == "tests.rs" && dir.join("tests.rs").is_file())
 }
 
 /// `RIPR-SPEC-0026-language-adapter-contract.md` -> `RIPR-SPEC-0026`.

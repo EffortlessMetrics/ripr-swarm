@@ -1,9 +1,10 @@
+use crate::analysis::owner_opt_out::OwnerOptOut;
 use crate::domain::{Finding, MissingDiscriminatorFact, ValueFact, context_packet::ContextPacket};
 use std::path::Path;
 
 use super::{array_field, escape, field, float_field, number_field};
 use crate::config::RiprConfig;
-use crate::output::json::report::{related_test_json, stop_reason_values};
+use crate::output::json::report::{flow_sink_json, related_test_json, stop_reason_values};
 use crate::output::next_step::reconcile_next_step;
 use crate::output::preview_actionability::projected_preview_actionability_missing;
 
@@ -12,6 +13,9 @@ use crate::output::preview_actionability::projected_preview_actionability_missin
 // 1.1 (#8743): the packet now carries the finding's `classification`,
 // `severity`, and `confidence`, mirroring the `ripr check --json` finding
 // shape so packet consumers can state the verdict without a second command.
+// Additive within 1.1 (#10516): each `missing_discriminators` entry carries
+// `flow_sink` (`{kind,text,line}` or null), the field and shape the check
+// finding's entries carry.
 pub(crate) const CONTEXT_PACKET_VERSION_CONTRACT: &str = "1.1";
 
 pub fn render_context_packet(
@@ -35,7 +39,37 @@ pub(crate) fn render_context_packet_with_explain_command(
     explain_command: Option<String>,
     root: &Path,
 ) -> String {
-    let stop_reasons = stop_reason_values(finding);
+    render_selected_context_packet(
+        finding,
+        max_related_tests,
+        config,
+        explain_command,
+        root,
+        None,
+    )
+}
+
+/// Render the packet for a selected finding together with the producer's
+/// owner opt-out decision for it (#14133), taken from the same run's
+/// `CheckOutput::owner_opt_outs` or the artifact's recorded copy. A withheld
+/// finding keeps its probe, stages and evidence, adds the decision's reason
+/// to `stop_reasons` and offers no `recommended_next_step`, as the agent
+/// explanation's `stop=` record does. `None` renders the ordinary packet.
+pub(crate) fn render_selected_context_packet(
+    finding: &Finding,
+    max_related_tests: usize,
+    config: &RiprConfig,
+    explain_command: Option<String>,
+    root: &Path,
+    owner_opt_out: Option<&OwnerOptOut>,
+) -> String {
+    let mut stop_reasons = stop_reason_values(finding);
+    if let Some(opt_out) = owner_opt_out {
+        let reason = opt_out.reason.as_str();
+        if !stop_reasons.iter().any(|existing| existing == reason) {
+            stop_reasons.push(reason.to_string());
+        }
+    }
     let mut packet = ContextPacket::from_finding(finding, max_related_tests, stop_reasons, root);
     // #8743: resolve severity through the caller's config so the packet
     // matches `ripr check --json` exactly, including user overrides. The
@@ -55,7 +89,12 @@ pub(crate) fn render_context_packet_with_explain_command(
     // Reconcile the next step so the context packet does not diverge from the
     // human/JSON/SARIF surfaces. See #2597: every renderer MUST call
     // reconcile_next_step.
-    let reconciled = reconcile_next_step(finding);
+    // A withheld finding has no repair route on any surface (#14133).
+    let reconciled = if owner_opt_out.is_some() {
+        String::new()
+    } else {
+        reconcile_next_step(finding)
+    };
     packet.recommended_next_step = if reconciled.is_empty() {
         None
     } else {
@@ -225,289 +264,18 @@ fn discriminator_array(
             out.push_str(", ");
         }
         out.push_str(&format!(
-            "{{\"value\":\"{}\",\"reason\":\"{}\"}}",
+            "{{\"value\":\"{}\",\"reason\":\"{}\",\"flow_sink\":",
             escape(&value.value),
             escape(&value.reason)
         ));
+        match &value.flow_sink {
+            Some(sink) => flow_sink_json(out, sink),
+            None => out.push_str("null"),
+        }
+        out.push('}');
     }
     out.push(']');
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{render_context_packet, render_context_packet_dto};
-    use crate::domain::context_packet::ContextPacket;
-    use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, DiagnosticConfidence, DiagnosticWitness,
-        DiscriminatorShape, ExposureClass, Finding, FindingCanonicalGap, MissingDiscriminatorFact,
-        OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence,
-        RiprEvidence, SourceLocation, StageEvidence, StageState, SymbolId, ValueContext, ValueFact,
-    };
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn context_packet_states_verdict_fields_for_packet_consumers() {
-        // #8743: the packet must state the verdict itself; the five stage
-        // states are documented as underdetermined, so consumers cannot
-        // derive the class from them.
-        let finding = sample_finding();
-
-        let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
-
-        assert!(packet.contains("\"version\": \"1.1\""));
-        assert!(packet.contains("\"classification\": \"weakly_exposed\""));
-        assert!(packet.contains("\"severity\": \"warning\""));
-        assert!(packet.contains("\"confidence\": 0.5"));
-    }
-
-    #[test]
-    fn context_packet_severity_follows_caller_config_override() {
-        // #8743: the packet resolves severity through the caller's config so
-        // it stays wire-identical to the `ripr check --json` finding even
-        // when the user overrides the class default.
-        let finding = sample_finding();
-        let mut config = test_config();
-        config.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Note;
-
-        let packet = render_context_packet(&finding, 5, &config, Path::new("."));
-
-        assert!(packet.contains("\"severity\": \"note\""));
-        assert!(packet.contains("\"classification\": \"weakly_exposed\""));
-    }
-
-    #[test]
-    fn context_packet_limits_related_tests_to_max() {
-        let mut finding = sample_finding();
-        finding.related_tests = vec![related("t1"), related("t2"), related("t3")];
-
-        let packet = render_context_packet(&finding, 2, &test_config(), Path::new("."));
-
-        assert!(packet.contains("\"name\": \"t1\""));
-        assert!(packet.contains("\"name\": \"t2\""));
-        assert!(!packet.contains("\"name\": \"t3\""));
-    }
-
-    #[test]
-    fn context_packet_escapes_observed_values_and_discriminator_reasons() {
-        let mut finding = sample_finding();
-        finding.activation.observed_values.push(ValueFact {
-            line: 11,
-            text: "assert!(x)".to_string(),
-            value: "line \"a\"\nnext".to_string(),
-            context: ValueContext::AssertionArgument,
-        });
-        finding
-            .activation
-            .missing_discriminators
-            .push(MissingDiscriminatorFact {
-                value: "v == \"boundary\"".to_string(),
-                reason: "No test checks \"boundary\"\ncase".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Boundary,
-                drafted_boundary: None,
-            });
-
-        let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
-
-        assert!(packet.contains("line \\\"a\\\"\\nnext"));
-        assert!(packet.contains("No test checks \\\"boundary\\\"\\ncase"));
-    }
-
-    /// #10717: the witness `DiagnosticConfidence` serializes at the contract's
-    /// two decimals; computed `f32` noise is rounded, clean values are kept.
-    #[test]
-    fn witness_confidence_value_serializes_at_contract_precision() -> Result<(), String> {
-        let noisy = 0.1_f32 + 0.6_f32;
-        assert_ne!(noisy.to_string(), "0.7", "fixture must carry f32 noise");
-        for (value, expected) in [(noisy, "0.7"), (0.4, "0.4"), (0.75, "0.75"), (0.0, "0.0")] {
-            let confidence = DiagnosticConfidence {
-                value: Some(value),
-                basis: "b".to_string(),
-            };
-            let json = serde_json::to_value(&confidence).map_err(|e| e.to_string())?;
-            assert_eq!(json["value"].to_string(), expected);
-        }
-        let none = DiagnosticConfidence {
-            value: None,
-            basis: "b".to_string(),
-        };
-        let json = serde_json::to_value(&none).map_err(|e| e.to_string())?;
-        assert!(json.get("value").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn context_packet_witness_nests_at_the_packet_indent() -> Result<(), String> {
-        // The witness is a serde-owned DTO; it must expand at the
-        // packet's two-space nesting like the hand-rendered fields
-        // around it, not land as one compact line.
-        let finding = sample_finding();
-        let mut packet = ContextPacket::from_finding(&finding, 5, Vec::new(), Path::new("."));
-        packet.witness = Some(DiagnosticWitness {
-            kind: "static_discriminator_gap".to_string(),
-            probe_family: "predicate".to_string(),
-            changed_expression: "x >= 0".to_string(),
-            before: None,
-            after: Some("x >= 0".to_string()),
-            expected_sink: None,
-            missing_discriminators: Vec::new(),
-            fix_site: None,
-            suggested_assertion: None,
-            explain_command: "ripr explain probe:src_lib_rs:9:error_path".to_string(),
-            confidence: DiagnosticConfidence {
-                value: Some(0.5),
-                basis: "static_only".to_string(),
-            },
-            limitations: Vec::new(),
-        });
-
-        let rendered = render_context_packet_dto(&packet);
-
-        assert!(
-            rendered.contains("\n    \"probe_family\": \"predicate\""),
-            "witness fields must render one per line at the packet's indent:\n{rendered}"
-        );
-        assert!(
-            !rendered.contains("\"witness\": {\"kind\""),
-            "the witness must not render as a single compact line:\n{rendered}"
-        );
-        // Whitespace changed, the wire value must not: the packet still
-        // parses and the witness round-trips.
-        let parsed: serde_json::Value =
-            serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
-        assert_eq!(parsed["witness"]["kind"], "static_discriminator_gap");
-        assert_eq!(
-            parsed["witness"]["explain_command"],
-            "ripr explain probe:src_lib_rs:9:error_path"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn context_packet_renders_owner_signature_when_source_names_the_call_shape()
-    -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-context-json-signature-{}",
-            std::process::id()
-        ));
-        let src = root.join("src");
-        std::fs::create_dir_all(&src).map_err(|err| err.to_string())?;
-        std::fs::write(
-            src.join("lib.rs"),
-            "pub fn greet(name: &str) -> String {\n    format!(\"HELLO, {}!\", name.to_uppercase())\n}\n",
-        )
-        .map_err(|err| err.to_string())?;
-        let mut finding = sample_finding();
-        finding.probe.location = SourceLocation::new("src/lib.rs", 2, 1);
-
-        let packet = render_context_packet(&finding, 5, &test_config(), &root);
-
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(packet.contains("\"owner_signature\": \"greet(name: &str) -> String\""));
-        Ok(())
-    }
-
-    #[test]
-    fn context_packet_omits_owner_signature_when_source_is_unavailable() {
-        let mut finding = sample_finding();
-        finding.probe.location = SourceLocation::new("src/missing.rs", 2, 1);
-
-        let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
-
-        assert!(!packet.contains("owner_signature"));
-    }
-
-    #[test]
-    fn context_packet_renders_canonical_gap_id_when_present() {
-        let mut finding = sample_finding();
-        finding.canonical_gap = Some(FindingCanonicalGap {
-            id: "gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold"
-                .to_string(),
-            language: "python".to_string(),
-            file: "src/pricing.py".to_string(),
-            owner: "discount".to_string(),
-            behavior_kind: "predicate_boundary".to_string(),
-            probe_kind: "predicate".to_string(),
-            normalized_discriminator: "amount>=threshold".to_string(),
-        });
-
-        let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
-
-        assert!(packet.contains(
-            "\"canonical_gap_id\": \"gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold\""
-        ));
-    }
-
-    fn sample_finding() -> Finding {
-        Finding {
-            analysis_scope: crate::domain::AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: "probe:src_lib_rs:9:error_path".to_string(),
-            canonical_gap: None,
-            probe: Probe {
-                id: ProbeId("probe:src_lib_rs:9:error_path".to_string()),
-                location: SourceLocation::new("src/lib.rs", 9, 1),
-                owner: Some(SymbolId("crate::sample".to_string())),
-                family: ProbeFamily::Predicate,
-                delta: DeltaKind::Control,
-                before: Some("x > 0".to_string()),
-                after: Some("x >= 0".to_string()),
-                expression: "x >= 0".to_string(),
-                expected_sinks: vec![],
-                required_oracles: vec![],
-            },
-            class: ExposureClass::WeaklyExposed,
-            ripr: RiprEvidence {
-                reach: stage("Reachable"),
-                infect: stage("Possible infection"),
-                propagate: stage("Possible propagation"),
-                reveal: RevealEvidence {
-                    observe: stage("Observed"),
-                    discriminate: stage("Weak discriminator"),
-                },
-            },
-            confidence: 0.5,
-            evidence: vec![],
-            missing: vec![],
-            flow_sinks: vec![],
-            activation: ActivationEvidence::default(),
-            stop_reasons: vec![],
-            related_tests_matched_total: None,
-            related_tests: vec![],
-            recommended_next_step: None,
-            language: None,
-            language_status: None,
-            owner_kind: None,
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
-        }
-    }
-
-    fn test_config() -> crate::config::RiprConfig {
-        crate::config::RiprConfig::default()
-    }
-
-    fn related(name: &str) -> RelatedTest {
-        RelatedTest {
-            name: name.to_string(),
-            file: PathBuf::from("tests/sample.rs"),
-            line: 7,
-            oracle: Some("assert_eq!(value, 1)".to_string()),
-            oracle_kind: OracleKind::ExactValue,
-            oracle_strength: OracleStrength::Strong,
-            relation_reason: None,
-            relation_confidence: None,
-            miss: None,
-            miss_support: None,
-            role: crate::domain::RelatedTestRole::Contributing,
-        }
-    }
-
-    fn stage(summary: &str) -> StageEvidence {
-        StageEvidence::new(StageState::Yes, Confidence::Medium, summary)
-    }
-}
+mod tests;

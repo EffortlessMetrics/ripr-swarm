@@ -22,11 +22,18 @@ pub struct DiagnosticResultId(String);
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ContinuationId(String);
 
+/// Why a value was refused as one of the execution identities in this module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AnalysisExecutionIdentityParseError {
+    /// The value was blank after trimming, or was `snapshot:` with no
+    /// generation.
     Empty,
+    /// The value has the wrong shape for the requested identity, often
+    /// because it is another identity class.
     WrongClass {
+        /// The trimmed value that was refused.
         value: String,
+        /// The identity or field the parser expected, for the message.
         expected: &'static str,
     },
 }
@@ -70,10 +77,13 @@ fn is_completed_snapshot_handle(value: &str) -> bool {
 }
 
 impl AnalysisAttemptId {
+    /// Builds the `snapshot:<generation>` id for a refresh generation.
     pub fn from_refresh_generation(generation: u64) -> Self {
         Self(format!("snapshot:{generation}"))
     }
 
+    /// Parses a `snapshot_id` echoed by an agent. The trimmed value must be
+    /// `snapshot:` followed by a `u64` generation.
     pub fn parse_agent_snapshot_id(
         value: &str,
     ) -> Result<Self, AnalysisExecutionIdentityParseError> {
@@ -96,12 +106,17 @@ impl AnalysisAttemptId {
         Ok(Self(trimmed))
     }
 
+    /// The trimmed id string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl CompletedAnalysisSnapshotId {
+    /// Parses a completed snapshot handle: a trimmed `snapshot:` value with
+    /// at least two colons, such as `snapshot:sha256:...` or
+    /// `snapshot:input:...`. A refresh-generation echo (`snapshot:<digits>`)
+    /// is refused.
     pub fn parse(value: &str) -> Result<Self, AnalysisExecutionIdentityParseError> {
         let trimmed = nonempty_trimmed(value, "CompletedAnalysisSnapshotId")?;
         if !is_completed_snapshot_handle(&trimmed) {
@@ -113,12 +128,15 @@ impl CompletedAnalysisSnapshotId {
         Ok(Self(trimmed))
     }
 
+    /// The trimmed id string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl DiagnosticResultId {
+    /// Parses a diagnostic result id: `ripr-document-diagnostics-v2` or
+    /// `ripr-workspace-diagnostics-v2`, a colon, and 16 hex digits.
     pub fn from_producer_id(value: &str) -> Result<Self, AnalysisExecutionIdentityParseError> {
         let trimmed = nonempty_trimmed(value, "DiagnosticResultId")?;
         let Some((prefix, digest)) = trimmed.split_once(':') else {
@@ -141,16 +159,22 @@ impl DiagnosticResultId {
         Ok(Self(trimmed))
     }
 
+    /// The trimmed id string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl ContinuationId {
+    /// Parses a request's `continuation_id`. Any nonblank value is accepted
+    /// unless it starts with another identity's prefix (`snapshot:`, `gap:`,
+    /// `action:`, `instruction-`, or a diagnostic result prefix).
     pub fn parse_request(value: &str) -> Result<Self, AnalysisExecutionIdentityParseError> {
         Self::parse_shared(value, "continuation_id")
     }
 
+    /// Parses a success response's `continuation_identity` alias, with the
+    /// same rules as [`Self::parse_request`].
     pub fn parse_success_alias(value: &str) -> Result<Self, AnalysisExecutionIdentityParseError> {
         Self::parse_shared(value, "continuation_identity")
     }
@@ -175,183 +199,11 @@ impl ContinuationId {
         Ok(Self(trimmed))
     }
 
+    /// The trimmed id string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn two_attempts_same_completed_semantics_have_distinct_attempt_ids() -> Result<(), String> {
-        let first = AnalysisAttemptId::from_refresh_generation(3);
-        let second = AnalysisAttemptId::from_refresh_generation(4);
-        assert_ne!(first, second);
-        let completed = "snapshot:sha256:deadbeef";
-        let a = CompletedAnalysisSnapshotId::parse(completed).map_err(|e| e.to_string())?;
-        let b = CompletedAnalysisSnapshotId::parse(completed).map_err(|e| e.to_string())?;
-        assert_eq!(a, b);
-        Ok(())
-    }
-
-    #[test]
-    fn failed_attempt_echo_does_not_parse_as_completed_snapshot() {
-        assert_eq!(CompletedAnalysisSnapshotId::parse("snapshot:9").ok(), None);
-        assert!(
-            AnalysisAttemptId::parse_agent_snapshot_id("snapshot:9")
-                .ok()
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn completed_snapshot_rejects_attempt_echo() {
-        assert_eq!(CompletedAnalysisSnapshotId::parse("snapshot:42").ok(), None);
-    }
-
-    #[test]
-    fn diagnostic_result_rejects_snapshot_and_attempt_handles() {
-        assert_eq!(
-            DiagnosticResultId::from_producer_id("snapshot:1").ok(),
-            None
-        );
-        assert_eq!(
-            DiagnosticResultId::from_producer_id("snapshot:sha256:abc").ok(),
-            None
-        );
-    }
-
-    #[test]
-    fn attempt_id_requires_numeric_refresh_generation() {
-        assert_eq!(
-            AnalysisAttemptId::parse_agent_snapshot_id("snapshot:abc").ok(),
-            None
-        );
-        assert_eq!(
-            AnalysisAttemptId::parse_agent_snapshot_id("snapshot:").ok(),
-            None
-        );
-        assert!(
-            AnalysisAttemptId::parse_agent_snapshot_id("snapshot:9")
-                .ok()
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn continuation_rejects_diagnostic_result_prefix() {
-        assert_eq!(
-            ContinuationId::parse_request("ripr-document-diagnostics-v2:0123456789abcdef").ok(),
-            None
-        );
-    }
-
-    #[test]
-    fn continuation_rejects_snapshot_rebind() {
-        assert_eq!(
-            ContinuationId::parse_request("snapshot:sha256:abc").ok(),
-            None
-        );
-    }
-
-    #[test]
-    fn attempt_and_completed_types_reject_each_other_wire_values() {
-        assert_eq!(
-            AnalysisAttemptId::parse_agent_snapshot_id("snapshot:sha256:abc").ok(),
-            None
-        );
-        assert_eq!(CompletedAnalysisSnapshotId::parse("snapshot:7").ok(), None);
-    }
-
-    #[test]
-    fn diagnostic_result_accepts_producer_prefix() -> Result<(), String> {
-        DiagnosticResultId::from_producer_id("ripr-document-diagnostics-v2:0123456789abcdef")
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    #[test]
-    fn continuation_alias_and_request_share_parse() -> Result<(), String> {
-        let token = "page:2:filter:exposed";
-        let from_request = ContinuationId::parse_request(token).map_err(|e| e.to_string())?;
-        let from_success = ContinuationId::parse_success_alias(token).map_err(|e| e.to_string())?;
-        assert_eq!(from_request, from_success);
-        Ok(())
-    }
-
-    #[test]
-    fn completed_snapshot_needs_a_snapshot_prefix_and_a_second_colon() {
-        for accepted in [
-            "snapshot:sha256:deadbeef",
-            "snapshot:input:abc",
-            "snapshot:other:x",
-        ] {
-            assert_eq!(
-                CompletedAnalysisSnapshotId::parse(accepted).map(|id| id.as_str().to_string()),
-                Ok(accepted.to_string()),
-                "{accepted:?}"
-            );
-        }
-        for refused in ["snapshot:abc", "page:2:filter", "sha256:dead:beef"] {
-            assert_eq!(
-                CompletedAnalysisSnapshotId::parse(refused),
-                Err(AnalysisExecutionIdentityParseError::WrongClass {
-                    value: refused.to_string(),
-                    expected: "CompletedAnalysisSnapshotId (completed snapshot handle)",
-                }),
-                "{refused:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn diagnostic_result_needs_a_known_prefix_and_sixteen_hex_digits() {
-        let workspace = "ripr-workspace-diagnostics-v2:0123456789abcdef";
-        assert_eq!(
-            DiagnosticResultId::from_producer_id(workspace).map(|id| id.as_str().to_string()),
-            Ok(workspace.to_string())
-        );
-        for refused in [
-            "ripr-document-diagnostics-v2:0123456789abcde",
-            "ripr-document-diagnostics-v2:0123456789abcdeg",
-            "ripr-other-diagnostics-v2:0123456789abcdef",
-        ] {
-            assert_eq!(
-                DiagnosticResultId::from_producer_id(refused),
-                Err(AnalysisExecutionIdentityParseError::WrongClass {
-                    value: refused.to_string(),
-                    expected: "DiagnosticResultId",
-                }),
-                "{refused:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn continuation_refuses_every_foreign_identity_prefix() {
-        for prefix in [
-            "snapshot:",
-            "gap:",
-            "action:",
-            "instruction-",
-            "ripr-document-diagnostics-v2:",
-            "ripr-workspace-diagnostics-v2:",
-        ] {
-            let value = format!("{prefix}x");
-            assert_eq!(
-                ContinuationId::parse_request(&value),
-                Err(AnalysisExecutionIdentityParseError::WrongClass {
-                    value: value.clone(),
-                    expected: "continuation_id",
-                }),
-                "{value:?}"
-            );
-        }
-        assert_eq!(
-            ContinuationId::parse_success_alias("   "),
-            Err(AnalysisExecutionIdentityParseError::Empty)
-        );
-    }
-}
+mod tests;

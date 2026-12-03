@@ -558,10 +558,18 @@ fn long_line_regressions_finish_within_the_deadline() -> Result<(), String> {
 }
 
 /// The `else if` chain input the fuzz lane found (#15189): an owner whose
-/// body is one `if a == 0 { 0 } else if a == 1 { 1 } ...` line of 1,900
-/// arms. Every arm is a boundary seam, and each seam re-read the whole
-/// body to learn that `a` is a local of `amount`, so a one-line change
-/// beside it took 8.7 seconds in a release build and far longer in debug.
+/// body is one `if a == 0 { 0 } else if a == 1 { 1 } ...` line of arms.
+/// Every arm is a boundary seam, and each seam re-read the whole body to
+/// learn that `a` is a local of `amount`, so a one-line change beside 1,900
+/// arms took 8.7 seconds in a release build and far longer in debug. The
+/// case keeps 1,000 arms: with the alias fix alone, 1,900 took 47 of the 60
+/// deadline seconds on a hosted debug runner (merge-queue run 44677899080).
+/// Each seam also re-masked the body, re-resolved the changed binding,
+/// re-read the line and searched the body for its right-hand literal; those
+/// passes are now answered once per owner as well, and their per-pass unit
+/// tests count scans. The linear-time bound for the alias read is held by
+/// `every_seam_of_a_long_owner_is_answered_in_linear_time`. This case keeps
+/// the end-to-end answer bounded.
 ///
 /// The diff changes the `let` on line 2 alone. The case must finish in time
 /// with the answer the slow pass exists to give: the changed binding is
@@ -570,7 +578,7 @@ fn long_line_regressions_finish_within_the_deadline() -> Result<(), String> {
 /// that finding.
 #[test]
 fn else_if_chain_regression_finishes_within_the_deadline() -> Result<(), String> {
-    const ARMS: usize = 1_900;
+    const ARMS: usize = 1_000;
     let mut chain = String::from("    if a == 0 { 0 }");
     for arm in 1..ARMS {
         chain.push_str(&format!(" else if a == {arm} {{ {arm} }}"));
@@ -688,6 +696,161 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
     if !exposed {
         return Err(format!(
             "the changed assignment was not reported as exposed through `test_price` ({} findings)",
+            findings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// A one-line change beside a large test module (#15185): tests in one
+/// `#[cfg(test)]` module, each calling the changed function. Each test's name
+/// scopes re-read the whole file, so 4,000 tests took 38 seconds in a release
+/// build and several minutes in a debug build. The case keeps 2,000 tests:
+/// 4,000 took 50 of the 60 deadline seconds on a hosted debug runner even
+/// when fixed. The linear-time bound itself is held by
+/// `index_answers_every_test_of_a_large_module_in_linear_time`.
+///
+/// The case must finish in time with the answer the analysis exists to give:
+/// the changed predicate is `weakly_exposed` through the module's tests. A
+/// refusal, or a run that related no tests, would finish in time without that
+/// finding.
+#[test]
+fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), String> {
+    const TESTS: usize = 2_000;
+    let mut source = String::from(
+        "pub fn price(amount: u64, years: u32) -> u64 {\n    if years > 3 { amount - 10 } else { amount }\n}\n\n#[cfg(test)]\nmod t {\n    use super::*;\n",
+    );
+    for at in 0..TESTS {
+        source.push_str(&format!(
+            "    #[test]\n    fn t{at}() {{\n        assert_eq!(price({at}, 1), {at});\n    }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    if years > 2 { amount - 10 } else { amount }\n+    if years > 3 { amount - 10 } else { amount }\n";
+    let workspace = Workspace::create(&[
+        ("Cargo.toml", CARGO_TOML.as_bytes()),
+        ("src/lib.rs", source.as_bytes()),
+        ("ripr.toml", languages_toml().as_bytes()),
+        ("fuzz.diff", diff.as_bytes()),
+    ])?;
+    let artifact = workspace.root.join("artifact.json");
+    workspace
+        .check_within(
+            REGRESSION_DEADLINE,
+            &[
+                "--write-artifact".to_string(),
+                artifact.display().to_string(),
+            ],
+        )
+        .map_err(|error| format!("large test module ({} bytes): {error}", source.len()))?
+        .map_err(|error| format!("the check refused the input: {error}"))?;
+    let text = std::fs::read_to_string(&artifact)
+        .map_err(|error| format!("read check artifact failed: {error}"))?;
+    let report: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("check artifact is not JSON: {error}"))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| "check artifact has no findings array".to_string())?;
+    // The artifact lists the first related tests by name; the class needs
+    // the tests' inputs and exact assertions, which only related tests give.
+    let related = findings.iter().any(|finding| {
+        finding["class"].as_str() == Some("weakly_exposed")
+            && finding["probe"]["location"]["line"].as_u64() == Some(2)
+            && finding["related_tests"].as_array().is_some_and(|tests| {
+                ["t0", "t1", "t10"]
+                    .iter()
+                    .all(|name| tests.iter().any(|test| test["name"].as_str() == Some(name)))
+            })
+    });
+    if !related {
+        return Err(format!(
+            "the changed line was not reported with its related tests ({} findings)",
+            findings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// A generated lookup the structure fuzz found: an owner whose body is one
+/// `match` of thousands of literal arms, with one arm changed. In the original
+/// release-build reproducer, analysis finished in well under a second, but
+/// the repair-start lookup that followed it classified every arm of the file.
+/// It ran outside `--timeout` and reread the match per arm, so 8,000 arms held
+/// a release `ripr check --timeout 5` for 135 seconds, and 20,000 arms for
+/// longer than anyone waited.
+///
+/// The lookup now spends only what the analysis left of the budget. The case
+/// must end within the budget plus a grace for the last checkpoint, whether
+/// the lookup finished or was stopped, and with the answer the analysis
+/// exists to give: a finding on the changed arm. A refusal, or a run that
+/// skipped the owner, would end in time without that finding.
+///
+/// Use 2,000 arms here: the former 6,000-arm input exhausted the analysis
+/// budget on hosted debug runners before lookup began (#16613). Scaling is
+/// checked separately at 5,000 arms by
+/// `every_arm_of_a_long_match_is_answered_in_linear_time`; deadline enforcement
+/// and withheld routes are checked by
+/// `route_lookup_is_stopped_when_the_remaining_budget_runs_out` and
+/// `routes_are_withheld_when_the_check_budget_stopped_their_lookup`.
+/// `check_route_lookup_uses_the_remaining_budget` checks the CLI wrapper
+/// directly with deterministic elapsed time and a smaller fixture.
+#[test]
+fn large_literal_match_ends_inside_the_check_budget() -> Result<(), String> {
+    const ARMS: usize = 2_000;
+    const CHANGED_ARM: usize = 7;
+    const BUDGET: Duration = Duration::from_secs(25);
+    const GRACE: Duration = Duration::from_secs(30);
+    let mut source =
+        String::from("pub fn price(amount: u64, years: u32) -> u64 {\n    match amount {\n");
+    for arm in 0..ARMS {
+        source.push_str(&format!("        {arm} => {},\n", arm + 2));
+    }
+    source.push_str("        _ => years as u64,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn discounts() {\n        assert_eq!(price(3, 0), 5);\n    }\n}\n");
+    let changed_line = CHANGED_ARM + 3;
+    let new_arm = format!("        {CHANGED_ARM} => {},", CHANGED_ARM + 2);
+    if source.lines().nth(changed_line - 1) != Some(new_arm.as_str()) {
+        return Err(format!(
+            "fixture does not hold the changed arm on line {changed_line}"
+        ));
+    }
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{changed_line},1 +{changed_line},1 @@\n-        {CHANGED_ARM} => {},\n+{new_arm}\n",
+        CHANGED_ARM + 1
+    );
+    let workspace = Workspace::create(&[
+        ("Cargo.toml", CARGO_TOML.as_bytes()),
+        ("src/lib.rs", source.as_bytes()),
+        ("ripr.toml", languages_toml().as_bytes()),
+        ("fuzz.diff", diff.as_bytes()),
+    ])?;
+    let artifact = workspace.root.join("artifact.json");
+    // The repair-start lookup runs for the human and JSON renders; `--quiet`
+    // alone keeps the human render, which is the one that held the terminal.
+    workspace
+        .check_within(
+            BUDGET + GRACE,
+            &[
+                "--timeout".to_string(),
+                BUDGET.as_secs().to_string(),
+                "--write-artifact".to_string(),
+                artifact.display().to_string(),
+            ],
+        )
+        .map_err(|error| format!("{ARMS}-arm match ({} bytes): {error}", source.len()))?
+        .map_err(|error| format!("the check refused the input: {error}"))?;
+    let text = std::fs::read_to_string(&artifact)
+        .map_err(|error| format!("read check artifact failed: {error}"))?;
+    let report: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("check artifact is not JSON: {error}"))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| "check artifact has no findings array".to_string())?;
+    let reported = findings
+        .iter()
+        .any(|finding| finding["probe"]["location"]["line"].as_u64() == Some(changed_line as u64));
+    if !reported {
+        return Err(format!(
+            "the changed arm on line {changed_line} was not reported ({} findings)",
             findings.len()
         ));
     }
