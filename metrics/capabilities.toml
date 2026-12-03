@@ -320,7 +320,7 @@ name = "Analysis modes"
 status = "alpha"
 spec = "RIPR-SPEC-0001"
 evidence = [
-  "crates/ripr/src/analysis/workspace/select.rs mode scope tests",
+  "crates/ripr/src/analysis/workspace/select/tests.rs mode scope tests",
   "operator_mode_tiers_are_pinned_for_defaults_first_adoption pins instant, draft, fast, deep, and ready scopes",
   "docs/CONFIGURATION.md maps fast, normal/default, and deep operator stances to concrete modes"
 ]
