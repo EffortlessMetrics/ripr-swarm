@@ -3,7 +3,20 @@ use std::collections::BTreeSet;
 use super::digest::adapter_substrate_qualification_semantic_digest;
 use super::model::*;
 
+/// Registered syntax-only fallbacks an external helper may degrade to. A new
+/// fallback is added here together with its spec entry and a corpus case.
+const SYNTAX_ONLY_FALLBACKS: &[&str] = &["syntax_only_in_process"];
+
 impl AdapterSubstrateQualificationV1 {
+    /// Checks every rule this contract states: the schema version, nonblank
+    /// identity fields, an ADR reference that is not stale, safety references
+    /// that are not stale and establish all four containment flags, unique
+    /// list keys, input-behavior and packaging dispositions, dependency and
+    /// layer integrity, the substrate-class rules, and the claim ceilings. When `semantic_digest` is present it must match
+    /// the recomputed digest. Returns the first failure.
+    ///
+    /// It does not open referenced ADRs or safety receipts; their
+    /// `currentness` is taken as stated.
     pub fn validate(&self) -> Result<(), AdapterSubstrateQualificationErrorV1> {
         if self.schema_version != RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION {
             return Err(error(
@@ -182,6 +195,19 @@ fn validate_substrate_class_laws(
         return Err(error(
             AdapterSubstrateQualificationErrorCodeV1::MissingField,
             "external helper requires required_fallback for syntax-only safe fallback",
+        ));
+    }
+    // The fallback is what the helper degrades to when it is unavailable, so it
+    // must be a registered syntax-only fallback. A name such as `full_semantic`
+    // would let a missing helper keep a claim the syntax-only ceiling cannot
+    // carry, and an open `syntax_only*` prefix would admit an unregistered name.
+    if qualification.substrate_class == AdapterSubstrateClassV1::ExternalHelper
+        && let Some(fallback) = qualification.required_fallback.as_deref()
+        && !SYNTAX_ONLY_FALLBACKS.contains(&fallback.trim().to_ascii_lowercase().as_str())
+    {
+        return Err(error(
+            AdapterSubstrateQualificationErrorCodeV1::ImpossibleClaimCeiling,
+            "external helper required_fallback must be a registered syntax-only fallback",
         ));
     }
     if qualification.substrate_class == AdapterSubstrateClassV1::PacketProducerConsumer

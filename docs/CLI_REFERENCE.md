@@ -43,7 +43,7 @@ What are you trying to do?
   Compose PR evidence   ripr first-pr --root . --base BASE --head HEAD
   Work in an editor     ripr lsp --stdio (started by your editor)
   Adopt advisory CI     ripr init --ci github
-  Wire up your agent    ripr init --agents all   (docs/AGENT_QUICKSTART.md)
+  Wire up your agent    ripr init --agents all
 
 More:
   ripr help <command>    Options for one command.
@@ -52,10 +52,10 @@ More:
 
 Exit codes: 0 completed, 2 could not complete (usage, configuration, or
 operational error), 3 ripr declined: a blocking result, or a request it will
-not run (the output says why), 130 interrupted standalone check. Full
-contract: docs/EXIT_CODES.md.
-Global flags: -v, --verbose   Extra pipeline diagnostics on stderr: analyzed
-languages, mode, and counts (any position, except on `ripr help --json`).
+not run (the output says why), 130 interrupted standalone check.
+Full contract: https://github.com/EffortlessMetrics/ripr/blob/main/docs/EXIT_CODES.md
+Global flags: -v, --verbose   Extra pipeline diagnostics on stderr: timings and
+verdict reasons (any position but `help --json`). RIPR_VERBOSE=1 is stderr-only.
 
 ripr reads your changed code, imagines small bugs in it, and checks whether
 your tests would likely catch them. It does not run mutants or your tests and
@@ -80,8 +80,8 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr agent verify-execute`](#agent-verify-execute) | Execute the packet's authorized verify projection and record the result. | advanced |
 | [`ripr annotations`](#annotations) | Render review comments as GitHub Actions warning annotations. | public |
 | [`ripr assistant-loop`](#assistant-loop) | Show the assistant-loop surface. | public |
-| [`ripr assistant-loop health`](#assistant-loop) | Project assistant-loop health from one or more proof artifacts. | public |
-| [`ripr assistant-loop proof`](#assistant-loop) | Compose the assistant test-oracle proof from review and repair artifacts. | public |
+| [`ripr assistant-loop health`](#assistant-loop-health) | Project assistant-loop health from one or more proof artifacts. | public |
+| [`ripr assistant-loop proof`](#assistant-loop-proof) | Compose the assistant test-oracle proof from review and repair artifacts. | public |
 | [`ripr baseline`](#baseline) | Show the baseline command surface. | public |
 | [`ripr baseline create`](#baseline-create) | Create the gate baseline artifact the next runs compare against. | public |
 | [`ripr baseline diff`](#baseline-diff) | Compare a gate decision against the stored baseline. | public |
@@ -93,32 +93,34 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr calibrate`](#calibrate) | Show the calibration surface. | public |
 | [`ripr calibrate cargo-mutants`](#calibrate) | Calibrate static exposure against a cargo-mutants output JSON. | public |
 | [`ripr capabilities`](#capabilities) | Show per-language, framework and mode capability status. | public |
-| [`ripr check`](#check) | Analyze the current diff and name the top actionable gap. | public |
+| [`ripr check`](#check) | Find changed behavior in your diff that your tests may not catch. | public |
 | [`ripr start-here`](#first-pr) | Compatibility alias for first-pr; compose the same start-here bundle. | compatibility |
+| [`ripr completions`](#completions) | Print a tab-completion script for your shell. | public |
 | [`ripr config`](#config) | Show the configuration command surface. | public |
 | [`ripr config validate`](#config) | Validate ripr.toml without running analysis. | public |
-| [`ripr context`](#context) | Collect the tests and seams related to one finding. | public |
-| [`ripr continue`](#continue) | Continue the current repair attempt through its after phase. | public |
+| [`ripr context`](#context) | Print one finding's changed code and related tests for an agent or script. | public |
+| [`ripr continue`](#continue) | After the test edit, check whether it closed the gap. | public |
 | [`ripr coverage-grip`](#coverage-grip) | Show the coverage-grip surface. | public |
 | [`ripr coverage-grip frontier`](#coverage-grip) | Project the coverage-grip frontier from ledger, delta, and zero-status artifacts. | public |
 | [`ripr diff`](#diff) | Analyze the diff between two revisions and write the JSON result to stdout. | public |
-| [`ripr doctor`](#doctor) | Probe the local tool versions and config this workspace needs. | public |
+| [`ripr doctor`](#doctor) | Check the local ripr setup and show what to fix. | public |
 | [`ripr evidence-health`](#evidence-health) | Summarize how strong the current static evidence looks. | public |
-| [`ripr explain`](#explain) | Explain one finding against the current diff. | public |
+| [`ripr explain`](#explain) | Show why ripr flagged one change. | public |
 | [`ripr feedback`](#feedback) | Show the feedback surface. | public |
 | [`ripr feedback export`](#feedback-export) | Join usefulness-feedback receipts onto route-quality rows. | public |
 | [`ripr feedback record`](#feedback-record) | Record one local usefulness-feedback receipt. | public |
 | [`ripr first-action`](#first-action) | Project the first useful action from review and evidence artifacts. | public |
-| [`ripr first-pr`](#first-pr) | Compose the start-here PR evidence bundle from existing artifacts. | public |
+| [`ripr first-pr`](#first-pr) | Summarize what to fix in one PR from existing ripr reports. | public |
 | [`ripr gate`](#gate) | Show the gate command surface. | public |
+| [`ripr gate check`](#gate) | Fail CI on new gaps in this diff with one command. | public |
 | [`ripr gate evaluate`](#gate) | Evaluate advisory gate modes over PR guidance. | public |
 | [`ripr help`](#help) | Route to per-command options, the exhaustive reference, and the versioned machine catalog. | public |
 | [`ripr impacted-evidence`](#impacted-evidence) | Route later mutation work from PR evidence and labels. | public |
-| [`ripr init`](#init) | Install the ripr.toml configuration (and, with --ci, an advisory workflow). | public |
+| [`ripr init`](#init) | Write an optional ripr.toml and, with --ci, a non-blocking CI workflow. | public |
 | [`ripr lsp`](#lsp) | Run the experimental language server over stdio until the client disconnects. | public |
 | [`ripr mcp`](#mcp) | Serve the read-only MCP adapter over stdio until the client disconnects. | public |
 | [`ripr outcome`](#outcome) | Render the movement receipt between two saved snapshots. | public |
-| [`ripr pilot`](#pilot) | Find the top test gap and write an actionable pilot packet. | public |
+| [`ripr pilot`](#pilot) | Find the top test gap across the whole repository. | public |
 | [`ripr plus`](#plus) | Compose the repo-wide RIPR+ receipt from one existing artifact. | public |
 | [`ripr policy`](#policy) | Show the policy command surface. | public |
 | [`ripr policy history`](#policy-history) | Append a policy-history record and render the history view. | public |
@@ -142,7 +144,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr receipt`](#receipt) | Show the receipt surface. | public |
 | [`ripr receipt check`](#receipt-check) | Validate a receipt JSON against structure and the live gap set. | public |
 | [`ripr receipt write`](#receipt-write) | Author the canonical repair receipt for one completed attempt. | public |
-| [`ripr repair`](#repair) | Start a repair attempt for one gap, or select the gap to repair. | public |
+| [`ripr repair`](#repair) | Pick one Rust gap to close with a focused test edit and start tracking it. | public |
 | [`ripr reports`](#reports) | Show the reports surface. | public |
 | [`ripr reports ci-packet`](#reports-ci-packet) | Run the generated CI workflow's RIPR steps and write its artifact packet. | public |
 | [`ripr reports ci-summary`](#reports-ci-summary) | Print the generated CI workflow's step summary from existing artifacts. | public |
@@ -153,7 +155,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr reports ts-limitations`](#reports-ts-limitations) | Project TypeScript limitation counts from a check output artifact. | public |
 | [`ripr rerun`](#rerun) | Re-evaluate static evidence affected by one edited Rust test. | public |
 | [`ripr review-comments`](#review-comments) | Analyze a PR range and draft review comments with evidence links. | public |
-| [`ripr status`](#status) | Report the current repair state and the one next action. | public |
+| [`ripr status`](#status) | Show where the current repair stands and what to run next. | public |
 | [`ripr swarm`](#swarm) | Show the swarm surface. | public |
 | [`ripr swarm ingest`](#swarm-ingest) | Classify one external agent result for safe ingestion. | public |
 | [`ripr swarm queue`](#swarm-queue) | Rank gap-ledger records into a bounded, assignable repair queue. | public |
@@ -234,7 +236,7 @@ Examples:
 ```text
 Write a bounded brief for a coding agent over the current diff or change.
 
-Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N]
+Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N] [--line-ranges]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -250,6 +252,9 @@ Options:
   --seam-id ID     Select one visible seam by ID.
   --json           Required until a human brief surface exists.
   --max-seams N    Requested seam cap. Defaults to 3 and cannot exceed 10.
+  --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
+                   Minifies output; requires --json. May grow for many files.
+                   Does not truncate locations or change the seam cap.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -292,7 +297,7 @@ complete canonical packet stays behind the card's explicit packet route
 path. It remains advisory and static; it does not run mutation testing,
 generate tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 
-Refusal contract (#5007): a deliberate named refusal — seam id not found,
+Refusal contract: a deliberate named refusal — seam id not found,
 policy-omitted seam, witness analysis unavailable, unnameable portable
 workspace identity, or builder/budget refusal — exits `3`. Under `--json`
 stdout carries one versioned `agent_card_refusal` envelope (`schema_version`
@@ -336,7 +341,9 @@ mutation testing, generate tests, edit files, change cache behavior, or touch
 LSP/MCP surfaces.
 
 A refusal (for example, an unknown seam or gap) exits `3` with the cause on
-stderr and empty stdout.
+stderr and, with `--json`, a refusal document on stdout (an
+agent-seam-packets-json envelope with no findings and the cause in
+`run_limitations`).
 
 Examples:
   ripr agent packet --root . --seam-id ID --json
@@ -410,6 +417,10 @@ Options:
                        packet, the after-phase result, or the verification
                        receipt). Without it stdout is a short summary and the
                        documents stay in their files under target/ripr/.
+  --quiet              Drop the phase's progress narration and `wrote <path>`
+                       lines from stderr, like `ripr repair --quiet` and
+                       `RIPR_QUIET`. Results, refusal prose and the warning
+                       to write output outside the repo always print.
   --seam-id ID         Select one visible seam; required for `before` and the
                        compatibility selector for `after`. For `--phase before`,
                        a seam ID, a `ripr check` finding ID (`probe:` /
@@ -418,19 +429,20 @@ Options:
                        resolves to that seam. `--phase after` keeps exact seam
                        IDs. An unmapped ID refuses with the `ripr pilot`
                        recovery route.
-  --gap-id ID          Start a repair for one canonical TypeScript preview gap
-                       (`gap:typescript:typescript_preview:...`) printed by
-                       `ripr check`; exclusive with `--seam-id` and requires
-                       `--base`. The before phase re-runs the diff-scoped
-                       check, refuses unless the finding's repair packet is
-                       ready, and records the check-findings snapshot. Run
+  --gap-id ID          Start a repair for one canonical Python or TypeScript
+                       preview gap printed by `ripr check`; exclusive with
+                       `--seam-id` and requires `--base`. The before phase
+                       re-runs the diff-scoped check, refuses unless the
+                       finding's repair packet is ready, and records the
+                       check-findings snapshot. Run
                        `--attempt ID --phase after` after committing the
                        focused test: it re-runs the check against the recorded
                        base commit, reports the gap closed only when it reads
                        exposed (otherwise it refuses and the attempt stays
-                       retryable), then enforces the edit cage. It issues no
-                       receipt; the closure rides the verify result. Python
-                       gaps are not repairable here.
+                       retryable), then enforces the edit cage. It records
+                       advisory static movement and an attempt receipt without
+                       running the focused test. Run the suggested test command
+                       and keep the repair only if that test passes.
   --base REF           The Git base the diff-scoped check compares against;
                        required with, and valid only for, `--gap-id`.
   --attempt ID         Select one durable repair attempt; valid for `after`
@@ -465,12 +477,19 @@ Options:
                        checks that the result is bound to this attempt and the
                        current HEAD, names the selected test file, and has at
                        least one test that ran in that file or module, and that
-                       no failure falls outside it, then records the normalized
-                       result with the attempt as a caller-reported claim. It
-                       does not check stream completeness yet.
-                       Optional; it does not gate finish yet. Anything else is
+                       no failure falls outside it and that the events it reports
+                       close (every started test ends, every announced suite
+                       finishes), then records the normalized result with the
+                       attempt as a caller-reported claim.
+                       Required to finish an attempt that follows a new-test
+                       proposal (it must count a test and fail none; for an
+                       inline proposal, a passing test must be one the file
+                       did not define when the attempt began); optional
+                       otherwise. Anything else is
                        refused and the attempt keeps waiting. Rust test files
-                       only; save the file outside the checkout.
+                       only; save the file outside the checkout. A finish that
+                       stops after the receipt evaluation began shows as
+                       limited in status; start a new attempt.
 
 The ordinary repair path is:
 
@@ -518,11 +537,14 @@ or declare the repository safe to merge.
 
 Repair scope: the edit target must match the test-surface path
 convention (`tests`/`test` paths, `*_test`/`*_tests`, `test_*`, and
-TypeScript test-file conventions), and the cage authorizes it whole-file.
+TypeScript test-file conventions). For external Rust test files, the cage
+permits only insertion of new test functions and preserves existing test
+bytes; an existing selected file must be committed before the start.
+Other languages retain the whole-file path cage.
 One exception: when a seam's only tests live in one inline `#[cfg(test)]`
 module of the production file, the before phase can bind that module's
 body as the edit cage instead — production code outside the module stays
-untouched, and the file must be committed before the start (#5210, #9033).
+untouched, and the file must be committed before the start.
 Seams with no test-surface file and no such single inline module are out
 of repair scope; the before phase refuses them before creating anything.
 
@@ -580,7 +602,7 @@ Options:
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --out PATH       Workflow output directory (relative to --root). Defaults to target/ripr/workflow.
+  --out PATH       Workflow output directory (relative to --root; must stay inside it). Defaults to target/ripr/workflow.
   --json           Emit one machine-readable JSON document instead of the
                    `Wrote <path>` / `Next: <cmd>` prose lines:
                      {"schema_version": "0.1", "workflow": {"workflow_manifest": <path>,
@@ -665,8 +687,10 @@ Options:
   --seam-id ID     Select one visible seam by ID.
   --at FILE:LINE   Select the gap at a `ripr check` finding location.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
-                   `return_value`, `error_path`, `match_arm`). Only seams of
-                   that kind are tried, so a line holding several changes
+                   `return_value`, `error_path`, `match_arm`,
+                   `call_deletion`, `field_construction`, `side_effect`).
+                   Only seams of that kind are tried, so a line
+                   holding several changes
                    stubs the one the finding reported; two separate seams of
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at tries only the
@@ -699,9 +723,22 @@ available: edit the test by hand, run the native test command, then refresh
 with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
-fills a boundary input when the changed comparison names one, and stops at a
-labelled `todo!()` for the value the behavior should produce. It compiles and
-fails until that value is written; ripr never invents the expected value.
+fills a boundary input when the changed comparison names one (for a `&str`
+length boundary such as `s.len() > 3`, a string of that length), copies a
+free function's other inputs from the first call with all-literal arguments
+in an existing test of its inline test module, when the copied values do not
+steer the function away from the changed comparison, fills the input
+a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
+receiver from a constructor when the impl has one (the first literal-argument
+call an existing test in that module makes, else a no-argument `new`, `empty`
+or `default`, else a derived `Default`), and stops at a labelled `todo!()` for the value
+the behavior should produce. It compiles and
+fails until that value is written. When the written inputs decide a plain
+`if`/`match` path to a constant, the `todo!()` label names what the changed
+code returns there and, for a changed `>`, `>=`, `<` or `<=`
+comparison, what it returns with the other bound (`>` and `>=` swap, as do
+`<` and `<=`), so you keep the intended one; ripr never writes the expected
+value itself.
 `--at --kind` still selects from that one file's seams without using
 classification to pick the seam; after selection it looks up the inventory
 grip so the stub can disclose it. A strongly_gripped seam is still a
@@ -754,7 +791,7 @@ artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
 . Other rejections (unreadable or invalid artifacts, lineage
 or metadata mismatches) exit `2`.
 
-Movement vocabulary (#2648): the JSON output uses two related fields:
+Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
   - `gap_movement` (per-item): closed | persisted | new
 Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
@@ -811,7 +848,7 @@ owned child is terminated.
 
 Every parsed attempt, including refusals, emits typed JSON on stdout; usage
 errors stay on stderr. Exit status is 0 when a bounded observation was committed
--- including an observed command failure -- 3 for a typed refusal, and 2 when
+-- including an observed command failure -- 3 when ripr declined the request, and 2 when
 the result could not be written. It
 records process evidence only; it does not issue receipts, run mutation testing,
 prove adequacy, or grant gate or merge authority.
@@ -840,7 +877,7 @@ Examples:
 
 ### assistant-loop
 
-Shared help for `ripr assistant-loop`, `ripr assistant-loop health`, `ripr assistant-loop proof`.
+`ripr help assistant-loop`
 
 ```text
 Produce or summarize advisory agent proof and proof-loop health.
@@ -886,6 +923,72 @@ make CI blocking by default.
 Examples:
   ripr assistant-loop health --proof target/ripr/reports/test-oracle-assistant-proof.json
   ripr assistant-loop proof --pr-guidance target/ripr/review/comments.json --agent-packet target/ripr/workflow/agent-brief.json --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --receipt target/ripr/reports/agent-receipt.json
+```
+
+### assistant-loop-health
+
+`ripr help assistant-loop health`
+
+```text
+Project assistant-loop health from one or more proof artifacts.
+
+Usage:
+  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH] [--out-md PATH]
+
+Health options:
+  --root PATH                 Workspace root label. Defaults to current directory.
+  --proof PATH                Explicit test-oracle assistant proof JSON. Repeatable.
+  --out PATH                  JSON output path. Defaults to target/ripr/reports/assistant-loop-health.json.
+  --out-md PATH               Markdown output path. Defaults to target/ripr/reports/assistant-loop-health.md.
+
+The assistant-loop health report is read-only advisory evidence over explicit
+test-oracle assistant proof JSON artifacts. It summarizes proof completeness,
+missing inputs, static movement, recurring warnings, and bounded repair queues.
+It does not rerun analysis, inspect source to infer missing data, edit source,
+generate tests, call a provider, run mutation testing, change gate policy, or
+make CI blocking by default.
+
+Examples:
+  ripr assistant-loop health --proof target/ripr/reports/test-oracle-assistant-proof.json
+
+Run `ripr help assistant-loop` for every assistant-loop subcommand.
+```
+
+### assistant-loop-proof
+
+`ripr help assistant-loop proof`
+
+```text
+Compose the assistant test-oracle proof from review and repair artifacts.
+
+Usage:
+  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH] [--before PATH] [--after PATH] [--receipt PATH] [--ledger PATH] [--coverage-frontier PATH] [--gate-decision PATH] [--out PATH] [--out-md PATH]
+
+Proof options:
+  --root PATH                 Workspace root label. Defaults to current directory.
+  --pr-guidance PATH          Optional PR guidance JSON from `ripr review-comments`.
+  --agent-packet PATH         Optional editor/agent handoff JSON from `ripr agent brief`.
+  --before PATH               Optional before repo-exposure JSON snapshot.
+  --after PATH                Optional after repo-exposure JSON snapshot.
+  --receipt PATH              Optional agent receipt JSON from `ripr agent receipt`.
+  --ledger PATH               Optional PR evidence ledger JSON from `ripr pr-ledger record`.
+  --coverage-frontier PATH    Optional coverage/grip frontier JSON.
+  --gate-decision PATH        Optional gate-decision JSON from `ripr gate evaluate`.
+  --out PATH                  JSON output path. Defaults to target/ripr/reports/test-oracle-assistant-proof.json.
+  --out-md PATH               Markdown output path. Defaults to target/ripr/reports/test-oracle-assistant-proof.md.
+
+The assistant-loop proof report is read-only advisory evidence over explicit
+Campaign 20 artifacts. It requires at least one supplied artifact input, joins
+PR guidance, agent handoff packets, before and after static evidence, receipts,
+and optional CI projection artifacts, and marks missing proof pieces as
+incomplete or unknown. It does not rerun analysis, post comments, edit source,
+generate tests, call a provider, run mutation testing, change gate policy, or
+make CI blocking by default.
+
+Examples:
+  ripr assistant-loop proof --pr-guidance target/ripr/review/comments.json --agent-packet target/ripr/workflow/agent-brief.json --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --receipt target/ripr/reports/agent-receipt.json
+
+Run `ripr help assistant-loop` for every assistant-loop subcommand.
 ```
 
 ### baseline
@@ -976,9 +1079,6 @@ Create the gate baseline artifact the next runs compare against.
 
 Usage:
   ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -992,48 +1092,12 @@ Create options:
   --dry-run      Print the baseline ledger JSON without writing.
   --force        Overwrite an existing baseline ledger.
 
-Diff options:
-  --baseline PATH    Required. Reviewed baseline ledger, for example .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
-  --out PATH         JSON output path. Defaults to target/ripr/reports/baseline-debt-delta.json.
-  --out-md PATH      Markdown output path. Defaults to target/ripr/reports/baseline-debt-delta.md.
-
-Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh.
-  --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
-  --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
-  --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
-                                unambiguously joined current canonical gap id. One of
-                                --remove-resolved or --migrate-legacy-identities is
-                                required; adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
-
 The baseline create command writes a stable reviewed historical-debt ledger
 from existing gate-decision evidence. It includes advisory, acknowledged, and
 blocking identities; skips suppressed, configured-off, not-applicable, and
 malformed decisions; and refuses to overwrite by default. It does not edit
 source, run analysis, run mutation testing, generate tests, change gate policy,
 or make CI blocking by default.
-
-The baseline diff command compares a reviewed baseline ledger with current
-gate-decision evidence and writes advisory JSON/Markdown debt movement. It
-reports still-present, resolved, new policy-eligible, acknowledged, suppressed,
-stale, invalid, and missing-input identities. It does not update baselines,
-edit source, run analysis, run mutation testing, generate tests, change gate
-policy, or make CI blocking by default.
-
-The baseline update command refreshes a reviewed baseline ledger.
-`--remove-resolved` enables shrink-only removal of reviewed identities that
-are absent from the current gate-decision evidence; without it, unmatched
-entries are preserved with a warning, so a migration-only run never shrinks
-the reviewed baseline. Malformed, ambiguous, canonically diverged, and
-cross-root entries are always preserved for manual review, and new current
-debt is never adopted. `--migrate-legacy-identities` deterministically
-replaces a reviewed legacy `path:line:static_class` identity with the
-unambiguously joined current canonical gap id, records each replacement under
-the `update` section for independent review, and refuses cross-root or
-conflicting migrations. Generated CI should not use
-this command to rewrite checked-in baselines automatically.
 
 Output discipline: report-producing subcommands write their JSON or Markdown
 files and print human `Wrote ...` status lines to stdout. `baseline create
@@ -1042,8 +1106,8 @@ writing a file.
 
 Examples:
   ripr baseline create --from target/ripr/reports/gate-decision.json
-  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
-  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+Run `ripr help baseline` for every baseline subcommand.
 ```
 
 ### baseline-diff
@@ -1054,45 +1118,13 @@ Examples:
 Compare a gate decision against the stored baseline.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
   ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
-
-Create options:
-  --from PATH    Gate-decision JSON from `ripr gate evaluate`.
-  --from-check PATH
-                 Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
-                 classes weakly_exposed, reachable_unrevealed and no_static_path
-                 of the entire tree. Refuses a diff-scoped or incomplete artifact.
-                 Give exactly one of --from or --from-check.
-  --out PATH     Baseline ledger path. Defaults to .ripr/gate-baseline.json.
-  --dry-run      Print the baseline ledger JSON without writing.
-  --force        Overwrite an existing baseline ledger.
 
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example .ripr/gate-baseline.json.
   --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
   --out PATH         JSON output path. Defaults to target/ripr/reports/baseline-debt-delta.json.
   --out-md PATH      Markdown output path. Defaults to target/ripr/reports/baseline-debt-delta.md.
-
-Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh.
-  --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
-  --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
-  --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
-                                unambiguously joined current canonical gap id. One of
-                                --remove-resolved or --migrate-legacy-identities is
-                                required; adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
-
-The baseline create command writes a stable reviewed historical-debt ledger
-from existing gate-decision evidence. It includes advisory, acknowledged, and
-blocking identities; skips suppressed, configured-off, not-applicable, and
-malformed decisions; and refuses to overwrite by default. It does not edit
-source, run analysis, run mutation testing, generate tests, change gate policy,
-or make CI blocking by default.
 
 The baseline diff command compares a reviewed baseline ledger with current
 gate-decision evidence and writes advisory JSON/Markdown debt movement. It
@@ -1101,28 +1133,15 @@ stale, invalid, and missing-input identities. It does not update baselines,
 edit source, run analysis, run mutation testing, generate tests, change gate
 policy, or make CI blocking by default.
 
-The baseline update command refreshes a reviewed baseline ledger.
-`--remove-resolved` enables shrink-only removal of reviewed identities that
-are absent from the current gate-decision evidence; without it, unmatched
-entries are preserved with a warning, so a migration-only run never shrinks
-the reviewed baseline. Malformed, ambiguous, canonically diverged, and
-cross-root entries are always preserved for manual review, and new current
-debt is never adopted. `--migrate-legacy-identities` deterministically
-replaces a reviewed legacy `path:line:static_class` identity with the
-unambiguously joined current canonical gap id, records each replacement under
-the `update` section for independent review, and refuses cross-root or
-conflicting migrations. Generated CI should not use
-this command to rewrite checked-in baselines automatically.
-
 Output discipline: report-producing subcommands write their JSON or Markdown
 files and print human `Wrote ...` status lines to stdout. `baseline create
 --dry-run` is the exception: it prints the candidate JSON to stdout without
 writing a file.
 
 Examples:
-  ripr baseline create --from target/ripr/reports/gate-decision.json
   ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
-  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+Run `ripr help baseline` for every baseline subcommand.
 ```
 
 ### baseline-update
@@ -1133,28 +1152,8 @@ Examples:
 Fold resolved gate debt back into the stored baseline.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
   ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
   ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
-
-Create options:
-  --from PATH    Gate-decision JSON from `ripr gate evaluate`.
-  --from-check PATH
-                 Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
-                 classes weakly_exposed, reachable_unrevealed and no_static_path
-                 of the entire tree. Refuses a diff-scoped or incomplete artifact.
-                 Give exactly one of --from or --from-check.
-  --out PATH     Baseline ledger path. Defaults to .ripr/gate-baseline.json.
-  --dry-run      Print the baseline ledger JSON without writing.
-  --force        Overwrite an existing baseline ledger.
-
-Diff options:
-  --baseline PATH    Required. Reviewed baseline ledger, for example .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
-  --out PATH         JSON output path. Defaults to target/ripr/reports/baseline-debt-delta.json.
-  --out-md PATH      Markdown output path. Defaults to target/ripr/reports/baseline-debt-delta.md.
 
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
@@ -1165,20 +1164,6 @@ Update options:
                                 --remove-resolved or --migrate-legacy-identities is
                                 required; adopting new debt is never supported.
   --out PATH                    Updated baseline path. Defaults to --baseline.
-
-The baseline create command writes a stable reviewed historical-debt ledger
-from existing gate-decision evidence. It includes advisory, acknowledged, and
-blocking identities; skips suppressed, configured-off, not-applicable, and
-malformed decisions; and refuses to overwrite by default. It does not edit
-source, run analysis, run mutation testing, generate tests, change gate policy,
-or make CI blocking by default.
-
-The baseline diff command compares a reviewed baseline ledger with current
-gate-decision evidence and writes advisory JSON/Markdown debt movement. It
-reports still-present, resolved, new policy-eligible, acknowledged, suppressed,
-stale, invalid, and missing-input identities. It does not update baselines,
-edit source, run analysis, run mutation testing, generate tests, change gate
-policy, or make CI blocking by default.
 
 The baseline update command refreshes a reviewed baseline ledger.
 `--remove-resolved` enables shrink-only removal of reviewed identities that
@@ -1199,9 +1184,9 @@ files and print human `Wrote ...` status lines to stdout. `baseline create
 writing a file.
 
 Examples:
-  ripr baseline create --from target/ripr/reports/gate-decision.json
-  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+Run `ripr help baseline` for every baseline subcommand.
 ```
 
 ### cache
@@ -1256,7 +1241,8 @@ Usage: ripr cache export [--root PATH] --out NEW_DIRECTORY
 
 Copy a qualified current-input cache snapshot, excluding historical keys,
 unreferenced shards, fingerprint mappings and staging files. The live cache
-is never changed. Run repo exposure or repo badge analysis first.
+is never changed. Run `ripr check --format repo-exposure-summary-json`
+first (same --root).
 
   --root PATH   Analyzed root, preserving the spelling supplied to check.
                 Default: the same implicit workspace resolution as check.
@@ -1294,6 +1280,14 @@ otherwise target/ripr/cache under the Cargo workspace root).
   --json    Print machine-readable status JSON. Its `schema_version` is the
             version of this status report, not of the on-disk cache layers
             (those carry their own version in their directory names).
+
+`reclaimable_entry_count` and `reclaimable_size_bytes` count the per-file
+fact entries (Rust, TypeScript, Python) that the next run writing facts to a
+usable cache removes: entries from older cache schemas, and entries from
+other ripr builds other than the two most recently used and any that served
+a cache hit in the last 7 days. Kept entries, including any newer cache schema an editor server
+on another ripr version still reads, are not counted. They are a subset of
+the recognized-layer totals.
 
 `entry_count` and `total_size_bytes` count only the recognized ripr cache
 layer directories, the same set `ripr cache clear` removes; files anywhere
@@ -1400,7 +1394,7 @@ Examples:
 ```text
 Analyze the current diff and name the changed behavior your tests may not catch.
 
-Usage: ripr check [OPTIONS]
+Usage: ripr check [OPTIONS] [PATH...]
 
 Common options:
   --base REV        Compare against this revision; when omitted, ripr uses
@@ -1428,10 +1422,398 @@ Exit status: 0 for a completed run, including findings that are `exposed` or wea
 `unsupported_input` reports exit 2, as do usage errors. Do not build
 a CI gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
 Examples:
-  ripr check
+  ripr check [src/lib.rs]   (a PATH keeps only that changed file, like --path)
   ripr check --base origin/main --json --quiet   (--json on a pipe is already quiet; --quiet also silences a terminal)
 More:
   ripr check --help --all   Every option (--path/--exclude too), format, and env var.
+```
+
+Every option: `ripr help check --all`
+
+```text
+Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
+
+Usage: ripr check [OPTIONS] [PATH...]
+
+Options:
+  --root PATH              Workspace root. Defaults to current directory, then
+                           walks up to a Cargo.toml containing [workspace];
+                           without one, to the nearest Cargo.toml or the git
+                           top level. The walk never leaves the git
+                           repository. A moved root is disclosed on stderr.
+                           When that move skips a closer ripr.toml, stderr
+                           names both files and which one governed. Recovery
+                           is `--root .` from that directory.
+  --base REV               Base revision for git diff. When omitted, ripr uses
+                           the local origin/HEAD ref, then origin/main,
+                           origin/master, main, and master in order; when none
+                           of those resolves, the analysis does not run. The
+                           diff ends at HEAD on a clean tree and at the working
+                           tree when it has uncommitted changes (see
+                           --worktree and --committed); the human, JSON,
+                           GitHub, and SARIF outputs name the base and head
+                           that were analyzed.
+  --diff PATH              Read a unified diff file instead of running git diff.
+                           Use --diff - to read from stdin (e.g.
+                           `git diff origin/main | ripr check --diff -`).
+  --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           Derives the diff from Git objects alone; the
+                           worktree and index are never consulted. Mutually
+                           exclusive with --diff and --base.
+  --candidate-base BASE    Base treeish for --candidate-tree (a commit, tag,
+                           or tree OID). Defaults to the repository's empty
+                           tree.
+  --path GLOB              Analyze only changed files matching GLOB
+                           (repeatable). A repository-relative file, directory
+                           or glob: `src/lib.rs`, `crates/api`, `src/**/*.rs`.
+                           Applied before the diff-size limits, so they measure
+                           only the chosen files. Changed files outside the
+                           scope are named in a requested_scope_excluded
+                           scope note and have no finding; the outcome stays
+                           complete. Built-in generated skips still make the
+                           run partial. A scope that
+                           leaves no changed file is an error. Not supported
+                           for repo-scoped formats. A bare PATH argument
+                           (`ripr check src/lib.rs`) is the same as --path.
+  --exclude GLOB           Skip changed files matching GLOB (repeatable;
+                           wins over --path). Same pattern shapes, same
+                           disclosure as --path.
+  --worktree               Diff the base revision against the live working tree
+                           instead of HEAD, including staged and unstaged
+                           tracked edits. This is already the default when the
+                           tree has staged or unstaged tracked edits;
+                           untracked files never select it and stay out of
+                           the diff until staged (`git add -N`).
+                           Cannot be combined with --diff.
+  --committed              Diff committed history only (base...HEAD) even when
+                           the working tree has uncommitted changes; the
+                           output then notes that those edits were not
+                           analyzed. Cannot be combined with --worktree,
+                           --diff, --candidate-tree, or repo-scope formats.
+  --legend                 Print the Evidence stage and summary definitions in
+                           the human output (a lookup: it does not record the
+                           first run). They are shown on the first run in a
+                           build tree; later runs keep one pointer line. No
+                           effect on other formats.
+  --mode MODE              How much of the workspace is indexed: instant
+                           (changed files only, cheapest), draft (packages the
+                           diff touches; the default), fast (same as draft for
+                           now), deep and ready (whole workspace, slowest).
+                           Modes never change what an exposure class means.
+                           Cost class: whole-workspace modes (deep, ready) can
+                           take roughly an order of magnitude longer than the
+                           diff-scoped modes (instant, draft, fast) on large
+                           workspaces. See the analysis modes guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
+  --format FORMAT          Output format. Defaults to human.
+                           Choose by task: eye review -> human (the default);
+                           every finding with drill-in commands -> human-full;
+                           machine consumer (jq, CI scripts) -> json (--json);
+                           same document with less whitespace for a machine
+                           or coding agent -> json-compact;
+                           same findings with repeated evidence prose coded
+                           against a document-head legend -> json-terse;
+                           compact report for a coding agent -> agent;
+                           one sorted path:line:col gap line per actionable
+                           finding, nothing for exposed -> missed-txt;
+                           file annotations in Actions logs -> github; code
+                           scanning upload -> sarif (bounded minified:
+                           sarif-compact); README badge ->
+                           repo-badge-shields (repo ledger); PR/CI status
+                           badge -> badge-shields (diff); whole-repo
+                           inventory -> repo-exposure-json; agent repair
+                           evidence -> agent-seam-packets-json. Groups:
+                             Analysis (diff-scoped):
+                               human, human-full, json, json-compact,
+                               json-terse, github,
+                               sarif, sarif-compact, agent, missed-txt,
+                               check-findings-json (identified snapshot
+                               for `agent verify`)
+                             Badge (diff-scoped, for PR/CI status):
+                               badge-json, badge-shields,
+                               badge-plus-json, badge-plus-shields
+                             Repo-scope (full-repo analysis):
+                               repo-seams-json, repo-seams-md,
+                               repo-exposure-json, repo-exposure-summary-json,
+                               repo-exposure-md, repo-sarif, repo-sarif-compact,
+                               repo-badge-json, repo-badge-shields,
+                               repo-badge-plus-json, repo-badge-plus-shields
+                             Agent (machine-readable repair evidence):
+                               agent-seam-packets-json
+                           missed-txt prints `path:line:col: <classification>
+                           <probe family>: <expression> -> <missing
+                           discriminator>` for each candidate-actionable,
+                           unsuppressed, non-exposed finding, sorted; exposed
+                           findings print nothing. Static classification only;
+                           no runtime mutation outcome is claimed.
+                           json-compact is the same check document as json,
+                           with only insignificant whitespace removed and one
+                           final newline. Evidence, source identity, actions,
+                           limitations, refusal documents and exit codes stay
+                           unchanged. It uses the same pre-compaction findings
+                           budget, not extra findings bought by smaller output.
+                           It is not the summarized agent format or the
+                           identified check-findings-json verification artifact.
+                           badge-plus-* and repo-badge-plus-* formats read
+                           target/ripr/reports/test-efficiency.json when present;
+                           missing input renders a neutral "needs test-efficiency"
+                           badge and warns on stderr. No public ripr command
+                           writes that file yet; hand-author the documented
+                           minimum shape from real test measurements or wait
+                           for the portable producer (not shipped yet).
+                           See the badge adoption guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/BADGE_ADOPTION.md
+                           repo-* and agent-seam-packets-json formats render
+                           against the full repo baseline; the non-repo badge-*
+                           formats remain diff-scoped.
+  --gap-ledger PATH        For repo-badge-* formats only, render badge counts
+                           from explicit gap-decision-ledger projection targets
+                           instead of seam-native/test-efficiency counts.
+  --json                   Shortcut for --format json.
+  --no-unchanged-tests     Limit the index to changed Rust files.
+  --perl-facts PATH        Use the explicit Perl facts packet as the
+                           analysis input for Perl files.
+  --suppression-policy PATH
+                           Apply a suppressions TOML (same schema as
+                           .ripr/suppressions.toml) to the findings-based
+                           formats (human, human-full, json, json-compact,
+                           github, missed-txt) and to sarif and
+                           sarif-compact. exposure_gap entries select
+                           findings by finding_id, by path + function, or by
+                           a path glob (with optional static_class
+                           narrowing). Suppressed findings stay visible in
+                           JSON with suppressed: true and in SARIF with a
+                           suppressions entry; per-class summary counts cover
+                           unsuppressed findings only. Relative PATH
+                           resolves against --root; a missing or malformed
+                           policy fails the run. Every other format (agent,
+                           json-terse, badge and repo formats) refuses the
+                           flag as a usage error. Without the flag, sarif,
+                           sarif-compact, badge-json, badge-shields and the
+                           badge-plus formats read [suppressions] path from
+                           ripr.toml (default .ripr/suppressions.toml); the
+                           flag replaces that file for sarif.
+  --output-dir DIR         With a named --diff file, write native badge.json,
+                           detail.json and human.txt from one analysis. DIR must
+                           be new (parent exists). Verify manifest.json and member
+                           hashes before consuming the set. Does not combine with
+                           --format/--json, scope switches, --gap-ledger,
+                           --write-artifact or --suppression-policy. Bounded input
+                           inventory refuses drift, nonregular files and external
+                           module reads. See the output schema guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/OUTPUT_SCHEMA.md
+  --write-artifact PATH    Write a full-fidelity check artifact (schema
+                           ripr-check-artifact-v2) for later
+                           `ripr explain --from PATH` /
+                           `ripr context --from PATH` reuse. The artifact
+                           records the complete finding set plus the input
+                           identity (diff bytes hash, root, mode, languages,
+                           analysis options, config identity, analyzer
+                           version). It is a local, disposable derivative:
+                           never a gate, badge, or proof input. Diff-scoped
+                           findings runs only, including --worktree runs
+                           (the recorded base-to-worktree diff is re-resolved
+                           at reuse time; a changed worktree is refused by the
+                           diff bytes hash); not supported for repo-scoped
+                           formats, --gap-ledger, or managed [perl] producer
+                           packet generation (pass --perl-facts PATH
+                           explicitly instead).
+                           Stdin (--diff -) is not supported: save stdin to
+                           a named diff file and pass --diff PATH instead.
+  --git-timeout SECS       Cooperative deadline in seconds for each git
+                           invocation in the diff-load path. A git command
+                           that exceeds the deadline is terminated and the
+                           error names git_invocation_timeout. 0 disables
+                           the deadline. Default: 300 (5 minutes). Also
+                           settable via RIPR_GIT_TIMEOUT env var.
+  --timeout SECS           Analysis-worker wall-clock budget in seconds (not
+                           the repo-wide repo-exposure and seam formats).
+                           Pre-analysis git work and post-analysis rendering
+                           are outside this budget; git-backed diff loading
+                           inside the worker counts against it, and each git
+                           invocation is bounded separately by RIPR_GIT_TIMEOUT.
+                           When the analysis worker exceeds it, check stops and
+                           refuses with analysis_timeout: no findings are
+                           produced and the result is never a clean pass. 0
+                           disables the budget. Default: 600 (10 minutes). Also
+                           settable via RIPR_CHECK_TIMEOUT env var.
+  --quiet                  Suppress analysis progress and heartbeats on
+                           stderr. Does not change machine stdout, exit
+                           codes, or error reporting.
+  --all                    With --help: print this exhaustive reference
+                           instead of the one-screen summary.
+
+Exit status:
+  Complete and partial_with_limitations reports exit 0, including findings
+  that are `exposed` or weak. A non-zero exit means the analysis did not
+  complete, not that it disapproved of the diff.
+  `unsupported_input` reports exit 2 after the original report is written;
+  limitations and recovery routes remain available in that report. Usage and
+  operational errors also exit 2.
+  Empty input is complete no_scope (exit 0). Read the outcome in the JSON to
+  distinguish partial analysis from complete analysis; a successful exit
+  alone does not establish complete scope or a clean gate. Blocking belongs
+  to `ripr gate evaluate` (exit 3 on `blocked`). Do not build a CI gate on
+  check's exit code; read its output, or run the gate.
+
+Progress:
+  Long-running check analysis writes producer stages to stderr as
+  `ripr progress: <stage> [<scope>]` and, while a stage stays active,
+  throttled `still active after <elapsed class>` heartbeats. When a
+  repo-inventory walk has an honest seam denominator, those lines also
+  carry `processed_<n>_of_<total>` so a multi-minute `repo-exposure-json`
+  run can be told from a hang. Non-TTY / CI output is newline-delimited
+  with no control sequences. A TTY may reuse one line and stays silent
+  for sub-threshold flashes. Machine formats (json, json-compact, sarif,
+  github, missed-txt) keep stdout byte-clean. With json, json-compact, sarif,
+  missed-txt, badge-*
+  or agent selected and stderr not a terminal, the stream is off by default;
+  `RIPR_PROGRESS=1` restores it. A terminal keeps it. A human format on a
+  non-terminal stderr holds it for the first 2s, so a run that finishes
+  sooner prints nothing; `RIPR_PROGRESS=1` makes those lines immediate. Unknown totals
+  never become a percentage or ETA. Progress does not mean analysis is faster
+  or that the command will succeed. `--quiet` turns this stream
+  off; so does setting `RIPR_QUIET` to anything but empty, `0` or
+  `false`. `repair` and `continue` accept `--quiet` too and drop their
+  progress narration and `wrote <path>` lines; refusal prose is never
+  suppressed.
+
+Environment variables:
+  RIPR_MAX_DIFF_CHANGED_LINES             Maximum added plus removed diff lines recorded
+                                          while parsing a unified diff before check
+                                          stops with diff_scope_oversized (language-
+                                          neutral; per-language adapter limits may
+                                          still apply). With --json, stdout carries a
+                                          non-consumable limited artifact.
+                                          Default: 100000.
+  RIPR_MAX_DIFF_CHANGED_RUST_LINES        Maximum added plus removed Rust diff lines
+                                          analyzed. A larger diff degrades into a
+                                          limited_partial_scope partition; check
+                                          stops with diff_scope_oversized only when
+                                          no changed file fits within it. With
+                                          --json, stdout carries a non-consumable
+                                          limited artifact. Default: 2000.
+  RIPR_MAX_DIFF_CHANGED_PYTHON_LINES      Maximum added plus removed Python diff
+                                          lines analyzed (the Rust guard's memory
+                                          bound for the Python adapter); degrades
+                                          like the Rust limit. Default: 2000.
+  RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES  Maximum added plus removed TypeScript
+                                          diff lines (the routed .ts/.tsx/.mts/
+                                          .cts/.js/.jsx/.mjs/.cjs family)
+                                          analyzed; degrades like the Rust limit.
+                                          Default: 2000.
+  RIPR_MAX_DIFF_INDEX_FILES               Maximum Rust files loaded into the diff
+                                          index before check stops with
+                                          diff_scope_oversized (a memory guard).
+                                          With --json, stdout carries a
+                                          non-consumable limited artifact.
+                                          Default: 10000.
+  RIPR_DIFF_NARROW_INDEX_FILES            Index size above which Draft/Fast
+                                          narrows dependent packages and stops
+                                          widening reach searches. Bounds time,
+                                          never refuses; clamped to
+                                          RIPR_MAX_DIFF_INDEX_FILES. Default: 1200.
+  RIPR_DIFF_DEPENDENT_SCOPE               How Draft/Fast indexes packages that
+                                          depend on the changed ones: auto (whole
+                                          while under RIPR_DIFF_NARROW_INDEX_FILES,
+                                          else named), named (only files that can
+                                          change a result), or full. Default: auto.
+  RIPR_PARTIAL_DIFF_FILE_BUDGET           Changed-line files analyzed before check
+                                          returns a bounded limited_partial_scope
+                                          partition with exact selected paths,
+                                          lower-bound uninspected counts, and a
+                                          named stop reason; gate/baseline/badge/Zero
+                                          ineligible. Overrides above the effective
+                                          limit are clamped with disclosure. Invalid
+                                          values are rejected as partial_budget_invalid.
+                                          Default: 200.
+  RIPR_PARTIAL_DIFF_LINE_BUDGET           Changed lines analyzed before check
+                                          returns limited_partial_scope. The first
+                                          selected file is always analyzed, even
+                                          when it alone exceeds the budget.
+                                          Overrides above the effective limit are
+                                          clamped with disclosure. Invalid values
+                                          are rejected as partial_budget_invalid.
+                                          Default: 1000.
+  RIPR_CHECK_FINDINGS_BYTES               Pre-compaction findings-array byte budget
+                                          for json and json-compact. Retains the
+                                          first finding even if it alone exceeds
+                                          the budget; further findings may be
+                                          omitted with full counts and an explicit
+                                          limited_findings_bound disclosure.
+                                          Compaction does not change membership.
+                                          Set to 0 for unbounded findings;
+                                          an unparseable value fails the run.
+                                          Default: 1000000 (1 MB).
+  RIPR_QUIET                              Silence the stderr `ripr progress:` stream
+                                          like --quiet on every command that takes
+                                          it (check, explain, context, pilot,
+                                          evidence-health, repair, continue, status,
+                                          agent repair, reports ci-packet). Any value
+                                          except empty, 0 or false silences it;
+                                          stdout, exit codes and errors are unchanged.
+  RIPR_PROGRESS                           Keep the `ripr progress:` stream for a
+                                          machine format on a non-terminal stderr,
+                                          where it is off by default. Any value
+                                          except empty, 0 or false restores it.
+  RIPR_GIT_TIMEOUT                        Cooperative deadline in seconds for each
+                                          git invocation in the diff-load path. A
+                                          git command that exceeds the deadline is
+                                          terminated and the error names
+                                          git_invocation_timeout. 0 disables the
+                                          deadline. Invalid values are rejected.
+                                          Default: 300 (5 minutes).
+  RIPR_REPO_EXPOSURE_LATENCY_TRACE        When present, emits diagnostic phase/cache
+                                          trace lines for repo-exposure analysis.
+                                          Presence enables tracing even if the value
+                                          is empty or 0; it does not change the
+                                          analysis verdict.
+  RIPR_ALLOW_REPO_PERL_EXECUTABLE         Set to 1 to let [perl].executable from
+                                          ripr.toml run as the Perl facts exporter.
+                                          Unset, ripr ignores it and runs the
+                                          exporter from PATH, so a cloned
+                                          repository cannot choose a program for
+                                          ripr to run.
+
+Examples:
+  ripr check
+  ripr check --base HEAD~1
+  ripr check --base HEAD --worktree
+  ripr check --base origin/main --committed
+  ripr check --base origin/main --format json-compact
+  ripr check --diff crates/ripr/examples/sample/example.diff --format github
+  ripr check --mode ready --json
+  ripr check --base origin/main --json --suppression-policy policy/ripr-suppressions.toml
+  ripr check --diff d.patch --write-artifact target/ripr/last-check.json
+```
+
+### completions
+
+`ripr help completions`
+
+```text
+Print a tab-completion script for your shell.
+
+Usage: ripr completions <bash|zsh|fish|powershell>
+
+Options:
+  --help  Show this help.
+
+The script completes ripr command names and the word after a command, such as
+`cache status`. It does not complete flags. It prints to stdout and changes
+nothing on your machine.
+
+Try it in the current shell:
+  bash        source <(ripr completions bash)
+  zsh         source <(ripr completions zsh)   (run `compinit` first)
+  fish        ripr completions fish | source
+  powershell  ripr completions powershell | Out-String | Invoke-Expression
+
+To keep it, add that line to your shell startup file (for example ~/.bashrc,
+~/.zshrc, ~/.config/fish/config.fish or your PowerShell profile).
+
+Examples:
+  ripr completions bash
 ```
 
 ### config
@@ -1449,7 +1831,11 @@ Options:
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. A missing ripr.toml follows the normal
 built-in-defaults path; use `ripr init` when you want to materialize those
-defaults into a file.
+defaults into a file. It also checks the suppressions manifest the config
+selects: a configured [suppressions] path that does not exist fails, and a
+present manifest (default .ripr/suppressions.toml) must parse.
+Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
+target, languages.*.handwritten_files) must each name a file under the root.
 
 Examples:
   ripr config validate --root PATH
@@ -1460,26 +1846,37 @@ Examples:
 `ripr help context`
 
 ```text
-Print the per-change context packet for one finding or location.
+Print one finding's changed code and related tests for an agent or script.
 
-The packet is always JSON, for an agent or tool to consume; `--json` is
-accepted and changes nothing. To read the same finding as prose, run
-`ripr explain` with the same selector.
+Use this when an agent or tool needs the facts behind one `ripr check`
+finding: the changed expression ripr examined, the tests that appear to
+reach it, the values they check, and any assertion that seems to be missing.
+Output is always JSON; `--json` is accepted and changes nothing.
+`--format json-compact` removes JSON whitespace. To read the same finding as
+prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
+  --at <finding-id|file:line>
+               Required. The finding to describe: an id from
+               `ripr check --json`, or a changed `file:line`.
+  --finding ID
+               Same as --at.
+  --format FORMAT
+               JSON presentation: json (default) or json-compact.
+  --max-related-tests N
+               List at most N related tests. Defaults to
+               `reports.max_related_tests` in ripr.toml, otherwise 5.
   --root PATH  Workspace root. Defaults to the current directory, then
                walks up to the enclosing workspace or package, or the git
                top level; `--root .` pins this directory. A member-relative
                `file:line` selector binds to the directory you ran from like
                `ripr explain`; --diff and --from paths are read as typed from
                the current directory.
-  --finding ID
-               Select the finding by id or `file:line`, like `--at`.
-  --quiet      Suppress analysis progress and heartbeats on stderr, like
-               `ripr check --quiet`. Does not change stdout, exit codes, or
-               error reporting.
+  --base REV   Compare against this revision, as in `ripr check --base`.
+               Not combinable with --diff unless --from is also given.
+  --diff PATH  Read a diff file instead of running git diff (`-` = stdin).
   --committed  Analyze committed history only (base...HEAD), even when the
                working tree is dirty. Not combinable with --worktree, --diff
                or --from. Without a supplied scope, dirty repositories use
@@ -1497,14 +1894,15 @@ Options:
                analysis (same identity check as explain --from).
                Stdin (--diff -) cannot verify a recorded diff identity;
                create and reuse the artifact with a named --diff PATH.
-               --max-related-tests is a render-time knob honored fresh,
-               including beyond the check --json render cap.
+               --max-related-tests still applies, including beyond the
+               check --json render cap.
   --mode MODE  How much of the workspace is indexed: instant (changed
                files only, cheapest), draft (packages the diff touches; the
                default), fast (same as draft for now), deep and ready (whole
-               workspace, slowest). See docs/CONFIGURATION.md "Analysis
-               modes". With --from, this feeds the identity recomputation
-               (see `ripr explain --help`).
+               workspace, slowest). With --from, this feeds the identity
+               recomputation (see `ripr explain --help`).
+               See the analysis modes guide:
+               https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
   --no-unchanged-tests
                Limit the index to changed Rust files. With --from, feeds
                the identity recomputation (see `ripr explain --help`).
@@ -1512,6 +1910,19 @@ Options:
                Use this Perl facts file for replay.
   --suppression-policy PATH
                Apply the explicit suppression policy for replay.
+  --json       Output is already JSON; passing it also makes usage errors
+               and selector misses print a `cli_refusal` JSON document.
+  --quiet      Suppress analysis progress and heartbeats on stderr, like
+               `ripr check --quiet`. Does not change stdout, exit codes, or
+               error reporting.
+
+Exit status:
+  0  the JSON packet was printed
+  2  usage error (no selector, conflicting flags), a selector that matches
+     no finding or several, or a failed analysis. Once the arguments are
+     accepted, a failure also prints a JSON refusal document on stdout.
+     Usage errors and selector misses keep stdout empty unless `--json` is
+     passed, which prints the `cli_refusal` document instead.
 
 Filesystem effects:
   Fresh analysis may create or refresh disposable cache files under
@@ -1530,37 +1941,65 @@ Examples:
 `ripr help continue`
 
 ```text
-Continue the current repair attempt through its after phase.
+After the test edit, check whether it closed the gap.
 
-Usage: ripr continue [--attempt ID] [--root PATH] [--quiet]
+Run this after `ripr repair` has named a gap (changed behavior no current test
+appears to check) and you have edited the focused test it pointed at. ripr
+re-reads your tests, compares the evidence with what it recorded when the
+repair started, and writes a receipt: a JSON record of the before and after
+result. ripr does not run your tests and never edits your source or test files.
+
+Usage: ripr continue [--attempt ID] [--root PATH] [--json] [--quiet]
 
 Options:
-  --attempt ID     Select one repair attempt by ID.
+  --attempt ID     Continue this repair attempt. Without it, continue runs
+                   only when exactly one current attempt exists under the
+                   root; with several it lists them with a retry command
+                   and picks none.
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --quiet          Drop the after phase's progress narration and `wrote
-                   <path>` lines from stderr. Refusal prose and the result
-                   stay. `RIPR_QUIET` does the same.
+  --json           Print the result as JSON, or the attempt's status JSON
+                   when it is already complete. A refusal or failure inside
+                   the check also prints its JSON document on stdout
+                   (`repair_after_refusal`, `repair_after_failure`, or the
+                   verify document) beside the stderr prose and the same
+                   exit code. Refusals that stop before the check (no
+                   current attempt, several attempts, an ended attempt, a
+                   blocked baseline, an unanchored root) print the
+                   `cli_refusal` JSON document with their reason `code`
+                   and `disposition`; operational errors before the verify
+                   step keep stdout empty. An unknown flag or stray
+                   argument prints the `cli_refusal` JSON document on
+                   stdout beside its exit 2 stderr prose.
+  --quiet          Drop progress lines and `wrote <path>` lines from stderr.
+                   Refusals and the result stay. `RIPR_QUIET` does the same.
 
-Without an ID, continue runs only when exactly one current attempt is
-eligible under the selected root. Several current attempts print a bounded
-selection list with a retry command instead of selecting one implicitly;
-no current attempt reports that honestly. An explicitly selected attempt
-whose status confirms a compliant receipt reports its already-complete
-status instead of running again; one that ended without a receipt (stale,
-failed, or incomparable), and one whose finished state no compliant
-receipt confirms (unissued, unavailable, or compatibility-only), reports
-its state and refuses with exit 3 instead of claiming completion.
+What it checks, in order:
+  1. Nothing moved underneath: HEAD and the analysis inputs still match the
+     start of the attempt.
+  2. Only the test file (or inline test module) the repair allowed changed.
+  3. Whether the static evidence now shows a test that would notice the
+     changed behavior being wrong. The receipt records the answer.
+A moved HEAD, changed analysis input, or refused verification stops with a
+named refusal and the command to restart or recover.
 
-Continue runs the accepted after path: currentness admission, the edit
-cage, verification composition, and the receipt. A stale head, drifted
-analysis input, or refused verification ends in the canonical typed
-refusal with its restart or recovery route.
+An attempt that is already confirmed complete prints its status and exits 0
+without running again. One that ended without a receipt (stale, failed, or
+incomparable), or finished without a receipt that confirms it (unissued,
+unavailable, or compatibility-only), prints its state and exits 3; no
+completion is claimed.
 
-This is the ordinary route through the repair transaction. The advanced
-spelling `ripr agent repair --attempt ID --phase after` runs the same
-after phase with explicit phase vocabulary.
+Exit status:
+  0  the check ran and wrote its result, or the attempt was already complete
+  2  usage or operational error, or the edit check rejected the attempt:
+     files outside the allowed test changed, HEAD moved, or the files could
+     not be compared (that attempt is over; start again with `ripr repair`)
+  3  a named refusal, such as no edit yet (make it and rerun); for a coded
+     refusal, stderr ends with `ripr: refusal code=<code> disposition=<disposition>`
+
+The advanced spelling `ripr agent repair --attempt ID --phase after` runs the
+same step.
 
 Examples:
   ripr continue [--attempt ID] --root .
@@ -1640,7 +2079,9 @@ Diagnose the local ripr setup (workspace, config, toolchains, paths).
 Usage: ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
 
 Options:
-  --root PATH   Diagnose the selected workspace (defaults to `.`).
+  --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would
+                use: the current directory, then the enclosing workspace or
+                package, or the git top level; `--root .` pins this directory.
   --json        Emit the core checks as stable JSON and use the same exit status.
   --timings     With --json, include the volatile timing fields (elapsed_ms,
                 segments). Default --json output is byte-stable across runs
@@ -1788,12 +2229,16 @@ Options:
                directory).
   --format F   human (default; text is an alias) or agent. agent prints the selected finding as
                compact `check --format agent` lines (one record, its related
-               test, and an explicit done=/open=/stop= terminal line plus
-               next=<ripr context command>), static advisory only. For the
+               test, owner=/before= lines, and an explicit done=/open=/stop=
+               terminal line plus next=<ripr context command> when the JSON
+               packet holds more), static advisory only. For the
                JSON packet use `ripr context --at <finding-id>`.
   --quiet      Suppress analysis progress and heartbeats on stderr, like
                `ripr check --quiet`. Does not change stdout, exit codes, or
                error reporting.
+  --base REV   Compare against this revision, as in `ripr check --base`.
+               Not combinable with --diff unless --from is also given.
+  --diff PATH  Read a diff file instead of running git diff (`-` = stdin).
   --committed  Analyze committed history only (base...HEAD), even when the
                working tree is dirty. Not combinable with --worktree, --diff
                or --from. Without a supplied scope, dirty repositories use
@@ -1945,10 +2390,20 @@ Options:
   --actor KIND          Who recorded this: human, agent, or unknown. Default unknown.
   --review STATUS       unreviewed (default), reviewed_accepted, or reviewed_rejected.
   --review-actor KIND   Required when --review is not unreviewed.
-  --reason CODE         Closed taxonomy (useful_actionable, useful_limitation,
-                        wrong_target, wrong_discriminator, false_actionable,
-                        unclear_explanation, too_slow, intentional_defensive_code,
-                        other, ...). `other` requires --note and --judgment.
+  --reason CODE         Closed taxonomy of 25 codes:
+                        useful_actionable, useful_limitation,
+                        correct_target, correct_discriminator,
+                        clear_explanation, wrong_target,
+                        wrong_discriminator, false_actionable,
+                        duplicate_item, already_covered,
+                        incorrect_causal_attribution, stale_result,
+                        missing_context, ambiguous_target,
+                        unclear_explanation, verify_command_failed,
+                        receipt_command_failed, route_too_broad,
+                        too_slow, too_noisy, unsupported_workflow,
+                        intentional_defensive_code,
+                        intentional_low_grip, manual_review_preferred,
+                        other. `other` requires --note and --judgment.
   --judgment CLASS      Required for --reason other. Must match the reason class
                         otherwise.
   --note TEXT           Optional bounded note (1024 bytes). Fail-closed on known
@@ -2019,11 +2474,16 @@ Examples:
 Shared help for `ripr first-pr`, `ripr start-here`.
 
 ```text
-Create the start-here packet for one PR from existing RIPR artifacts.
-By default first-pr runs no analysis: it prints the next command for a missing
-artifact. Pass --run-chain to have it run the missing-artifact chain itself.
+Summarize what to fix in one PR from existing ripr reports.
 
-Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>] [--check-output <path>] [--gap-ledger <path>] [--first-action <path>] [--review-comments <path>] [--agent-packet <path>] [--gate-decision <path>] [--receipts-dir <path>] [--out-dir <path>] [--check] [--run-chain]
+Answers "what should I do first on this PR?" first-pr reads reports that
+earlier ripr commands wrote (check output, the gap list, review comments,
+receipts) and writes one start-here page (the start-here packet:
+start-here.md and start-here.json), naming a single next step. A gap is
+changed behavior that no current test appears to check. By default first-pr runs no analysis: for a missing report
+it prints the command that creates it. Pass --run-chain to run those commands.
+
+Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>] [--check-output <path>] [--gap-ledger <path>] [--first-action <path>] [--review-comments <path>] [--agent-packet <path>] [--gate-decision <path>] [--receipts-dir <path>] [--output-dir <path>] [--check] [--run-chain]
 
 Options:
   --root <path>              Workspace root. Defaults to .
@@ -2031,42 +2491,44 @@ Options:
                              `ripr check`: origin/HEAD, then origin/main,
                              origin/master, main, and master.
   --head <rev>               PR head revision. Defaults to HEAD.
-  --check-output <path>      Existing `ripr check --json` output to derive the gap ledger from.
+  --check-output <path>      Existing `ripr check --json` output to build the gap list from.
                              Without --run-chain, first-pr never runs analysis itself.
-  --gap-ledger <path>        Gap-decision ledger JSON. Defaults to target/ripr/reports/gap-decision-ledger.json.
+  --gap-ledger <path>        Gap list (gap-decision ledger) JSON. Defaults to target/ripr/reports/gap-decision-ledger.json.
   --first-action <path>      First-useful-action JSON. Defaults to target/ripr/reports/first-useful-action.json.
   --review-comments <path>   Review-comments JSON. Defaults to target/ripr/review/comments.json.
-  --agent-packet <path>      Agent packet JSON. Defaults to target/ripr/workflow/agent-packet.json.
+  --agent-packet <path>      Agent handoff JSON. Defaults to target/ripr/workflow/agent-packet.json.
   --gate-decision <path>     Gate-decision JSON. Defaults to target/ripr/reports/gate-decision.json.
-  --receipts-dir <path>      Receipt directory. Defaults to target/ripr/receipts.
-  --out-dir <path>           Output directory. Defaults to target/ripr/reports.
-  --check                    Verify the existing start-here packet is up to date.
-  --run-chain                Opt in to running the missing-artifact chain first: the repo-exposure
-                             report (a `ripr check` run on a Python or TypeScript root without a
-                             Cargo manifest), the gap ledger, then the review cards, each only when missing
-                             and each exactly the command first-pr prints, with the resolved
-                             --base and --head. This runs analysis (cost scales with the repository),
-                             writes the missing artifacts (by default under target/ripr/) and
-                             uses no network. The first failing step stops the chain with exit 2 and
-                             no start-here packet is written from partial artifacts. Cannot be
-                             combined with --check or --check-output.
+  --receipts-dir <path>      Directory of repair receipts (before/after records). Defaults to target/ripr/receipts.
+  --output-dir <path>        Output directory. Defaults to target/ripr/reports.
+  --check                    Verify the existing start-here page is up to date; write nothing.
+  --run-chain                Run the commands for missing reports first, each only when its
+                             report is missing and each exactly the command first-pr prints,
+                             with the resolved --base and --head: the repo-exposure report (a
+                             `ripr check` run on a Python or TypeScript root without a Cargo
+                             manifest), the gap list, then the review cards. This runs analysis
+                             (cost scales with the repository), writes the missing reports (by
+                             default under target/ripr/) and uses no network. The first failing
+                             step stops with exit 2 and no start-here page is written from
+                             partial reports. Cannot be combined with --check or --check-output.
 
 Exit status:
-  0  the start-here packet was written, or --check found a current, unblocked packet
-  2  usage error, unresolvable input, or --check found a missing, stale or malformed packet,
-     or a current packet that records a blocked state (wrong root, missing or malformed artifacts)
-  Write mode exits 0 after composing a packet, including a recovery packet; read its
+  0  the start-here page was written, or --check found a current, unblocked page
+  2  usage error, unresolvable input, or --check found a missing, stale or malformed page,
+     or a current page that records a blocked state (wrong root, missing or malformed reports)
+  Write mode exits 0 after composing a page, including a recovery page; read its
   State line (or the JSON `selected.output_state`), or run --check, to gate on
-  the packet state.
+  the page state.
 
 Start-here language:
   - start here: open target/ripr/reports/start-here.md first when it exists
-  - safe next action: repair one named gap, regenerate missing evidence, or stop on no-action
-  - missing artifact / stale evidence / wrong root / malformed artifact: fail closed before repair work
-  - no actionable gap: advisory no-action, not runtime adequacy or mutation proof
-  - preview-limited evidence: syntax-first and advisory, with static limits before repair language
+  - safe next action: fix one named gap, regenerate a missing report, or stop because nothing needs doing
+  - missing artifact / stale evidence / wrong root / malformed artifact: a report is absent, out of date,
+    from another directory or unreadable; first-pr stops before suggesting any fix
+  - no actionable gap: nothing to fix was found; advisory, not a promise that the tests catch every bug
+  - preview-limited evidence: from a syntax-only preview analysis; advisory, with its limits stated before any fix
   - receipt lifecycle: receipt_missing, receipt_found, receipt_stale, receipt_gap_mismatch, receipt_movement_improved, receipt_movement_unchanged, receipt_not_applicable
-  - verify command / receipt command / receipt path: static movement proof rail
+  - verify command / receipt command / receipt path: the commands that recheck a fix and record its
+    before/after result, and where that record is written
 
 Examples:
   ripr first-pr --root . --base BASE --head HEAD
@@ -2074,14 +2536,40 @@ Examples:
 
 ### gate
 
-Shared help for `ripr gate`, `ripr gate evaluate`.
+Shared help for `ripr gate`, `ripr gate check`, `ripr gate evaluate`.
 
 ```text
 Evaluate the optional pass/fail gate against existing PR guidance (advisory unless explicitly enabled).
 
 Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [--out-md PATH] [further inputs: see Options below]
+       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]... [--labels-json PATH] [check options: see below]
 
-Options:
+`gate check` is the one-command CI gate: it runs `ripr review-comments` for
+--base..--head, then `gate evaluate` over the guidance it wrote, and exits like
+`gate evaluate`: 0 pass/advisory/acknowledged, 3 blocked, 2 config_error. It
+defaults to --mode acknowledgeable, so an eligible new gap blocks unless the PR
+carries the waiver label. If review-comments cannot complete, the previous
+guidance document is not reused: the decision is config_error (exit 2).
+
+Check options:
+  --base REV                          Required. Base revision of the change, for example origin/main.
+  --head REV                          Head revision. Defaults to HEAD.
+  --timeout-ms N                      Passed to review-comments.
+  --suppression-policy PATH           Passed to review-comments; suppressed seams are non-blocking.
+  --guidance-out PATH                 Guidance JSON path. Defaults to target/ripr/review/comments.json under --root.
+                                      Any existing file there (and its .md) is removed before the
+                                      run, and again if review-comments fails.
+  --mode MODE                         Same modes as gate evaluate, but defaults to acknowledgeable.
+  --root, --label, --labels-json, --acknowledgement-label, --exception-policy,
+  --acknowledgements, --baseline, --out, --out-md
+                                      As for gate evaluate.
+
+gate check produces its own guidance, so it does not accept --pr-guidance,
+--gap-ledger or the other evaluate-only inputs (--repo-exposure, --sarif-policy,
+--agent-verify, --agent-receipt, --recommendation-calibration, --mutation-calibration);
+run review-comments and gate evaluate yourself to supply them.
+
+Evaluate options:
   --root PATH                         Workspace root. Must be an existing directory. Defaults to current directory.
   --repo-exposure PATH                Optional repo-exposure JSON input.
   --pr-guidance PATH                  Optional PR guidance JSON from `ripr review-comments`.
@@ -2104,11 +2592,10 @@ Options:
                                       ledger is a config_error (fail-closed).
   --acknowledgements PATH             Optional structured acknowledgement ledger (TOML,
                                       schema_version = 1). Scoped rows bind to canonical_gap_id;
-                                      legacy labels retain global compatibility disclosure
-                                      (#1966).
+                                      legacy labels retain global compatibility disclosure.
   --mode MODE                         visible-only, acknowledgeable, baseline-check, or calibrated-gate. Defaults to visible-only.
   --acknowledgement-label LABEL       Repeatable acknowledgement label. Defaults to ripr-waive.
-  --out PATH                          JSON output path. Defaults to target/ripr/reports/gate-decision.json.
+  --out PATH                          JSON output path. Defaults to target/ripr/reports/gate-decision.json under --root.
   --out-md PATH                       Markdown output path. Defaults to --out with .md extension.
 
 The gate evaluator is read-only policy over existing RIPR evidence. It writes
@@ -2128,9 +2615,18 @@ the visible-only default records evidence without blocking, after a completed
 evaluation. Missing-input usage errors and `config_error` reports stay quiet.
 An explicit `--mode visible-only` is quiet; blocking modes remain opt-in.
 
+Reading the status: visible-only never blocks on findings, so a completed
+visible-only run reads `advisory` (or `blocked` on an exception-policy
+violation), including a run that recorded nothing; the Markdown report says so
+when that is the case. `pass` is reachable only in an enforcing mode
+(acknowledgeable, baseline-check, calibrated-gate). In visible-only, read the
+`summary` counts and `warnings`, not `status`, to tell whether anything was
+found.
+
 Examples:
   ripr gate
   ripr gate evaluate --pr-guidance PATH
+  ripr gate check --base origin/main
 ```
 
 ### help
@@ -2169,7 +2665,7 @@ What are you trying to do?
   Compose PR evidence   ripr first-pr --root . --base BASE --head HEAD
   Work in an editor     ripr lsp --stdio (started by your editor)
   Adopt advisory CI     ripr init --ci github
-  Wire up your agent    ripr init --agents all   (docs/AGENT_QUICKSTART.md)
+  Wire up your agent    ripr init --agents all
 
 More:
   ripr help <command>    Options for one command.
@@ -2178,10 +2674,10 @@ More:
 
 Exit codes: 0 completed, 2 could not complete (usage, configuration, or
 operational error), 3 ripr declined: a blocking result, or a request it will
-not run (the output says why), 130 interrupted standalone check. Full
-contract: docs/EXIT_CODES.md.
-Global flags: -v, --verbose   Extra pipeline diagnostics on stderr: analyzed
-languages, mode, and counts (any position, except on `ripr help --json`).
+not run (the output says why), 130 interrupted standalone check.
+Full contract: https://github.com/EffortlessMetrics/ripr/blob/main/docs/EXIT_CODES.md
+Global flags: -v, --verbose   Extra pipeline diagnostics on stderr: timings and
+verdict reasons (any position but `help --json`). RIPR_VERBOSE=1 is stderr-only.
 
 ripr reads your changed code, imagines small bugs in it, and checks whether
 your tests would likely catch them. It does not run mutants or your tests and
@@ -2246,7 +2742,6 @@ Options:
                    and an edited section is kept unless --force refreshes it.
                    A symlink, an unreadable file or an unterminated marker is
                    refused. With cursor, --mcp also writes .cursor/mcp.json.
-                   Guide: docs/AGENT_QUICKSTART.md.
   --dry-run       Show the plan and the file bodies without writing anything.
                    Resolves the same preconditions as the real run, so it
                    fails the same way (existing file without --force, root
@@ -2349,18 +2844,15 @@ The MCP surface is read-only. It exposes tools `ripr_workspace_status`,
 `ripr://snapshot/{snapshot_id}`, `ripr://gap/{canonical_id}`,
 `ripr://gap/{canonical_id}/limitation`, `ripr://repair-attempt/{attempt_id}`, `ripr://receipt/{receipt_id}`, and
 `ripr://repair-card/{canonical_id}`.
-`ripr_refresh` analyzes the committed default-branch diff by default through
-the shared check authority; its optional `base` argument selects another
-revision. By default, staged and unstaged tracked edits and untracked files
-are outside the analyzed scope. Opt in with `source: "worktree"` to include
-saved staged and unstaged tracked edits; unsaved buffers and untracked files
-remain outside. Worktree cards require established producer custody; otherwise
-withheld with the cause. Readiness depends on per-item gates. Refresh after
-edits. Its warm cache lives under the root's `target/ripr/`.
-`ripr check` defaults to the working tree
-when staged or unstaged tracked edits exist; shared check authority does not
-mean identical input. Use `ripr check --committed` for committed input, or
-`ripr check --worktree --format json` for saved tracked edits outside MCP.
+`ripr_refresh` analyzes the default-branch diff through the shared check
+authority; its optional `base` argument selects another revision. Like
+`ripr check`, it reads saved staged and unstaged tracked edits when any exist
+and committed input otherwise; `source: "committed"` or `source: "worktree"`
+forces one; unsaved buffers and untracked files remain outside. Worktree cards
+require established producer custody; otherwise withheld with the cause.
+Readiness depends on per-item gates. Refresh after edits. Its warm cache lives
+under the root's `target/ripr/`. Outside MCP, `ripr check --committed` reads
+committed input and `ripr check --worktree --format json` saved tracked edits.
 Gap tools read their captured snapshot and never re-run analysis.
 `ripr_list_repair_attempts` discovers durable CLI attempts before or after
 refresh, with bounded inventory-bound pages; it never creates the store.
@@ -2460,7 +2952,7 @@ Progress:
   `still active after <elapsed class>` heartbeats, exactly as `ripr check`
   reports them, including `processed_<n>_of_<total>` once the inventory has
   an honest seam denominator. Non-TTY / CI output is newline-delimited with
-  no control sequences; stdout and the pilot packet stay byte-clean. When
+  no control sequences and starts after the first 2s of a run; stdout and the pilot packet stay byte-clean. When
   the default timeout passes, the same run continues under the same progress
   stream. `--quiet` turns this stream off.
 
@@ -2512,7 +3004,7 @@ Timeout exit-code contract: a timeout partial run still exits 0 — the packet,
 not the exit code, is the verdict, and a stderr line discloses this at the
 time it happens. CI must gate on pilot-summary.json's top-level `status`
 field (`complete` vs `partial`), never on the exit code alone, or a timed-out
-run reads as success (#9368).
+run reads as success.
 
 Examples:
   ripr pilot --root .
@@ -2559,7 +3051,7 @@ Current inputs contain exposure or ledger evidence only. They do not establish
 complete test-efficiency measurement, bind that evidence to current candidate
 bytes, or dispose of blocked and unsupported scope. Known actionable counts remain informational; complete unresolved debt
 and candidate authority remain indeterminate, so --check cannot pass from these
-inputs. No ripr command produces the missing inputs yet (tracked in #7222), so
+inputs. No ripr command produces the missing inputs yet, so
 these receipts stay indeterminate until that lands. This command does not scan a
 repository or turn raw seams into debt.
 
@@ -2629,7 +3121,7 @@ Promotion options:
 Preview promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
   --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
+  --class CLASS                         Preview evidence class under review (letters, digits, _ or -), for example boundary_gap.
   --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
   --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
@@ -2650,24 +3142,33 @@ Suppression health options:
 The policy readiness report is read-only advisory governance over explicit
 existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
 baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+language evidence stays visible and advisory by default.
+
+The policy operations report composes existing policy artifacts into current
+ceiling, next safe action, safe/not-safe promotion modes, blockers, and input
+health without promoting anything.
+
+The policy history report shows whether readiness, waivers, suppressions,
+baseline debt, calibration, and preview boundaries are improving or decaying
+without appending history unless `--out-jsonl` is supplied.
+
+The policy promotion packet reads policy operations plus optional policy
+history and writes manual-review promotion evidence without changing config.
+
+The preview promotion packet writes default blocked evidence accounting for
+TypeScript and Python preview classes while keeping preview evidence visible,
+advisory, non-gating, outside RIPR Zero, and outside calibrated confidence
+until a later explicit policy is reviewed.
+
+The waiver-aging report keeps repeated waivers visible as repair or
+policy-review signals.
+
+The suppression-health report flags durable exception metadata gaps while
+keeping suppressed findings visible.
+
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
   ripr policy history --current target/ripr/reports/policy-operations.json
@@ -2686,39 +3187,8 @@ Examples:
 ```text
 Append a policy-history record and render the history view.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
-
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
+Usage:
+  ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
 
 History options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -2730,65 +3200,18 @@ History options:
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
   --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
 
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
+The policy history report shows whether readiness, waivers, suppressions,
+baseline debt, calibration, and preview boundaries are improving or decaying
+without appending history unless `--out-jsonl` is supplied.
 
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
-
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
-
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
-
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
   ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
-  ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-operations
@@ -2798,26 +3221,8 @@ Examples:
 ```text
 Compose the policy-operations view over readiness inputs.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
+Usage:
+  ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
 
 Operations options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -2832,75 +3237,18 @@ Operations options:
   --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
 
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
+The policy operations report composes existing policy artifacts into current
+ceiling, next safe action, safe/not-safe promotion modes, blockers, and input
+health without promoting anything.
 
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
-
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
-
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
-
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
-
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
   ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
-  ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-preview-promote
@@ -2910,109 +3258,30 @@ Examples:
 ```text
 Render a preview-promotion evidence view for a language class.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
-
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
-
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
-
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
+Usage:
+  ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
 
 Preview promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
   --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
+  --class CLASS                         Preview evidence class under review (letters, digits, _ or -), for example boundary_gap.
   --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
   --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
 
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
+The preview promotion packet writes default blocked evidence accounting for
+TypeScript and Python preview classes while keeping preview evidence visible,
+advisory, non-gating, outside RIPR Zero, and outside calibrated confidence
+until a later explicit policy is reviewed.
 
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
-
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
   ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
-  ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-promote
@@ -3022,49 +3291,8 @@ Examples:
 ```text
 Render a promotion view for the next policy mode.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
-
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
-
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
+Usage:
+  ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
 
 Promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3074,57 +3302,17 @@ Promotion options:
   --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
 
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
+The policy promotion packet reads policy operations plus optional policy
+history and writes manual-review promotion evidence without changing config.
 
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
-
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
-
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
   ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
-  ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-readiness
@@ -3134,13 +3322,8 @@ Examples:
 ```text
 Project policy readiness from gate and baseline artifacts.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
+Usage:
+  ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
 
 Readiness options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3155,88 +3338,19 @@ Readiness options:
   --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
 
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
-
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
-
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
-
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
-
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
-
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
-
 The policy readiness report is read-only advisory governance over explicit
 existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
 baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+language evidence stays visible and advisory by default.
+
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
   ripr policy readiness
-  ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-suppression-health
@@ -3246,72 +3360,8 @@ Examples:
 ```text
 Audit suppression declarations for stale or uncovered entries.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
-
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
-
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
-
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
-
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
-
-Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
+Usage:
+  ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
 
 Suppression health options:
   --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
@@ -3319,36 +3369,17 @@ Suppression health options:
   --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
 
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+The suppression-health report flags durable exception metadata gaps while
+keeping suppressed findings visible.
+
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
   ripr policy suppression-health --root .
-  ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### policy-waiver-aging
@@ -3358,65 +3389,8 @@ Examples:
 ```text
 Project waiver-aging health from the PR evidence ledger.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
-
-Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
-
-Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
-  --waiver-aging PATH                   Optional waiver-aging JSON.
-  --suppression-health PATH             Optional suppression-health JSON.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON.
-  --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
-  --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
-
-History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
-  --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
-
-Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
-
-Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
+Usage:
+  ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
 
 Waiver aging options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3425,42 +3399,17 @@ Waiver aging options:
   --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
 
-Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
+The waiver-aging report keeps repeated waivers visible as repair or
+policy-review signals.
 
-The policy readiness report is read-only advisory governance over explicit
-existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
-baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 
 Examples:
-  ripr policy history --current target/ripr/reports/policy-operations.json
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json
-  ripr policy preview-promote --language typescript --class boundary_gap
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json
-  ripr policy readiness
-  ripr policy suppression-health --root .
   ripr policy waiver-aging
+
+Run `ripr help policy` for every policy subcommand.
 ```
 
 ### pr-comments
@@ -3499,38 +3448,46 @@ default.
 Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
 
 Existing options:
+  --root PATH                 Workspace root. Defaults to current directory.
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
   --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
 
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--out-dir PATH]
+Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
 
 Summary options:
+  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
   --pull-request N            Pull request the summary comment belongs to.
   --head-sha SHA              Head commit the digest names.
   --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
   --run-url URL               https link to the workflow run, shown as the full-report link.
-  --out-dir PATH              Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
+  --output-dir PATH           Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
 
 `summary` renders one short digest of the changed-behavior findings and writes
 summary.tsv (method, endpoint, payload file, message; empty when there is
 nothing to post) plus summary-request.json. It updates the marked comment that
 github-actions[bot] posted earlier, even when the findings are gone, and posts
-nothing for a clean pull request. It does not call GitHub or read a token.
+nothing for a clean pull request. It reads RIPR_GATE_MODE and the gate's
+target/ripr/reports/gate-decision.json: a blocked or misconfigured gate, or an
+unknown mode, is stated first, and a mode that can fail the job replaces the
+advisory footer. It does not call GitHub or read a token.
 
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--out-dir PATH]
+Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
 
 Requests options:
+  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
   --pull-request N            Pull request the review is posted on.
   --head-sha SHA              Head commit the review comments are placed on.
   --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-dir PATH              Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
+  --output-dir PATH           Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
 
-`existing` keeps only marked comments that github-actions[bot] posted.
+`existing` keeps only marked comments that github-actions[bot] posted. It
+does not call GitHub or read a token.
+
 `requests` writes one JSON payload per call and requests.tsv, one line per
 call in order: method, endpoint after repos/OWNER/REPO/, payload file, and the
 message to print once the call succeeds. An unsafe plan writes no requests
-and prints why. Neither command calls GitHub or reads a token; the generated
+and prints why. It does not call GitHub or read a token; the generated
 workflow's comment steps hold GH_TOKEN and run `gh api`.
 
 Examples:
@@ -3547,74 +3504,21 @@ Examples:
 ```text
 Turn a pull request's paginated review comments into existing RIPR comment metadata.
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
-
-Plan options:
-  --root PATH                 Workspace root label. Defaults to current directory.
-  --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
-  --existing-comments PATH    Optional existing RIPR comment metadata.
-  --mode MODE                 off, plan, or inline. Defaults to off.
-  --pull-request N            Pull request number for inline safety checks.
-  --event-name NAME           GitHub event name, usually pull_request.
-  --head-repo OWNER/REPO      Pull request head repository.
-  --base-repo OWNER/REPO      Pull request base repository.
-  --token-available           Mark a pull-request write token as available.
-  --no-token                  Mark the token as unavailable. This is the default.
-  --write-permission          Mark pull-request write permission as available. This is the default.
-  --no-write-permission       Mark pull-request write permission as unavailable.
-  --max-inline-comments N     Maximum publishable inline comments. Defaults to 3.
-  --out PATH                  JSON output path. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-md PATH               Markdown output path. Defaults to target/ripr/review/comment-publish-plan.md.
-
-The PR comments plan is a read-only advisory projection over existing
-`ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
-publisher, but it never posts comments, calls GitHub, edits source, generates
-tests, runs mutation testing, changes gate authority, or makes CI blocking by
-default.
-
-Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
+Usage:
+  ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
 
 Existing options:
+  --root PATH                 Workspace root. Defaults to current directory.
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
   --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
 
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--out-dir PATH]
-
-Summary options:
-  --pull-request N            Pull request the summary comment belongs to.
-  --head-sha SHA              Head commit the digest names.
-  --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
-  --run-url URL               https link to the workflow run, shown as the full-report link.
-  --out-dir PATH              Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
-
-`summary` renders one short digest of the changed-behavior findings and writes
-summary.tsv (method, endpoint, payload file, message; empty when there is
-nothing to post) plus summary-request.json. It updates the marked comment that
-github-actions[bot] posted earlier, even when the findings are gone, and posts
-nothing for a clean pull request. It does not call GitHub or read a token.
-
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--out-dir PATH]
-
-Requests options:
-  --pull-request N            Pull request the review is posted on.
-  --head-sha SHA              Head commit the review comments are placed on.
-  --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-dir PATH              Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
-
-`existing` keeps only marked comments that github-actions[bot] posted.
-`requests` writes one JSON payload per call and requests.tsv, one line per
-call in order: method, endpoint after repos/OWNER/REPO/, payload file, and the
-message to print once the call succeeds. An unsafe plan writes no requests
-and prints why. Neither command calls GitHub or reads a token; the generated
-workflow's comment steps hold GH_TOKEN and run `gh api`.
+`existing` keeps only marked comments that github-actions[bot] posted. It
+does not call GitHub or read a token.
 
 Examples:
   ripr pr-comments existing --root .
-  ripr pr-comments plan --pr-guidance target/ripr/review/comments.json
-  ripr pr-comments requests --root . --pull-request 7 --head-sha 0123abcd
-  ripr pr-comments summary --root . --pull-request 7 --head-sha 0123abcd --raw -
+
+Run `ripr help pr-comments` for every pr-comments subcommand.
 ```
 
 ### pr-comments-plan
@@ -3624,7 +3528,8 @@ Examples:
 ```text
 Plan create/update/keep/delete operations for PR comments.
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
+Usage:
+  ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
 
 Plan options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -3650,48 +3555,10 @@ publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.
 
-Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
-
-Existing options:
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
-  --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
-
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--out-dir PATH]
-
-Summary options:
-  --pull-request N            Pull request the summary comment belongs to.
-  --head-sha SHA              Head commit the digest names.
-  --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
-  --run-url URL               https link to the workflow run, shown as the full-report link.
-  --out-dir PATH              Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
-
-`summary` renders one short digest of the changed-behavior findings and writes
-summary.tsv (method, endpoint, payload file, message; empty when there is
-nothing to post) plus summary-request.json. It updates the marked comment that
-github-actions[bot] posted earlier, even when the findings are gone, and posts
-nothing for a clean pull request. It does not call GitHub or read a token.
-
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--out-dir PATH]
-
-Requests options:
-  --pull-request N            Pull request the review is posted on.
-  --head-sha SHA              Head commit the review comments are placed on.
-  --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-dir PATH              Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
-
-`existing` keeps only marked comments that github-actions[bot] posted.
-`requests` writes one JSON payload per call and requests.tsv, one line per
-call in order: method, endpoint after repos/OWNER/REPO/, payload file, and the
-message to print once the call succeeds. An unsafe plan writes no requests
-and prints why. Neither command calls GitHub or reads a token; the generated
-workflow's comment steps hold GH_TOKEN and run `gh api`.
-
 Examples:
-  ripr pr-comments existing --root .
   ripr pr-comments plan --pr-guidance target/ripr/review/comments.json
-  ripr pr-comments requests --root . --pull-request 7 --head-sha 0123abcd
-  ripr pr-comments summary --root . --pull-request 7 --head-sha 0123abcd --raw -
+
+Run `ripr help pr-comments` for every pr-comments subcommand.
 ```
 
 ### pr-comments-requests
@@ -3701,74 +3568,26 @@ Examples:
 ```text
 Write the GitHub API requests that publish a safe inline-comment plan.
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
-
-Plan options:
-  --root PATH                 Workspace root label. Defaults to current directory.
-  --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
-  --existing-comments PATH    Optional existing RIPR comment metadata.
-  --mode MODE                 off, plan, or inline. Defaults to off.
-  --pull-request N            Pull request number for inline safety checks.
-  --event-name NAME           GitHub event name, usually pull_request.
-  --head-repo OWNER/REPO      Pull request head repository.
-  --base-repo OWNER/REPO      Pull request base repository.
-  --token-available           Mark a pull-request write token as available.
-  --no-token                  Mark the token as unavailable. This is the default.
-  --write-permission          Mark pull-request write permission as available. This is the default.
-  --no-write-permission       Mark pull-request write permission as unavailable.
-  --max-inline-comments N     Maximum publishable inline comments. Defaults to 3.
-  --out PATH                  JSON output path. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-md PATH               Markdown output path. Defaults to target/ripr/review/comment-publish-plan.md.
-
-The PR comments plan is a read-only advisory projection over existing
-`ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
-publisher, but it never posts comments, calls GitHub, edits source, generates
-tests, runs mutation testing, changes gate authority, or makes CI blocking by
-default.
-
-Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
-
-Existing options:
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
-  --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
-
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--out-dir PATH]
-
-Summary options:
-  --pull-request N            Pull request the summary comment belongs to.
-  --head-sha SHA              Head commit the digest names.
-  --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
-  --run-url URL               https link to the workflow run, shown as the full-report link.
-  --out-dir PATH              Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
-
-`summary` renders one short digest of the changed-behavior findings and writes
-summary.tsv (method, endpoint, payload file, message; empty when there is
-nothing to post) plus summary-request.json. It updates the marked comment that
-github-actions[bot] posted earlier, even when the findings are gone, and posts
-nothing for a clean pull request. It does not call GitHub or read a token.
-
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--out-dir PATH]
+Usage:
+  ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
 
 Requests options:
+  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
   --pull-request N            Pull request the review is posted on.
   --head-sha SHA              Head commit the review comments are placed on.
   --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-dir PATH              Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
+  --output-dir PATH           Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
 
-`existing` keeps only marked comments that github-actions[bot] posted.
 `requests` writes one JSON payload per call and requests.tsv, one line per
 call in order: method, endpoint after repos/OWNER/REPO/, payload file, and the
 message to print once the call succeeds. An unsafe plan writes no requests
-and prints why. Neither command calls GitHub or reads a token; the generated
+and prints why. It does not call GitHub or read a token; the generated
 workflow's comment steps hold GH_TOKEN and run `gh api`.
 
 Examples:
-  ripr pr-comments existing --root .
-  ripr pr-comments plan --pr-guidance target/ripr/review/comments.json
   ripr pr-comments requests --root . --pull-request 7 --head-sha 0123abcd
-  ripr pr-comments summary --root . --pull-request 7 --head-sha 0123abcd --raw -
+
+Run `ripr help pr-comments` for every pr-comments subcommand.
 ```
 
 ### pr-comments-summary
@@ -3778,74 +3597,31 @@ Examples:
 ```text
 Write the request that posts or updates the one PR summary comment.
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
-
-Plan options:
-  --root PATH                 Workspace root label. Defaults to current directory.
-  --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
-  --existing-comments PATH    Optional existing RIPR comment metadata.
-  --mode MODE                 off, plan, or inline. Defaults to off.
-  --pull-request N            Pull request number for inline safety checks.
-  --event-name NAME           GitHub event name, usually pull_request.
-  --head-repo OWNER/REPO      Pull request head repository.
-  --base-repo OWNER/REPO      Pull request base repository.
-  --token-available           Mark a pull-request write token as available.
-  --no-token                  Mark the token as unavailable. This is the default.
-  --write-permission          Mark pull-request write permission as available. This is the default.
-  --no-write-permission       Mark pull-request write permission as unavailable.
-  --max-inline-comments N     Maximum publishable inline comments. Defaults to 3.
-  --out PATH                  JSON output path. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-md PATH               Markdown output path. Defaults to target/ripr/review/comment-publish-plan.md.
-
-The PR comments plan is a read-only advisory projection over existing
-`ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
-publisher, but it never posts comments, calls GitHub, edits source, generates
-tests, runs mutation testing, changes gate authority, or makes CI blocking by
-default.
-
-Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
-
-Existing options:
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
-  --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
-
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--out-dir PATH]
+Usage:
+  ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
 
 Summary options:
+  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
   --pull-request N            Pull request the summary comment belongs to.
   --head-sha SHA              Head commit the digest names.
   --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
   --run-url URL               https link to the workflow run, shown as the full-report link.
-  --out-dir PATH              Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
+  --output-dir PATH           Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
 
 `summary` renders one short digest of the changed-behavior findings and writes
 summary.tsv (method, endpoint, payload file, message; empty when there is
 nothing to post) plus summary-request.json. It updates the marked comment that
 github-actions[bot] posted earlier, even when the findings are gone, and posts
-nothing for a clean pull request. It does not call GitHub or read a token.
-
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--out-dir PATH]
-
-Requests options:
-  --pull-request N            Pull request the review is posted on.
-  --head-sha SHA              Head commit the review comments are placed on.
-  --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-dir PATH              Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
-
-`existing` keeps only marked comments that github-actions[bot] posted.
-`requests` writes one JSON payload per call and requests.tsv, one line per
-call in order: method, endpoint after repos/OWNER/REPO/, payload file, and the
-message to print once the call succeeds. An unsafe plan writes no requests
-and prints why. Neither command calls GitHub or reads a token; the generated
-workflow's comment steps hold GH_TOKEN and run `gh api`.
+nothing for a clean pull request. It reads RIPR_GATE_MODE and the gate's
+target/ripr/reports/gate-decision.json: a blocked or misconfigured gate, or an
+unknown mode, is stated first, and a mode that can fail the job replaces the
+advisory footer. It does not call GitHub or read a token.
 
 Examples:
-  ripr pr-comments existing --root .
-  ripr pr-comments plan --pr-guidance target/ripr/review/comments.json
-  ripr pr-comments requests --root . --pull-request 7 --head-sha 0123abcd
   ripr pr-comments summary --root . --pull-request 7 --head-sha 0123abcd --raw -
+
+Run `ripr help pr-comments` for every pr-comments subcommand.
 ```
 
 ### pr-evidence
@@ -4095,12 +3871,13 @@ Options:
   --current-head SHA    Optional 40-character hex SHA asserted as the repository
                         HEAD at write time. When --root is also provided, the
                         receipt writer validates this sha against the actual git
-                        HEAD at that root and rejects mismatches (#1941).
+                        HEAD at that root and rejects mismatches.
   --root PATH           Repository root for git HEAD validation. When provided
                         alongside --current-head, the writer resolves the actual
                         git rev-parse HEAD and rejects if the caller-provided
                         sha does not match. Without --root, --current-head is
-                        format-checked only.
+                        compared against the HEAD of the repository in the
+                        current directory.
   --out PATH            Write receipt JSON to this path. When omitted, writes to
                         target/ripr/receipts/<canonical_gap_id>.json with
                         filename-unsafe characters (`:`, etc.) percent-encoded
@@ -4127,7 +3904,7 @@ Examples:
 ```text
 Start a repair attempt from a Rust gap, or select a gap to repair.
 
-Usage: ripr repair [<item>] [--root PATH] [--base REF] [--quiet]
+Usage: ripr repair [<item>] [--root PATH] [--base REF] [--json] [--quiet]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -4137,10 +3914,19 @@ Options:
                    `ripr check --base`. Without it, repair infers the base
                    the way `ripr check` does. Only for a start ripr picks;
                    not allowed with an item.
+  --json           Print the repair packet JSON, including
+                   `repair_attempt.attempt_id`, instead of the summary and
+                   card. A repeated start prints the existing attempt's
+                   status JSON. A refusal keeps its stderr prose and exit
+                   code and prints the `cli_refusal` JSON document on
+                   stdout with its reason `code` and `disposition`. An
+                   unknown flag prints that document beside its exit 2
+                   stderr prose.
   --quiet          Drop the start's progress narration and `wrote <path>`
-                   lines from stderr. Refusal prose, the attempt id and the
-                   next command stay. `RIPR_QUIET` (any value except empty,
-                   `0` or `false`) does the same.
+                   lines from stderr. Refusal prose, the attempt id, the
+                   next command and the warning to write output outside the
+                   repo stay. `RIPR_QUIET` (any value except empty, `0` or
+                   `false`) does the same.
 
 Without an item, repair starts only when exactly one repair-eligible gap
 is visible under the selected root. Several eligible gaps print a bounded
@@ -4183,8 +3969,8 @@ Write reviewer-first report projections from explicit artifacts.
 
 Usage:
   ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
   ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
@@ -4207,8 +3993,10 @@ Index options:
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
   --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
+  --quiet               Run every step with RIPR_QUIET=1, dropping their progress and `wrote <path>` lines.
 
 CI summary options:
+  --full                Preview the detailed report sections locally from the same artifacts.
   --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
   --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
   --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
@@ -4227,8 +4015,8 @@ Kani result options:
   --input PATH          Existing Kani native result JSON. Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
+  --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
+  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani-import.md under --root.
 
 TypeScript limitation options:
   --check-output PATH   Existing `ripr check --json` output to aggregate.
@@ -4262,8 +4050,10 @@ GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
 and automatic extension, and an invalid value is refused. Each step prints as
 a log group; an advisory step's failure is logged and the packet continues,
 while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
+PR guidance or SARIF render makes the command exit 2 after the rest of the
+packet is written. A gate that blocked, with no other required failure, exits
+3 instead, as `ripr gate evaluate` does. It reads no token and posts no PR
+comments.
 
 The CI summary prints the generated workflow's step summary as Markdown on
 stdout, from the artifacts earlier steps wrote. It reads only; it never runs
@@ -4303,6 +4093,12 @@ over explicit TypeScript-family preview audit corpus rows. It reports the
 bounded false-actionable rate for rows that must remain non-actionable and does
 not rerun analysis, execute TypeScript tests, edit source, generate tests, call
 providers, run mutation testing, change gates, or contribute badge authority.
+The corpus is a JSON object with `"schema_version": "0.1"`, `"kind": "typescript_preview_false_actionable_audit_corpus"`
+and a `"cases"` array. Each case needs the string fields id, language,
+risk_class, evidence_kind, disposition, gap_state, actionability_category,
+authority_boundary, source_fixture and source_finding_id, the boolean fields
+repair_packet_ready and must_remain_non_actionable, and may carry
+static_limit_kind.
 
 Examples:
   ripr reports ci-packet --root .
@@ -4322,72 +4118,12 @@ Examples:
 Run the generated CI workflow's RIPR steps and write its artifact packet.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
 
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
   --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
-
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
-
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
+  --quiet               Run every step with RIPR_QUIET=1, dropping their progress and `wrote <path>` lines.
 
 The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
 pilot, the agent-loop start, the PR diff capture and guidance, the inline
@@ -4402,56 +4138,15 @@ GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
 and automatic extension, and an invalid value is refused. Each step prints as
 a log group; an advisory step's failure is logged and the packet continues,
 while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
-
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
-
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
+PR guidance or SARIF render makes the command exit 2 after the rest of the
+packet is written. A gate that blocked, with no other required failure, exits
+3 instead, as `ripr gate evaluate` does. It reads no token and posts no PR
+comments.
 
 Examples:
   ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-ci-summary
@@ -4462,136 +4157,25 @@ Examples:
 Print the generated CI workflow's step summary from existing artifacts.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
-
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
 
 CI summary options:
+  --full                Preview the detailed report sections locally from the same artifacts.
   --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
   --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
   --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
   --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
   --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
 
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
-
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
-
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
 The CI summary prints the generated workflow's step summary as Markdown on
 stdout, from the artifacts earlier steps wrote. It reads only; it never runs
 analysis, edits source, or decides pass/fail, and a missing or malformed
 artifact prints its regeneration route instead of failing.
 
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
-
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
-
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
-
 Examples:
-  ripr reports ci-packet --root .
   ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-gap-ledger
@@ -4602,38 +4186,9 @@ Examples:
 Aggregate records, repo exposure, or check output into the gap decision ledger.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
   ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
-
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
 
 Gap ledger options:
   --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
@@ -4643,53 +4198,6 @@ Gap ledger options:
   --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
-
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
 The gap decision ledger command is a read-only advisory renderer for explicit
 GapRecord input, existing repo-exposure evidence records, or check-output
 repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
@@ -4698,40 +4206,10 @@ pass/fail authority, and does not rerun hidden analysis, publish comments,
 edit source, generate tests, call providers, run mutation testing, or change
 default CI blocking.
 
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
-
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
-
 Examples:
-  ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
   ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-index
@@ -4743,14 +4221,6 @@ Index the reports and review directories into one manifest.
 
 Usage:
   ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Index options:
   --root PATH           Workspace root label. Defaults to current directory.
@@ -4764,44 +4234,6 @@ Index options:
   --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
 
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
-
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
-
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
 The report-packet index is a read-only advisory map over explicit existing
 RIPR artifacts. It groups reports by reviewer use, names the start-here
 artifact, preserves gate-decision as the configured pass/fail authority,
@@ -4809,69 +4241,10 @@ lists missing expected surfaces with regeneration commands when known, and
 does not rerun analysis, edit source, generate tests, call providers, run
 mutation testing, publish inline comments, or make CI blocking by default.
 
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
-
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
-
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
-
 Examples:
-  ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
   ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-kani
@@ -4882,101 +4255,14 @@ Examples:
 Inspect a supplied Kani result with its source and configuration binding.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
-
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
-
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
 Kani result options:
   --input PATH          Existing Kani native result JSON. Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
-
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
+  --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
+  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani-import.md under --root.
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4991,27 +4277,10 @@ external_unattested: matching bytes do not authenticate verifier execution.
 Import does not run Kani, grant static exposure, issue a repair receipt, or
 establish specification adequacy.
 
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
-
 Examples:
-  ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
   ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-ts-false-actionable
@@ -5022,59 +4291,7 @@ Examples:
 Audit the TypeScript false-actionable corpus.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
-
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
-
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
-
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
-
-TypeScript limitation options:
-  --check-output PATH   Existing `ripr check --json` output to aggregate.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
 
 TypeScript false-actionable audit options:
   --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
@@ -5082,76 +4299,22 @@ TypeScript false-actionable audit options:
   --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
 
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
-
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
-
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
-
-The TypeScript limitation leaderboard is a read-only advisory renderer over
-explicit check JSON. It aggregates TypeScript-family preview limitation evidence
-by kind so operators can see the next analyzer backlog pressure. It does not
-rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, publish comments, change gates, or contribute
-badge authority.
-
 The TypeScript false-actionable audit report is a read-only advisory renderer
 over explicit TypeScript-family preview audit corpus rows. It reports the
 bounded false-actionable rate for rows that must remain non-actionable and does
 not rerun analysis, execute TypeScript tests, edit source, generate tests, call
 providers, run mutation testing, change gates, or contribute badge authority.
+The corpus is a JSON object with `"schema_version": "0.1"`, `"kind": "typescript_preview_false_actionable_audit_corpus"`
+and a `"cases"` array. Each case needs the string fields id, language,
+risk_class, evidence_kind, disposition, gap_state, actionability_category,
+authority_boundary, source_fixture and source_finding_id, the boolean fields
+repair_packet_ready and must_remain_non_actionable, and may carry
+static_limit_kind.
 
 Examples:
-  ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
   ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
-  ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### reports-ts-limitations
@@ -5162,114 +4325,13 @@ Examples:
 Project TypeScript limitation counts from a check output artifact.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
-
-Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
-  --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
-  --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
-  --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
-  --workflow-dir PATH   Directory containing workflow repair artifacts. Defaults to target/ripr/workflow.
-  --agent-dir PATH      Directory containing agent handoff artifacts. Defaults to target/ripr/agent.
-  --pilot-dir PATH      Directory containing pilot artifacts. Defaults to target/ripr/pilot.
-  --ci-dir PATH         Directory containing CI context artifacts. Defaults to target/ci.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/index.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/index.md.
-
-CI packet options:
-  --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
-  --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
-
-CI summary options:
-  --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
-  --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
-  --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
-  --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults to RIPR_COMMENT_MODE.
-
-Gap ledger options:
-  --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
-  --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
-  --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
-
-Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
-  --binding PATH        Source, configuration and native-artifact binding JSON. Required.
-  --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
 
 TypeScript limitation options:
   --check-output PATH   Existing `ripr check --json` output to aggregate.
   --root PATH           Workspace root label. Defaults to current directory.
   --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-limitations.json.
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-limitations.md.
-
-TypeScript false-actionable audit options:
-  --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
-  --out PATH            JSON output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.json.
-  --out-md PATH         Markdown output path. Defaults to target/ripr/reports/typescript-false-actionable-audit.md.
-
-The report-packet index is a read-only advisory map over explicit existing
-RIPR artifacts. It groups reports by reviewer use, names the start-here
-artifact, preserves gate-decision as the configured pass/fail authority,
-lists missing expected surfaces with regeneration commands when known, and
-does not rerun analysis, edit source, generate tests, call providers, run
-mutation testing, publish inline comments, or make CI blocking by default.
-
-The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
-pilot, the agent-loop start, the PR diff capture and guidance, the inline
-comment plan, SARIF and badge renders, the gate when RIPR_GATE_MODE is set,
-the policy and PR ledgers, start-here, the report index, and the PR guidance
-annotations. It reads the workflow settings (RIPR_GATE_MODE,
-RIPR_GATE_BASELINE, RIPR_COMMENT_MODE, RIPR_UPLOAD_SARIF) and the GitHub
-Actions run (GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_EVENT_PATH,
-GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
-(positive milliseconds) sets the pilot step's deadline as an explicit
-`ripr pilot --timeout-ms` hard limit; unset keeps pilot's default deadline
-and automatic extension, and an invalid value is refused. Each step prints as
-a log group; an advisory step's failure is logged and the packet continues,
-while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
-
-The CI summary prints the generated workflow's step summary as Markdown on
-stdout, from the artifacts earlier steps wrote. It reads only; it never runs
-analysis, edits source, or decides pass/fail, and a missing or malformed
-artifact prints its regeneration route instead of failing.
-
-The gap decision ledger command is a read-only advisory renderer for explicit
-GapRecord input, existing repo-exposure evidence records, or check-output
-repair findings. It normalizes supplied or derived gap records into JSON and Markdown,
-summarizes projection eligibility, preserves gate-decision as the configured
-pass/fail authority, and does not rerun hidden analysis, publish comments,
-edit source, generate tests, call providers, run mutation testing, or change
-default CI blocking.
-
-The Kani report imports existing native output and checks its supplied binding
-against the selected source root. Explicit input and output paths are relative
-to the invocation directory; only the default output paths are under --root.
-Each option may appear once. Reports must have distinct paths and cannot
-replace either input artifact or a checked source file. Malformed input or a
-binding mismatch refuses the import before reports are written. Exit 0 means
-the import completed, including when the retained native result reports
-failure. Inspect both the
-native outcome and its scope in the report. The supplied result remains
-external_unattested: matching bytes do not authenticate verifier execution.
-Import does not run Kani, grant static exposure, issue a repair receipt, or
-establish specification adequacy.
 
 The TypeScript limitation leaderboard is a read-only advisory renderer over
 explicit check JSON. It aggregates TypeScript-family preview limitation evidence
@@ -5278,20 +4340,10 @@ rerun analysis, execute TypeScript tests, edit source, generate tests, call
 providers, run mutation testing, publish comments, change gates, or contribute
 badge authority.
 
-The TypeScript false-actionable audit report is a read-only advisory renderer
-over explicit TypeScript-family preview audit corpus rows. It reports the
-bounded false-actionable rate for rows that must remain non-actionable and does
-not rerun analysis, execute TypeScript tests, edit source, generate tests, call
-providers, run mutation testing, change gates, or contribute badge authority.
-
 Examples:
-  ripr reports ci-packet --root .
-  ripr reports ci-summary --root . --base-ref main >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger --check-output target/ripr/reports/check.json
-  ripr reports index
-  ripr reports kani --input kani-result.json --binding kani-binding.json --root .
-  ripr reports ts-false-actionable --corpus target/ripr/reports/typescript-false-actionable-corpus.json
   ripr reports ts-limitations --check-output target/ripr/reports/check.json
+
+Run `ripr help reports` for every reports subcommand.
 ```
 
 ### rerun
@@ -5361,7 +4413,7 @@ Examples:
 ```text
 Write advisory PR test guidance on changed lines (does not post to GitHub).
 
-Usage: ripr review-comments [--root PATH] --base SHA --head SHA [--gap-ledger PATH | --check-output PATH] [--out PATH] [--timeout-ms MS]
+Usage: ripr review-comments [--root PATH] --base SHA --head SHA [--gap-ledger PATH | --check-output PATH] [--suppression-policy PATH] [--out PATH] [--timeout-ms MS]
 
 Options:
   --root PATH    Workspace root. Defaults to current directory.
@@ -5374,10 +4426,20 @@ Options:
   --check-output PATH
                  Optional producer-generated `ripr check --json` artifact.
                  Its typed analysis outcome is projected without rerunning the
-                 producer; incomplete input remains incomplete guidance.
-  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json.
+                 producer; incomplete input remains incomplete guidance. Findings
+                 that artifact marks `suppressed` stay in the `suppressed` array
+                 (not `comments`), so `gate evaluate` does not block on them.
+  --suppression-policy PATH
+                 Explicit opt-in suppression policy (same file and semantics as
+                 `ripr check --suppression-policy`, root-relative when not
+                 absolute; a missing or malformed file is an error). Matching
+                 seams move to the `suppressed` array with reason
+                 `suppressed_by_policy`, which `gate evaluate` treats as
+                 non-blocking. Not combinable with `--gap-ledger`. The default
+                 `.ripr/suppressions.toml` is never applied implicitly.
+  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json under --root.
   --timeout-ms MS
-                 Cooperative analysis budget (default 120000ms), checked at
+                 Cooperative analysis budget (default 600000ms), checked at
                  safe boundaries. Non-preemptible operations can overrun it.
                  Use an outer orchestration wrapper for a hard process bound.
 
@@ -5389,7 +4451,7 @@ Environment variables:
                                  owner indexing or loading the workspace corpus.
                                  Receipt status is failed with the named
                                  limitation; no guidance artifacts are published.
-                                 Default: 1200. Must be a positive integer.
+                                 Default: 5000. Must be a positive integer.
   RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES
                                  Byte budget for those inputs plus changed diff
                                  text. Same named refusal; default: 268435456
@@ -5417,7 +4479,7 @@ Examples:
 `ripr help status`
 
 ```text
-Report the current repair state and the one next action.
+Show where the current repair stands and what to run next.
 
 Usage: ripr status [--attempt ID] [--root PATH] [--json] [--quiet]
 
