@@ -2680,6 +2680,78 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
     Ok(())
 }
 
+/// #16977: a deletion-only diff records the deleted files on the run-local
+/// changed-line index, beside the stderr disclosure, so a structured consumer
+/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
+#[test]
+fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
+    let root = temp_root("deletion-only-index")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"deletion-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    let diff_file = root.join("deletion.diff");
+    write(
+        &diff_file,
+        "diff --git a/src/gone.rs b/src/gone.rs\n\
+             deleted file mode 100644\n\
+             index 1111111..0000000\n\
+             --- a/src/gone.rs\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -pub fn gone() -> u32 { 1 }\n",
+    )?;
+
+    let (result, disclosures) = crate::analysis::capture_disclosures(|| {
+        run_diff_pipeline_with_oracle_policy(
+            &AnalysisOptions {
+                root: root.clone(),
+                base: None,
+                diff_file: Some(diff_file),
+                mode: AnalysisMode::Draft,
+                resolved_subject_identity: None,
+                open_rust_index_paths: Default::default(),
+                include_unchanged_tests: false,
+                resolve_tsconfig_paths: false,
+                perl_facts_path: None,
+                perl_producer_failure: None,
+                git_timeout: None,
+                git_candidate: None,
+                production_like_targets: Default::default(),
+                test_harnesses: Vec::new(),
+            },
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+        )
+    });
+    let result = result?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let outcome = result
+        .analysis_outcome
+        .as_ref()
+        .ok_or("a diff run must carry an outcome")?;
+    assert_eq!(outcome.kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(outcome.counts.changed_file_count, 0);
+    let index = result
+        .changed_lines
+        .as_ref()
+        .ok_or("a diff run must carry the changed-line index")?;
+    assert_eq!(
+        index.deleted_files().collect::<Vec<_>>(),
+        vec!["src/gone.rs"]
+    );
+    // A deleted file is not a changed file.
+    assert_eq!(index.lines_of("src/gone.rs"), None);
+    assert!(
+        disclosures
+            .iter()
+            .any(|line| line.contains("diff deleted 1 file(s) (src/gone.rs)")),
+        "{disclosures:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn diff_pipeline_is_callable() {
     // Seam test: verify the function signature and basic error handling.

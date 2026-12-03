@@ -311,6 +311,17 @@ official SDK transport:
     resolve `HEAD~1`, and never widens the base on its own. A `HEAD~1` that
     does not exist fails closed with the typed base failure. It changes no
     outcome kind, verdict or identity.
+  - A committed zero-item `no_scope` snapshot whose diff deleted at least
+    one file and changed none (#16977) gets a deletion-only
+    `empty_scope_hint`: `why` says the diff only deleted files and names
+    them through the same wording owner as the CLI stderr deletion note
+    (`diff deleted N file(s) (...); deletion-only diffs produce no probes`),
+    `deleted_file_count` counts them, and `pass_source` stays. `pass_base`
+    and `pass_base_last_commit` are omitted, because a different base does
+    not make deleted code analyzable. The deleted paths come from the
+    producer's run-local changed-line index, never from a re-read of Git. A
+    deletion beside a changed file keeps the ordinary hint. It changes no
+    outcome kind, verdict or identity.
   - The source kind is part of a worktree snapshot's identity (the committed
     identity payload is unchanged, so existing committed identities do not
     move). Equal findings captured under a committed and a worktree source
