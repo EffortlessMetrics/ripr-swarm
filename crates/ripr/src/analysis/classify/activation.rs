@@ -4710,7 +4710,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     related_tests.iter().any(|test| {
         // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
         // its inputs select no arm.
-        !super::gap_admission::is_ignored(test)
+        !test_may_be_ignored(test)
             && arm_reading_test_names_owner(&context, index, owner, test, unique)
             && (selector.some_call_selects(test)
                 || test
@@ -4762,7 +4762,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             );
             related_tests.iter().any(|test| {
                 // #16942: an `#[ignore]`d test never runs by default.
-                !super::gap_admission::is_ignored(test)
+                !test_may_be_ignored(test)
                     && arm_reading_test_names_owner(&context, index, owner, test, unique)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
@@ -4770,6 +4770,19 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
                     && !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                     && emptiness.some_call_selects(owner, &roots, test)
             })
+        })
+}
+
+/// #16942: whether a default `cargo test` may skip `test`: it is
+/// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
+/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`). Arm credit fails
+/// closed, so a test that may not run selects no arm.
+fn test_may_be_ignored(test: &TestSummary) -> bool {
+    super::gap_admission::is_ignored(test)
+        || test.attrs.iter().any(|attr| {
+            let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+            compact.starts_with("#[cfg_attr(")
+                && super::reveal::contains_as_whole_word(attr, "ignore")
         })
 }
 

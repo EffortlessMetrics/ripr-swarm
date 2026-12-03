@@ -506,10 +506,13 @@ fn an_ignored_test_credits_no_emptiness_arm() -> Result<(), String> {
         }
         assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{attribute}");
     }
-    // The same test without the attribute selects the arm.
-    let tests = with_selecting_test(&base, "", call);
-    let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
-    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The same test without the attribute, or under an unrelated `cfg_attr`,
+    // selects the arm.
+    for attribute in ["", "#[cfg_attr(test, allow(dead_code))]\n"] {
+        let tests = with_selecting_test(&base, attribute, call);
+        let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+        assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{attribute}");
+    }
     Ok(())
 }
 
