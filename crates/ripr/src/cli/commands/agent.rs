@@ -5854,7 +5854,7 @@ fn before_phase_summary(
     if edit_directive {
         match text("/recommended_test/name") {
             Some(name) if crate::cli::existing_python_repair_test(item).is_some() => lines.push(format!(
-                "  strengthen the existing test `{name}` in {test_file}. Put the new assertion inside this test so the packet's verify command runs it."
+                "  strengthen the existing test `{name}` in {test_file} by adding the assertion inside its body."
             )),
             // #5210: a production file is routed only as its inline test module,
             // where the cage admits nothing but newly inserted test functions.
