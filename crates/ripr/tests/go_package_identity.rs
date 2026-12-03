@@ -293,3 +293,20 @@ fn equal_import_paths_and_names_can_belong_to_different_modules() -> TestResult 
     assert_ne!(left, right);
     Ok(())
 }
+
+#[test]
+fn the_cache_key_binds_the_unselected_count() -> Result<(), String> {
+    let mut entries = BTreeMap::from([("go.mod", Input::File(Some(b"module sample")))]);
+    let first = resolve(&entries, "fixture.v1", 2, 128).map_err(|e| format!("{e:?}"))?;
+    entries.insert("go.work", Input::File(Some(b"use ./unrelated")));
+    let second = resolve(&entries, "fixture.v1", 2, 128).map_err(|e| format!("{e:?}"))?;
+    assert_eq!((first.unselected_files, second.unselected_files), (0, 1));
+    assert_ne!(
+        first.currentness, second.currentness,
+        "different reported denominators must invalidate cached facts"
+    );
+    entries.insert("go.work", Input::File(Some(b"use ./changed")));
+    let third = resolve(&entries, "fixture.v1", 2, 128).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(second.currentness, third.currentness);
+    Ok(())
+}

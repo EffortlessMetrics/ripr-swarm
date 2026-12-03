@@ -72,7 +72,8 @@ pub struct SourceFact<'a> {
 /// Deterministically ordered facts. Paths are concrete selected-root-relative locations.
 #[derive(Debug, Eq, PartialEq)]
 pub struct PackageFacts<'a> {
-    /// SHA-256 of the schema, parser generation, paths, bytes, availability and spans.
+    /// SHA-256 of the schemas, parser generation, selected paths and bytes,
+    /// availability, spans and unselected file count.
     pub currentness: String,
     /// Inventory entries outside this producer’s module/source selection.
     pub unselected_files: usize,
@@ -98,7 +99,7 @@ pub enum SnapshotError {
 }
 
 /// Resolve an already selected snapshot. Both budgets are inclusive. The byte
-/// limit covers input names, file contents and the parser generation. Filtering
+/// limit covers every path, all selected file bytes and the parser generation. Filtering
 /// a manifest inventory to meet a budget would allow false ancestor ownership.
 pub fn resolve<'a>(
     inputs: &BTreeMap<&'a str, Input<'a>>,
@@ -232,8 +233,10 @@ pub fn resolve<'a>(
             },
         );
     }
+    let unselected_files = inputs.len() - modules.len() - sources.len();
+    digest.update((unselected_files as u64).to_be_bytes());
     Ok(PackageFacts {
-        unselected_files: inputs.len() - modules.len() - sources.len(),
+        unselected_files,
         currentness: format!("sha256:{:x}", digest.finalize()),
         modules,
         sources,
