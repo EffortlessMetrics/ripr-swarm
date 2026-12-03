@@ -18732,6 +18732,22 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn init_agents_writes_language_appropriate_instructions() -> Result<(), String> {
+    let text = std::fs::read_to_string(workspace_root().join("docs/AGENT_QUICKSTART.md"))
+        .map_err(|e| e.to_string())?;
+    let summary = text
+        .split("\n## ")
+        .find(|section| section.lines().next() == Some("Python and TypeScript repos"))
+        .ok_or("missing preview-language summary")?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for route in [
+        "If it prints a `ripr agent repair --gap-id ...` start, run that exact command",
+        "If the start is absent or refused, use the manual loop",
+    ] {
+        assert!(summary.contains(route), "preview summary lost {route:?}");
+    }
+
     let cases: [(&str, &str, &[&str], &[&str]); 3] = [
         (
             "pyproject.toml",
