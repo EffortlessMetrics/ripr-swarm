@@ -36,9 +36,21 @@ fn result_step() -> TestResult<&'static str> {
     Ok(step)
 }
 
+fn detector_step() -> TestResult<&'static str> {
+    let detector = job("detect-docs-only")?;
+    let marker = "      - name: Check whether every changed file is docs/spec/markdown\n";
+    assert_eq!(detector.matches(marker).count(), 1);
+    let (_, tail) = detector.split_once(marker).ok_or("classification step")?;
+    tail.split("\n      - ")
+        .next()
+        .ok_or_else(|| "classification step body".into())
+}
+
 fn shell(name: &str) -> TestResult<String> {
     let source = if name == "result" {
         result_step()?
+    } else if name == "detect-docs-only" {
+        detector_step()?
     } else {
         job(name)?
     };
@@ -74,28 +86,74 @@ fn vscode_step_shell() -> TestResult<String> {
 }
 
 fn capability_shell() -> TestResult<String> {
+    docs_scope_shell("Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)")
+}
+
+fn docs_scope_shell(name: &str) -> TestResult<String> {
     let source = job("docs-gate")?;
-    let marker = "      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)\n";
-    assert_eq!(source.matches(marker).count(), 1);
-    let (_, tail) = source.split_once(marker).ok_or("capability step")?;
+    let marker = format!("      - name: {name}\n");
+    assert_eq!(source.matches(marker.as_str()).count(), 1);
+    let (_, tail) = source
+        .split_once(marker.as_str())
+        .ok_or("docs scope step")?;
     let step = tail.split("\n      - ").next().ok_or("step body")?;
     for binding in [
-        "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
-        "          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+        "          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul",
+        "          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}",
+        "          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}",
+        "          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}",
     ] {
         assert_eq!(step.lines().filter(|line| *line == binding).count(), 1);
     }
     let (_, body) = step.split_once("        run: |\n").ok_or("step shell")?;
     let script = body
         .lines()
-        .map(|line| line.strip_prefix("          ").ok_or("shell indentation"))
-        .collect::<Result<Vec<_>, _>>()?
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| line.strip_prefix("          ").unwrap_or(line))
+        .collect::<Vec<_>>()
         .join("\n");
     assert!(!script.trim().is_empty());
     Ok(script)
 }
 
 const CAPABILITY_CALLS: &str = "xtask capability-docs --check\nxtask check-capability-producers\n";
+
+#[test]
+fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("docs/CLI_REFERENCE.md", "Provisional command contract\n")?;
+    let base = fixture.commit()?;
+    fixture.write("changelog.d/tip.md", "Documentation tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        calls,
+        "test -p ripr --test cli_reference_doc --test troubleshooting_guide --test user_journeys --test documented_commands --test generated_review_workflow\ntest -p repo-policy --test future_clippy\n"
+    );
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "37")?;
+    assert_eq!(output.status.code(), Some(37));
+    assert_eq!(calls.lines().count(), 1, "native failure is not swallowed");
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "git diff --no-renames --name-only -z \"$BASE_SHA\" \"$HEAD_SHA\"",
+    );
+    assert_ne!(mutant, script);
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &mutant, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        calls.is_empty(),
+        "tip-only selection loses the prefix contract"
+    );
+    Ok(())
+}
 
 fn capability_calls(
     fixture: &Fixture,
@@ -104,14 +162,50 @@ fn capability_calls(
     head: &str,
     cargo_exit: &str,
 ) -> TestResult<(Output, String)> {
+    capability_calls_for_cohort(fixture, script, base, base, head, cargo_exit)
+}
+
+fn capability_calls_for_cohort(
+    fixture: &Fixture,
+    script: &str,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+    cargo_exit: &str,
+) -> TestResult<(Output, String)> {
     let calls = fixture.root.join(".git/capability-calls");
     fs::write(&calls, "")?;
     let temporary = fixture.root.join(".git/selector-temp");
     fs::create_dir_all(&temporary)?;
-    // Retain the production selector and command order, but record Cargo argv:
-    // this is applicability evidence, not execution of either Rust gate.
+    // Execute the actual scope authority against this Git graph. Only its
+    // Cargo transport and the two product commands are witnesses below.
+    let inventory = fixture.root.join(".git/docs-qualification-scope.nul");
+    let scope =
+        repo_policy::qualification_scope::capture(&fixture.root, protected_main, base, head)
+            .and_then(|scope| {
+                fs::write(&inventory, scope.bytes()).map_err(|error| error.to_string())?;
+                repo_policy::qualification_scope::load(
+                    &fixture.root,
+                    &inventory,
+                    protected_main,
+                    base,
+                    head,
+                )
+            });
+    let mut bytes = Vec::new();
+    let scope_exit = match scope {
+        Ok(scope) => {
+            for path in scope.paths() {
+                bytes.extend_from_slice(path.as_bytes());
+                bytes.push(0);
+            }
+            "0"
+        }
+        Err(_) => "1",
+    };
+    fs::write(fixture.root.join(".git/scope-paths"), bytes)?;
     let script = format!(
-        "cargo() {{ printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
+        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
     );
     let output = fixture.run(
         &script,
@@ -119,6 +213,7 @@ fn capability_calls(
             ("BASE_SHA", base),
             ("HEAD_SHA", head),
             ("CARGO_EXIT", cargo_exit),
+            ("SCOPE_EXIT", scope_exit),
             ("TMPDIR", ".git/selector-temp"),
         ],
         None,
@@ -195,13 +290,20 @@ fn capability_selector_uses_nul_records_independent_of_quote_path() -> TestResul
     let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(calls, CAPABILITY_CALLS);
-    assert_eq!(script.matches("core.quotePath=false").count(), 1);
-    let quoted = script.replace("core.quotePath=false", "core.quotePath=true");
-    let (output, calls) = capability_calls(&fixture, &quoted, &base, &head, "0")?;
+    fixture.git(&["config", "core.quotePath", "false"])?;
+    let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(calls, CAPABILITY_CALLS, "NUL output ignores quotePath");
-    assert_eq!(script.matches("--name-only -z").count(), 1);
-    let mutant = script.replace("--name-only -z", "--name-only");
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "cargo policy qualification-scope paths | tr '\\0' '\\n'",
+    );
+    assert_ne!(
+        mutant, script,
+        "the NUL-loss mutation must change production"
+    );
     let (output, calls) = capability_calls(&fixture, &mutant, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -227,19 +329,20 @@ fn capability_selector_preserves_diff_and_selected_command_failures() -> TestRes
     let (output, calls) = capability_calls(&fixture, &script, &base, &head, "23")?;
     assert_eq!(output.status.code(), Some(23), "{output:?}");
     assert_eq!(calls, "xtask capability-docs --check\n");
-    let wrapper = fixture.wrapper(
-        "if [ \"$3\" = diff ]; then printf 'docs/status/SUPPORT_TIERS.md\\0'; exit 17; fi",
-    )?;
     let output = fixture.run(
-        &format!("cargo() {{ return 99; }}\n{script}"),
+        &format!("cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then printf 'docs/status/SUPPORT_TIERS.md\\0'; return 17; fi; return 99; }}\n{script}"),
         &[
             ("BASE_SHA", &base),
             ("HEAD_SHA", &head),
             ("TMPDIR", ".git/selector-temp"),
         ],
-        Some(&wrapper),
+        None,
     )?;
-    assert_eq!(output.status.code(), Some(17), "partial diff: {output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(17),
+        "partial inventory: {output:?}"
+    );
     assert_eq!(
         fs::read_dir(fixture.root.join(".git/selector-temp"))?.count(),
         0
@@ -286,8 +389,9 @@ fn capability_selector_selects_quoted_spec_paths() -> TestResult {
 fn capability_selector_keeps_empty_diff_and_both_rename_sides() -> TestResult {
     let script = capability_shell()?;
     let fixture = Fixture::new()?;
-    let head = fixture.git(&["rev-parse", "HEAD"])?;
-    let (output, calls) = capability_calls(&fixture, &script, &head, &head, "0")?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    let head = fixture.commit()?;
+    let (output, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
     assert!(output.status.success(), "{output:?}");
     assert!(calls.is_empty(), "empty diff must not select a build");
     for (from, to, expected) in [
@@ -311,6 +415,38 @@ fn capability_selector_keeps_empty_diff_and_both_rename_sides() -> TestResult {
             "rename {from:?} -> {to:?}"
         );
     }
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("docs/specs/provisional.md", "Provisional specification\n")?;
+    fixture.commit()?;
+    fs::remove_file(fixture.root.join("docs/specs/provisional.md"))?;
+    let base = fixture.commit()?;
+    fixture.write("changelog.d/tip.md", "Documentation tip\n")?;
+    let head = fixture.commit()?;
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        calls, CAPABILITY_CALLS,
+        "edit/revert prefix still owns its checks"
+    );
+    let producer = "cargo policy qualification-scope paths";
+    assert_eq!(script.matches(producer).count(), 1);
+    let mutant = script.replace(
+        producer,
+        "git diff --no-renames --name-only -z \"$BASE_SHA\" \"$HEAD_SHA\"",
+    );
+    assert_ne!(
+        mutant, script,
+        "the tip-only mutation must change production"
+    );
+    let (output, calls) =
+        capability_calls_for_cohort(&fixture, &mutant, &protected, &base, &head, "0")?;
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(
+        calls, CAPABILITY_CALLS,
+        "the same oracle rejects tip-only selection"
+    );
     Ok(())
 }
 
@@ -510,7 +646,7 @@ impl Drop for Fixture {
 #[test]
 fn event_commit_bindings_are_exact_and_history_is_available() -> TestResult {
     let detector = job("detect-docs-only")?;
-    let (step, _) = detector
+    let (step, _) = detector_step()?
         .split_once("        run: |\n")
         .ok_or("detector step")?;
     let (_, env) = step
@@ -620,6 +756,39 @@ fn spec_registration_surfaces_classify_as_docs_only() -> TestResult {
         !fixture.detect(&production, "pull_request", &base, &head, None)?,
         "mixed spec registration and product code must stay on full proof"
     );
+    Ok(())
+}
+
+#[test]
+fn agent_contract_markdown_requires_the_rust_lanes() -> TestResult {
+    let production = shell("detect-docs-only")?;
+    // Rust tests assert the exact prose of these files (#14986); a docs-only
+    // classification would skip every lane that reads them.
+    for path in [
+        ".agents/skills/finish-pr/SKILL.md",
+        ".claude/skills/finish-pr/SKILL.md",
+        "docs/agent-context/review-conversations.md",
+    ] {
+        let fixture = Fixture::new()?;
+        let base = fixture.git(&["rev-parse", "HEAD"])?;
+        fixture.write(path, "asserted contract prose\n")?;
+        let head = fixture.commit()?;
+        assert!(
+            !fixture.detect(&production, "pull_request", &base, &head, None)?,
+            "agent-contract markdown must not be docs-only: {path}"
+        );
+    }
+    // A plain markdown change still routes docs-only.
+    for path in ["README.md", "docs/ordinary.md"] {
+        let fixture = Fixture::new()?;
+        let base = fixture.git(&["rev-parse", "HEAD"])?;
+        fixture.write(path, "ordinary documentation\n")?;
+        let head = fixture.commit()?;
+        assert!(
+            fixture.detect(&production, "pull_request", &base, &head, None)?,
+            "plain markdown must stay docs-only: {path}"
+        );
+    }
     Ok(())
 }
 
@@ -808,8 +977,8 @@ fn routed_result_admitted(
     heavy: &str,
     admission: (&str, &str),
 ) -> TestResult<bool> {
-    // The extension e2e step (#12122) runs only for an admitted merge-ready
-    // request; elsewhere it is skipped and the summary does not read it.
+    // The extension verdict runs for admitted PR and merge-group requests;
+    // push/dispatch summaries do not require extension qualification.
     let vscode = if admission == ("success", "admitted") {
         "success"
     } else {
@@ -847,8 +1016,19 @@ fn routed_result_with_vscode(
         })
         .collect::<Vec<_>>();
     assert!(env.len() >= 20, "actual result env is initialized");
+    let formatting = "rustfmt-v1:EffortlessMetrics/ripr-swarm:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:100:1:1.95.0";
     env.extend([
         ("EVENT_NAME", event),
+        // The absent protected-base capability keeps the bootstrap H and all
+        // merge groups on the existing full-qualification verdict matrix.
+        ("PROOF_PHASE", "qualification"),
+        ("EXPECTED_FORMATTING_RECEIPT", formatting),
+        (
+            "FORMATTING_RECEIPT",
+            if docs == "true" { "" } else { formatting },
+        ),
+        ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("SOURCE_REVIEW_RESULT", "success"),
         // A pull_request result is a qualification only for an explicit
         // merge-ready request; other labels are exercised separately.
         (
@@ -928,31 +1108,33 @@ fn actual_result_block_treats_other_labels_as_a_nonrequest_that_never_qualifies(
 }
 
 #[test]
-fn actual_result_block_fails_a_pull_request_whose_selected_extension_e2e_did_not_succeed()
--> TestResult {
+fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_verdict() -> TestResult
+{
     let fixture = Fixture::new()?;
-    assert!(routed_result_with_vscode(
-        &fixture,
-        "pull_request",
-        "success",
-        "true",
-        "success",
-        "skipped",
-        ("success", "admitted", "success"),
-    )?);
-    for outcome in ["failure", "cancelled", "skipped"] {
-        assert!(
-            !routed_result_with_vscode(
-                &fixture,
-                "pull_request",
-                "success",
-                "true",
-                "success",
-                "skipped",
-                ("success", "admitted", outcome),
-            )?,
-            "a {outcome} extension e2e step must fail the Result (#12122)"
-        );
+    for event in ["pull_request", "merge_group"] {
+        assert!(routed_result_with_vscode(
+            &fixture,
+            event,
+            "success",
+            "true",
+            "success",
+            "skipped",
+            ("success", "admitted", "success"),
+        )?);
+        for outcome in ["failure", "cancelled", "skipped", ""] {
+            assert!(
+                !routed_result_with_vscode(
+                    &fixture,
+                    event,
+                    "success",
+                    "true",
+                    "success",
+                    "skipped",
+                    ("success", "admitted", outcome),
+                )?,
+                "{event}: a {outcome:?} extension verdict must fail the Result"
+            );
+        }
     }
     Ok(())
 }
@@ -1076,11 +1258,47 @@ fn extension_e2e_verdict_passes_only_for_a_succeeded_selected_run_or_an_unselect
 }
 
 fn vscode_select(fixture: &Fixture, base: &str, head: &str, labels: &str) -> TestResult<String> {
-    let output = fixture.run(
+    vscode_select_subject(fixture, "pull_request", base, head, "", "", labels)
+}
+
+fn vscode_select_subject(
+    fixture: &Fixture,
+    event: &str,
+    pr_base: &str,
+    pr_head: &str,
+    group_base: &str,
+    group_head: &str,
+    labels: &str,
+) -> TestResult<String> {
+    if event == "merge_group" {
+        let remotes = fixture.git(&["remote"])?;
+        if !remotes.lines().any(|name| name == "origin") {
+            fixture.git(&["remote", "add", "origin", "."])?;
+        }
+    }
+    vscode_select_env(
+        fixture,
         &shell("vscode-select")?,
-        &[("BASE_SHA", base), ("HEAD_SHA", head), ("LABELS", labels)],
+        &[
+            ("EVENT_NAME", event),
+            ("BASE_SHA", pr_base),
+            ("HEAD_SHA", pr_head),
+            ("GROUP_BASE_SHA", group_base),
+            ("GROUP_BASE_REF", "refs/heads/main"),
+            ("GROUP_HEAD_SHA", group_head),
+            ("LABELS", labels),
+        ],
         None,
-    )?;
+    )
+}
+
+fn vscode_select_env(
+    fixture: &Fixture,
+    script: &str,
+    env: &[(&str, &str)],
+    wrapper: Option<&Path>,
+) -> TestResult<String> {
+    let output = fixture.run(script, env, wrapper)?;
     assert!(
         output.status.success(),
         "selection must not fail: {output:?}"
@@ -1092,6 +1310,432 @@ fn vscode_select(fixture: &Fixture, base: &str, head: &str, labels: &str) -> Tes
         .collect::<Vec<_>>();
     assert_eq!(values.len(), 1, "exactly one selection output: {outputs}");
     Ok(values[0].to_owned())
+}
+
+fn require_equal<A, B>(actual: A, expected: B, context: &str) -> TestResult
+where
+    A: PartialEq<B> + std::fmt::Debug,
+    B: std::fmt::Debug,
+{
+    if actual != expected {
+        return Err(format!("{context}: expected {expected:?}, got {actual:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_includes_a_speculative_prefix() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "lower"])?;
+    fixture.write("editors/vscode/src/extension.ts", "export {};\n")?;
+    let lower = fixture.commit()?;
+    fixture.git(&["checkout", "-b", "upper"])?;
+    fixture.write("README.md", "upper documentation\n")?;
+    let group = fixture.commit()?;
+    require_equal(
+        fixture.git(&["merge-base", "--all", "main", &group])?,
+        base,
+        "unexpected selector or fixture result",
+    )?;
+    require_equal(
+        vscode_select(&fixture, &lower, &group, "")?,
+        "false",
+        "unexpected selector or fixture result",
+    )?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &lower, &group, &lower, &group, "")?,
+        "true",
+        "the event base is the speculative lower G, not protected main",
+    )?;
+
+    let production = shell("vscode-select")?;
+    let weakened = production.replace("BASE_SHA=\"$destination_sha\"", ":");
+    if weakened == production {
+        return Err("the destination binding must exist".into());
+    }
+    require_equal(
+        vscode_select_env(
+            &fixture,
+            &weakened,
+            &[
+                ("EVENT_NAME", "merge_group"),
+                ("GROUP_BASE_SHA", &lower),
+                ("GROUP_BASE_REF", "refs/heads/main"),
+                ("GROUP_HEAD_SHA", &group),
+                ("LABELS", ""),
+            ],
+            None,
+        )?,
+        "false",
+        "restoring the event-base range loses the lower extension change",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_follows_prefix_settlement_and_destination_divergence() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "lower"])?;
+    fixture.write("editors/vscode/src/extension.ts", "export {};\n")?;
+    let lower = fixture.commit()?;
+    fixture.git(&["checkout", "-b", "upper"])?;
+    fixture.write("README.md", "upper documentation\n")?;
+    let group = fixture.commit()?;
+
+    // A settled prefix is now protected source, not an unlanded extension diff.
+    // Keep the local tracking ref stale to require a fresh destination fetch.
+    fixture.git(&["update-ref", "refs/remotes/origin/main", &base])?;
+    fixture.git(&["update-ref", "refs/heads/main", &lower])?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &lower, &group, &lower, &group, "")?,
+        "false",
+        "unexpected selector or fixture result",
+    )?;
+
+    let lower_tree = fixture.git(&["rev-parse", &format!("{lower}^{{tree}}")])?;
+    let recreated = fixture.git(&[
+        "commit-tree",
+        &lower_tree,
+        "-p",
+        &base,
+        "-m",
+        "recreated prefix",
+    ])?;
+    if recreated == lower {
+        return Err("the recreated prefix needs a distinct commit".into());
+    }
+    fixture.git(&["update-ref", "refs/heads/main", &recreated])?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &lower, &group, &lower, &group, "")?,
+        "true",
+        "equal prefix trees do not establish that G descends from the landed prefix",
+    )?;
+
+    // An unrelated destination advance cannot hide the unlanded prefix.
+    fixture.git(&["checkout", "-b", "diverged", &base])?;
+    fixture.write("other.txt", "unrelated destination change\n")?;
+    let diverged = fixture.commit()?;
+    fixture.git(&["update-ref", "refs/heads/main", &diverged])?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &lower, &group, &lower, &group, "")?,
+        "true",
+        "unexpected selector or fixture result",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_requires_a_readable_destination_ref() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "docs"])?;
+    fixture.write("README.md", "documentation\n")?;
+    let group = fixture.commit()?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &base, &group, &base, &group, "")?,
+        "false",
+        "a complete docs-only group remains unselected",
+    )?;
+    let script = shell("vscode-select")?;
+    fixture.git(&["tag", "main", &base])?;
+    for reference in [
+        "",
+        "refs/tags/main",
+        "refs/heads/missing",
+        "refs/heads/bad ref",
+    ] {
+        require_equal(
+            vscode_select_env(
+                &fixture,
+                &script,
+                &[
+                    ("EVENT_NAME", "merge_group"),
+                    ("GROUP_BASE_SHA", &base),
+                    ("GROUP_BASE_REF", reference),
+                    ("GROUP_HEAD_SHA", &group),
+                    ("LABELS", ""),
+                ],
+                None,
+            )?,
+            "true",
+            &format!("unknown destination {reference:?} cannot omit extension proof"),
+        )?;
+    }
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &base, &group, &base, &group, "")?,
+        "false",
+        "leave a valid cached FETCH_HEAD before the failed-read control",
+    )?;
+    let wrapper = fixture.wrapper("if [ \"$1\" = fetch ]; then exit 1; fi")?;
+    require_equal(
+        vscode_select_env(
+            &fixture,
+            &script,
+            &[
+                ("EVENT_NAME", "merge_group"),
+                ("GROUP_BASE_SHA", &base),
+                ("GROUP_BASE_REF", "refs/heads/main"),
+                ("GROUP_HEAD_SHA", &group),
+                ("LABELS", ""),
+            ],
+            Some(&wrapper),
+        )?,
+        "true",
+        "a failed fetch cannot reuse cached destination state",
+    )?;
+    fixture.git(&["checkout", "--orphan", "disconnected"])?;
+    let disconnected = fixture.commit()?;
+    fixture.git(&["update-ref", "refs/heads/main", &disconnected])?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &base, &group, &base, &group, "")?,
+        "true",
+        "unexpected selector or fixture result",
+    )?;
+    if !fs::read_to_string(fixture.root.join(".git/actions-summary"))?
+        .contains("unavailable_merge_base")
+    {
+        return Err("the selector must report unavailable merge history".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_refuses_ambiguous_destination_ancestry() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "left"])?;
+    fixture.write("left.txt", "left\n")?;
+    let left = fixture.commit()?;
+    fixture.git(&["checkout", "-b", "right", &base])?;
+    fixture.write("right.txt", "right\n")?;
+    let right = fixture.commit()?;
+    let tree = fixture.git(&["rev-parse", &format!("{right}^{{tree}}")])?;
+    let destination = fixture.git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &left,
+        "-p",
+        &right,
+        "-m",
+        "destination",
+    ])?;
+    let group = fixture.git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &right,
+        "-p",
+        &left,
+        "-m",
+        "group",
+    ])?;
+    fixture.git(&["update-ref", "refs/heads/main", &destination])?;
+    require_equal(
+        fixture
+            .git(&["merge-base", "--all", &destination, &group])?
+            .lines()
+            .count(),
+        2,
+        "the fixture must contain two real merge bases",
+    )?;
+    require_equal(
+        vscode_select_subject(&fixture, "merge_group", &base, &group, &right, &group, "")?,
+        "true",
+        "unexpected selector or fixture result",
+    )?;
+    if !fs::read_to_string(fixture.root.join(".git/actions-summary"))?
+        .contains("ambiguous_merge_base")
+    {
+        return Err("selection must refuse the ambiguity, not rely on an empty diff".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_keeps_shallow_destination_history_unknown() -> TestResult {
+    let source = Fixture::new()?;
+    let base = source.git(&["rev-parse", "HEAD"])?;
+    source.git(&["checkout", "-b", "docs"])?;
+    source.write("README.md", "documentation\n")?;
+    let group = source.commit()?;
+    let shallow = Fixture::new()?;
+    shallow.git(&[
+        "remote",
+        "add",
+        "origin",
+        &format!("file://{}", source.root.display()),
+    ])?;
+    shallow.git(&["fetch", "--depth=1", "origin", "refs/heads/docs"])?;
+    shallow.git(&["checkout", "--detach", "FETCH_HEAD"])?;
+    require_equal(
+        shallow.git(&["rev-parse", "--is-shallow-repository"])?,
+        "true",
+        "unexpected selector or fixture result",
+    )?;
+    require_equal(
+        vscode_select_subject(&shallow, "merge_group", &base, &group, &base, &group, "")?,
+        "true",
+        "incomplete ancestry cannot justify omitting the selected proof",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label() -> TestResult {
+    let fixture = Fixture::new()?;
+    let (_, verdict) = job("result")?
+        .split_once("      - name: Require the extension e2e result for the admitted head\n")
+        .ok_or("extension verdict step")?;
+    for source in [job("vscode-select")?, verdict] {
+        let condition = source
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("if: "))
+            .ok_or("production selection condition")?;
+        for (event, label, result, status, expected) in [
+            ("merge_group", "", "success", "admitted", true),
+            ("pull_request", "merge-ready", "success", "admitted", true),
+            ("pull_request", "vscode", "success", "admitted", false),
+            ("merge_group", "", "failure", "admitted", false),
+            ("merge_group", "", "success", "refused", false),
+            ("merge_group", "", "success", "not_applicable", false),
+            ("push", "", "success", "admitted", false),
+            ("workflow_dispatch", "", "success", "admitted", false),
+        ] {
+            for phase in ["qualification", "admission", ""] {
+                // These production predicates use only string equality, conjunction,
+                // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                let expression = condition
+                    .replace("needs.admission.result", &format!("'{result}'"))
+                    .replace("needs.admission.outputs.status", &format!("'{status}'"))
+                    .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
+                    .replace("github.event_name", &format!("'{event}'"))
+                    .replace("github.event.label.name", &format!("'{label}'"));
+                assert!(!expression.contains("needs.") && !expression.contains("github."));
+                let output = fixture.run(
+                    &format!("if [[ {expression} ]]; then exit 0; else exit 1; fi"),
+                    &[],
+                    None,
+                )?;
+                assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+                assert_eq!(
+                    output.status.success(),
+                    expected && phase == "qualification",
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_uses_the_whole_group_not_the_last_pr_head() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "extension"])?;
+    fixture.write("editors/vscode/src/extension.ts", "export {};\n")?;
+    let extension = fixture.commit()?;
+    fixture.git(&["checkout", "-b", "rust-only", &base])?;
+    fixture.write("src/core.rs", "pub fn unchanged_extension() {}\n")?;
+    let pr_head = fixture.commit()?;
+    fixture.git(&["checkout", "-b", "queue", &base])?;
+    fixture.git(&["cherry-pick", &extension])?;
+    fixture.git(&["cherry-pick", &pr_head])?;
+    let group = fixture.git(&["rev-parse", "HEAD"])?;
+    assert_ne!(group, pr_head, "G combines both independent PRs");
+    // The checkout and tip PR have no extension diff. Only B..G can see the
+    // earlier constituent's extension change. PR behavior stays unchanged.
+    fixture.git(&["checkout", "rust-only"])?;
+    assert_eq!(vscode_select(&fixture, &base, &pr_head, "")?, "false");
+    assert_eq!(
+        vscode_select_subject(&fixture, "merge_group", &base, &pr_head, &base, &group, "")?,
+        "true"
+    );
+    // A Rust-only group remains cheap even if an irrelevant PR identity names
+    // an extension change. Scope comes exclusively from the queue event.
+    assert_eq!(
+        vscode_select_subject(
+            &fixture,
+            "merge_group",
+            &base,
+            &extension,
+            &base,
+            &pr_head,
+            ""
+        )?,
+        "false"
+    );
+    for labels in ["vscode", "full-ci", "other,vscode,merge-ready"] {
+        assert_eq!(
+            vscode_select_subject(
+                &fixture,
+                "merge_group",
+                &base,
+                &pr_head,
+                &base,
+                &pr_head,
+                labels
+            )?,
+            "true"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_selection_does_not_fall_back_to_a_valid_pr_identity() -> TestResult {
+    let fixture = Fixture::new()?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("src/core.rs", "pub fn rust_only() {}\n")?;
+    let head = fixture.commit()?;
+    assert_eq!(vscode_select(&fixture, &base, &head, "")?, "false");
+    for (group_base, group_head) in [
+        ("", head.as_str()),
+        (base.as_str(), ""),
+        (base.as_str(), "malformed"),
+        (base.as_str(), base.as_str()),
+    ] {
+        assert_eq!(
+            vscode_select_subject(
+                &fixture,
+                "merge_group",
+                &base,
+                &head,
+                group_base,
+                group_head,
+                ""
+            )?,
+            "true",
+            "unknown/empty group must select, never reuse H's Rust-only diff"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_queue_event_bindings_and_test_checkout_are_explicit() -> TestResult {
+    let selection = job("vscode-select")?;
+    for binding in [
+        "          EVENT_NAME: ${{ github.event_name }}",
+        "          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}",
+        "          GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}",
+        "          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}",
+        "          HEAD_SHA: ${{ needs.admission.outputs.head }}",
+        "          LABELS: ${{ needs.admission.outputs.labels }}",
+    ] {
+        assert_eq!(
+            selection.lines().filter(|line| *line == binding).count(),
+            1,
+            "{binding}"
+        );
+    }
+    assert!(job("vscode-e2e")?.contains("      ref: ${{ github.sha }}\n"));
+    let reusable = include_str!("../../../.github/workflows/vscode-e2e.yml");
+    assert!(reusable.contains("          ref: ${{ inputs.ref || github.sha }}"));
+    Ok(())
 }
 
 #[test]
