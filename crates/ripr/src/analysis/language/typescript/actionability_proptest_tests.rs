@@ -100,7 +100,7 @@ fn discriminator() -> impl Strategy<Value = MissingDiscriminatorFact> {
 
 fn static_limit() -> impl Strategy<Value = TypeScriptStaticLimit> {
     (
-        prop::sample::select(StaticLimitKind::ALL.to_vec()),
+        prop::sample::select(&StaticLimitKind::ALL),
         prop_oneof![
             Just(String::new()),
             "[ -~]{0,24}",
