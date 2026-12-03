@@ -3,11 +3,12 @@ mode: fast
 root: fixtures/human_full_shared_parse_port/input
 
 Summary: 7 changed behavior(s) checked: 0 exposed, 7 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 7 of 7 finding(s) unsuppressed (2 base-side evidence, not candidate edit targets)
-Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it
-  only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change;
-  no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr
-  could not tell from the code (analysis limited, not a verdict); finding = one reported gap;
-  unsuppressed = not hidden by your suppression policy
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 7 changed behavior(s) checked, 7 finding(s)
@@ -62,7 +63,7 @@ Finding 2: NOTE ./src/lib.rs:3
 Changed
   before: Ok(p) => Ok(p),
   expr:   Ok(p) => Ok(p),
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
 Change type
   a match arm changed
   family: match_arm
@@ -151,7 +152,7 @@ Finding 5: NOTE ./src/lib.rs:3
 Changed
   before: Ok(p) => Ok(p),
   expr:   Ok(p) => Ok(p),
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
 Change type
   a returned value changed
   family: return_value

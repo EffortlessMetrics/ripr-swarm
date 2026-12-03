@@ -620,3 +620,535 @@ fn an_equivalent_boundary_rewrite_is_not_sent_after_a_missing_input() -> Result<
     }
     Ok(())
 }
+
+const OK_FEE: &str = "pub fn fee(x: u32) -> Result<u32, String> {\n    Ok(x * 3)\n}\n";
+const ASYNC_OK_FEE: &str = "pub async fn fee(x: u32) -> Result<u32, String> {\n    Ok(x * 3)\n}\n";
+const OK_FEE_OLD: &str = "    Ok(x * 2)";
+
+fn same_value(finding: &Finding) -> bool {
+    finding
+        .ripr
+        .infect
+        .summary
+        .contains("evaluate to the same value")
+}
+
+#[test]
+fn an_ok_wrapped_owner_at_an_agreeing_input_does_not_expose_the_change() -> Result<(), String> {
+    // #15414: `Ok(0 * 2)` and `Ok(0 * 3)` are both `Ok(0)`.
+    let findings = findings(
+        OK_FEE,
+        OK_FEE_OLD,
+        "#[test]\nfn zero() {\n    assert_eq!(invisible::fee(0), Ok(0));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_awaited_ok_wrapped_owner_at_an_agreeing_input_does_not_expose_the_change()
+-> Result<(), String> {
+    // #15414 acceptance shape 2: async owner, awaited path-qualified call.
+    let findings = findings(
+        ASYNC_OK_FEE,
+        OK_FEE_OLD,
+        "#[tokio::test]\nasync fn zero() {\n    assert_eq!(invisible::fee(0).await, Ok(0));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_literal_matches_pin_at_an_agreeing_input_does_not_expose_the_change() -> Result<(), String> {
+    // #15414 acceptance shape 3: `matches!(fee(0), Ok(0))` holds on both versions.
+    let findings = findings(
+        OK_FEE,
+        OK_FEE_OLD,
+        "#[test]\nfn zero() {\n    assert!(matches!(invisible::fee(0), Ok(0)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_ok_wrapped_owner_at_a_separating_input_keeps_the_credit() -> Result<(), String> {
+    // Control: `Ok(4 * 3)` is `Ok(12)`, `Ok(4 * 2)` is `Ok(8)`.
+    let findings = findings(
+        OK_FEE,
+        OK_FEE_OLD,
+        "#[test]\nfn four() {\n    assert_eq!(fee(4), Ok(12));\n}\nuse invisible::fee;\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_literal_matches_pin_at_a_separating_input_is_not_read_as_invisible() -> Result<(), String> {
+    // Control: the matches! reading must fold the asserted input, not skip it.
+    let findings = findings(
+        OK_FEE,
+        OK_FEE_OLD,
+        "#[test]\nfn four() {\n    assert!(matches!(invisible::fee(4), Ok(12)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_constructor_is_not_read_as_the_same_value() -> Result<(), String> {
+    // Control: `Ok(x * 2)` -> `Err(x * 3)` carries the same payload at 0 in a
+    // different variant; peeling each wrapper alone would call them equal.
+    let lib = "pub fn fee(x: u32) -> Result<u32, u32> {\n    Err(x * 3)\n}\n";
+    let findings = findings(
+        lib,
+        OK_FEE_OLD,
+        "#[test]\nfn zero() {\n    assert_eq!(invisible::fee(0), Err(0));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agreeing_input_wrapped_at_the_payload_width_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // Control: `x * 2 / 2` and `x * 3 / 3 + x % 2` differ at odd inputs and
+    // agree at `3_000_000_000` in exact arithmetic, but there both products
+    // overflow `u32`; the peel must keep the payload's declared width so the
+    // fold refuses instead of calling them equal.
+    let lib = "pub fn fee(x: u32) -> Result<u32, String> {\n    Ok(x * 3 / 3 + x % 2)\n}\n";
+    let findings = findings(
+        lib,
+        "    Ok(x * 2 / 2)",
+        "#[test]\nfn big() {\n    assert_eq!(invisible::fee(3_000_000_000), Ok(3_000_000_000));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_err_payload_keeps_the_error_type_width() -> Result<(), String> {
+    // Control: an `Err` payload folds at `E` of `Result<T, E>`, not at `T`.
+    // In `u64` the products below do not overflow and agree; in the real
+    // `u32` error type they wrap, so the fold must refuse.
+    let lib = "pub fn fee(x: u32) -> Result<u64, u32> {\n    Err(x * 3 / 3 + x % 2)\n}\n";
+    let findings = findings(
+        lib,
+        "    Err(x * 2 / 2)",
+        "#[test]\nfn big() {\n    assert_eq!(invisible::fee(3_000_000_000), Err(3_000_000_000));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_aliased_result_is_not_peeled() -> Result<(), String> {
+    // Control: `-> Fee` hides the payload's `u8` width. `x * 2 / 2` overflows
+    // at 200 while `x + x % 2` does not, so folding the payloads without the
+    // width would call them equal at an input the test does tell apart.
+    let lib =
+        "pub fn fee(x: u8) -> Fee {\n    Ok(x + x % 2)\n}\n\npub type Fee = Result<u8, String>;\n";
+    let findings = findings(
+        lib,
+        "    Ok(x * 2 / 2)",
+        "#[test]\nfn big() {\n    assert_eq!(invisible::fee(200), Ok(200));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_rebound_matches_macro_is_not_read_as_the_same_value() -> Result<(), String> {
+    // Control: a local `matches!` may rewrite the call it is given; this one
+    // calls `fee(1)`, where the versions differ, so its written `fee(0)` is
+    // not the input the assertion reaches.
+    let findings = findings(
+        OK_FEE,
+        OK_FEE_OLD,
+        "macro_rules! matches {\n    ($f:path, $x:expr, $p:pat) => { ::std::matches!($f($x + 1), $p) };\n    ($($t:tt)*) => { ::std::matches!($($t)*) };\n}\n\n#[test]\nfn zero() {\n    assert!(matches!(invisible::fee(0), Ok(0)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const FEE: &str = "pub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+const FEE_OLD: &str = "    x * 2";
+
+#[test]
+fn a_path_qualified_pin_neither_version_returns_does_not_expose_the_change() -> Result<(), String> {
+    // #16400: `fee(4)` is 8 before and 12 after, so a pin on 99 fails on both
+    // versions; the path-qualified spelling must not earn the credit the bare
+    // call is already refused.
+    let findings = findings(
+        FEE,
+        FEE_OLD,
+        "#[test]\nfn four() {\n    assert_eq!(invisible::fee(4), 99);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_crate_rooted_pin_neither_version_returns_does_not_expose_the_change() -> Result<(), String> {
+    let findings = findings(
+        FEE,
+        FEE_OLD,
+        "#[test]\nfn four() {\n    assert_eq!(::invisible::fee(4), 99);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bare_pin_neither_version_returns_does_not_expose_the_change() -> Result<(), String> {
+    // Baseline for the qualified twins above (#12716).
+    let findings = findings(
+        FEE,
+        FEE_OLD,
+        "use invisible::fee;\n\n#[test]\nfn four() {\n    assert_eq!(fee(4), 99);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_path_qualified_pin_on_the_current_value_keeps_the_credit() -> Result<(), String> {
+    // Control: `invisible::fee(4)` is 12 now and 8 before.
+    let findings = findings(
+        FEE,
+        FEE_OLD,
+        "#[test]\nfn four() {\n    assert_eq!(invisible::fee(4), 12);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+const SOME_CHECK: &str = "pub fn check(x: i32) -> Option<bool> {\n    Some(x > 0)\n}\n";
+const SOME_CHECK_OLD: &str = "    Some(x >= 0)";
+
+#[test]
+fn a_wrapped_bool_pin_at_an_agreeing_input_does_not_expose_the_change() -> Result<(), String> {
+    // #16400: `Some(5 >= 0)` and `Some(5 > 0)` are both `Some(true)`.
+    let findings = findings(
+        SOME_CHECK,
+        SOME_CHECK_OLD,
+        "#[test]\nfn five() {\n    assert!(matches!(invisible::check(5), Some(true)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_equality_at_an_agreeing_input_does_not_expose_the_change() -> Result<(), String> {
+    let findings = findings(
+        SOME_CHECK,
+        SOME_CHECK_OLD,
+        "use invisible::check;\n\n#[test]\nfn five() {\n    assert_eq!(check(5), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_pin_at_the_separating_input_keeps_the_credit() -> Result<(), String> {
+    // Control: `Some(0 >= 0)` is `Some(true)`, `Some(0 > 0)` is `Some(false)`.
+    let findings = findings(
+        SOME_CHECK,
+        SOME_CHECK_OLD,
+        "#[test]\nfn zero() {\n    assert!(matches!(invisible::check(0), Some(false)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_that_overflows_its_operand_width_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // `x + 1` overflows `i32` at `i32::MAX`, so the current version panics in
+    // a debug build where the baseline returns `Some(true)`: the pin can tell
+    // the versions apart, and exact arithmetic must not fold them equal.
+    let findings = findings(
+        "pub fn check(x: i32) -> Option<bool> {\n    Some(x + 1 > 0)\n}\n",
+        "    Some(x > 0)",
+        "use invisible::check;\n\n#[test]\nfn max() {\n    assert_eq!(check(2147483647), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_whose_product_overflows_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // `3_000_000 * 1000` does not fit `i32`.
+    let findings = findings(
+        "pub fn check(x: i32) -> Option<bool> {\n    Some(x * 1000 > 5000)\n}\n",
+        "    Some(x > 0)",
+        "use invisible::check;\n\n#[test]\nfn big() {\n    assert_eq!(check(3000000), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_within_its_operand_width_is_read_as_the_same_value() -> Result<(), String>
+{
+    // Control: `3000 * 1000` fits `i32`, so both versions are `Some(true)`.
+    let findings = findings(
+        "pub fn check(x: i32) -> Option<bool> {\n    Some(x * 1000 > 5000)\n}\n",
+        "    Some(x > 0)",
+        "use invisible::check;\n\n#[test]\nfn big() {\n    assert_eq!(check(3000), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_over_mixed_parameter_widths_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // No one operand width covers `i32` and `i64` parameters, so the peeled
+    // boolean stays unread.
+    let findings = findings(
+        "pub fn check(x: i32, y: i64) -> Option<bool> {\n    Some(x > 1)\n}\n",
+        "    Some(x > 0)",
+        "use invisible::check;\n\n#[test]\nfn five() {\n    assert_eq!(check(5, 0), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unsigned_wrapped_bool_payload_that_underflows_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // `0u32 - 1` underflows, so the current version panics in a debug build
+    // where the baseline returns `Some(false)`.
+    let findings = findings(
+        "pub fn check(x: u32) -> Option<bool> {\n    Some(x - 1 > 0)\n}\n",
+        "    Some(x > 0)",
+        "use invisible::check;\n\n#[test]\nfn zero() {\n    assert_eq!(check(0), Some(false));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_bool_component_that_overflows_its_operand_width_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // `a + 1` overflows `i32` at `i32::MAX` in the bool component.
+    let findings = findings(
+        "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a + 1 > 0)\n}\n",
+        "    (a, a > 0)",
+        "use invisible::pair;\n\n#[test]\nfn max() {\n    assert_eq!(pair(2147483647), (2147483647, true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_peeled_tuple_bool_component_that_overflows_is_not_read_as_the_same_value() -> Result<(), String>
+{
+    let findings = findings(
+        "pub fn pair(a: i32) -> Option<(i32, bool)> {\n    Some((a, a + 1 > 0))\n}\n",
+        "    Some((a, a > 0))",
+        "use invisible::pair;\n\n#[test]\nfn max() {\n    assert_eq!(pair(2147483647), Some((2147483647, true)));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_bool_component_within_its_operand_width_is_read_as_the_same_value() -> Result<(), String>
+{
+    // Control: `5 + 1 > 0` and `5 > 0` agree, and nothing overflows.
+    let findings = findings(
+        "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a + 1 > 0)\n}\n",
+        "    (a, a > 0)",
+        "use invisible::pair;\n\n#[test]\nfn five() {\n    assert_eq!(pair(5), (5, true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_with_a_suffixed_literal_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // `255u8 + 1` overflows `u8` in the baseline at `check(2)`, though it
+    // fits the `i32` parameter width; the suffix names a narrower type than
+    // the guard, so the fold must not read the versions as agreeing.
+    let findings = findings(
+        "pub fn check(x: i32) -> Option<bool> {\n    Some(x > 0)\n}\n",
+        "    Some((if x == 2 { 255u8 } else { 0 }) + 1 > 0)",
+        "use invisible::check;\n\n#[test]\nfn two() {\n    assert_eq!(check(2), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_with_unanchored_literal_arithmetic_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // The `+ 1` has no type link to the `u64` parameter, so its unsuffixed
+    // literals compute in `i32`: `2147483647 + 1` overflows in the baseline at
+    // `check(2)` though it fits `u64`, and the pin can tell the versions apart
+    // (#16447 review).
+    let findings = findings(
+        "pub fn check(x: u64) -> Option<bool> {\n    Some(x > 0)\n}\n",
+        "    Some((if x == 2 { 2147483647 } else { 0 }) + 1 > 0)",
+        "use invisible::check;\n\n#[test]\nfn two() {\n    assert_eq!(check(2), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_with_unanchored_literal_arithmetic_in_range_is_read_as_the_same_value()
+-> Result<(), String> {
+    // Control: `5 + 1` fits `i32` and `u64` alike, so both versions are
+    // `Some(true)` at `check(2)`.
+    let findings = findings(
+        "pub fn check(x: u64) -> Option<bool> {\n    Some(x > 0)\n}\n",
+        "    Some((if x == 2 { 5 } else { 0 }) + 1 > 0)",
+        "use invisible::check;\n\n#[test]\nfn two() {\n    assert_eq!(check(2), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const PAIR_RANGE: &str =
+    "pub fn pair(x: i32) -> (i32, bool) {\n    (x, (0..=10).contains(&x))\n}\n";
+const PAIR_RANGE_OLD: &str = "    (x, (0..=9).contains(&x))";
+
+#[test]
+fn a_tuple_bool_range_membership_at_an_agreeing_input_is_read_as_the_same_value()
+-> Result<(), String> {
+    // Membership cannot overflow and the bounds do no arithmetic, so the
+    // guarded tuple component still reads `5` as inside both ranges.
+    let findings = findings(
+        PAIR_RANGE,
+        PAIR_RANGE_OLD,
+        "use invisible::pair;\n\n#[test]\nfn five() {\n    assert_eq!(pair(5), (5, true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_bool_range_membership_at_the_separating_input_keeps_the_credit() -> Result<(), String> {
+    // Control: `10` is inside `0..=10` and outside `0..=9`.
+    let findings = findings(
+        PAIR_RANGE,
+        PAIR_RANGE_OLD,
+        "use invisible::pair;\n\n#[test]\nfn ten() {\n    assert_eq!(pair(10), (10, true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const NARROW_FEE: &str = "type u32 = u8;\npub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+
+#[test]
+fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(), String> {
+    // #16447 review: `type u32 = u8;` makes `fee(100)` wrap to 44 now and 200
+    // before, so the pin on 44 can tell the versions apart. The closed reader
+    // folds `u32` by its spelling (300), so it must not withhold the pin.
+    let findings = findings_at(
+        NARROW_FEE,
+        3,
+        "    x * 2",
+        "#[test]\nfn hundred() {\n    assert_eq!(invisible::fee(100), 44);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
+    for (declaration, contradicted) in [
+        ("type u32 = u8;", false),
+        ("", true),
+        ("type i16 = i8;", true),
+        ("use std::collections::*;", true),
+    ] {
+        let lib = format!("{declaration}\npub fn fee(x: u32) -> u32 {{\n    x * 3\n}}\n");
+        let results = findings_at(
+            &lib,
+            3,
+            "    x * 2",
+            "use invisible::fee;\n#[test]\nfn price() {\n    assert_eq!(fee(100), 44);\n}\n",
+        )?;
+        let finding = return_value(&results)?;
+        if !contradicted {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("statically contradicts"),
+            contradicted,
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> {
+    for (declaration, agrees) in [
+        ("type i32 = i8;", false),
+        ("", true),
+        ("type i16 = i8;", true),
+        ("use std::collections::*;", true),
+    ] {
+        let lib = format!(
+            "{declaration}\npub fn check(x: i32) -> Option<bool> {{\n    Some(x * 2 > 0)\n}}\n"
+        );
+        let test = format!(
+            "use invisible::check;\n#[test]\nfn doubled() {{\n    assert_eq!(check(100), Some({agrees}));\n}}\n"
+        );
+        let results = findings_at(&lib, 3, "    Some(x > 1)", &test)?;
+        let finding = return_value(&results)?;
+        if !agrees {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+        assert_eq!(same_value(finding), agrees, "{finding:?}");
+    }
+    Ok(())
+}

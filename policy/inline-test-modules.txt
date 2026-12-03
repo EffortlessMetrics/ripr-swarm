@@ -1,0 +1,5 @@
+# Per-file ceiling of inline test modules in the published crates (#15193).
+# path|count. Enforced by `cargo xtask check-architecture` (xtask/src/policy/inline_test_modules.rs).
+# Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
+# then lower or delete its entry. Do not raise a ceiling or add a file.
+crates/ripr-contract/src/domain/executed_control.rs|1
