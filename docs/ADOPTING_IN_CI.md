@@ -39,7 +39,9 @@ analyzes the checkout root, so `ripr init --ci <provider> --root <subdir>`
 with a subdirectory of the repository refuses (exit 2) and names the command
 to run at the root (`--ci gitlab` has the same rule for `.gitlab-ci.yml`).
 
-Add `--dry-run` to print the workflow without writing it. The generated
+Add `--dry-run` to print the workflow without writing it. If the preview
+pins ripr 0.10.0, stop: 0.10.0 has no `ripr reports ci-packet`, so that
+workflow fails; see [CI first hour](QUICKSTART.md#ci-first-hour). The generated
 workflow reads two gate repository variables and leaves both unset, so it is
 advisory only: it summarizes findings and uploads reports, and the job never
 fails.
