@@ -18,6 +18,7 @@ use crate::exact_schema_json::Value;
 mod authorizer_policy;
 mod event_commands;
 mod github_reader;
+pub(crate) use github_reader::{LiveReader, MilestoneStream, Unavailable};
 pub(crate) mod publication_inputs;
 mod release_authorization_consumption;
 mod release_authorization_event;
