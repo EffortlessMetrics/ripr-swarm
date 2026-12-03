@@ -1,7 +1,7 @@
 use super::init_agents;
 use crate::cli::commands_options::{InitCi, InitOptions};
 use crate::cli::help;
-use crate::cli::parse::{expect_value, reconcile_root};
+use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::config::{CONFIG_FILE_NAME, generated_init_config_for_root};
 use crate::output;
@@ -43,7 +43,14 @@ pub(in crate::cli) fn init(args: &[String]) -> Result<(), String> {
     // #5252 item 7: `init` into a non-repo wrote branch-based configuration
     // with no hint that no branch exists there. Advisory like the root
     // warning, in both dry-run and real runs.
-    if let Some(warning) = non_git_root_warning(&options.root) {
+    let work_tree = output::doctor::work_tree_probe(&options.root);
+    // #15297: a bare repository has no checked-out source to configure, and
+    // `git init` there is a no-op. Refuse before anything is written (a
+    // dry run reports the same refusal) and name the repair.
+    if matches!(work_tree, Some(output::doctor::WorkTreeProbe::Bare)) {
+        return Err(bare_root_refusal(&options.root));
+    }
+    if let Some(warning) = non_git_root_warning_for_probe(&options.root, work_tree) {
         eprintln!("{warning}");
     }
     // #5208: an unreleased generator cannot pin itself — that version does
@@ -208,8 +215,19 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
 /// outside a repository, and a probe that never answered says Git could
 /// not confirm the state. Advisory either way: the configuration is
 /// written regardless.
+#[cfg(test)]
 fn non_git_root_warning(root: &Path) -> Option<String> {
     non_git_root_warning_for_probe(root, output::doctor::work_tree_probe(root))
+}
+
+/// The refusal for `init` at a bare repository (#15297). The work-tree route
+/// has one owner, bound to the repository and aware of an empty repository.
+fn bare_root_refusal(root: &Path) -> String {
+    format!(
+        "ripr init: the root `{}` is a bare Git repository with no work tree, so there is no source to configure and nothing was written. {}, then run `ripr init --root <path>`.",
+        output::path::human_path(root),
+        crate::work_tree_route::bare_root_work_tree_route_or_plain(root)
+    )
 }
 
 /// The warning dispatch, split from the probe call so every wording branch
@@ -224,6 +242,10 @@ fn non_git_root_warning_for_probe(
         Some(WorkTreeProbe::Inside) => None,
         Some(WorkTreeProbe::Outside) => Some(format!(
             "ripr: warning: the root `{shown}` is not inside a Git work tree. The generated configuration analyzes branches against their default branch, so `ripr check` has no branch to compare until this directory is inside a repository."
+        )),
+        Some(WorkTreeProbe::Bare) => Some(bare_root_refusal(root)),
+        Some(WorkTreeProbe::GitMissing) => Some(format!(
+            "ripr: warning: Git was not found on PATH, so ripr cannot confirm the root `{shown}` is inside a work tree. Install Git: the generated configuration analyzes branches against their default branch, which `ripr check` reads through Git."
         )),
         Some(WorkTreeProbe::Refused(repair)) => Some(format!(
             "ripr: warning: Git could not confirm the root `{shown}` is inside a work tree ({repair}). The generated configuration analyzes branches against their default branch, so confirm the directory is inside a repository or `ripr check` has no branch to compare."
@@ -343,6 +365,17 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         .chain(agent_paths.iter())
     {
         ensure_creatable_parent(path)?;
+    }
+
+    // A directory squatting on a target can never be overwritten, so
+    // "rerun --force" would only fail later with an atomic-write message.
+    for path in std::iter::once(&config_path).chain(workflow_path.as_ref()) {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            return Err(format!(
+                "{} is a directory, not a file; move or remove it, then rerun init",
+                output::path::human_path(path)
+            ));
+        }
     }
 
     // `--ci` and `--mcp` add files; they keep an existing ripr.toml rather
@@ -470,7 +503,9 @@ fn plan_mcp_target(path: PathBuf, force: bool) -> Result<InitTarget, String> {
     // (a shared or dotfiles-managed config) would be swapped for a plain
     // copy and the real target never updated.
     if std::fs::symlink_metadata(&path)
-        .map_err(|err| format!("cannot inspect {shown}: {err}"))?
+        .map_err(|err| {
+            format!("cannot inspect {shown}: {err}; check permissions on that path, then rerun")
+        })?
         .file_type()
         .is_symlink()
     {
@@ -739,16 +774,15 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         };
         let doctor = format!("ripr doctor{root_flag}");
         let check = format!("ripr check{root_flag}");
-        let inside_git = matches!(
-            output::doctor::work_tree_probe(root),
-            Some(output::doctor::WorkTreeProbe::Inside)
-        );
-        if plan.iter().any(|target| {
+        let work_tree = output::doctor::work_tree_probe(root);
+        let inside_git = matches!(work_tree, Some(output::doctor::WorkTreeProbe::Inside));
+        let project_mcp_planned = plan.iter().any(|target| {
             target
                 .path
                 .file_name()
                 .is_some_and(|name| name == MCP_CONFIG_FILE_NAME)
-        }) {
+        });
+        if project_mcp_planned {
             println!();
             // Offer the Cursor route only when this run does not already
             // plan `.cursor/mcp.json` (for example `--agents all`).
@@ -769,21 +803,19 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
                 && target.action != InitAction::LeaveUnchanged
         }) {
             println!();
-            let mcp_planned = plan.iter().any(|target| {
-                target
-                    .path
-                    .file_name()
-                    .is_some_and(|name| name == MCP_CONFIG_FILE_NAME)
-                    && target.action != InitAction::LeaveUnchanged
-            });
-            println!(
-                "{}",
-                if mcp_planned {
-                    init_agents::FOLLOW_UP_WITH_MCP
-                } else {
-                    init_agents::FOLLOW_UP
+            println!("Commit the agent instruction file(s) so every session sees them.");
+            if !project_mcp_planned {
+                let claude_mcp = format!("ripr init --mcp{root_flag}");
+                let cursor_mcp = format!("ripr init --agents cursor --mcp{root_flag}");
+                println!(
+                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Cursor run `{cursor_mcp}`. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`."
+                );
+                for command in [&claude_mcp, &cursor_mcp] {
+                    if let Some(powershell) = output::markdown::powershell_text_variant(command) {
+                        println!("(PowerShell) {powershell}");
+                    }
                 }
-            );
+            }
         }
         if let Some((workflow, ci)) = plan.iter().find_map(|target| {
             [InitCi::Github, InitCi::Gitlab]
@@ -812,15 +844,32 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
                 Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
             ) {
                 crate::analysis::HeadRefState::Unborn => InitNextStep::NoCommits,
+                // `check` and `doctor` share one default-base search, so a
+                // repository whose default branch is neither `main` nor
+                // `master` (and has no `origin/HEAD`) is told here, not
+                // promised a comparison `check` will refuse.
+                crate::analysis::HeadRefState::Resolved
+                    if crate::analysis::default_base_unresolved_message(
+                        root,
+                        Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+                    )
+                    .is_some() =>
+                {
+                    InitNextStep::NoDefaultBase
+                }
                 _ => InitNextStep::Ready,
             }
+        } else if matches!(work_tree, Some(output::doctor::WorkTreeProbe::GitMissing)) {
+            InitNextStep::GitMissing
         } else {
             InitNextStep::NoGit
         };
         println!("{}", init_next_step_line(next, &doctor, &check));
         let commands: &[&String] = match next {
             InitNextStep::Ready | InitNextStep::NoCommits => &[&doctor, &check],
-            InitNextStep::NoGit => &[&doctor],
+            InitNextStep::NoGit | InitNextStep::NoDefaultBase | InitNextStep::GitMissing => {
+                &[&doctor]
+            }
         };
         for command in commands.iter().copied() {
             if let Some(powershell) = output::markdown::powershell_text_variant(command) {
@@ -840,13 +889,25 @@ enum InitNextStep {
     /// Inside a work tree with an unborn `HEAD`: the state right after
     /// `git init`, where `ripr check` has no base and exits 2.
     NoCommits,
+    /// Inside a work tree whose `HEAD` resolves but where a bare `ripr check`
+    /// finds no default base (default branch not `main`/`master`, no
+    /// `origin/HEAD`; a shallow CI checkout): it exits 2 until one is named.
+    NoDefaultBase,
     /// Not established as inside a work tree.
     NoGit,
+    /// `git` is not on `PATH`, so `git init` cannot run either (#15297).
+    GitMissing,
 }
 
 /// The closing `Next:` line. Split from the probes so every state's wording
 /// pins without arranging a repository.
 fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String {
+    // `git init` acts on the caller's directory, so a configured `--root`
+    // binds it too (#15297). `check` carries the already shell-quoted root.
+    let git_init = check.strip_prefix("ripr check --root ").map_or_else(
+        || "git init".to_string(),
+        |root| format!("git -C {root} init"),
+    );
     match next {
         InitNextStep::Ready => format!(
             "Next: run `{doctor}` to verify your setup, then `{check}` to analyze your branch against its default branch."
@@ -854,8 +915,14 @@ fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String 
         InitNextStep::NoCommits => format!(
             "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: commit once, then edit a tracked source file and run `{check}`."
         ),
+        InitNextStep::NoDefaultBase => format!(
+            "Next: run `{doctor}` to verify your setup. `ripr check` cannot find a default branch to compare against here (no origin/HEAD, origin/main, origin/master, main or master): run `git remote set-head origin --auto` if `origin` has a default branch (offline: `git remote set-head origin <branch>`), or run `{check} --base <ref>`."
+        ),
         InitNextStep::NoGit => format!(
-            "Next: run `{doctor}` to verify your setup. `ripr check` needs a Git repository, so run `git init` or choose a root inside one first."
+            "Next: run `{doctor}` to verify your setup. `ripr check` needs a Git repository, so run `{git_init}` or choose a root inside one first."
+        ),
+        InitNextStep::GitMissing => format!(
+            "Next: run `{doctor}` to verify your setup. Git was not found on PATH, so `ripr check` cannot run: install Git (then `{git_init}` if the root is not a repository), or analyze a saved patch with `{check} --diff PATH`."
         ),
     }
 }
@@ -955,7 +1022,7 @@ pub(super) fn parse_init_options(args: &[String]) -> Result<InitOptions, String>
                 let reconciled = reconcile_root(
                     &options.root,
                     root_explicit,
-                    expect_value(args, i, "--root")?,
+                    init_flag_value(args, i, "--root")?,
                     "init",
                 )?;
                 options.root = reconciled;
@@ -963,12 +1030,24 @@ pub(super) fn parse_init_options(args: &[String]) -> Result<InitOptions, String>
             }
             "--ci" => {
                 i += 1;
-                options.ci = Some(parse_init_ci(expect_value(args, i, "--ci")?)?);
+                let provider = init_flag_value(args, i, "--ci")?;
+                if options.ci.is_some() {
+                    // `init` generates one CI provider per run, so a repeat
+                    // would silently drop the first (#15259).
+                    return Err(crate::cli::usage_refusal::conflicting_flags(
+                        "--ci",
+                        "init --ci takes one provider per run; pass --ci github or --ci gitlab, then rerun init for the other",
+                    ));
+                }
+                options.ci = Some(parse_init_ci(provider)?);
             }
             "--mcp" => options.mcp = true,
             "--agents" => {
                 i += 1;
-                init_agents::parse_agents(expect_value(args, i, "--agents")?, &mut options.agents)?;
+                init_agents::parse_agents(
+                    init_flag_value(args, i, "--agents")?,
+                    &mut options.agents,
+                )?;
             }
             "--dry-run" => options.dry_run = true,
             "--force" => options.force = true,
@@ -977,6 +1056,15 @@ pub(super) fn parse_init_options(args: &[String]) -> Result<InitOptions, String>
         i += 1;
     }
     Ok(options)
+}
+
+/// A following flag is a missing value, not an unknown provider/target
+/// (`init --ci --root X`).
+fn init_flag_value<'a>(args: &'a [String], idx: usize, flag: &str) -> Result<&'a str, String> {
+    match args.get(idx) {
+        Some(value) if !value.starts_with("--") => Ok(value.as_str()),
+        _ => Err(crate::cli::parse::missing_value(flag)),
+    }
 }
 
 fn parse_init_ci(value: &str) -> Result<InitCi, String> {
@@ -1031,1205 +1119,5 @@ fn init_ci_workflow_path(root: &Path, ci: &InitCi) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::init_workflow::generated_github_actions_workflow;
-    use super::*;
-    use crate::cli::commands_options::InitCi;
-    use crate::config::generated_init_config;
-    use crate::domain::LanguageId;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    /// #4378: on Windows `ripr init --dry-run --root <drive>:/Temp/demo`
-    /// printed `<drive>:/Temp/demo\ripr.toml`, two separator styles in one
-    /// path. The preview uses one convention per host and never rewrites a
-    /// Unix filename's backslash.
-    #[test]
-    fn dry_run_preview_uses_one_separator_convention_per_host() {
-        // `check-local-context` forbids drive-letter path literals, so the
-        // Windows shape is assembled from parts.
-        let root = format!("{}/Temp/demo", "F:");
-        let plan = vec![InitTarget {
-            path: PathBuf::from(format!(r"{root}\ripr.toml")),
-            action: InitAction::Create,
-            body: "[analysis]\n".to_string(),
-        }];
-        let windows = render_init_dry_run(&plan, true);
-        assert!(
-            windows.contains(&format!("  create         {root}/ripr.toml\n"))
-                && windows.contains(&format!("# {root}/ripr.toml\n")),
-            "{windows}"
-        );
-        assert!(!windows.contains('\\'), "{windows}");
-        let unix = render_init_dry_run(&plan, false);
-        assert!(unix.contains(&format!(r"# {root}\ripr.toml")), "{unix}");
-        assert!(
-            unix.ends_with("\nRerun without --dry-run to apply.\n"),
-            "{unix}"
-        );
-    }
-
-    /// #4391: the steps use bash-only syntax, so the job pins `shell: bash`
-    /// instead of inheriting a runner default (PowerShell on Windows).
-    #[test]
-    fn generated_workflow_pins_bash_for_every_run_step() {
-        let workflow = generated_github_actions_workflow();
-        let defaults_at = workflow
-            .find("\ndefaults:\n  run:\n    shell: bash\n")
-            .unwrap_or(usize::MAX);
-        let jobs_at = workflow.find("\njobs:\n").unwrap_or(usize::MAX);
-        assert!(
-            defaults_at < jobs_at && jobs_at != usize::MAX,
-            "the workflow must pin bash for every job:\n{workflow}"
-        );
-        assert!(
-            workflow.contains("IFS=$'\\t'"),
-            "bash-only syntax (ANSI-C quoting) the pin protects"
-        );
-    }
-
-    /// Every render-time placeholder is substituted; the shared proof-path
-    /// labels (#3906) now render in `ripr reports ci-summary`, not the
-    /// workflow text.
-    #[test]
-    fn generated_workflow_substitutes_every_placeholder() {
-        let workflow = generated_github_actions_workflow();
-        assert!(!workflow.contains("@RIPR_"), "unsubstituted placeholder");
-    }
-
-    /// #4726: the gate reads PR labels from `$GITHUB_EVENT_PATH`, so a run
-    /// only sees a waiver label that exists when its event fires. Without
-    /// `labeled`/`unlabeled` triggers, adding `ripr-waive` never re-evaluates
-    /// an `acknowledgeable` gate and removing it leaves a stale green.
-    #[test]
-    fn generated_workflow_reruns_when_pull_request_labels_change() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        assert!(
-            include_str!("ci_packet.rs").contains("event.pointer(\"/pull_request/labels\")"),
-            "labels are no longer read from the event payload; revisit #4726"
-        );
-        let on_block: Vec<&str> = workflow
-            .lines()
-            .skip_while(|line| *line != "on:")
-            .skip(1)
-            .take_while(|line| line.starts_with(' ') || line.is_empty())
-            .collect();
-        let pull_request = on_block
-            .iter()
-            .position(|line| *line == "  pull_request:")
-            .ok_or_else(|| format!("no pull_request trigger in {on_block:?}"))?;
-        let types = on_block
-            .iter()
-            .skip(pull_request + 1)
-            .take_while(|line| line.starts_with("    "))
-            .find_map(|line| line.trim().strip_prefix("types:"))
-            .ok_or_else(|| format!("pull_request trigger has no types: {on_block:?}"))?;
-        let types: Vec<&str> = types
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .split(',')
-            .map(str::trim)
-            .collect();
-        assert_eq!(
-            types,
-            ["opened", "synchronize", "reopened", "labeled", "unlabeled"]
-        );
-        Ok(())
-    }
-
-    /// W5: an unpinned install takes whatever release is latest, so CI
-    /// could run an older ripr that lacks the commands this workflow calls,
-    /// or change behavior silently on a later release. The action tag and
-    /// its `version` input pin one exact version (#5409). #5208: released
-    /// generators pin themselves; unreleased generators pin the latest
-    /// release (their own version would neither download nor install),
-    /// with a stderr warning at the `init` call site.
-    #[test]
-    fn generated_workflow_pins_a_resolvable_ripr_version() {
-        let workflow = generated_github_actions_workflow();
-        let version = workflow_install_version(env!("CARGO_PKG_VERSION"));
-        let pinned = format!(
-            "        uses: EffortlessMetrics/ripr/.github/actions/ripr-check@v{version}\n        with:\n          version: {version}\n"
-        );
-        assert!(workflow.contains(&pinned), "missing {pinned}");
-        assert!(
-            !workflow.contains("cargo install"),
-            "a second install route"
-        );
-    }
-
-    /// #5409: the workflow installs through the release's `ripr-check`
-    /// action, whose `Install ripr` step downloads the release archive for
-    /// the runner and refuses a mismatched checksum instead of falling back
-    /// to a compile; only a runner with no archive, or a failed download,
-    /// takes `cargo install`. The generated step carries none of that shell.
-    #[test]
-    fn generated_workflow_installs_the_checksummed_release_binary() {
-        let workflow = generated_github_actions_workflow();
-        let step = workflow
-            .split("\n\n")
-            .find(|block| block.contains("      - name: Install ripr\n"))
-            .unwrap_or_default();
-        assert!(step.contains("        id: install\n"), "{step}");
-        assert!(step.contains("          install-only: true"), "{step}");
-        assert!(
-            !step.contains("run:"),
-            "the generated install step runs no shell: {step}"
-        );
-        let action = include_str!("../../../../../.github/actions/ripr-check/action.yml");
-        let install = action
-            .split_once("    - name: Install ripr\n")
-            .and_then(|(_, rest)| rest.split("    - name: Run ripr check").next())
-            .unwrap_or_default();
-        for needle in [
-            "Linux-X64) target=x86_64-unknown-linux-gnu ;;",
-            "macOS-ARM64) target=aarch64-apple-darwin ;;",
-            "Windows-X64) target=x86_64-pc-windows-msvc ;;",
-            r#"asset="ripr-server-v$version-$target.$ext""#,
-            r#"url="https://github.com/EffortlessMetrics/ripr/releases/download/v$version/$asset""#,
-            r#"curl -fsSL --retry 3 -O "$url.sha256" ||"#,
-            r#"if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then"#,
-            r#"echo "$RUNNER_TEMP/ripr-bin" >> "$GITHUB_PATH""#,
-        ] {
-            assert!(
-                install.contains(needle),
-                "action install step missing {needle}"
-            );
-        }
-        // The mismatch branch exits before the `else` that compiles.
-        let mismatch = install.find("does not match its published SHA-256");
-        let exit = mismatch.and_then(|at| install[at..].find("exit 1").map(|rel| at + rel));
-        let extract = install.find("tar -xzf");
-        let fallback = install.find("cargo install ripr");
-        assert!(
-            mismatch < exit && exit < extract && extract < fallback && mismatch.is_some(),
-            "a checksum mismatch must fail before extraction and the cargo fallback"
-        );
-    }
-
-    /// The `cli_smoke` tests drive `ripr init` as a subprocess, so they prove
-    /// end-to-end behavior but leave the planning logic uninstrumented. These
-    /// in-process tests exercise `init_plan` and its precondition helpers
-    /// directly, which is also where the interesting branches live.
-    fn temp_root(name: &str) -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("ripr-init-{name}-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
-        Ok(root)
-    }
-
-    fn write_package_manifest(path: &Path, name: &str) -> Result<(), String> {
-        write(
-            path,
-            &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n"),
-        )
-    }
-
-    fn git_init_fixture(root: &Path) -> Result<(), String> {
-        crate::git::run_git(root, &["init", "-q"])
-            .map_err(|err| format!("git init failed: {err}"))?;
-        Ok(())
-    }
-
-    fn workspace_with_member(label: &str) -> Result<(PathBuf, PathBuf), String> {
-        let workspace = temp_root(label)?;
-        git_init_fixture(&workspace)?;
-        write(
-            &workspace.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/alpha\"]\n",
-        )?;
-        let member = workspace.join("crates/alpha");
-        std::fs::create_dir_all(&member).map_err(|err| format!("mkdir member: {err}"))?;
-        write_package_manifest(&member.join("Cargo.toml"), "alpha")?;
-        Ok((workspace, member))
-    }
-
-    /// #7465: `init` from a workspace member writes `./ripr.toml`, but
-    /// implicit `check` rebinds to the workspace and never loads that file.
-    #[test]
-    fn check_ignores_init_config_warning_names_a_workspace_member() -> Result<(), String> {
-        let (workspace, member) = workspace_with_member("ws-member")?;
-        let warning = check_ignores_init_config_warning(&member).ok_or_else(|| {
-            "init from a workspace member must warn that check will ignore ./ripr.toml".to_string()
-        })?;
-        let shown_workspace = output::path::human_path(&workspace);
-        let shown_config = output::path::human_path(&member.join(CONFIG_FILE_NAME));
-        let quoted_workspace = crate::agent::loop_commands::shell_arg(&shown_workspace);
-        let quoted_member =
-            crate::agent::loop_commands::shell_arg(&output::path::human_path(&member));
-        assert!(
-            warning.contains("resolves to the workspace root"),
-            "{warning}"
-        );
-        assert!(warning.contains(&shown_workspace), "{warning}");
-        assert!(warning.contains("will ignore"), "{warning}");
-        assert!(warning.contains(&shown_config), "{warning}");
-        assert!(
-            warning.contains(&format!("ripr init --root {quoted_workspace}`")),
-            "{warning}"
-        );
-        assert!(
-            warning.contains(&format!("ripr check --root {quoted_member}")),
-            "{warning}"
-        );
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// Copy-paste recovery must keep a space in `--root` as one argument
-    /// (#5188 convention via `shell_arg`).
-    #[test]
-    fn check_ignores_init_config_warning_quotes_spaced_recovery_roots() -> Result<(), String> {
-        let (workspace, member) = workspace_with_member("spaced ws")?;
-        assert!(
-            workspace
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains(' ')),
-            "fixture name must contain a space: {}",
-            workspace.display()
-        );
-        let warning = check_ignores_init_config_warning(&member).ok_or_else(|| {
-            "a spaced workspace member must still warn that check will ignore ./ripr.toml"
-                .to_string()
-        })?;
-        let quoted_workspace =
-            crate::agent::loop_commands::shell_arg(&output::path::human_path(&workspace));
-        let quoted_member =
-            crate::agent::loop_commands::shell_arg(&output::path::human_path(&member));
-        // Host-aware quote character (#7729): POSIX single quotes off
-        // Windows, the Windows console double-quote form on it. The
-        // assertion's point is that the spaced path is quoted at all.
-        let quote = if cfg!(windows) { '"' } else { '\'' };
-        assert!(quoted_workspace.starts_with(quote), "{quoted_workspace}");
-        assert!(quoted_member.starts_with(quote), "{quoted_member}");
-        assert!(
-            warning.contains(&format!("ripr init --root {quoted_workspace}`")),
-            "{warning}"
-        );
-        assert!(
-            warning.contains(&format!("ripr check --root {quoted_member}")),
-            "{warning}"
-        );
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// When the workspace already has `ripr.toml`, a bare `ripr init --root`
-    /// fails without `--force`. Name the loaded file instead of advertising
-    /// a command that cannot run.
-    #[test]
-    fn check_ignores_init_config_warning_names_an_existing_workspace_config() -> Result<(), String>
-    {
-        let (workspace, member) = workspace_with_member("ws-existing-config")?;
-        write(&workspace.join(CONFIG_FILE_NAME), "[analysis]\n")?;
-        let warning = check_ignores_init_config_warning(&member).ok_or_else(|| {
-            "a member init must still warn when the workspace already has ripr.toml".to_string()
-        })?;
-        let shown_workspace_config = output::path::human_path(&workspace.join(CONFIG_FILE_NAME));
-        let quoted_workspace =
-            crate::agent::loop_commands::shell_arg(&output::path::human_path(&workspace));
-        assert!(warning.contains("will ignore"), "{warning}");
-        assert!(warning.contains(&shown_workspace_config), "{warning}");
-        assert!(warning.contains("review or edit that file"), "{warning}");
-        assert!(
-            warning.contains(&format!("ripr init --root {quoted_workspace} --force")),
-            "{warning}"
-        );
-        assert!(warning.contains("resets customizations"), "{warning}");
-        assert!(
-            !warning.contains(&format!("Re-run `ripr init --root {quoted_workspace}`")),
-            "a doomed no-force init must not be the recovery: {warning}"
-        );
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// Init at the workspace root writes the file implicit `check` loads.
-    #[test]
-    fn check_ignores_init_config_warning_stays_quiet_at_the_workspace_root() -> Result<(), String> {
-        let (workspace, _member) = workspace_with_member("ws-root")?;
-        assert_eq!(check_ignores_init_config_warning(&workspace), None);
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// A standalone crate is both the init root and the implicit check root.
-    /// Git-init the fixture so the walk cannot adopt an enclosing workspace
-    /// (this checkout's `[workspace]` sits above `temp_dir()`).
-    #[test]
-    fn check_ignores_init_config_warning_stays_quiet_for_a_standalone_crate() -> Result<(), String>
-    {
-        let root = temp_root("solo-crate")?;
-        git_init_fixture(&root)?;
-        write_package_manifest(&root.join("Cargo.toml"), "solo")?;
-        assert_eq!(check_ignores_init_config_warning(&root), None);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn unanalyzed_root_warning_names_go_only_repositories() -> Result<(), String> {
-        let root = temp_root("go-only")?;
-        std::fs::write(root.join("main.go"), "package main\n")
-            .map_err(|err| format!("write main.go: {err}"))?;
-        let warning = unanalyzed_root_warning(&root).unwrap_or_default();
-        assert!(warning.contains("Go (1 file(s))"), "{warning}");
-        assert!(
-            warning.contains("report their changes as not analyzed"),
-            "{warning}"
-        );
-        // Negative control: Rust source beside the Go file is analyzable.
-        std::fs::create_dir_all(root.join("src")).map_err(|err| format!("mkdir: {err}"))?;
-        std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
-            .map_err(|err| format!("write lib.rs: {err}"))?;
-        assert_eq!(unanalyzed_root_warning(&root), None);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// A root with nothing ripr can read (a brand-new repository holding only
-    /// a README) is told so; a bare Cargo.toml, Rust source or Python source
-    /// each keep init quiet, and a Go-only root keeps its own wording.
-    #[test]
-    fn unanalyzed_root_warning_names_a_root_with_no_source() -> Result<(), String> {
-        let root = temp_root("no-source")?;
-        std::fs::write(root.join("README.md"), "demo\n")
-            .map_err(|err| format!("write README: {err}"))?;
-        let warning = unanalyzed_root_warning(&root).unwrap_or_default();
-        assert!(
-            warning.contains("has no Cargo.toml and no source file ripr reads yet"),
-            "{warning}"
-        );
-        assert!(warning.contains("with `--root <dir>`"), "{warning}");
-        // No pasteable `ripr init --force`: without the selected root it
-        // would overwrite the configuration of whatever directory it runs in.
-        assert!(!warning.contains("ripr init --force"), "{warning}");
-        // A marker-only root gets its language enabled, so the warning makes
-        // no claim about which languages the configuration enables.
-        assert!(!warning.contains("Rust"), "{warning}");
-
-        std::fs::write(root.join("main.go"), "package main\n")
-            .map_err(|err| format!("write main.go: {err}"))?;
-        let go = unanalyzed_root_warning(&root).unwrap_or_default();
-        assert!(go.contains("Go (1 file(s))"), "{go}");
-        assert!(!go.contains("no source file ripr reads yet"), "{go}");
-        std::fs::remove_file(root.join("main.go")).map_err(|err| format!("rm: {err}"))?;
-
-        std::fs::write(root.join("app.py"), "def f():\n    return 1\n")
-            .map_err(|err| format!("write app.py: {err}"))?;
-        assert_eq!(unanalyzed_root_warning(&root), None);
-        std::fs::remove_file(root.join("app.py")).map_err(|err| format!("rm: {err}"))?;
-
-        write_package_manifest(&root.join("Cargo.toml"), "bare")?;
-        assert_eq!(unanalyzed_root_warning(&root), None);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// `ripr init` into a project with Python or TypeScript markers used to
-    /// pin `enabled = ["rust"]` and turn off the preview analysis that
-    /// no-config detection would have run (#9604, then a warning instead of a
-    /// fix). The generated file now enables the detected languages itself.
-    #[cfg(feature = "lang-python")]
-    #[test]
-    fn generated_config_enables_a_detected_python_project() -> Result<(), String> {
-        let root = temp_root("python-markers")?;
-        write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
-        let body = generated_init_config_for_root(&root);
-        assert!(body.contains("enabled = [\"rust\", \"python\"]"), "{body}");
-        assert!(!body.contains("enabled = [\"rust\"]\n"), "{body}");
-        let parsed = crate::config::parse_config_diagnostic(&body)
-            .map_err(|err| format!("generated config must parse: {err:?}"))?;
-        assert_eq!(
-            parsed.languages().enabled(),
-            [LanguageId::Rust, LanguageId::Python]
-        );
-        let plan = vec![InitTarget {
-            path: root.join(CONFIG_FILE_NAME),
-            action: InitAction::Create,
-            body,
-        }];
-        assert_eq!(detected_preview_language_warning(&root, &plan), None);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// TypeScript markers select the adapter only in `lang-typescript`
-    /// builds; the inert probe elsewhere leaves the pin alone.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn generated_config_enables_a_detected_typescript_project() -> Result<(), String> {
-        let root = temp_root("typescript-markers")?;
-        write(&root.join("tsconfig.json"), "{}\n")?;
-        let body = generated_init_config_for_root(&root);
-        assert!(
-            body.contains("enabled = [\"rust\", \"typescript\"]"),
-            "{body}"
-        );
-        let parsed = crate::config::parse_config_diagnostic(&body)
-            .map_err(|err| format!("generated config must parse: {err:?}"))?;
-        assert_eq!(
-            parsed.languages().enabled(),
-            [LanguageId::Rust, LanguageId::TypeScript]
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// #13788: TypeScript source directly under a child directory such as
-    /// `web/` is what `ripr doctor` detects, so the explicit config `init`
-    /// writes enables it, in a Python-led repo and beside a Rust crate alike.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn generated_config_enables_typescript_source_under_a_child_directory() -> Result<(), String> {
-        for (label, rust) in [("ts-under-web-pyts", false), ("ts-under-web-mixed", true)] {
-            let root = temp_root(label)?;
-            write_nested(&root.join("pyproject.toml"), "[project]\nname = \"shop\"\n")?;
-            write_nested(&root.join("package.json"), "{}\n")?;
-            write_nested(&root.join("web/pricing.ts"), "export const p = 1;\n")?;
-            write_nested(
-                &root.join("web/pricing.test.ts"),
-                "test(\"p\", () => {});\n",
-            )?;
-            if rust {
-                write_nested(&root.join("Cargo.toml"), "[package]\nname = \"m\"\n")?;
-            }
-            // Premise: marker-based no-config detection misses this layout.
-            assert!(!crate::config::detect_typescript_project(&root), "{label}");
-            let body = generated_init_config_for_root(&root);
-            let parsed = crate::config::parse_config_diagnostic(&body)
-                .map_err(|err| format!("generated config must parse: {err:?}"))?;
-            assert!(
-                parsed
-                    .languages()
-                    .enabled()
-                    .contains(&LanguageId::TypeScript),
-                "{label}: {body}"
-            );
-            // `init --agents` reads the same written list, so the agent file
-            // promises TypeScript instead of naming it as not analyzed.
-            let agents =
-                super::init_agents::AgentLanguages::detect(&root, parsed.languages().enabled());
-            assert!(
-                agents.typescript && !agents.typescript_not_enabled,
-                "{label}: {agents:?}"
-            );
-            std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        }
-        Ok(())
-    }
-
-    /// The child-directory rule needs real, analyzable TypeScript source one
-    /// level down. A manifest alone, declarations, excluded, hidden or docs
-    /// trees, deeper nesting, and a Rust crate's `test/` fixtures leave the pin alone.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn generated_config_keeps_typescript_off_without_child_directory_source() -> Result<(), String>
-    {
-        let cases: [(&str, &[&str]); 7] = [
-            ("ts-manifest-only", &["package.json"]),
-            ("ts-declarations-only", &["package.json", "web/types.d.ts"]),
-            ("ts-node-modules", &["package.json", "node_modules/x.ts"]),
-            ("ts-hidden", &["package.json", ".storybook/x.ts"]),
-            ("ts-docs-site", &["package.json", "docs/site.ts"]),
-            ("ts-two-deep", &["package.json", "web/app/x.ts"]),
-            ("ts-rust-fixture", &["Cargo.toml", "test/fixture.ts"]),
-        ];
-        for (label, files) in cases {
-            let root = temp_root(label)?;
-            for file in files {
-                write_nested(&root.join(file), "{}\n")?;
-            }
-            let body = generated_init_config_for_root(&root);
-            assert!(body.contains("\nenabled = [\"rust\"]\n"), "{label}: {body}");
-            std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        }
-        // `Test/` beside a Cargo.toml follows the host path case rule: it is
-        // the Rust fixture directory on a case-insensitive host only.
-        let root = temp_root("ts-rust-fixture-cap")?;
-        write_nested(&root.join("Cargo.toml"), "{}\n")?;
-        write_nested(&root.join("Test/fixture.ts"), "{}\n")?;
-        let body = generated_init_config_for_root(&root);
-        let pinned = body.contains("\nenabled = [\"rust\"]\n");
-        assert_eq!(
-            pinned,
-            crate::output::path::host_paths_case_insensitive(),
-            "Test/ beside Cargo.toml: {body}"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
-    #[test]
-    fn generated_config_enables_both_detected_languages() -> Result<(), String> {
-        let root = temp_root("both-markers")?;
-        write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
-        write(&root.join("tsconfig.json"), "{}\n")?;
-        let body = generated_init_config_for_root(&root);
-        assert!(
-            body.contains("enabled = [\"rust\", \"python\", \"typescript\"]"),
-            "{body}"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// No markers: the generated file is the built-in template and its
-    /// language list is still exactly `["rust"]` (a literal, so a drifting
-    /// template cannot make the comparison vacuous).
-    #[test]
-    fn generated_config_is_unchanged_without_markers() -> Result<(), String> {
-        let root = temp_root("no-markers")?;
-        let body = generated_init_config_for_root(&root);
-        assert_eq!(
-            body.matches("\nenabled = [\"rust\"]\n").count(),
-            1,
-            "the language-list replacement anchors on exactly one line: {body}"
-        );
-        let parsed = crate::config::parse_config_diagnostic(&body)
-            .map_err(|err| format!("generated config must parse: {err:?}"))?;
-        assert_eq!(parsed.languages().enabled(), [LanguageId::Rust]);
-        assert_eq!(
-            generated_init_config_for_root(&root),
-            generated_init_config()
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// Python and TypeScript markers in a build with only `lang-typescript`:
-    /// the warning must describe the list actually generated.
-    #[cfg(all(not(feature = "lang-python"), feature = "lang-typescript"))]
-    #[test]
-    fn warning_describes_the_generated_list_when_only_typescript_is_available() -> Result<(), String>
-    {
-        let root = temp_root("python-ts-no-python")?;
-        write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
-        write(&root.join("tsconfig.json"), "{}\n")?;
-        assert!(
-            generated_init_config_for_root(&root).contains("enabled = [\"rust\", \"typescript\"]")
-        );
-        let plan = vec![InitTarget {
-            path: root.join(CONFIG_FILE_NAME),
-            action: InitAction::Create,
-            body: String::new(),
-        }];
-        let warning = detected_preview_language_warning(&root, &plan)
-            .ok_or_else(|| "must warn about missing Python".to_string())?;
-        assert!(
-            warning.contains("`languages.enabled = [\"rust\", \"typescript\"]`"),
-            "{warning}"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// Python markers in a build without `lang-python` keep the Rust-only pin
-    /// on purpose; the warning names the missing feature, and only when the
-    /// generated config is actually written.
-    #[cfg(not(feature = "lang-python"))]
-    #[test]
-    fn detected_preview_language_warning_names_a_missing_python_feature() -> Result<(), String> {
-        let root = temp_root("python-no-feature")?;
-        write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
-        let kept = vec![InitTarget {
-            path: root.join(CONFIG_FILE_NAME),
-            action: InitAction::LeaveUnchanged,
-            body: "[analysis]\n".to_string(),
-        }];
-        assert_eq!(detected_preview_language_warning(&root, &kept), None);
-        let created = vec![InitTarget {
-            path: root.join(CONFIG_FILE_NAME),
-            action: InitAction::Create,
-            body: String::new(),
-        }];
-        let warning = detected_preview_language_warning(&root, &created)
-            .ok_or_else(|| "a Python-marked root without the feature must warn".to_string())?;
-        assert!(warning.contains("looks like a Python project"), "{warning}");
-        assert!(warning.contains("`lang-python` Cargo feature"), "{warning}");
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-    /// be pinned at unit level: the unit-test temp root sits inside the
-    /// checkout's work tree under test, so only the smoke test's
-    /// outside-the-checkout fixture with its git-pinned precondition can
-    /// carry it.)
-    #[test]
-    fn non_git_root_warning_stays_quiet_inside_a_work_tree() -> Result<(), String> {
-        let root = temp_root("git-quiet")?;
-        // The shared git runner, not a raw `Command`: the process policy
-        // counts spawns per file, test code included.
-        crate::git::run_git(&root, &["init", "-q"])
-            .map_err(|err| format!("git init failed: {err}"))?;
-        assert_eq!(non_git_root_warning(&root), None);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
-        Ok(())
-    }
-
-    /// A brand-new `git init` repository has no commit, so `ripr check` exits
-    /// 2 there; the closing line must name the commit-first step instead of
-    /// sending the user straight into that failure. The other two states
-    /// keep their wording.
-    #[test]
-    fn next_step_line_names_commit_first_only_for_a_repository_without_commits() {
-        let ready = init_next_step_line(InitNextStep::Ready, "ripr doctor", "ripr check");
-        assert!(
-            ready.contains("then `ripr check` to analyze your branch"),
-            "{ready}"
-        );
-        assert!(!ready.contains("no commits yet"), "{ready}");
-
-        let unborn = init_next_step_line(
-            InitNextStep::NoCommits,
-            "ripr doctor --root /r",
-            "ripr check --root /r",
-        );
-        assert!(unborn.contains("run `ripr doctor --root /r`"), "{unborn}");
-        assert!(unborn.contains("no commits yet"), "{unborn}");
-        let commit = unborn.find("commit once");
-        let check = unborn.find("run `ripr check --root /r`");
-        assert!(
-            matches!((commit, check), (Some(commit), Some(check)) if commit < check),
-            "the commit must come before the runnable check: {unborn}"
-        );
-        assert!(!unborn.contains("git init"), "{unborn}");
-
-        let no_git = init_next_step_line(InitNextStep::NoGit, "ripr doctor", "ripr check");
-        assert!(no_git.contains("run `git init`"), "{no_git}");
-        assert!(!no_git.contains("no commits yet"), "{no_git}");
-    }
-
-    #[test]
-    fn non_git_root_warning_names_only_the_established_outside() {
-        use output::doctor::WorkTreeProbe;
-        let root = Path::new("some-dir");
-
-        let outside =
-            non_git_root_warning_for_probe(root, Some(WorkTreeProbe::Outside)).unwrap_or_default();
-        assert!(
-            outside.contains("is not inside a Git work tree"),
-            "{outside}"
-        );
-
-        // A refused repository keeps its repair; it is never told it lies
-        // outside a repository.
-        let refused = non_git_root_warning_for_probe(
-            root,
-            Some(WorkTreeProbe::Refused(
-                "run `git config --global --add safe.directory /srv/repo`".to_string(),
-            )),
-        )
-        .unwrap_or_default();
-        assert!(refused.contains("could not confirm"), "{refused}");
-        assert!(refused.contains("safe.directory"), "{refused}");
-        assert!(
-            !refused.contains("is not inside a Git work tree"),
-            "{refused}"
-        );
-
-        // A probe that never answered says so instead of claiming a state.
-        let silent = non_git_root_warning_for_probe(root, None).unwrap_or_default();
-        assert!(silent.contains("could not confirm"), "{silent}");
-        assert!(silent.contains("did not answer"), "{silent}");
-        assert!(
-            !silent.contains("is not inside a Git work tree"),
-            "{silent}"
-        );
-
-        assert_eq!(
-            non_git_root_warning_for_probe(root, Some(WorkTreeProbe::Inside)),
-            None
-        );
-    }
-
-    fn options(root: &Path) -> InitOptions {
-        InitOptions {
-            root: root.to_path_buf(),
-            dry_run: false,
-            force: false,
-            ci: None,
-            mcp: false,
-            agents: Vec::new(),
-        }
-    }
-
-    fn write(path: &Path, text: &str) -> Result<(), String> {
-        std::fs::write(path, text).map_err(|err| format!("write {} failed: {err}", path.display()))
-    }
-
-    fn write_nested(path: &Path, text: &str) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("create {} failed: {err}", parent.display()))?;
-        }
-        write(path, text)
-    }
-
-    fn mcp_options(root: &Path, force: bool) -> InitOptions {
-        InitOptions {
-            mcp: true,
-            force,
-            ..options(root)
-        }
-    }
-
-    fn mcp_target(plan: &[InitTarget]) -> Result<&InitTarget, String> {
-        plan.iter()
-            .find(|target| target.path.ends_with(".mcp.json"))
-            .ok_or_else(|| "plan has no .mcp.json target".to_string())
-    }
-
-    fn parsed(body: &str) -> Result<serde_json::Value, String> {
-        serde_json::from_str(body).map_err(|err| format!("body is not JSON: {err}\n{body}"))
-    }
-
-    const RIPR_ENTRY: &str =
-        r#"{"command":"ripr","args":["mcp","--stdio"],"env":{"RIPR_MCP_TOOLS_LIST":"slim"}}"#;
-
-    #[test]
-    fn mcp_plan_creates_project_config_and_keeps_an_existing_ripr_toml() -> Result<(), String> {
-        let root = temp_root("mcp-create")?;
-        write(&root.join("ripr.toml"), "[analysis]\n")?;
-        let plan = init_plan(&mcp_options(&root, false))?;
-        let target = mcp_target(&plan)?;
-        assert_eq!(target.action, InitAction::Create);
-        assert_eq!(
-            parsed(&target.body)?,
-            serde_json::json!({ "mcpServers": { "ripr": parsed(RIPR_ENTRY)? } })
-        );
-        assert!(target.body.ends_with("}\n"), "{}", target.body);
-        let config = plan
-            .iter()
-            .find(|target| target.path.ends_with("ripr.toml"))
-            .ok_or("plan has no ripr.toml target")?;
-        assert_eq!(config.action, InitAction::LeaveUnchanged);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[test]
-    fn mcp_plan_adds_ripr_beside_other_servers() -> Result<(), String> {
-        let root = temp_root("mcp-merge")?;
-        write(
-            &root.join(".mcp.json"),
-            r#"{"mcpServers":{"other":{"command":"x"}},"extra":1}"#,
-        )?;
-        let plan = init_plan(&mcp_options(&root, false))?;
-        let target = mcp_target(&plan)?;
-        assert_eq!(target.action, InitAction::Update);
-        assert_eq!(
-            parsed(&target.body)?,
-            serde_json::json!({
-                "mcpServers": { "other": { "command": "x" }, "ripr": parsed(RIPR_ENTRY)? },
-                "extra": 1
-            })
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[test]
-    fn mcp_plan_keeps_a_customized_ripr_entry_unless_forced() -> Result<(), String> {
-        let root = temp_root("mcp-existing")?;
-        let custom = r#"{"mcpServers":{"ripr":{"command":"/opt/ripr","args":["mcp"]}}}"#;
-        write(&root.join(".mcp.json"), custom)?;
-        let kept = init_plan(&mcp_options(&root, false))?;
-        assert_eq!(mcp_target(&kept)?.action, InitAction::LeaveUnchanged);
-        let forced = init_plan(&mcp_options(&root, true))?;
-        let target = mcp_target(&forced)?;
-        assert_eq!(target.action, InitAction::Update);
-        assert_eq!(
-            parsed(&target.body)?,
-            serde_json::json!({ "mcpServers": { "ripr": parsed(RIPR_ENTRY)? } })
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[test]
-    fn mcp_plan_fails_closed_on_unusable_existing_config() -> Result<(), String> {
-        let root = temp_root("mcp-malformed")?;
-        for (text, needle) in [
-            ("{not json", "not valid JSON"),
-            ("[]", "not a JSON object"),
-            (r#"{"mcpServers":[]}"#, "`mcpServers` that is not an object"),
-        ] {
-            write(&root.join(".mcp.json"), text)?;
-            let err = init_plan(&mcp_options(&root, true))
-                .err()
-                .ok_or_else(|| format!("{text} should be refused"))?;
-            assert!(err.contains(needle), "{text}: {err}");
-            assert_eq!(
-                std::fs::read_to_string(root.join(".mcp.json")).map_err(|e| e.to_string())?,
-                text,
-                "planning must not touch the file"
-            );
-        }
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[test]
-    fn mcp_apply_merges_on_disk_and_is_idempotent() -> Result<(), String> {
-        let root = temp_root("mcp-apply")?;
-        let path = root.join(".mcp.json");
-        write(&path, r#"{"mcpServers":{"other":{"command":"x"}}}"#)?;
-        let plan = init_plan(&mcp_options(&root, false))?;
-        apply_init_plan(&plan, &root)?;
-        let merged = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
-        assert_eq!(
-            parsed(&merged)?,
-            serde_json::json!({
-                "mcpServers": { "other": { "command": "x" }, "ripr": parsed(RIPR_ENTRY)? }
-            })
-        );
-        let again = init_plan(&mcp_options(&root, false))?;
-        assert_eq!(mcp_target(&again)?.action, InitAction::LeaveUnchanged);
-        apply_init_plan(&again, &root)?;
-        assert_eq!(
-            std::fs::read_to_string(&path).map_err(|err| err.to_string())?,
-            merged,
-            "a rerun must not change the file"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn mcp_plan_refuses_a_symlinked_config() -> Result<(), String> {
-        let root = temp_root("mcp-symlink")?;
-        let real = root.join("shared.json");
-        write(&real, "{}")?;
-        std::os::unix::fs::symlink(&real, root.join(".mcp.json")).map_err(|e| e.to_string())?;
-        let err = init_plan(&mcp_options(&root, true))
-            .err()
-            .ok_or("a symlinked .mcp.json must be refused")?;
-        assert!(err.contains("is a symlink"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(&real).map_err(|e| e.to_string())?,
-            "{}"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
-    }
-
-    #[test]
-    fn plan_creates_the_config_in_a_clean_root() -> Result<(), String> {
-        let root = temp_root("clean")?;
-        let plan = init_plan(&options(&root))?;
-
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].action, InitAction::Create);
-        assert_eq!(plan[0].path, root.join(CONFIG_FILE_NAME));
-        assert!(plan[0].body.contains("[analysis]"));
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn plan_adds_the_workflow_target_for_ci_github() -> Result<(), String> {
-        let root = temp_root("ci")?;
-        git_init_fixture(&root)?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Github);
-        let plan = init_plan(&opts)?;
-
-        assert_eq!(plan.len(), 2);
-        assert_eq!(plan[1].action, InitAction::Create);
-        assert_eq!(plan[1].path, root.join(".github/workflows/ripr.yml"));
-        assert!(plan[1].body.contains("name: RIPR"));
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn plan_adds_gitlab_ci_for_ci_gitlab() -> Result<(), String> {
-        let root = temp_root("ci-gitlab")?;
-        git_init_fixture(&root)?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Gitlab);
-        let plan = init_plan(&opts)?;
-
-        assert_eq!(plan.len(), 2);
-        assert_eq!(plan[1].action, InitAction::Create);
-        assert_eq!(plan[1].path, root.join(".gitlab-ci.yml"));
-        assert!(plan[1].body.contains("ripr-advisory:"));
-        assert!(plan[1].body.contains("allow_failure: true"));
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn plan_rejects_an_existing_config_without_force() -> Result<(), String> {
-        let root = temp_root("exists")?;
-        write(&root.join(CONFIG_FILE_NAME), "[analysis]\n")?;
-
-        match init_plan(&options(&root)) {
-            Ok(_) => return Err("an existing config without --force must block".to_string()),
-            Err(message) => {
-                assert!(message.contains("already exists"), "{message}");
-                assert!(message.contains("ripr init --force"), "{message}");
-                assert!(message.contains("resets customizations"), "{message}");
-                assert!(message.contains("--force --dry-run"), "{message}");
-                assert!(
-                    message.contains("ripr init --ci github --force"),
-                    "{message}"
-                );
-                assert!(message.contains("keeps the config"), "{message}");
-            }
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    /// #9244: a root selected as `<dir>/.` (what the default `.` becomes after
-    /// it is joined onto the working directory) prints as `<dir>` in the
-    /// recovery commands and the workflow refresh note.
-    #[test]
-    fn init_roots_drop_the_trailing_current_dir_segment() -> Result<(), String> {
-        let root = temp_root("dotroot")?;
-        let dotted = root.join(".");
-        let shown = output::path::human_path(&root);
-
-        assert_eq!(init_command_root(&dotted)?, shown);
-        assert_eq!(init_command_root(&root)?, shown);
-
-        write(&root.join(CONFIG_FILE_NAME), "[analysis]\n")?;
-        let message = init_plan(&options(&dotted))
-            .err()
-            .ok_or("an existing config without --force must block")?;
-        assert!(
-            message.contains(&format!("--root {}`", shell_quote_for_test(&shown))),
-            "{message}"
-        );
-        assert!(!message.contains("/.`"), "{message}");
-
-        let guidance = workflow_refresh_guidance(&dotted, InitCi::Github);
-        assert!(
-            guidance.contains(&format!("--root {}`", shell_quote_for_test(&shown))),
-            "{guidance}"
-        );
-        assert!(!guidance.contains("/.`"), "{guidance}");
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn current_dir_suffix_is_kept_where_stripping_changes_the_target() {
-        assert_eq!(without_current_dir_suffix("/work/demo/."), "/work/demo");
-        assert_eq!(without_current_dir_suffix("/work/demo"), "/work/demo");
-        assert_eq!(without_current_dir_suffix("/work/.hidden"), "/work/.hidden");
-        // `/.` is the filesystem root itself and a drive root ends in `:/.`;
-        // the stripped spellings ("" and a drive-relative `X:`) would name
-        // something else.
-        assert_eq!(without_current_dir_suffix("/."), "/.");
-        let drive_root = format!("{}:/.", 'D');
-        assert_eq!(without_current_dir_suffix(&drive_root), drive_root);
-    }
-
-    fn shell_quote_for_test(path: &str) -> String {
-        crate::agent::loop_commands::shell_arg(path)
-    }
-
-    #[test]
-    fn plan_overwrites_an_existing_config_with_force() -> Result<(), String> {
-        let root = temp_root("force")?;
-        write(&root.join(CONFIG_FILE_NAME), "[analysis]\n")?;
-        let mut opts = options(&root);
-        opts.force = true;
-
-        let plan = init_plan(&opts)?;
-        assert_eq!(plan[0].action, InitAction::Overwrite);
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    /// An existing config only blocks when there is nothing else to do; with
-    /// `--ci` the run still has a workflow to write.
-    #[test]
-    fn plan_leaves_an_existing_config_alone_when_ci_still_has_work() -> Result<(), String> {
-        let root = temp_root("leave")?;
-        git_init_fixture(&root)?;
-        write(&root.join(CONFIG_FILE_NAME), "[analysis]\n")?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Github);
-
-        let plan = init_plan(&opts)?;
-        assert_eq!(plan[0].action, InitAction::LeaveUnchanged);
-        assert_eq!(plan[1].action, InitAction::Create);
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    /// Upgrade path: refreshing an existing workflow with `--force` replaces
-    /// the workflow and keeps the repository's own `ripr.toml`.
-    #[test]
-    fn plan_ci_force_refreshes_the_workflow_and_keeps_the_config() -> Result<(), String> {
-        let root = temp_root("ci-force")?;
-        git_init_fixture(&root)?;
-        write(
-            &root.join(CONFIG_FILE_NAME),
-            "[lsp]\nseam_diagnostics = false\n",
-        )?;
-        let workflow = root.join(".github/workflows/ripr.yml");
-        if let Some(parent) = workflow.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("create {} failed: {err}", parent.display()))?;
-        }
-        write(&workflow, "run: cargo install ripr --locked\n")?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Github);
-        opts.force = true;
-
-        let plan = init_plan(&opts)?;
-        assert_eq!(plan[0].action, InitAction::LeaveUnchanged);
-        assert_eq!(plan[1].action, InitAction::Overwrite);
-        apply_init_plan(&plan, &opts.root)?;
-        let config = std::fs::read_to_string(root.join(CONFIG_FILE_NAME))
-            .map_err(|err| format!("read config failed: {err}"))?;
-        assert_eq!(config, "[lsp]\nseam_diagnostics = false\n");
-        let written = std::fs::read_to_string(&workflow)
-            .map_err(|err| format!("read workflow failed: {err}"))?;
-        assert!(written.contains("ripr-check@v"), "{written}");
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn plan_rejects_an_existing_workflow_without_force() -> Result<(), String> {
-        let root = temp_root("wf-exists")?;
-        git_init_fixture(&root)?;
-        let workflow = root.join(".github/workflows/ripr.yml");
-        if let Some(parent) = workflow.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("create {} failed: {err}", parent.display()))?;
-        }
-        write(&workflow, "name: existing\n")?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Github);
-
-        match init_plan(&opts) {
-            Ok(_) => return Err("an existing workflow without --force must block".to_string()),
-            Err(message) => {
-                assert!(message.contains("already exists"), "{message}");
-                assert!(
-                    message.contains("ripr init --ci github --force"),
-                    "{message}"
-                );
-                assert!(
-                    !message.contains("resets customizations"),
-                    "config-overwrite wording must not leak into the workflow hint: {message}"
-                );
-            }
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn plan_rejects_a_root_that_is_not_a_directory() -> Result<(), String> {
-        let root = temp_root("bad-root")?;
-        let file_root = root.join("a-file");
-        write(&file_root, "not a directory\n")?;
-
-        match init_plan(&options(&file_root)) {
-            Ok(_) => return Err("a non-directory root must block".to_string()),
-            Err(message) => assert!(message.contains("is not a directory"), "{message}"),
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    /// #2576 review: the plan must reject a parent `create_dir_all` cannot
-    /// make, and must name the entry that actually blocks it.
-    #[test]
-    fn plan_rejects_a_workflow_parent_that_is_a_file() -> Result<(), String> {
-        let root = temp_root("parent-file")?;
-        git_init_fixture(&root)?;
-        write(&root.join(".github"), "not a directory\n")?;
-        let mut opts = options(&root);
-        opts.ci = Some(InitCi::Github);
-
-        match init_plan(&opts) {
-            Ok(_) => return Err("an uncreatable parent must block".to_string()),
-            Err(message) => {
-                assert!(
-                    message
-                        .contains("exists and is not a directory; move or remove it, then rerun"),
-                    "{message}"
-                );
-                assert!(
-                    message.contains(&root.join(".github").display().to_string()),
-                    "message should name the blocking entry: {message}"
-                );
-            }
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn creatable_parent_accepts_directories_that_do_not_exist_yet() -> Result<(), String> {
-        let root = temp_root("deep")?;
-        ensure_creatable_parent(&root.join("a/b/c/file.yml"))?;
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn occupied_reports_absent_and_present_paths() -> Result<(), String> {
-        let root = temp_root("occupied")?;
-        assert!(!path_is_occupied(&root.join("missing"))?);
-
-        let file = root.join("present");
-        write(&file, "x")?;
-        assert!(path_is_occupied(&file)?);
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    /// `Path::exists()` follows symlinks and reports `false` here, but
-    /// `create_new` still refuses the path, so planning must call it occupied.
-    #[cfg(unix)]
-    #[test]
-    fn occupied_reports_a_dangling_symlink_as_present() -> Result<(), String> {
-        let root = temp_root("dangling")?;
-        let link = root.join("link");
-        std::os::unix::fs::symlink(root.join("nowhere"), &link)
-            .map_err(|err| format!("symlink failed: {err}"))?;
-
-        assert!(!link.exists(), "precondition: exists() misses this case");
-        assert!(path_is_occupied(&link)?);
-
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn action_labels_are_padded_to_a_common_width() {
-        let width = InitAction::Create.label().len();
-        assert_eq!(InitAction::Overwrite.label().len(), width);
-        assert_eq!(InitAction::LeaveUnchanged.label().len(), width);
-        assert!(InitAction::Create.label().starts_with("create"));
-        assert!(InitAction::Overwrite.label().starts_with("overwrite"));
-        assert!(
-            InitAction::LeaveUnchanged
-                .label()
-                .starts_with("leave existing")
-        );
-    }
-}
+#[path = "init_tests.rs"]
+mod tests;

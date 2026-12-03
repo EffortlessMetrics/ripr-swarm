@@ -379,7 +379,7 @@ The competitor and owner-crate foreign-import rules above still apply.
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_on_narrowed_index_fails_closed`
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::manifests_with_unindexed_files_names_partial_packages`
-- `crates/ripr/src/analysis/syntax/ra.rs::tests::impl_context_names_the_self_type_only_for_plain_named_impls`
+- `crates/ripr/src/analysis/syntax/ra/tests.rs::impl_context_names_the_self_type_only_for_plain_named_impls`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::a_member_of_a_workspace_below_the_root_keeps_its_own_test`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::the_same_crate_path_in_two_workspaces_names_two_packages`
 
@@ -438,6 +438,84 @@ decides both the relation gate and the wording. Repo-mode seams never come from
 a build script, so `test_grip_evidence` needs no guard. Fixture:
 `fixtures/rust_build_script_no_test_reach`.
 
+## A manifest `[lib] path` root names its modules (#14495)
+
+A package whose `[lib] path` names a root under `src/`
+(`path = "src/core/engine.rs"`) reads module paths from that root: the root
+file is the crate root, and a file below the root's directory takes its
+segments relative to that directory (`src/core/pricing.rs` is `pricing`,
+`my_pkg::pricing::discount`), as `src/lib.rs` owns `src/`. The directory
+shape (`my_pkg::core::pricing::discount`, which does not compile) no longer
+names the owner, and a same-named rival module (`my_pkg::legacy::discount`)
+settles away from it. A unit test's own module is read the same way, so a
+test in `src/core/pricing.rs` is in `pricing`, and a rival's unit test never
+collides with an owner whose directory shape it shares. An explicit
+`[lib] path = "src/lib.rs"` is the default layout. Files under the package's
+`tests/`, `benches/`, `examples/` and `src/bin/`, its `src/main.rs` and its
+`build.rs` keep their own targets; those paths are fixed relative to the
+package, so a nested root keeps a module named `main` or `tests`. A renamed import's target and a
+re-exporting module are placed in the same reading. A root outside `src/`
+is read the same way (next section); a `#[path]` remap keeps the rule off as
+before. In a package with
+`src/main.rs` and no `src/lib.rs`, the layout gives every `src/` module to
+the binary while the custom root may compose the same file as a library
+module; a file below the root then names no module path at all, so no spelled
+path names its owner (fail-closed, a missed credit rather than a false one). Fixture: `fixtures/rust_custom_lib_path_shaped_call`
+(honesty corpus: the directory-shaped call does not read `exposed`).
+
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::an_owner_in_the_declared_root_file_is_named_at_the_crate_root`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_module_below_the_declared_root_is_named_from_that_root`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_path_shaped_or_rival_module_path_never_names_the_owner`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_unit_test_beside_the_owner_reads_the_owner_module`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_unit_test_of_a_rival_module_never_names_the_owner`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_renamed_import_of_another_function_never_names_the_owner`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_reexport_is_found_in_the_module_read_from_the_declared_root`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_nested_root_keeps_a_module_named_like_another_target`
+- `crates/ripr/tests/custom_lib_path_module_identity.rs::a_binary_beside_a_custom_root_leaves_its_modules_unplaced`
+
+## A library root outside `src/` (#14495, #15909)
+
+A root outside `src/` names its modules the way a root under `src/` does. With
+`[lib] path = "source/entry.rs"`, `source/pricing.rs` is the library module
+`pricing` of that package, so a dependent's `core_lib::pricing::discount(100)`
+or the package's own `my_pkg::pricing::discount(100)` pairs with the owner and
+lends its boundary input, as `src/lib.rs` with `src/pricing.rs` does. A file
+below such a root belongs to the package that declares it (`core_lib/` for
+`core_lib/source/pricing.rs`), not to whichever package its path shape
+suggests. The directory shape (`my_pkg::source::pricing::discount`, which
+does not compile) and a same-named rival module never name the owner. A
+`src/main.rs` beside a root outside `src/` composes only `src/` modules, so
+the root's files stay placed; the fail-closed binary-only rule above applies
+only to files under the package's `src/`.
+
+A symlinked target path is read where it lands, because Git reports a change
+at the link target while Cargo names the target by the link. With `src ->
+real`, `real/lib.rs` is the crate root and `real/pricing.rs` its module
+`pricing`; `real/main.rs` and `real/bin/` stay binary targets. With
+`src/lib.rs -> ../real/lib.rs`, `real/lib.rs` is the crate root, but rustc
+loads its `mod` declarations beside the link, so `real/pricing.rs` is no
+module of that crate and never names an owner. A link that leaves the
+analysis root, or a target path that does not resolve, keeps the declared
+reading. Links are resolved in the working tree. A dependent names a member
+behind a symlinked `src` through the member's declared root
+(`core_lib/src/lib.rs`), which discovery indexes where the link lands. When a
+symlinked `src` also holds the binary root (`real/main.rs`), the `src/`
+layout scan cannot read the roots' declarations through the link, so the two
+roots are read where the link lands, as the plain layout reads them (#16068):
+a module only the library root declares stays the library's, and one both
+roots declare, or whose declarations are unreadable (`#[path]`, `include!`,
+incomplete items), names no module path (fail-closed).
+
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_module_below_a_root_outside_src_is_named_from_that_root`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_dependent_crate_names_a_member_whose_root_is_outside_src`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_directory_shaped_or_rival_path_never_names_an_outside_root_owner`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_binary_beside_a_root_outside_src_keeps_the_library_modules_placed`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_symlinked_src_directory_names_its_modules_from_the_link`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_symlinked_root_file_is_the_crate_root_but_lends_no_directory`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_dependent_crate_names_a_member_behind_a_symlinked_src`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_binary_in_a_symlinked_src_leaves_its_neighbours_unplaced`
+- `crates/ripr/tests/lib_root_outside_src_module_identity.rs::a_module_only_the_linked_library_declares_stays_the_librarys`
+
 ## Declared test targets outside `tests/` (#15332)
 
 A `[[test]]` entry whose manifest `path` names a file outside both `tests/`
@@ -459,6 +537,109 @@ absent manifest authority answers no.
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_declared_test_target_outside_tests_pairs_its_crate_named_call`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_file_no_test_target_declares_stays_uncredited`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_member_package_declared_test_never_reads_as_the_root_package`
+
+## A function its crate does not export relates no integration test (#15932)
+
+An integration test under `tests/` is another crate than the library it
+tests, so it can name only what that library exports. A module-level function
+or inherent method declared without `pub` (private, `pub(crate)`,
+`pub(super)`, `pub(in ..)`) cannot be re-exported. A call of its name in such
+a test runs another function (`tokio::time::sleep`, not the crate-private
+`runtime::jspi::sleep`), and a test named after it is named after that other
+function. Neither relates the test to the changed function. The call counts
+as no call at all: it does not make the test a caller on the helper chain
+either, so a test that also calls a public entry in front of the function
+(`run(..)` beside `std::thread::sleep(..)`) keeps the helper relation it has
+without the namesake call. An equality or operator dispatch, a same-file or
+path-token relation, and every test inside the owner's own crate are read as
+before.
+
+The rule answers only when the files settle it. It stays off, keeping the
+name-only reading, when:
+
+- the owner is not a `src/` function with exactly one readable declaration,
+  or is a trait method, which takes its visibility from the trait;
+- the owner, its `impl` or a module around it carries an attribute outside
+  the inert set of RIPR-SPEC-0219 plus `cfg` (`#[no_mangle]`,
+  `#[wasm_bindgen]`, any attribute macro), or the owner declares a foreign
+  ABI;
+- the owner's package or the test's package has a `#[path]` whose literal
+  leaves the declaring file's directory, or an `include!`, either of which
+  can compile a file into a crate its location does not show;
+- the test file is not under `tests/` (a declared `[[test]]` target
+  elsewhere keeps the name-only reading).
+
+A unit test inside the owner's crate that calls a same-named function of
+another crate (`std::thread::sleep`) is settled by the #16078 section below,
+not here.
+
+- `crates/ripr/tests/crate_private_owner.rs::a_function_the_crate_does_not_export_relates_no_integration_test`
+- `crates/ripr/tests/crate_private_owner.rs::a_function_the_test_may_still_run_keeps_its_relation`
+- `crates/ripr/tests/crate_private_owner.rs::the_crate_s_own_test_still_relates`
+- `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
+- `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
+
+## A call spelled through another crate is not a call of the workspace function (#16078)
+
+A call names the crate it runs. `pricing::discount(5)` with `pricing` a
+registry dependency, `std::thread::sleep(..)`, and a bare `discount(5)` under
+`use pricing::discount;` run a function no workspace file defines, whatever a
+workspace function is called. When every call site of the changed free
+function's name in a test is spelled this way, the test has no call of that
+function: the name lends no direct-call relation, does not lift the package
+guard through name uniqueness, and does not make the test a caller on the
+helper chain. Every other route (a public entry in front of the function, an
+equality dispatch, file proximity) relates the test as it would without the
+call.
+
+A first segment names another crate when it is `std`, `core` or `alloc` and
+no dependency key, package name or library name of the test's package takes
+that name, or when it is a dependency the test's package declares from a
+registry or git source in a table a test target sees (`[dependencies]`,
+`[dev-dependencies]`, their `[target.*]` forms), read through
+`workspace = true`. It may reach the call through one `use`
+(`use std::thread;` for `thread::sleep(..)`). Manifests are read where the
+analyzed sources are read.
+
+The rule answers only when the files settle it. The name-only reading stays
+when:
+
+- a site's qualifier is unreadable (a leading `::` included), or the test has
+  a call site that does not name another crate (`wscore::discount(6)` beside
+  `pricing::discount(5)`);
+- the test mentions the name anywhere that is not a read call site: a
+  function reference (`let f = wscore::discount;`), a method call, or a `use`
+  inside the body whose path does not start at another crate
+  (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
+  body `use` whose first segment names another crate
+  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
+  mention;
+- the segment is bound by a local item, a child module, a pattern, a nested
+  block, a renamed or unreadable import (an `extern crate` item included), or
+  may be bound by a glob other than an inline module's `use super::*;`. A
+  `use super::*;` at the top of a file reads a module another file declares,
+  so it keeps the name-only reading too;
+- the dependency name is also a `path` entry in any table, is the package's
+  own library name, is declared only under `[build-dependencies]`, or a
+  `[patch]`, `[replace]` or Cargo configuration between the test and the root
+  mentions it or the package its `package =` field names. Any `[patch]` in a
+  manifest up to the root turns the registry and git reading off, since a
+  registry crate may re-export the patched package;
+- a bare call has no `use` that binds the name;
+- the changed function is a method. A spelling inside `stringify!` is not a
+  call site.
+
+Non-claims: an item macro that expands to a module or import named like the
+first segment is not seen, since scopes are read from unexpanded source. The
+entry-selection step of the helper chain still reads test calls by name; a
+namesake of a public entry there is outside this rule.
+
+- `crates/ripr/tests/foreign_crate_call.rs::a_call_through_another_crate_is_not_a_call_of_the_workspace_function`
+- `crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation`
+- `crates/ripr/tests/foreign_crate_call.rs::a_namesake_call_takes_no_other_relation_away`
+- `crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call`
+- `crates/ripr/tests/foreign_crate_call.rs::a_body_use_that_may_bind_the_function_keeps_its_relation`
+- `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
 
 ## Implementation Mapping
 
