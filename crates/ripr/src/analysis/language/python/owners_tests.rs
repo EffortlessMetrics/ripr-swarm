@@ -918,6 +918,56 @@ fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
     })
 }
 
+/// Class definitions execute their bodies during import, including ordinary
+/// helpers pytest never collects. Function bodies are deferred until called.
+pub(super) fn module_case_ids_unresolved(
+    file: &Path,
+    statements: &[Stmt],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    let mut imports = scope.imports.to_vec();
+    // A chosen suite shares its enclosing namespace. Visit it in source
+    // order, including imports used by later decorators in that namespace.
+    let mut pending: Vec<_> = statements.iter().rev().collect();
+    while let Some(stmt) = pending.pop() {
+        if let Stmt::If(branch) = stmt {
+            if let Expr::Constant(constant) = branch.test.as_ref()
+                && let Constant::Bool(taken) = constant.value
+            {
+                let suite = if taken { &branch.body } else { &branch.orelse };
+                pending.extend(suite.iter().rev());
+            }
+            continue;
+        }
+        apply_definition_import(file, stmt, &mut imports);
+        let current = ParametrizeScope {
+            imports: &imports,
+            ..scope
+        };
+        let decorators = match stmt {
+            Stmt::FunctionDef(function) => &function.decorator_list,
+            Stmt::AsyncFunctionDef(function) => &function.decorator_list,
+            Stmt::ClassDef(class) => &class.decorator_list,
+            _ => continue,
+        };
+        if super::parametrize::unresolved_case_id(decorators, current) {
+            return true;
+        }
+        if let Stmt::ClassDef(class) = stmt {
+            let names = super::module_constants::class_scope_names(&class.body);
+            let class_scope = ParametrizeScope {
+                class_names: names.as_deref().unwrap_or_default(),
+                class_opaque: names.is_none(),
+                ..current
+            };
+            if module_case_ids_unresolved(file, &class.body, class_scope) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Python decorators and method bodies use different binding scopes.
 #[derive(Clone, Copy)]
 pub(super) struct TestImportContext<'a> {
