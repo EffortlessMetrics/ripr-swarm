@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_reader_name_in_discarded_string_is_not_an_observation",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_assert_message_does_not_observe_private_values",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_size_only_readers_do_not_confirm_a_value_edit",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_a_test_reads_keeps_the_oracle_verdict",

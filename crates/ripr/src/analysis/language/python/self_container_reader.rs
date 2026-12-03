@@ -433,7 +433,7 @@ pub(super) fn python_self_container_reader_gap(
         let observed = if recorded.wide() {
             std::borrow::Cow::Borrowed(test.body_text.as_str())
         } else {
-            body_without_assert_messages(test)
+            private_reader_evidence(test)
         };
         if !test.fixtures.is_empty()
             || !test.setup_receivers.is_empty()
@@ -500,26 +500,34 @@ pub(super) fn python_self_container_reader_gap(
     })
 }
 
-/// A passing bare assert never evaluates its message. Only omit messages of
-/// direct statements in a plain test: inside an exception handler or context
-/// manager, the exception and its message may themselves be the oracle.
-fn body_without_assert_messages(test: &PythonTest) -> std::borrow::Cow<'_, str> {
-    use rustpython_parser::ast::{Ranged, Stmt};
+/// Exclude direct statements or operands that cannot observe a recorded value.
+/// Nested assertions can be caught, so their messages remain potential oracles.
+fn private_reader_evidence(test: &PythonTest) -> std::borrow::Cow<'_, str> {
+    use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
     use std::borrow::Cow;
 
     let mut body = Cow::Borrowed(test.body_text.as_str());
-    if !test.decorators.is_empty() || !body.contains(',') {
+    if !test.decorators.is_empty() || !body.contains([',', '\'', '"']) {
         return body;
     }
     if let Some(statements) = super::source_utils::test_body(test) {
-        // Use the same source bytes the parser saw. Working backwards keeps
-        // the offsets of earlier messages valid, including multi-line ones.
-        for statement in statements.iter().rev() {
-            if let Stmt::Assert(assertion) = statement
-                && let Some(message) = &assertion.msg
-            {
-                let span = usize::from(message.start())..usize::from(message.end());
-                body.to_mut().replace_range(span, " ");
+        // Work backwards so each range still addresses the parser's source.
+        for (index, statement) in statements.iter().enumerate().rev() {
+            let span = match statement {
+                Stmt::Assert(assertion) => assertion.msg.as_ref().map(|msg| msg.range()),
+                // A standalone string after the docstring position discards its
+                // value. Keep f-strings, whose interpolations execute Python.
+                Stmt::Expr(expr)
+                    if index > 0
+                        && matches!(&*expr.value, Expr::Constant(c) if matches!(c.value, Constant::Str(_))) =>
+                {
+                    Some(expr.range())
+                }
+                _ => None,
+            };
+            if let Some(span) = span {
+                body.to_mut()
+                    .replace_range(usize::from(span.start())..usize::from(span.end()), " ");
             }
         }
     }

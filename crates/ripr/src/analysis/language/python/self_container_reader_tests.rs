@@ -201,6 +201,42 @@ fn record_assert_message_does_not_observe_private_values() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn record_reader_name_in_discarded_string_is_not_an_observation() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    for (label, after, expected) in [
+        (
+            "reader-name",
+            "    'latest'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "container-name",
+            "    '_seen'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "literal-and-read",
+            "    'latest'; assert c.latest() == [3]\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "formatted-read",
+            "    f'{(observed := c.latest())}'\n    assert observed == [3]\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "dynamic-read",
+            "    assert getattr(c, 'latest')() == [3]\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = analyze(label, &source, &tests_then(after))?;
+        assert_eq!(finding.class, expected, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
 /// `count` and `total` project only the container's size. The edit appends
 /// one value either way, so a size-only assertion passes on the old and the
 /// new code and must not read `exposed` for the value change (#16569).
