@@ -3670,21 +3670,19 @@ mod tests {
         Ok(())
     }
 
+    /// Fixture git runs through the bounded `run_text` owner (no new spawn
+    /// site), with hooks and system/global config disabled so a pre-existing
+    /// path can never execute hooks as the test runner.
     #[cfg(unix)]
     fn run_git(checkout: &Path, args: &[&str]) -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(checkout)
-            .args(args)
-            .output()
-            .map_err(|err| format!("run git {args:?}: {err}"))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        Err(format!(
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        let mut argv = vec![
+            "-C".to_string(),
+            path_arg(checkout),
+            "-c".to_string(),
+            "core.hooksPath=/dev/null".to_string(),
+        ];
+        argv.extend(args.iter().map(|arg| (*arg).to_string()));
+        run_text("git", &argv, Duration::from_secs(30), "git fixture command").map(|_| ())
     }
 
     #[cfg(unix)]
@@ -3717,8 +3715,17 @@ mod tests {
     fn spot_check_repo_rejects_an_incomplete_mutants_json_population() -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
 
-        let unique = format!("ripr-spot-admission-{}", std::process::id());
-        let root = std::env::temp_dir().join(unique);
+        // A fresh, never-reused directory: `create_dir` refuses an existing
+        // (possibly pre-seeded) path instead of adopting it.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-spot-admission-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).map_err(|err| err.to_string())?;
         let checkout = root.join("checkout");
         let scratch = root.join("scratch");
         let mutants_out = root.join("mutants.out");
@@ -3747,13 +3754,13 @@ mod tests {
  fn f(a: u8) -> bool {
 -    a > 1
 +    a < 1
-}
+ }
 ";
         let write_population = |names: &[&str]| {
             let population = Value::Array(
                 names
                     .iter()
-                    .map(|name| json!({"name": name, "genre": "BinaryOperator", "file": "src/a.rs", "diff": diff}))
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator", "file": "src/a.rs", "diff": diff, "replacement": "<", "span": {"start": {"line": 2, "column": 7}, "end": {"line": 2, "column": 8}}}))
                     .collect(),
             );
             fs::write(mutants_out.join("mutants.json"), population.to_string())
@@ -3762,7 +3769,10 @@ mod tests {
         write_population(&[mutant, omitted])?;
         fs::write(
             mutants_out.join("outcomes.json"),
-            json!({"cargo_mutants_version": "27.1.0", "outcomes": []}).to_string(),
+            json!({"cargo_mutants_version": "27.1.0", "outcomes": [
+                {"scenario": {"Mutant": {"name": mutant}}, "summary": "CaughtMutant"}
+            ]})
+            .to_string(),
         )
         .map_err(|err| err.to_string())?;
 
@@ -3790,11 +3800,12 @@ mod tests {
             format!(
                 "#!/bin/sh
 case \"$1\" in
-  check) cat '{}'; exit 0 ;;
+  check) echo \"$*\" >> '{}'; cat '{}'; exit 0 ;;
   calibrate) cat '{}'; exit 0 ;;
 esac
 exit 2
 ",
+                root.join("invocations.log").display(),
                 root.join("exposure.json").display(),
                 root.join("calibration.json").display()
             ),
@@ -3806,7 +3817,10 @@ exit 2
         permissions.set_mode(0o755);
         fs::set_permissions(&binary, permissions).map_err(|err| err.to_string())?;
 
-        let options = mutation_spot_test_options("demo", &checkout, &mutants_out);
+        let mut options = mutation_spot_test_options("demo", &checkout, &mutants_out);
+        // Diff mode on: replay would invoke `check --diff`, so a gate that ran
+        // after replay would leave a trace in the invocation log.
+        options.rust_diff_mode = true;
         let incomplete = refusal(
             spot_check_repo(&binary, &scratch, "demo", &checkout, &options),
             "spot_check_repo must reject a population missing one independent mutant",
@@ -3816,8 +3830,19 @@ exit 2
                 && incomplete.contains("carries 2 mutant entries"),
             "{incomplete}"
         );
+        let log = fs::read_to_string(root.join("invocations.log")).unwrap_or_default();
+        assert!(
+            !log.contains("--diff"),
+            "the population gate must refuse before any mutant replay: {log}"
+        );
 
+        // Control: with a complete population the same options do reach replay,
+        // so the absence above is the gate's ordering and not an unreachable path.
         write_population(&[mutant])?;
+        let _ = spot_check_repo(&binary, &scratch, "demo", &checkout, &options);
+        let log = fs::read_to_string(root.join("invocations.log")).unwrap_or_default();
+        assert!(log.contains("--diff"), "replay control not reached: {log}");
+        options.rust_diff_mode = false;
         let accepted = spot_check_repo(&binary, &scratch, "demo", &checkout, &options)?;
         assert_eq!(accepted.span_join.records.len(), 1);
         assert_eq!(accepted.span_join.records[0].mutant, mutant);
