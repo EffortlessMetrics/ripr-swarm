@@ -808,8 +808,11 @@ fn dirty_worktree_committed_check_scope_route_keeps_committed() -> Result<(), St
     let end = stdout
         .rfind('}')
         .ok_or_else(|| format!("json: no object in: {stdout}"))?;
+    let object = stdout
+        .get(start..=end)
+        .ok_or_else(|| format!("json: no object in: {stdout}"))?;
     let value: serde_json::Value =
-        serde_json::from_str(&stdout[start..=end]).map_err(|e| format!("json: {e}: {stdout}"))?;
+        serde_json::from_str(object).map_err(|e| format!("json: {e}: {stdout}"))?;
     let route = value
         .pointer("/canonical_next_action/stop/scope_route")
         .and_then(serde_json::Value::as_str)

@@ -1699,7 +1699,10 @@ resolves carries an additive `stop.scope_route` (#14423): the
 and the agent `stop=` line name, from one decision; it is omitted otherwise.
 The base may be the checked-out branch or, in a clone, `origin/<branch>` at
 the same commit; an untracked or ignored source file in the working tree
-omits it, because the last commit cannot reach that file.
+omits it, because the last commit cannot reach that file. When the run was a
+committed read that left uncommitted source unanalyzed (`--committed` on a
+dirty working tree), the route ends with `--committed` (#17001), because
+`--base HEAD~1` alone reads the dirty working tree.
 Classification
 fixture goldens strip the member so analyzer contracts stay finding-shaped.
 
