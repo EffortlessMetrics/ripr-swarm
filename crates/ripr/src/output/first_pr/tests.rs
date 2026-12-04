@@ -1349,6 +1349,45 @@ fn package_json_only_typescript_root_names_the_missing_marker_not_wrong_root() -
     cleanup(&repo)
 }
 
+/// #15654: the missing-marker refusal needs a root that no-config detection
+/// does not select. TypeScript source below `src/` selects it with no marker
+/// and no `package.json`, so first-pr hands that root to the TypeScript
+/// route and never names the missing marker.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_source_under_src_root_is_accepted_without_a_marker() -> Result<(), String> {
+    let repo = write_temp_root(&env::temp_dir(), "first-pr-ts-src-only")?;
+    fs::create_dir_all(repo.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::write(
+        repo.join("src/main.ts"),
+        "export const p = (x: number) => x;\n",
+    )
+    .map_err(|err| format!("write main.ts: {err}"))?;
+    init_git_repo_with_initial_files(&repo, &["src/main.ts"])?;
+    let doctor_languages = crate::config::language_detection::detect_languages(&repo);
+    assert!(
+        doctor_languages.contains(&LanguageId::TypeScript),
+        "fixture must be TypeScript to doctor: {doctor_languages:?}"
+    );
+    assert!(
+        detect_typescript_project(&repo),
+        "TypeScript source below src selects the adapter"
+    );
+    let options = FirstPrOptions::default();
+    assert!(
+        root_preflight_recovery(&repo, &options).is_none(),
+        "no-config detection selects the root: no root-level refusal"
+    );
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_ne!(
+        packet["selected"]["reason_code"], "typescript_project_marker_missing",
+        "{packet}"
+    );
+    assert_ne!(packet["selected"]["state"], "wrong_root", "{packet}");
+    cleanup(&repo)
+}
+
 /// #10713: a JavaScript-only root (no `package.json`, no TypeScript) is
 /// told to add `jsconfig.json`, not `tsconfig.json`.
 #[cfg(feature = "lang-typescript")]

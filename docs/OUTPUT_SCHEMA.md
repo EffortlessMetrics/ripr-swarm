@@ -16308,11 +16308,13 @@ Field contract:
   `blocked_artifact`, and `timeout` require `status = "blocked"` and a
   bounded next command when one is known.
 - A root without `Cargo.toml` that `ripr doctor` detects as TypeScript or
-  JavaScript (for example a `package.json` plus `.ts` files), not also as
-  Python, that has no TypeScript project marker at the root (`tsconfig.json`,
-  `jsconfig.json`, `deno.json` or `deno.jsonc`) and
-  no `package.json` with JavaScript or TypeScript source at the root or under
-  `src/`, `test/` or `tests/` (`package.json` alone is not enough)
+  JavaScript, not as Python, and that holds no Rust source, but that
+  no-config detection does not select (for example a `package.json` whose
+  TypeScript files are only under `lib/`): no TypeScript project marker at
+  the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
+  detectable TypeScript source below `src` or `tests`, no qualifying package
+  one level down, and no `package.json` with JavaScript or TypeScript source
+  at the root or under `src/`, `test/` or `tests/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
   command, not `wrong_root`. Its message names those markers and says to add

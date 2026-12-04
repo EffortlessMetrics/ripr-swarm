@@ -218,11 +218,16 @@ row, the limitation remains; a fresh check alone does not establish whole-corpus
 currentness. A known distinct producer root instead reports `wrong_root`.
 
 A JavaScript-flavoured TypeScript root can be the selected root. First-pr
-accepts the TypeScript project markers supported by the running RIPR binary (see the
-[language adapter contract](specs/RIPR-SPEC-0026-language-adapter-contract.md)),
-or a `package.json` with JavaScript or TypeScript files at the root or under
-`src/`, `test/` or `tests/`. With no supported marker or package-led source,
-it reports `typescript_project_marker_missing` and tells you to add `tsconfig.json`
+accepts a root that no-config detection selects: a TypeScript project marker
+at the root that the running RIPR binary supports, detectable TypeScript
+source below `src` or `tests`, a qualifying package one level down, or a
+`package.json` with JavaScript or TypeScript files at the root or under
+`src/`, `test/` or `tests/` (the rule is in the
+[language adapter contract](specs/RIPR-SPEC-0026-language-adapter-contract.md);
+a `package.json` alone is not enough). When `ripr doctor` still detects
+TypeScript or JavaScript and none of those selects the root, for example a
+`package.json` whose TypeScript files are only under `lib/`, first-pr reports
+`typescript_project_marker_missing` and tells you to add `tsconfig.json`
 (`jsconfig.json` for a JavaScript-only root) (#10713). A root that also looks
 like a Python project keeps `wrong_root`. When
 the producer root is missing, relative, or cannot be resolved, its identity is
