@@ -420,6 +420,7 @@ fn file_facts_written_by_another_build_of_this_version_are_a_miss() -> Result<()
 #[test]
 fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Result<(), String> {
     let current_key = WorkspaceKeyContext {
+        rust_config: &Default::default(),
         workspace_root: Path::new("/ws"),
         cfg_features: None,
         config_text: None,
