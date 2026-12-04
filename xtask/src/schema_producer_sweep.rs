@@ -294,7 +294,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             ),
             (
                 "tests/fixtures/verification/ripr/repair-start.valid.json",
-                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by repair-start.schema.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
             ),
         ],
     },
@@ -315,7 +315,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             ),
             (
                 "tests/fixtures/verification/ripr/repair-start.valid.json",
-                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by repair-start.schema.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
             ),
             (
                 "fixtures/boundary_gap/expected/editor-agent-loop/agent-packet.json",
@@ -324,10 +324,10 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         ],
     },
     Binding {
-        schema_path: "schemas/ripr/repair-start.schema.json",
-        pointer: None,
+        schema_path: "schemas/ripr/agent-packet.schema.json",
+        pointer: Some("/$defs/repair_start"),
         corpus: Corpus::Authority(
-            "narrower authority: repair_start_stdout_conforms_for_both_start_routes and saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block in crates/ripr/tests/repair_start_json_schema.rs validate the real CLI bytes of `ripr repair --json`, `ripr agent repair --phase before --json` and both saved agent-packet.json files and assert the run reached the prepared next block and the repair_attempt block, the_start_schema_shares_the_packet_definitions holds the copied packet definitions equal to agent-packet.schema.json, and published_start_schema_rejects_documents_it_forbids is the negative experiment; the document names the host's root, so the committed fixture is a portable capture kept as an edge fixture",
+            "narrower authority: repair_start_stdout_conforms_for_both_start_routes and saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block in crates/ripr/tests/repair_start_json_schema.rs validate the real CLI bytes of `ripr repair --json`, `ripr agent repair --phase before --json` and both saved agent-packet.json files and assert the run reached the prepared next block and the repair_attempt block, the start definitions live inside agent-packet.schema.json and reference its packet definitions, and published_start_schema_rejects_documents_it_forbids is the negative experiment; the document names the host's root, so the committed fixture is a portable capture kept as an edge fixture",
         ),
         edge_fixtures: &["tests/fixtures/verification/ripr/repair-start.valid.json"],
         excluded: &[],

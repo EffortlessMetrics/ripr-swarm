@@ -1,11 +1,11 @@
 //! #17038: the published `ripr repair --json` start schema, checked against
 //! bytes the real commands wrote.
 //!
-//! `schemas/ripr/repair-start.schema.json` describes the start stdout of
+//! `$defs/repair_start` of `schemas/ripr/agent-packet.schema.json` describes the start stdout of
 //! `ripr repair --json` and `ripr agent repair --seam-id ID --phase before
 //! --json`: the agent-packet envelope with the prepared `next` block (only
 //! `repair_after_command` is set) and the additive `repair_attempt`
-//! continuation block. Its `$defs/saved_packet` describes the saved
+//! continuation block. `$defs/repair_saved_packet` describes the saved
 //! `agent-packet.json` the start renders from, which carries the same prepared
 //! `next` and no `repair_attempt`.
 //!
@@ -27,7 +27,6 @@ mod published_schema;
 
 use common::fixture_git::fixture_git_ok;
 
-const START_SCHEMA: &str = "schemas/ripr/repair-start.schema.json";
 const PACKET_SCHEMA: &str = "schemas/ripr/agent-packet.schema.json";
 
 const BASE: &str = "pub fn is_adult(age: u32) -> bool {\n    age > 18\n}\n";
@@ -162,15 +161,25 @@ fn documents() -> Result<&'static Documents, String> {
 }
 
 fn conforms(document: &Value, schema: &Value, label: &str) -> Result<(), String> {
-    published_schema::check(document, schema, schema, &format!("start[{label}]"))
+    subschema(document, schema, "repair_start", &format!("start[{label}]"))
 }
 
-/// Check against `$defs/saved_packet` of the start schema.
+/// Check against `$defs/repair_saved_packet`.
 fn conforms_saved(document: &Value, schema: &Value, label: &str) -> Result<(), String> {
-    let saved = schema
-        .pointer("/$defs/saved_packet")
-        .ok_or("the start schema has no $defs/saved_packet")?;
-    published_schema::check(document, saved, schema, &format!("saved[{label}]"))
+    subschema(
+        document,
+        schema,
+        "repair_saved_packet",
+        &format!("saved[{label}]"),
+    )
+}
+
+/// Check against one `$defs` entry; local references resolve against the root.
+fn subschema(document: &Value, schema: &Value, name: &str, label: &str) -> Result<(), String> {
+    let target = schema
+        .pointer(&format!("/$defs/{name}"))
+        .ok_or_else(|| format!("agent-packet.schema.json has no $defs/{name}"))?;
+    published_schema::check(document, target, schema, label)
 }
 
 /// The run must have reached the branches the schema describes; a start that
@@ -206,20 +215,20 @@ fn assert_reached_prepared_next(document: &Value, label: &str) -> Result<(), Str
 
 #[test]
 fn the_checker_covers_every_keyword_the_start_schema_uses() -> Result<(), String> {
-    let schema = published_schema::read(START_SCHEMA)?;
+    let schema = published_schema::read(PACKET_SCHEMA)?;
     let ignored = published_schema::unsupported_keywords(&schema);
     if ignored.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "the conformance checker ignores these keywords of {START_SCHEMA}, so it would under-check the schema: {ignored:?}"
+            "the conformance checker ignores these keywords of {PACKET_SCHEMA}, so it would under-check the schema: {ignored:?}"
         ))
     }
 }
 
 #[test]
 fn repair_start_stdout_conforms_for_both_start_routes() -> Result<(), String> {
-    let schema = published_schema::read(START_SCHEMA)?;
+    let schema = published_schema::read(PACKET_SCHEMA)?;
     let documents = documents()?;
     for (label, document) in [
         ("ripr repair --json", &documents.task_first),
@@ -243,7 +252,7 @@ fn repair_start_stdout_conforms_for_both_start_routes() -> Result<(), String> {
 #[test]
 fn saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block() -> Result<(), String>
 {
-    let schema = published_schema::read(START_SCHEMA)?;
+    let schema = published_schema::read(PACKET_SCHEMA)?;
     let documents = documents()?;
     for (label, saved) in [
         ("workflow", &documents.workflow_packet),
@@ -274,70 +283,48 @@ fn saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block() 
     Ok(())
 }
 
-/// The start schema copies the packet definitions of `agent-packet.schema.json`
-/// (the repository validator resolves local references only) and adds the
-/// start-only ones; a test holds the copy equal so they cannot drift apart.
+/// The start definitions live beside the packet definitions in
+/// `agent-packet.schema.json` and reference them, so only the envelope that
+/// they restate (the properties and rules around `packets`) can drift; hold it
+/// equal to the root document apart from `next`.
 #[test]
-fn the_start_schema_shares_the_packet_definitions() -> Result<(), String> {
-    let packet = published_schema::read(PACKET_SCHEMA)?;
-    let start = published_schema::read(START_SCHEMA)?;
-    let packet_defs = packet["$defs"]
-        .as_object()
-        .ok_or("agent-packet.schema.json has no $defs")?;
-    for (name, definition) in packet_defs {
-        // `next` is the loop block of the standalone command; the start has
-        // its own prepared block.
-        if name == "next" {
-            continue;
-        }
-        if start["$defs"][name] != *definition {
-            return Err(format!(
-                "$defs/{name} differs between agent-packet and repair-start"
-            ));
-        }
-    }
-    let own = [
-        "prepared_next",
-        "repair_attempt",
-        "repair_start_scope",
-        "saved_packet",
-    ];
-    for name in start["$defs"].as_object().ok_or("no $defs")?.keys() {
-        if !packet_defs.contains_key(name) && !own.contains(&name.as_str()) {
-            return Err(format!("repair-start has an unexpected $defs/{name}"));
-        }
-    }
-    // The start stdout is the saved packet's properties and rules plus the two
-    // additive blocks.
+fn the_start_definitions_restate_the_packet_envelope_exactly() -> Result<(), String> {
+    let root = published_schema::read(PACKET_SCHEMA)?;
+    let start = &root["$defs"]["repair_start"];
+    let saved = &root["$defs"]["repair_saved_packet"];
     let mut start_properties = start["properties"].clone();
     let properties = start_properties
         .as_object_mut()
-        .ok_or("the start schema has no properties")?;
+        .ok_or("repair_start has no properties")?;
     for added in ["repair_attempt", "repair_start_scope"] {
         if properties.remove(added).is_none() {
-            return Err(format!("the start schema lacks `{added}`"));
+            return Err(format!("repair_start lacks `{added}`"));
         }
     }
-    let saved = &start["$defs"]["saved_packet"];
     if start_properties != saved["properties"] || start["allOf"] != saved["allOf"] {
-        return Err("saved_packet differs from the start envelope".to_string());
+        return Err("repair_saved_packet differs from repair_start".to_string());
     }
     let mut required = start["required"].clone();
     required
         .as_array_mut()
         .ok_or("no required list")?
         .retain(|name| name != "repair_attempt");
-    if required != saved["required"] {
-        return Err("saved_packet requires different fields than the start".to_string());
+    if required != saved["required"] || required != root["required"] {
+        return Err("the start definitions require different fields than the root".to_string());
     }
-    // Everything but `next` agrees with the standalone packet envelope.
-    let mut packet_properties = packet["properties"].clone();
+    let mut root_properties = root["properties"].clone();
     let mut saved_properties = saved["properties"].clone();
-    for map in [&mut packet_properties, &mut saved_properties] {
+    for map in [&mut root_properties, &mut saved_properties] {
         map.as_object_mut().ok_or("no properties")?.remove("next");
     }
-    if packet_properties != saved_properties || packet["allOf"] != saved["allOf"] {
-        return Err("the saved packet envelope drifted from agent-packet".to_string());
+    if root_properties != saved_properties || root["allOf"] != saved["allOf"] {
+        return Err("the saved packet envelope drifted from the root document".to_string());
+    }
+    // The prepared block replaces the loop block, nothing else.
+    if saved["properties"]["next"]["$ref"] != "#/$defs/prepared_next"
+        || root["properties"]["next"]["$ref"] != "#/$defs/next"
+    {
+        return Err("a `next` reference changed".to_string());
     }
     Ok(())
 }
@@ -348,7 +335,7 @@ type Mutation = fn(&mut Value);
 /// it changes and for the constraint it breaks.
 #[test]
 fn published_start_schema_rejects_documents_it_forbids() -> Result<(), String> {
-    let schema = published_schema::read(START_SCHEMA)?;
+    let schema = published_schema::read(PACKET_SCHEMA)?;
     let documents = documents()?;
     let start = &documents.task_first;
     conforms(start, &schema, "baseline")?;

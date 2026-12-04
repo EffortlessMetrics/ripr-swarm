@@ -373,7 +373,7 @@ pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
 /// The `ripr agent repair ... --phase after` command a repair start names
-/// (`repair-start.schema.json`); the `.*` is any root, attempt and suffix.
+/// (`agent-packet.schema.json` `repair_start`); the `.*` is any root, attempt and suffix.
 pub const AFTER_PHASE_COMMAND_PATTERN: &str = "^ripr agent repair .*--phase after";
 /// The root-resolved workflow packet path a repair start renders from.
 pub const WORKFLOW_PACKET_PATH_PATTERN: &str = "target/ripr/workflow/agent-packet\\.json$";
