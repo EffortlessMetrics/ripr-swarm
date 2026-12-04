@@ -70,6 +70,16 @@ impl Fixture {
         .map_err(|e| e.to_string())
     }
 
+    fn stderr_from(&self, dir: &Path, extra: &[&str]) -> Result<String, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .arg("check")
+            .args(extra)
+            .current_dir(dir)
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+
     fn check_from(&self, dir: &Path, extra: &[&str]) -> Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .arg("check")
@@ -141,5 +151,35 @@ fn outside_commit_is_named_under_diff_relative_config() -> Result<(), String> {
     let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
     assert!(stdout.contains("`src/lib.rs`"), "{stdout}");
     assert!(stdout.contains("ripr check --root "), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn explicit_source_or_base_gets_no_bare_root_advice() -> Result<(), String> {
+    // The advice names a bare `ripr check --root <top>`, which keeps the
+    // default source and base. After --committed --base X (or --path) that
+    // command would analyze a different file set, so no hint is given.
+    let fixture = Fixture::create()?;
+    fixture.git(&["branch", "review-base"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    std::fs::write(fixture.top.join("src/committed.rs"), "pub fn c() {}\n")
+        .map_err(|e| e.to_string())?;
+    fixture.git(&["add", "src/committed.rs"])?;
+    fixture.git(&["commit", "-q", "-m", "committed"])?;
+    fixture.edit_outer()?;
+    let sub = fixture.top.join("sub");
+    for extra in [
+        &["--committed", "--base", "review-base", "--format", "json"][..],
+        &["--base", "review-base", "--format", "json"],
+        &["--worktree", "--format", "json"],
+        &["--path", "src", "--format", "json"],
+    ] {
+        let stderr = fixture.stderr_from(&sub, extra)?;
+        assert!(!stderr.contains("changed elsewhere"), "{extra:?}: {stderr}");
+    }
+    // The default-scope run still names both outside changes.
+    let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
+    assert!(stderr.contains("`src/committed.rs`"), "{stderr}");
+    assert!(stderr.contains("`src/lib.rs`"), "{stderr}");
     Ok(())
 }

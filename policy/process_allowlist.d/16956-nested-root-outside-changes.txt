@@ -1,2 +1,2 @@
-crates/ripr/tests/nested_root_outside_changes.rs|Command::new|2|cli-tests|#16956: runs git (fixture repository setup, commits) and the built ripr binary (`check`) from a nested crate directory of an isolated temp repository. No shell, network, or user-repository mutation.
+crates/ripr/tests/nested_root_outside_changes.rs|Command::new|3|cli-tests|#16956: runs git (fixture repository setup, commits) and the built ripr binary (`check`) from a nested crate directory of an isolated temp repository. No shell, network, or user-repository mutation.
 crates/ripr/tests/nested_root_outside_changes.rs|use std::process::Command|1|cli-tests|#16956: imports Command to run git and the built ripr binary from a nested crate of an isolated temp repository.
