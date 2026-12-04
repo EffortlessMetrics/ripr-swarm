@@ -1,0 +1,30 @@
+# Spec-only contract for #5682 / RIPR-SPEC-0395. Implementation tests land in #5684–#5694.
+[[behavior]]
+id = "RIPR-SPEC-0395"
+name = "Apple shared project facts and separate Swift and Objective-C evidence contracts"
+spec = "docs/specs/RIPR-SPEC-0395-apple-shared-project-swift-objective-c-evidence-contracts.md"
+tests = [
+  "xtask/tests/spec_format_determinism.rs::spec_format_does_not_require_git_history",
+]
+outputs = [
+  "docs/spec-index.d/RIPR-SPEC-0395.md",
+  "policy/doc-artifacts.d/RIPR-SPEC-0395.toml",
+]
+metrics = ["spec_contract_registered"]
+semantic_intent = [
+  "intent-negative-dynamic-selector planned_fixture",
+  "intent-negative-known-issue-before-oracle planned_fixture",
+  "intent-negative-manifest-execution-refused planned_fixture",
+  "intent-negative-protocol-witness-unresolved planned_fixture",
+  "intent-negative-unavailable-platform planned_fixture",
+  "intent-non-claim-objective-cpp-unpromoted not_proven",
+  "intent-non-claim-target-membership-is-not-reach not_proven",
+  "intent-non-claim-ui-test-boundary not_proven",
+  "intent-positive-bridging-header-edge planned_fixture",
+  "intent-positive-objective-c-category-replacement planned_fixture",
+  "intent-positive-swift-async-expectation planned_fixture",
+  "intent-positive-swift-overload-pin planned_fixture",
+  "intent-positive-swift-testing-parameterized-row planned_fixture",
+  "intent-positive-swiftpm-target-and-configuration-facts planned_fixture",
+]
+spec_format_only = ["xtask/tests/spec_format_determinism.rs::spec_format_does_not_require_git_history"]

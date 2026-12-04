@@ -21,6 +21,10 @@ pub(crate) fn equality_assertion_arguments(line: &str) -> Option<Vec<String>> {
 /// (or the two comparison/pattern operands) is diagnostic formatting, including
 /// non-string expressions. Unknown helpers keep their existing fallback path.
 pub(crate) fn assertion_oracle_text(line: &str) -> Option<String> {
+    assertion_oracle_text_at(line).map(|(_, text)| text)
+}
+
+pub(super) fn assertion_oracle_text_at(line: &str) -> Option<(usize, String)> {
     let masked = mask_comments_and_strings(line);
     [
         ("assert!", 1),
@@ -44,7 +48,27 @@ pub(crate) fn assertion_oracle_text(line: &str) -> Option<String> {
     // `assert!(matches!(...))` must use the outer assertion's condition;
     // a nested assertion in its diagnostic never becomes the observer.
     .min_by_key(|(offset, _)| *offset)
-    .map(|(_, text)| text)
+}
+
+/// A line-scanned helper can follow a closure introducer on the same row.
+pub(super) fn custom_assertion_call_offset(text: &str) -> Option<usize> {
+    if !super::patterns::is_custom_assertion_helper(text) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(text);
+    masked.match_indices("assert_").find_map(|(offset, _)| {
+        let prefix = &masked[..offset];
+        if prefix
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+        {
+            return None;
+        }
+        let tail =
+            masked[offset..].trim_start_matches(|ch: char| ch == '_' || ch.is_alphanumeric());
+        tail.trim_start().starts_with('(').then_some(offset)
+    })
 }
 
 pub(super) fn custom_assertion_arguments(line: &str) -> Option<Vec<String>> {
@@ -112,6 +136,55 @@ pub(super) fn assertion_comparison(line: &str) -> Option<AssertionComparison> {
     })
     .min_by_key(|(offset, _)| *offset)
     .map(|(_, comparison)| comparison)
+}
+
+/// #14968: whether the outermost assertion compares nothing but literals
+/// (`assert!(true)`, `assert!(false)`, `assert_eq!(1, 1)`,
+/// `assert_eq!("a", "a")`). Such an assertion reads no runtime value, so it
+/// cannot observe any changed behavior, whatever else its test calls.
+///
+/// Fail closed toward the existing credit: only a known assertion macro
+/// whose every compared operand holds numeric literals, `true`/`false`,
+/// string or character literals and operators qualifies. Any identifier
+/// (a binding, a constant, a call, a nested macro), a byte/raw string
+/// prefix, an unknown macro or an empty operand leaves the assertion as it
+/// was.
+pub(crate) fn assertion_compares_only_literals(line: &str) -> bool {
+    let operands = match assertion_comparison(line) {
+        Some(AssertionComparison::Operands { left, right, .. }) => vec![left, right],
+        Some(AssertionComparison::Condition(condition)) => vec![condition],
+        None => return false,
+    };
+    operands
+        .iter()
+        .all(|operand| operand_is_literal_only(operand))
+}
+
+/// #15476: the compared operands of the outermost equality or boolean
+/// assertion macro (`assert_eq!(a, b)` gives `[a, b]`, `assert!(c)` gives
+/// `[c]`), without its diagnostic arguments. `None` for any other macro.
+pub(crate) fn assertion_compared_operands(line: &str) -> Option<Vec<String>> {
+    match assertion_comparison(line)? {
+        AssertionComparison::Operands { left, right, .. } => Some(vec![left, right]),
+        AssertionComparison::Condition(condition) => Some(vec![condition]),
+    }
+}
+
+/// Every word of the masked operand is a numeric literal (its suffix
+/// included: `1u32`, `0x1F`) or `true`/`false`. Masking blanks string,
+/// character and comment text, so their contents never count as words.
+fn operand_is_literal_only(operand: &str) -> bool {
+    // Masking blanks a whole string literal, quotes included, so emptiness
+    // is read from the operand itself.
+    if operand.trim().is_empty() {
+        return false;
+    }
+    mask_comments_and_strings(operand)
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .all(|word| {
+            word.starts_with(|ch: char| ch.is_ascii_digit()) || matches!(word, "true" | "false")
+        })
 }
 
 pub(super) fn ensure_assertion_arguments(line: &str) -> Option<Vec<String>> {
@@ -461,63 +534,4 @@ pub(super) fn comparable_expression(expression: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{assertion_oracle_text, equality_assertion_arguments};
-
-    #[test]
-    fn oracle_operands_exclude_all_diagnostic_arguments() {
-        for text in [
-            r#"assert_eq!(rdr.len(), 10, "read error");"#,
-            r##"assert_eq!(rdr.len(), 10, r#"read "error", ) ] }"#, read_error);"##,
-            r#"assert_eq!(rdr.len(), 10, "read \"error\", )", read_error);"#,
-            r#"assert_eq![rdr.len(), 10, "{}", read_error];"#,
-            r#"assert_eq!{rdr.len(), 10, "{}", read_error};"#,
-            r#"assert_eq!(rdr.len(), 10, "assert!(Err(ReadError::Closed))");"#,
-        ] {
-            assert_eq!(
-                assertion_oracle_text(text).as_deref(),
-                Some("assert_eq!(rdr.len()\n, 10\n)"),
-                "{text}"
-            );
-        }
-        assert_eq!(
-            assertion_oracle_text("assert_eq!(read::<A, B>(rdr).unwrap_err(), Other, error)")
-                .as_deref(),
-            Some("assert_eq!(read::<A, B>(rdr).unwrap_err()\n, Other\n)")
-        );
-        assert_eq!(
-            assertion_oracle_text("assert!(a < b, error)").as_deref(),
-            Some("assert!(a < b\n)")
-        );
-        assert_eq!(
-            assertion_oracle_text(
-                r#"assert!(matches!(result, Err(ReadError::Closed)), "{}", diagnostic);"#
-            )
-            .as_deref(),
-            Some("assert!(matches!(result, Err(ReadError::Closed))\n)")
-        );
-    }
-
-    #[test]
-    fn argument_boundaries_ignore_literal_and_comment_syntax() {
-        let text =
-            r##"assert_eq!(r#"one "quoted", ) two"#, "three, four", /* ), Err(_) */ "message");"##;
-        assert_eq!(
-            equality_assertion_arguments(text),
-            Some(vec![
-                r##"r#"one "quoted", ) two"#"##.to_string(),
-                r#""three, four""#.to_string(),
-                r#"/* ), Err(_) */ "message""#.to_string()
-            ])
-        );
-        assert_eq!(assertion_oracle_text(r#"helper("assert_eq!(a, b)")"#), None);
-        assert_eq!(
-            assertion_oracle_text("my_assert_eq!(rdr, read_error)"),
-            None
-        );
-        assert_eq!(
-            assertion_oracle_text("/* assert_eq!(a, b) */ assert!(ready, error)"),
-            Some("assert!(ready\n)".to_string())
-        );
-    }
-}
+mod tests;

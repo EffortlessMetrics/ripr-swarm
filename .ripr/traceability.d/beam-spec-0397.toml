@@ -1,0 +1,23 @@
+[[behavior]]
+id = "RIPR-SPEC-0397"
+name = "BEAM shared application facts and Elixir/Erlang actor-test contracts"
+spec = "docs/specs/RIPR-SPEC-0397-beam-shared-application-facts-and-actor-test-contracts.md"
+outputs = [
+  "docs/specs/RIPR-SPEC-0397-beam-shared-application-facts-and-actor-test-contracts.md",
+  "docs/spec-index.d/RIPR-SPEC-0397.md",
+  "policy/doc-artifacts.d/RIPR-SPEC-0397.toml",
+]
+metrics = [
+  "spec_format_pass_rate",
+  "traceability_registration_completeness",
+]
+semantic_intent = [
+  "intent-negative-activation-before-oracle planned_fixture",
+  "intent-negative-cross-language-name-collision planned_fixture",
+  "intent-negative-send-vs-receive planned_fixture",
+  "intent-negative-typed-macro-limit planned_fixture",
+  "intent-non-claim-shared-facts-do-not-strengthen-semantics not_proven",
+  "intent-positive-distinct-supervision-facts planned_fixture",
+  "intent-positive-independent-cells planned_fixture",
+  "intent-positive-shared-witness planned_fixture",
+]

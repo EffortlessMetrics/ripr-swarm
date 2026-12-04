@@ -8,16 +8,57 @@ use crate::analysis::canonical_gap::canonical_gap_identities;
 use crate::app::Mode;
 use crate::app::agent_brief::{
     AgentBriefResolvedWorkingSet, AgentBriefSelectedSeam, AgentBriefSelection,
+    AgentBriefWorkingSetSource,
 };
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
 use crate::config::{RiprConfig, config_fingerprint};
 use crate::output::agent_seam_packets;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.1";
+mod line_ranges;
+
+pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.2";
 
 const WORKFLOW_DIR: &str = "target/ripr/workflow";
+
+/// Says which side of the diff the seam values describe. In a real-agent
+/// trial an agent read `arm_result: "450"`, doubted the change and pinned the
+/// pre-change `400`, so its test failed on the changed code (#12078). Stated
+/// once per brief, only when it names a seam, and only while a changed line
+/// reaches every seam it names ([`AgentBriefSelection::every_seam_is_on_a_changed_line`]).
+/// An input whose behavior the change left alone keeps its value, so that
+/// value is the one to assert. `candidate_values` mix missing-discriminator
+/// records with values observed in existing tests without recording which is
+/// which, so the note calls them candidates and does not promise that all are
+/// inputs or all are expected values. Every byte is spent against the brief's
+/// ceiling (`agent_brief_states_workflow_commands_once`): the note says these
+/// three things and nothing else.
+pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed code, so assert what it does now; an input the change left alone keeps its value. `candidate_values`: inputs or values to assert, not all of one kind.";
+
+/// The note for every other brief that names a seam (#15361 review): after a
+/// comment-only or an unrelated change the repository fallback returns the
+/// source's existing value, and a seam asked for by its ID, or chosen for
+/// its owner, its test or its file, is not shown to be changed by the diff.
+/// Calling those values changed code would tell an agent to assert a change
+/// that is not there, so the note calls them the current source's behavior,
+/// which a test asserts as it finds it now, and counts a seam as changed
+/// code only where the brief itself says a changed line reaches it. That
+/// under-claims where such a seam sits on a changed line and never
+/// over-claims.
+pub(crate) const VALUE_BASIS_SOURCE_NOTE: &str = "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it does now. `candidate_values`: inputs or values to assert, not all of one kind.";
+
+#[derive(Clone, Copy)]
+enum WorkingSetEncoding {
+    Full,
+    LineRanges,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static CHANGED_LINE_RECORDS_CONSTRUCTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(crate) fn render_agent_brief_json(
     root: &Path,
@@ -26,6 +67,44 @@ pub(crate) fn render_agent_brief_json(
     working_set: &AgentBriefResolvedWorkingSet,
     selection: &AgentBriefSelection<'_>,
 ) -> Result<String, String> {
+    serde_json::to_string_pretty(&agent_brief_value(
+        root,
+        mode,
+        config,
+        working_set,
+        selection,
+        WorkingSetEncoding::Full,
+    ))
+    .map_err(|err| err.to_string())
+}
+
+pub(crate) fn render_agent_brief_line_ranges_json(
+    root: &Path,
+    mode: &Mode,
+    config: &RiprConfig,
+    working_set: &AgentBriefResolvedWorkingSet,
+    selection: &AgentBriefSelection<'_>,
+) -> Result<String, String> {
+    let mut value = agent_brief_value(
+        root,
+        mode,
+        config,
+        working_set,
+        selection,
+        WorkingSetEncoding::LineRanges,
+    );
+    value["rendering_profile"] = json!("agent-brief-line-ranges-v1");
+    serde_json::to_string(&value).map_err(|err| err.to_string())
+}
+
+fn agent_brief_value(
+    root: &Path,
+    mode: &Mode,
+    config: &RiprConfig,
+    working_set: &AgentBriefResolvedWorkingSet,
+    selection: &AgentBriefSelection<'_>,
+    encoding: WorkingSetEncoding,
+) -> Value {
     let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(root);
     let mut warnings = selection.warnings.clone();
     if let Some(warning) = causal_projection_warning {
@@ -43,7 +122,7 @@ pub(crate) fn render_agent_brief_json(
         "root": display_path(root),
         "mode": mode.as_str(),
         "config": config_json(config),
-        "working_set": working_set_json(working_set),
+        "working_set": working_set_json(working_set, encoding),
         "limits": {
             "requested": selection.requested,
             "returned": selection.returned,
@@ -53,7 +132,8 @@ pub(crate) fn render_agent_brief_json(
         "top_seams": selection
             .top_seams
             .iter()
-            .map(|entry| top_seam_json(entry, root, mode, config, causal_projection.as_ref()))
+            .zip(brief_recommendations(&selection.top_seams))
+            .map(|(entry, recommendation)| top_seam_json(entry, recommendation, config, causal_projection.as_ref()))
             .collect::<Vec<_>>(),
         "next": {
             "inspect_packet": prepare_workflow_command(
@@ -62,6 +142,24 @@ pub(crate) fn render_agent_brief_json(
                     &command_root,
                     mode.as_str(),
                     WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
+                ),
+            ),
+            // #13673: the snapshot and verify commands are identical for every
+            // seam, so they are stated once here instead of per top seam.
+            "before_snapshot_command": prepare_workflow_command(
+                &command_root,
+                check_repo_exposure_command(
+                    &command_root,
+                    mode.as_str(),
+                    WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
+                ),
+            ),
+            "after_snapshot_command": prepare_workflow_command(
+                &command_root,
+                check_repo_exposure_command(
+                    &command_root,
+                    mode.as_str(),
+                    WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
                 ),
             ),
             "verify_after_edit": agent_verify_command(
@@ -73,12 +171,35 @@ pub(crate) fn render_agent_brief_json(
         },
         "warnings": warnings,
     });
+    if !selection.top_seams.is_empty()
+        && let Some(object) = value.as_object_mut()
+    {
+        let note = if selection.every_seam_is_on_a_changed_line() {
+            VALUE_BASIS_NOTE
+        } else {
+            VALUE_BASIS_SOURCE_NOTE
+        };
+        object.insert("value_basis".to_string(), Value::from(note));
+    }
+    if selection.top_seams.is_empty()
+        && matches!(
+            working_set.source,
+            AgentBriefWorkingSetSource::Files
+                | AgentBriefWorkingSetSource::Base
+                | AgentBriefWorkingSetSource::Diff
+        )
+    {
+        let limits = &mut value["limits"];
+        limits["cap_omitted_seams"] = json!(selection.omitted_by_cap);
+        limits["omitted_by_policy"] = json!(selection.omitted_by_policy);
+        limits["static_limited_omitted_seams"] = json!(selection.omitted_static_limited);
+    }
     if let Some(projection) = causal_projection
         && let Some(object) = value.as_object_mut()
     {
         projection.insert_comparison_fields(object);
     }
-    serde_json::to_string_pretty(&value).map_err(|err| err.to_string())
+    value
 }
 
 fn config_json(config: &RiprConfig) -> Value {
@@ -89,26 +210,99 @@ fn config_json(config: &RiprConfig) -> Value {
     })
 }
 
-fn working_set_json(working_set: &AgentBriefResolvedWorkingSet) -> Value {
+fn working_set_json(
+    working_set: &AgentBriefResolvedWorkingSet,
+    encoding: WorkingSetEncoding,
+) -> Value {
+    let (location_field, locations) = match encoding {
+        WorkingSetEncoding::Full => (
+            "changed_lines",
+            Value::Array(
+                working_set
+                    .changed_lines
+                    .iter()
+                    .map(|line| {
+                        #[cfg(test)]
+                        CHANGED_LINE_RECORDS_CONSTRUCTED.with(|count| {
+                            count.set(count.get().saturating_add(1));
+                        });
+                        json!({
+                            "file": display_path(&line.file),
+                            "line": line.line,
+                        })
+                    })
+                    .collect(),
+            ),
+        ),
+        WorkingSetEncoding::LineRanges => (
+            "changed_line_ranges",
+            line_ranges::render(&working_set.changed_lines),
+        ),
+    };
     json!({
         "source": working_set.source.as_str(),
         "files": working_set.files.iter().map(|path| display_path(path)).collect::<Vec<_>>(),
-        "changed_lines": working_set.changed_lines.iter().map(|line| {
-            json!({
-                "file": display_path(&line.file),
-                "line": line.line,
-            })
-        }).collect::<Vec<_>>(),
+        (location_field): locations,
         "base": working_set.base.as_deref(),
         "diff": working_set.diff.as_ref().map(|path| display_path(path)),
         "seam_id": working_set.seam_id.as_deref(),
     })
 }
 
+/// Allocate sibling proposals together so following the brief produces a
+/// compilable test module even when several seams share an owner and kind.
+fn brief_recommendations(
+    seams: &[AgentBriefSelectedSeam<'_>],
+) -> Vec<agent_seam_packets::RecommendedTest> {
+    let mut recommendations: Vec<_> = seams
+        .iter()
+        .map(|selected| agent_seam_packets::recommended_test_for(selected.seam))
+        .collect();
+    let mut groups = BTreeMap::<(String, String), Vec<usize>>::new();
+    let mut reserved = BTreeMap::<String, BTreeSet<String>>::new();
+    for (index, (selected, rec)) in seams.iter().zip(&recommendations).enumerate() {
+        if rec.name == "not_applicable" {
+            continue;
+        }
+        groups
+            .entry((rec.file.clone(), rec.name.clone()))
+            .or_default()
+            .push(index);
+        reserved
+            .entry(rec.file.clone())
+            .or_default()
+            .insert(rec.name.clone());
+        for test in &selected.seam.evidence.related_tests {
+            reserved
+                .entry(display_path(&test.file))
+                .or_default()
+                .insert(test.test_name.clone());
+        }
+    }
+    for ((file, base), mut indices) in groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        indices.sort_by_key(|&i| seams[i].seam.seam.id().as_str());
+        let taken = reserved.entry(file).or_default();
+        for i in indices {
+            let line = seams[i].seam.seam.display_line();
+            let stem = format!("{base}_line_{line}");
+            let mut name = stem.clone();
+            let mut suffix = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{stem}_{suffix}");
+                suffix += 1;
+            }
+            recommendations[i].name = name;
+        }
+    }
+    recommendations
+}
+
 fn top_seam_json(
     selected: &AgentBriefSelectedSeam<'_>,
-    root: &Path,
-    mode: &Mode,
+    recommended: agent_seam_packets::RecommendedTest,
     config: &RiprConfig,
     causal_projection: Option<&CausalDeltaArtifact>,
 ) -> Value {
@@ -116,7 +310,6 @@ fn top_seam_json(
     let seam = &entry.seam;
     let evidence = &entry.evidence;
     let missing = agent_seam_packets::missing_discriminator_records_for(entry);
-    let recommended = agent_seam_packets::recommended_test_for(entry);
     let nearest = agent_seam_packets::nearest_strong_test_to_imitate(seam.kind(), evidence);
     let candidate_values = agent_seam_packets::candidate_values_for(entry, &missing);
     let assertion_shape = agent_seam_packets::assertion_shape_for_entry(entry);
@@ -129,7 +322,10 @@ fn top_seam_json(
         "line": seam.display_line(),
         "expression": seam.expression(),
         "grip_class": entry.class.as_str(),
-        "severity": config.severity().for_seam(entry.class).as_str(),
+        "severity": config
+            .severity_for_file(seam.file())
+            .for_seam(entry.class)
+            .as_str(),
         "headline_eligible": entry.class.is_headline_eligible(),
         "why_now": {
             "reason": selected.why_now.reason.as_str(),
@@ -173,7 +369,7 @@ fn top_seam_json(
             "format": "agent-seam-packets-json",
             "seam_id": seam.id().as_str(),
         },
-        "verification": verification_json(root, mode, &recommended.name),
+        "verification": verification_json(&recommended.name),
     });
     if let Some(projection) = causal_projection
         && let Some(delta) = projection.delta_for(
@@ -185,29 +381,17 @@ fn top_seam_json(
     {
         insert_canonical_delta_fields(object, delta);
     }
+    // #14683: a head-only match-arm seam (`Size::Medium =>`) also names the
+    // arm's result (`450`), the value a test must pin. Present only when
+    // read, so every other seam keeps its bytes; `expression` stays the head.
+    if let (Some(result), Some(object)) = (&selected.arm_result, value.as_object_mut()) {
+        object.insert("arm_result".to_string(), Value::from(result.as_str()));
+    }
     value
 }
 
-fn verification_json(root: &Path, mode: &Mode, recommended_name: &str) -> Value {
-    // Same root rule as `render_agent_brief_json` (#8995): the root keeps its
-    // literal characters before `bound_root`, so a pasted snapshot or verify
-    // command names this checkout.
-    let root = bound_root(&root_path_display(root));
+fn verification_json(recommended_name: &str) -> Value {
     json!({
-        "before_snapshot_command": prepare_workflow_command(
-            &root,
-            check_repo_exposure_command(&root, mode.as_str(), WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT),
-        ),
-        "after_snapshot_command": prepare_workflow_command(
-            &root,
-            check_repo_exposure_command(&root, mode.as_str(), WORKFLOW_AFTER_SNAPSHOT_ARTIFACT),
-        ),
-        "verify_command": agent_verify_command(
-            &root,
-            WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
-            WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
-            None,
-        ),
         // #7391: a `not_applicable` repair target names no test, so a
         // literal `cargo test not_applicable` command would silently
         // select zero tests (exit 0) and read as success. Only a real
@@ -231,356 +415,4 @@ fn display_text_path(path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::ClassifiedSeam;
-    use crate::analysis::seams::{
-        ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
-    };
-    use crate::analysis::test_grip_evidence::{
-        RelatedTestGrip, RelationConfidence, RelationReason, TestGripEvidence,
-    };
-    use crate::app::agent_brief::{
-        AGENT_BRIEF_HARD_MAX_SEAMS, AgentBriefLine, AgentBriefPolicy, AgentBriefResolvedWorkingSet,
-        DEFAULT_AGENT_BRIEF_MAX_SEAMS, select_agent_brief_seams,
-    };
-    use crate::config::{CONFIG_FILE_NAME, load_for_root};
-    use crate::domain::{
-        Confidence, MissingDiscriminatorFact, OracleKind, OracleStrength, StageEvidence, StageState,
-    };
-    use serde_json::Value;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn stage(state: StageState) -> StageEvidence {
-        StageEvidence::new(state, Confidence::Medium, "test stage")
-    }
-
-    fn classified() -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/pricing.rs",
-            "pricing::discounted_total",
-            SeamKind::PredicateBoundary,
-            880,
-            88,
-            "amount >= discount_threshold",
-            RequiredDiscriminator::BoundaryValue {
-                description: "amount >= discount_threshold".to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let seam_id = seam.id().clone();
-        ClassifiedSeam {
-            seam,
-            class: SeamGripClass::WeaklyGripped,
-            evidence: TestGripEvidence {
-                seam_id,
-                related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
-                    test_name: "below_threshold_has_no_discount".to_string(),
-                    file: PathBuf::from("tests/pricing.rs"),
-                    line: 12,
-                    test_target: Some(
-                        crate::analysis::test_grip_evidence::TestTargetEvidence::fixture(
-                            "below_threshold_has_no_discount",
-                            std::path::Path::new("tests/pricing.rs"),
-                            12,
-                        ),
-                    ),
-                    oracle_kind: OracleKind::ExactValue,
-                    oracle_strength: OracleStrength::Strong,
-                    evidence_summary: "exact returned value assertion".to_string(),
-                    relation_reason: RelationReason::DirectOwnerCall,
-                    relation_confidence: RelationConfidence::High,
-                })],
-                reach: stage(StageState::Yes),
-                activate: stage(StageState::Yes),
-                propagate: stage(StageState::Yes),
-                observe: stage(StageState::Yes),
-                discriminate: stage(StageState::Weak),
-                observed_values: Vec::new(),
-                missing_discriminators: vec![MissingDiscriminatorFact {
-                    value: "discount_threshold (equality boundary)".to_string(),
-                    reason: "observed values do not include the equality-boundary case".to_string(),
-                    flow_sink: None,
-                }],
-                new_test_target: None,
-                statically_contradicted_related_tests: 0,
-            },
-        }
-    }
-
-    fn temp_root(label: &str) -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("time moved backwards: {err}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-agent-brief-render-{label}-{stamp}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root)
-            .map_err(|err| format!("create temp root {}: {err}", root.display()))?;
-        Ok(root)
-    }
-
-    #[test]
-    fn agent_brief_json_renders_ranked_seam_summary() -> Result<(), String> {
-        let seams = vec![classified()];
-        let working_set = AgentBriefResolvedWorkingSet::diff(
-            "change.diff",
-            vec![AgentBriefLine::new("src/pricing.rs", 88)],
-        );
-        let config = RiprConfig::default();
-        let selection = select_agent_brief_seams(
-            &seams,
-            &working_set,
-            3,
-            AgentBriefPolicy::from_config(&config),
-        );
-
-        let json = render_agent_brief_json(
-            Path::new("."),
-            &Mode::Draft,
-            &config,
-            &working_set,
-            &selection,
-        )?;
-        let value: Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
-
-        assert_eq!(value["schema_version"], AGENT_BRIEF_SCHEMA_VERSION);
-        assert_eq!(value["scope"], "working_set");
-        assert_eq!(value["working_set"]["source"], "diff");
-        assert_eq!(value["limits"]["returned"], 1);
-        assert_eq!(
-            value["top_seams"][0]["why_now"]["reason"],
-            "changed_line_intersects_seam"
-        );
-        assert_eq!(
-            value["top_seams"][0]["packet_ref"]["format"],
-            "agent-seam-packets-json"
-        );
-        assert_eq!(
-            value["top_seams"][0]["nearest_strong_test_to_imitate"]["name"],
-            "below_threshold_has_no_discount"
-        );
-        assert_eq!(
-            value["top_seams"][0]["candidate_values"][0]["value"],
-            "discount_threshold (equality boundary)"
-        );
-        assert!(
-            value["top_seams"][0]["verification"]["after_snapshot_command"]
-                .as_str()
-                .is_some_and(|command| command.contains("--format repo-exposure-json"))
-        );
-        // A fresh checkout has no target/ripr/workflow, so the first write
-        // must create the directory its redirect targets.
-        let before = value["top_seams"][0]["verification"]["before_snapshot_command"]
-            .as_str()
-            .ok_or("before_snapshot_command is missing or not a string")?;
-        let (prepare, check) = before
-            .split_once(" && ")
-            .ok_or_else(|| format!("before command prepares nothing: {before}"))?;
-        let workflow_dir = prepare
-            .strip_prefix("mkdir -p ")
-            .ok_or_else(|| format!("unexpected prepare step: {prepare}"))?;
-        let redirect = check
-            .rsplit_once(" > ")
-            .map(|(_, target)| target)
-            .ok_or_else(|| format!("before command has no redirect: {check}"))?;
-        assert_eq!(
-            Path::new(redirect).parent(),
-            Some(Path::new(workflow_dir)),
-            "{before}"
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn literal_backslash_brief() -> Result<Value, String> {
-        let seams = vec![classified()];
-        let working_set = AgentBriefResolvedWorkingSet::diff(
-            "change.diff",
-            vec![AgentBriefLine::new("src/pricing.rs", 88)],
-        );
-        let config = RiprConfig::default();
-        let selection = select_agent_brief_seams(
-            &seams,
-            &working_set,
-            3,
-            AgentBriefPolicy::from_config(&config),
-        );
-        let rendered = render_agent_brief_json(
-            Path::new("/tmp/team\\repo"),
-            &Mode::Draft,
-            &config,
-            &working_set,
-            &selection,
-        )?;
-        let value: Value = serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
-        assert_eq!(value["limits"]["returned"], 1);
-        Ok(value)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn agent_brief_next_commands_preserve_literal_backslash_unix_root() -> Result<(), String> {
-        let value = literal_backslash_brief()?;
-        assert_eq!(
-            value["next"]["inspect_packet"],
-            r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format agent-seam-packets-json > '/tmp/team\repo/target/ripr/workflow/agent-seam-packets.json'"
-        );
-        assert_eq!(
-            value["next"]["verify_after_edit"],
-            r"ripr agent verify --root '/tmp/team\repo' --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn agent_brief_seam_verification_preserves_literal_backslash_unix_root() -> Result<(), String> {
-        let value = literal_backslash_brief()?;
-        let verification = &value["top_seams"][0]["verification"];
-        assert_eq!(
-            verification["before_snapshot_command"],
-            r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/before.repo-exposure.json'"
-        );
-        assert_eq!(
-            verification["after_snapshot_command"],
-            r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/after.repo-exposure.json'"
-        );
-        assert_eq!(
-            verification["verify_command"],
-            r"ripr agent verify --root '/tmp/team\repo' --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), String> {
-        let root = temp_root("loaded-config")?;
-        std::fs::write(root.join(CONFIG_FILE_NAME), "[analysis]\nmode = \"fast\"\n")
-            .map_err(|err| format!("write ripr.toml: {err}"))?;
-        let config = load_for_root(&root)?;
-        let working_set =
-            AgentBriefResolvedWorkingSet::files(vec![PathBuf::from(".\\src\\pricing.rs")]);
-        let selection = AgentBriefSelection {
-            requested: 0,
-            returned: 0,
-            default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
-            hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
-            top_seams: Vec::new(),
-            warnings: vec!["configured-off seam omitted".to_string()],
-            omitted_by_cap: 0,
-            omitted_by_policy: 0,
-        };
-
-        let json = render_agent_brief_json(&root, &Mode::Fast, &config, &working_set, &selection)?;
-        let value: Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
-        std::fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {}: {err}", root.display()))?;
-
-        assert_eq!(value["config"]["state"], "loaded");
-        assert!(
-            value["config"]["path"]
-                .as_str()
-                .is_some_and(|path| path.ends_with(CONFIG_FILE_NAME))
-        );
-        assert!(
-            value["config"]["fingerprint"]
-                .as_str()
-                .is_some_and(|fingerprint| fingerprint.starts_with("fnv1a64:"))
-        );
-        assert_eq!(value["working_set"]["source"], "files");
-        assert_eq!(value["working_set"]["files"][0], "./src/pricing.rs");
-        assert_eq!(value["limits"]["requested"], 0);
-        assert_eq!(value["warnings"][0], "configured-off seam omitted");
-        // Issue #3872: the redirect anchors at the resolved --root, so the
-        // expectation builds from the same builder the renderer uses (the
-        // anchor math itself is pinned in loop_commands tests).
-        assert_eq!(
-            value["next"]["inspect_packet"],
-            prepare_workflow_command(
-                &display_path(&root),
-                agent_seam_packets_command(
-                    &display_path(&root),
-                    Mode::Fast.as_str(),
-                    WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-                ),
-            )
-            .as_str()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn agent_brief_config_fingerprint_changes_with_source_text() {
-        let left = config_fingerprint("[analysis]\nmode = \"fast\"\n");
-        let right = config_fingerprint("[analysis]\nmode = \"deep\"\n");
-
-        assert!(left.starts_with("fnv1a64:"));
-        assert_eq!(left.len(), "fnv1a64:0000000000000000".len());
-        assert_ne!(left, right);
-    }
-
-    #[test]
-    fn verification_omits_suggested_test_command_for_not_applicable_target() -> Result<(), String> {
-        // #7391: `cargo test not_applicable` matches zero tests and exits 0,
-        // so a not-applicable repair target must serialize a null suggested
-        // command instead of a literal filter that silently selects nothing.
-        let value = verification_json(Path::new("."), &Mode::Draft, "not_applicable");
-        if !value["suggested_test_command"].is_null() {
-            return Err(format!(
-                "not_applicable target leaked a suggested command: {}",
-                value["suggested_test_command"]
-            ));
-        }
-        let concrete = verification_json(
-            Path::new("."),
-            &Mode::Draft,
-            "parse_port_exact_error_variant",
-        );
-        let command = concrete["suggested_test_command"]
-            .as_str()
-            .ok_or("concrete target must keep a suggested command")?;
-        if command != "cargo test parse_port_exact_error_variant" {
-            return Err(format!("unexpected suggested command: {command}"));
-        }
-        Ok(())
-    }
-
-    /// #8995: a Unix checkout whose path contains a literal backslash still
-    /// names the user's checkout in every pasted brief command; `display_path`
-    /// would have rewritten the backslash into a separator and the pasted
-    /// command would target a different directory. On Windows `\` is a
-    /// separator and the rendered root keeps stable `/` separators, exactly
-    /// as before.
-    #[test]
-    fn agent_brief_verification_preserves_a_literal_backslash_unix_root() -> Result<(), String> {
-        let value = verification_json(Path::new("/tmp/team\\repo"), &Mode::Draft, "not_applicable");
-        let before = value["before_snapshot_command"]
-            .as_str()
-            .ok_or("before_snapshot_command is missing or not a string")?;
-        let verify = value["verify_command"]
-            .as_str()
-            .ok_or("verify_command is missing or not a string")?;
-        if cfg!(unix) {
-            for command in [before, verify] {
-                if !command.contains("--root '/tmp/team\\repo'") {
-                    return Err(format!(
-                        "command must keep the literal backslash: {command}"
-                    ));
-                }
-            }
-        } else {
-            for command in [before, verify] {
-                if !command.contains("tmp/team/repo") {
-                    return Err(format!(
-                        "command must render stable separators on Windows: {command}"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
+mod tests;
