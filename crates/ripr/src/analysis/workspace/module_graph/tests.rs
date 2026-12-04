@@ -148,13 +148,15 @@ fn read_ahead_holds_at_most_its_pending_limit() -> Result<(), String> {
     let root = fixture("read-ahead-limit", &files)?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut unbounded = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut unbounded = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert!(unbounded.find(&root, &[path("src/m00.rs")]).is_some());
     assert!(
         unbounded.read_ahead.len() > 2,
         "fixture control: the default limit reads more than two siblings ahead"
     );
-    let mut bounded = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut bounded = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     bounded.pending_read_ahead_limit = 2;
     assert!(bounded.find(&root, &[path("src/m00.rs")]).is_some());
     assert!(
@@ -200,7 +202,8 @@ fn walk_serves_a_stored_scan_instead_of_parsing_the_file() -> Result<(), String>
         }
         let package = lexical(&normalize(&root));
         let target = lexical(&normalize(&root.join("src/forged.rs")));
-        let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+        let mut walk = PackageWalk::new(&root, &package)
+            .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
         let origin = walk.find(&root, &[target]);
         std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(origin)
@@ -252,7 +255,8 @@ fn read_ahead_leaves_completeness_to_the_files_the_walk_expands() -> Result<(), 
     std::fs::write(root.join("src/zz.rs"), [0xff_u8, 0xfe]).map_err(|error| error.to_string())?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("src/a.rs")]),
         Some(Origin::Production)
@@ -983,7 +987,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
     let root = fixture("evidence-first-scans", &wide_package_refs(&files))?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)
@@ -998,7 +1003,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "production root must stay unexpanded after an evidence-only hit"
     );
 
-    let mut benches = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut benches = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         benches.find(&root, &[path("benches/hot.rs")]),
         Some(Origin::Evidence)
@@ -1009,7 +1015,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "a benches/*.rs hit must not expand the production tree: {scanned} scans"
     );
 
-    let mut examples = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut examples = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         examples.find(&root, &[path("examples/demo.rs")]),
         Some(Origin::Evidence)
@@ -1020,7 +1027,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "an examples/*.rs hit must not expand the production tree: {scanned} scans"
     );
 
-    let mut production = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut production = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         production.find(&root, &[path("src/m00.rs")]),
         Some(Origin::Production)
@@ -1043,15 +1051,15 @@ fn evidence_first_walk_keeps_orphan_and_origin_verdicts_byte_identical() -> Resu
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
 
-    let mut production_first =
-        PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut production_first = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         production_first.find(&root, &[path("src/missing.rs")]),
         None,
         "exhaust production then evidence so origins are the pre-reorder baseline"
     );
-    let mut evidence_first =
-        PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut evidence_first = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         evidence_first.find(&root, &[path("tests/it.rs")]),
         production_first.reached.get(&path("tests/it.rs")).copied()
@@ -1121,7 +1129,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
     let root = fixture("evidence-first-escape", &wide_package_refs(&files))?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)
@@ -1136,7 +1145,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
         "production must win when both phases reach the file"
     );
 
-    let mut baseline = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut baseline = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(baseline.find(&root, &[path("src/missing.rs")]), None);
     assert_eq!(
         walk.reached.get(&path("tests/it.rs")).copied(),
@@ -1146,7 +1156,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
         walk.reached.get(&path("src/m00.rs")).copied(),
         baseline.reached.get(&path("src/m00.rs")).copied()
     );
-    let mut leftover = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
+    let mut leftover = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         leftover.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)

@@ -744,7 +744,8 @@ fn read_manifest(
     };
     #[cfg(test)]
     tests::MANIFEST_PARSES.with(|count| count.set(count.get() + 1));
-    let value = toml::from_str::<toml::Value>(&text).map_err(|_| UnwalkedManifest::Unknown)?;
+    let value =
+        toml::from_str::<toml::Value>(&text).map_err(|_parse_error| UnwalkedManifest::Unknown)?;
     if value.get("package").is_some() {
         Ok((text, value))
     } else if value.get("workspace").is_some() && value.get("project").is_none() {
