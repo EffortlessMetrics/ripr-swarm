@@ -68,9 +68,11 @@ existed with no way to begin the attempt.
    Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped.
    A finding id (`probe:...`, the id `ripr explain` and `ripr context` take) is
    refused as a finding id, not a gap id, and the refusal says a start line
-   exists only for a finding whose packet is ready. The not-ready refusal
-   points to `ripr check`'s Next step, never to a gap, test node or verify
-   command `ripr check` does not print (#16326). Symmetrically, `ripr check`
+   exists only for a finding whose packet is ready. The TypeScript not-ready
+   refusal points to `ripr check`'s Next step, never to a gap, test node or
+   verify command `ripr check` does not print (#16326); the Python not-ready
+   refusal keeps pointing to the gap, test node and verify command, which
+   Python check output does print. Symmetrically, `ripr check`
    for a TypeScript or JavaScript preview finding it will not route names the
    preview authority's packet state (`why_not_actionable`) instead of "no gap
    ID", since the finding carries its canonical gap. Pinned by

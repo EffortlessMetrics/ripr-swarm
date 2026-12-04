@@ -5491,8 +5491,15 @@ fn run_gap_bound_before_phase(
         }
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
+            // Python check output prints the gap, test node and verify
+            // command as its manual route; TypeScript prints a Next step.
+            let manual_route = if python {
+                "The gap, test node and verify command `ripr check` prints remain the manual route"
+            } else {
+                "`ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`"
+            };
             return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
+                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. {manual_route}; no repair attempt was started."
             ));
         }
     };
