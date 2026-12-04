@@ -4689,13 +4689,15 @@ fn message_only_change_stays_exposed_when_a_bound_comparison_rejects_the_old_mes
 // credit the message edit.
 const SIBLING_SOURCE: &str = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"too large\")\n    return x\n";
 
+// Inputs are opaque (`int("10")`): a readable literal outside the `x < 0` arm
+// lets the guard-arm discriminator decide the finding and hide the rule here.
 fn sibling_tests(exception: &str, patterns: &[(&str, i32)]) -> String {
     let mut tests = String::from(
         "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(check(1), 1)\n\n    def test_negative(self):\n        self.assertRaises(ValueError, lambda: check(-1))\n",
     );
     for (index, (pattern, input)) in patterns.iter().enumerate() {
         tests.push_str(&format!(
-            "\n    def test_message_{index}(self):\n        self.assertRaisesRegex({exception}, \"{pattern}\", lambda: check({input}))\n"
+            "\n    def test_message_{index}(self):\n        self.assertRaisesRegex({exception}, \"{pattern}\", lambda: check(int(\"{input}\")))\n"
         ));
     }
     tests
@@ -4822,8 +4824,8 @@ fn sibling_raise_pattern_reads_the_with_and_match_forms() -> Result<(), String> 
     // forms read like the callable form: a pattern on the sibling raise does
     // not credit the changed raise's message.
     for tests in [
-        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(check(1), 1)\n\n    def test_large(self):\n        with self.assertRaisesRegex(ValueError, \"too large\"):\n            check(10)\n",
-        "import pytest\nfrom src.subject import check\n\ndef test_value():\n    assert check(1) == 1\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"too large\"):\n        check(10)\n",
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(check(1), 1)\n\n    def test_large(self):\n        with self.assertRaisesRegex(ValueError, \"too large\"):\n            check(int(\"10\"))\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_value():\n    assert check(1) == 1\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"too large\"):\n        check(int(\"10\"))\n",
     ] {
         let finding = classify_message_change(SIBLING_SOURCE, tests)?;
         assert_eq!(
