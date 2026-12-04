@@ -644,7 +644,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
-    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures);
+    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
     let cache_started = Instant::now();
@@ -900,6 +900,7 @@ fn workspace_cache_key_for_corpus(
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {
+        cancellation::checkpoint()?;
         key.require_reusable()?;
         return Ok(key);
     }
@@ -913,7 +914,7 @@ fn workspace_cache_key_for_corpus(
         corpus.fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     Ok(key)
 }
 
@@ -1311,7 +1312,7 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
         fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let cache_started = Instant::now();
     if fingerprint_miss_key.as_ref() == Some(&key) {
         // The fingerprint load already missed under this exact key.
@@ -4302,15 +4303,16 @@ fn store_corpus_fingerprint_mapping(
     pre_read_fingerprint: Option<String>,
     key: &RepoSeamCacheKey,
     store_failures: &mut FileFactCacheStats,
-) {
+) -> Result<(), String> {
     let Some(fingerprint) = pre_read_fingerprint else {
-        return;
+        return cancellation::checkpoint();
     };
     let post_read = corpus_fingerprint(&state.workspace_root, &state.files);
+    cancellation::checkpoint()?;
     if post_read.as_deref() != Some(fingerprint.as_str()) {
         // The corpus changed while it was being read; the signature no
         // longer describes the hashed bytes, so storing would be dishonest.
-        return;
+        return Ok(());
     }
     if let Err(reason) = RepoCorpusFingerprintCache::at(&state.workspace_root).store(
         &state.workspace_root,
@@ -4326,6 +4328,7 @@ fn store_corpus_fingerprint_mapping(
             },
         );
     }
+    cancellation::checkpoint()
 }
 
 /// Identity input only (hashed, never echoed). Read through the same

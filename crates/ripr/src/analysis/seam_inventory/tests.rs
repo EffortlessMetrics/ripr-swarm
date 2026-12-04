@@ -7714,7 +7714,7 @@ fn given_changed_signature_during_read_when_mapping_store_runs_then_nothing_is_s
         pre_fingerprint.clone(),
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let Some(fingerprint) = pre_fingerprint else {
         // #3848: with no content-change witness there is no pre-read
         // signature, so the store is skipped before this guard is
@@ -11936,4 +11936,37 @@ fn unreadable_path_refusal_names_the_path_not_a_pass_wide_failure() -> Result<()
     );
     assert!(!refusal.contains("pass-wide"), "{refusal}");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
+    let root = make_tempdir("cancel-fingerprint-publication")?;
+    write_file(&root.join("src/lib.rs"), "pub fn foo() {}\n")?;
+    let config = RiprConfig::default();
+    let corpus = scan_corpus_fingerprint(&root, &config)?;
+    let fingerprint = corpus.fingerprint.clone().expect("Unix corpus signature");
+    let state = collect_workspace_state_from_files(&root, &config, corpus.analyzable.clone())?;
+    let key = state.cache_key();
+    let token = cancellation::AnalysisCancellationToken::new();
+    token.cancel(cancellation::AnalysisAbortKind::DeadlineExceeded);
+    cancellation::with_token(&token, || {
+        let _ = store_corpus_fingerprint_mapping(
+            &state,
+            Some(fingerprint.clone()),
+            &key,
+            &mut FileFactCacheStats::zero_work(),
+        );
+    });
+    let cache = RepoCorpusFingerprintCache::at(&root);
+    assert!(cache.lookup(&root, &fingerprint).is_none());
+    cache.store(&root, &fingerprint, &key.files_content_hash)?;
+    let result = cancellation::with_token(&token, || {
+        workspace_cache_key_for_corpus(&root, &config, corpus)
+    });
+    assert_eq!(
+        result.err().as_deref(),
+        Some("analysis cancelled: DeadlineExceeded")
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
