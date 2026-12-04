@@ -6467,15 +6467,18 @@ type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
 
 /// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
 /// `bulk` one-seam functions, plus an optional production file the parser
-/// declines. `None` when an explicit limit override is set (it would change
-/// the cut's source, so the default-cut rule cannot be observed).
+/// declines. An explicit limit override would change the cut's source, so
+/// the default-cut rule cannot be observed under one: the test refuses rather
+/// than passing without a subject.
 fn bound_seams_limit_fact_for(
     name: &str,
     bulk: usize,
     declined: bool,
-) -> Result<Option<BoundSeamsLimitFact>, String> {
+) -> Result<BoundSeamsLimitFact, String> {
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
-        return Ok(None);
+        return Err(format!(
+            "{name}: unset {REPO_EXPOSURE_SEAM_LIMIT_ENV} to observe the default-cut rule"
+        ));
     }
     let root = make_tempdir(name)?;
     bound_seams_layout(&root)?;
@@ -6505,7 +6508,7 @@ fn bound_seams_limit_fact_for(
         &["discounted_total".to_string()],
     )?;
     let _ = std::fs::remove_dir_all(&root);
-    Ok(Some(scoped.repo_seam_limit))
+    Ok(scoped.repo_seam_limit)
 }
 
 /// The refresh judges completeness the way `ripr repair` does: a built-in
@@ -6515,14 +6518,11 @@ fn bound_seams_limit_fact_for(
 #[test]
 fn bound_seams_limit_fact_lifts_a_default_cut_within_the_repair_ceiling() -> Result<(), String> {
     let _seam_limit_mutators = hold_seam_limit_mutators();
-    let Some(fact) = bound_seams_limit_fact_for(
+    let fact = bound_seams_limit_fact_for(
         "bound-seams-widened-limit",
         DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 200,
         false,
-    )?
-    else {
-        return Ok(());
-    };
+    )?;
     assert!(
         matches!(fact, Some(Ok(None))),
         "a default cut within the repair ceiling must read as complete: {fact:?}"
@@ -6544,9 +6544,7 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
             true,
         ),
     ] {
-        let Some(fact) = bound_seams_limit_fact_for(name, bulk, declined)? else {
-            return Ok(());
-        };
+        let fact = bound_seams_limit_fact_for(name, bulk, declined)?;
         let Some(Ok(Some(info))) = fact else {
             return Err(format!("{name}: the cut must still be reported: {fact:?}"));
         };
