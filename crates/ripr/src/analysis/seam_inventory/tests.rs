@@ -4105,7 +4105,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
 
         run_inventory_path(path, &root, &config)?;
         let original_key = collect_workspace_state(&root, &config)?.cache_key();
-        if !stored_inventory_entry(path, &root, &original_key) {
+        if !stored_inventory_entry(path, &root, &original_key)? {
             return Err(format!(
                 "{path}: an unmoved build must store under its parsed-bytes key"
             ));
@@ -4117,7 +4117,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
         if edited_key == original_key {
             return Err(format!("{path}: the edit must change the workspace key"));
         }
-        if !stored_inventory_entry(path, &root, &edited_key) {
+        if !stored_inventory_entry(path, &root, &edited_key)? {
             return Err(format!(
                 "{path}: the edited build must store under the new key"
             ));
