@@ -9,8 +9,11 @@
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
-//! the caller keeps the existing verdict: this evaluator can only withdraw
-//! credit by showing two expressions agree, never grant any.
+//! the caller keeps the existing verdict. Rule 18 only withdraws credit by
+//! showing two expressions agree; the #16969 dropped boolean operand rule
+//! keeps an `exposed` verdict only on `Some(false)` (the asserted literal
+//! inputs make the two expressions differ), so an unsupported expression
+//! fails closed there too.
 //!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
