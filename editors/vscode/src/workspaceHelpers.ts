@@ -157,9 +157,9 @@ async function folderRootHasAnalyzableProjectMarker(
 }
 
 // A repository often keeps its project one or two folders down
-// (`backend/Cargo.toml`, `packages/app/tsconfig.json`), and the server
-// analyzes it from the repository root. The nested check is presence-only and
-// bounded, so a large tree cannot slow activation (#15916).
+// (`backend/Cargo.toml`, `packages/app/tsconfig.json`). This bounded search
+// decides whether to start the server. A deeper TypeScript marker alone does
+// not enable its adapter; the server also checks other project inputs.
 export const NESTED_PROJECT_MARKER_MAX_DEPTH = 3;
 export const NESTED_PROJECT_MARKER_MAX_DIRS = 512;
 // Narrower than the root set: below the root, `requirements.txt`, `tox.ini`
@@ -190,7 +190,14 @@ const NESTED_PROJECT_MARKER_SKIPPED_DIRS: ReadonlySet<string> = new Set([
   'vendor',
 ]);
 
-async function folderHasNestedAnalyzableProjectMarker(folderUri: vscode.Uri): Promise<boolean> {
+// The server recognizes a marker in a direct child, or two levels down in
+// one of these root containers (detect_nested_typescript_package).
+const TYPESCRIPT_WORKSPACE_CONTAINERS: ReadonlySet<string> = new Set(['packages', 'apps', 'libs', 'libraries']);
+
+async function folderHasNestedAnalyzableProjectMarker(
+  folderUri: vscode.Uri,
+  onDeepTypeScriptMarker?: () => void
+): Promise<boolean> {
   let level = [folderUri];
   // The budget counts directory reads, so a wide folder early in the walk
   // cannot use it up before its queued siblings are read.
@@ -211,6 +218,12 @@ async function folderHasNestedAnalyzableProjectMarker(folderUri: vscode.Uri): Pr
       }
       for (const [name, type] of entries) {
         if (depth > 0 && (type & vscode.FileType.File) !== 0 && NESTED_PROJECT_MARKERS.has(name)) {
+          if (depth >= 2 && TYPESCRIPT_PROJECT_MARKERS.some(marker => marker === name)) {
+            const parent = dir.path.split('/').at(-2) ?? '';
+            if (depth > 2 || !TYPESCRIPT_WORKSPACE_CONTAINERS.has(parent)) {
+              onDeepTypeScriptMarker?.();
+            }
+          }
           return true;
         }
         // Folders at the last depth are never read, so they are not queued.
@@ -233,12 +246,13 @@ async function folderHasNestedAnalyzableProjectMarker(folderUri: vscode.Uri): Pr
 }
 
 /**
- * True when any workspace folder carries a marker ripr can analyze by default:
+ * True when any workspace folder carries a marker that triggers server startup:
  * at its root, or in a folder up to `NESTED_PROJECT_MARKER_MAX_DEPTH` levels
  * below it.
  */
 export async function workspaceHasAnalyzableProject(
-  folders: readonly vscode.WorkspaceFolder[]
+  folders: readonly vscode.WorkspaceFolder[],
+  onDeepTypeScriptMarker?: () => void
 ): Promise<boolean> {
   for (const folder of folders) {
     if (await folderRootHasAnalyzableProjectMarker(folder.uri)) {
@@ -246,7 +260,7 @@ export async function workspaceHasAnalyzableProject(
     }
   }
   for (const folder of folders) {
-    if (await folderHasNestedAnalyzableProjectMarker(folder.uri)) {
+    if (await folderHasNestedAnalyzableProjectMarker(folder.uri, onDeepTypeScriptMarker)) {
       return true;
     }
   }

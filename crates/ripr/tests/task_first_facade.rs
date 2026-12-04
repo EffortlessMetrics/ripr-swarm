@@ -258,13 +258,13 @@ fn marker_free_dir(label: &str) -> Result<PathBuf, String> {
         .filter_map(|dir| dir.canonicalize().ok())
         .find(|dir| !anchored(dir))
         .ok_or("no temp directory outside every project was found for the unanchored control")?;
-    let outer = base.join(format!(
-        "ripr-{label}-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outer).map_err(|e| e.to_string())?;
-    Ok(outer)
+    // Claim a new leaf atomically, so an old fixture or a directory link
+    // can never introduce a Git anchor below the checked ancestors.
+    tempfile::Builder::new()
+        .prefix(&format!("ripr-{label}-"))
+        .tempdir_in(base)
+        .map(|dir| dir.keep())
+        .map_err(|error| error.to_string())
 }
 
 fn attempt_ids(root: &Path) -> Vec<String> {
