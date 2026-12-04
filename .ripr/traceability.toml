@@ -19569,6 +19569,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::message_only_change_under_a_sibling_raise_pattern_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_str_may_not_be_the_message",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_reads_the_with_and_match_forms",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::exception_class_change_is_not_a_message_only_change",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::local_message_change_under_a_pattern_that_fits_both_messages_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::local_message_change_stays_exposed_when_a_pattern_rejects_the_old_message",
