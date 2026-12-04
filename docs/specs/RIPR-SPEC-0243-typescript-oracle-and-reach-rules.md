@@ -3639,8 +3639,11 @@ keys); do not take the next number.
   `f as multiply` specifier of any `export { ... }` clause, grouped, split
   or across lines; `h = f`; `export default f`) and any `require(` or
   `import(` in the test body refuse as well; another export of that module
-  (`add`) does not. An owner module whose code holds a unicode escape
-  refuses any such unread import. This rule reads the test body
+  (`add`) does not. Only these spellings are recognised (a typed
+  `const h: T = f`, a wrapper or `module.exports` alias is not). An owner
+  module whose code holds a unicode escape refuses any such unread import,
+  and a unicode escape in the test body's code (not in a string or
+  template text) refuses as well. This rule reads the test body
   only, with no workspace scan, so a filling call it cannot see (an
   unresolved package-style import that re-exports the owner, or a helper
   outside the test body) can leave a mixed test credited; that is still a

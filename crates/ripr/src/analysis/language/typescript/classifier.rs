@@ -12633,7 +12633,13 @@ fn ts_related_default_calls<'a>(
         // owner's module but is not read as a call name, so mentioning one
         // refuses (#17004 review). A loader in the body (`require(...)`,
         // `import(...)`) reaches modules this reader does not follow.
-        if masked_body.contains("require(") || masked_body.contains("import(") {
+        // A unicode escape in code (`\u006dultiply(2, 3)`) can spell any
+        // imported name where these identifier scans cannot see it; an
+        // escape inside a string or template text is masked and ignored.
+        if masked_body.contains("require(")
+            || masked_body.contains("import(")
+            || masked_body.contains("\\u")
+        {
             return None;
         }
         let mut owner_aliases: Option<Option<Vec<String>>> = None;

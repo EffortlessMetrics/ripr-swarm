@@ -464,7 +464,7 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
         )
     };
     let credited = "typescript_infection: yes (default_applied)";
-    let unrelated: [(&str, &str); 3] = [
+    let unrelated: [(&str, &str); 4] = [
         (
             "grouped-unrelated",
             "export { f as multiply, add as plus };\n",
@@ -474,12 +474,22 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
             "export { f as multiply };\nexport { add as plus };\n",
         ),
         (
+            "unicode-test-string-unrelated",
+            "export { f as multiply };\n",
+        ),
+        (
             "unicode-string-unrelated",
             "export { f as multiply };\nexport const label = \"\\u0041\";\n",
         ),
     ];
     for (label, exports) in unrelated {
-        let found = run(label, exports, "add", "add(2, 4)")?;
+        // An escape inside a test string is literal text, not code.
+        let second = if label == "unicode-test-string-unrelated" {
+            "add(2, \"\\u0034\".length + 3)"
+        } else {
+            "add(2, 4)"
+        };
+        let found = run(label, exports, "add", second)?;
         if !found.text.contains(credited) {
             return Err(format!(
                 "{label}: an unrelated export must keep the omitted-default reading: {}",
@@ -487,25 +497,33 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
             ));
         }
     }
-    let aliased: [(&str, &str); 3] = [
-        ("grouped-alias", "export { f as multiply, add };\n"),
+    // Each module is valid JavaScript: `add` is exported once, as `plus`.
+    let aliased: [(&str, &str, &str); 4] = [
+        (
+            "grouped-alias",
+            "export { f as multiply, add as plus };\n",
+            "multiply(2, 3)",
+        ),
         (
             "split-alias",
-            "export { add };\nexport { f as multiply };\n",
+            "export { add as plus };\nexport { f as multiply };\n",
+            "multiply(2, 3)",
         ),
         (
             "multiline-alias",
-            "export {\n  add,\n  f as\n  multiply\n};\n",
+            "export {\n  add as plus,\n  f as\n  multiply\n};\n",
+            "multiply(2, 3)",
+        ),
+        (
+            // `\u006dultiply` is `multiply` spelled with an escape in code.
+            "escaped-alias-call",
+            "export { f as multiply };\n",
+            "\\u006dultiply(2, 3)",
         ),
     ];
-    for (label, exports) in aliased {
-        let found = run(label, exports, "multiply", "multiply(2, 3)")?;
-        if found.text.contains("default_applied") {
-            return Err(format!(
-                "{label}: multiply(2, 3) fills the argument through the owner's alias and must not infect: {}",
-                found.text
-            ));
-        }
+    for (label, exports, call) in aliased {
+        let found = run(label, exports, "multiply", call)?;
+        assert_unknown(&found, label)?;
     }
     Ok(())
 }
