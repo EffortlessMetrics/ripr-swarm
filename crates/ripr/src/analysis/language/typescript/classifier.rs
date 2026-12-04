@@ -12499,7 +12499,9 @@ fn ts_method_receivers_are_owner_instances(
             .strip_suffix("new")
             .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
             && before.ends_with(char::is_whitespace);
-        let member = trail.starts_with('.') && !trail.starts_with("..") && !lead.ends_with('.');
+        let member = (trail.starts_with('.') && !trail.starts_with("..")
+            || trail.starts_with("?."))
+            && !lead.ends_with('.');
         let annotation = lead.ends_with(':')
             && trail
                 .strip_prefix('=')
@@ -12859,18 +12861,9 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             {
                 return None;
             }
-            // An import that binds another value under the class name
-            // (`import { Other as Counter }`, `import * as Counter`) makes
-            // `new Counter()` some other class (#16970 review).
-            if method_owner
-                && let Some(class_name) = owner.class_name.as_deref()
-                && text.lines().any(|line| {
-                    line.trim_start().starts_with("import")
-                        && line.contains(&format!("as {class_name}"))
-                })
-            {
-                return None;
-            }
+            // Any renaming import (`import { Other as Counter }`,
+            // `import * as Counter`) refuses here too, so `new Counter()` in
+            // a related test names the owner's class (#16970 review).
             let import_lines = static_import_lines(text)?;
             let import_line = |number: usize, _: &str| import_lines.contains(&number);
             if !calls_all_fill(text, &import_line) {

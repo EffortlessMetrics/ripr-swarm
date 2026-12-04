@@ -3630,9 +3630,9 @@ keys); do not take the next number.
   chained or factory-built local; a shadowing callback parameter) keeps the
   verdict, since its filled call is no witness for the owner. Every mention
   of the class name in the test body must construct it, read a static
-  member or annotate a typed declaration, and no import in the related test
-  file may bind another value as the class name; otherwise the class may be
-  shadowed and the verdict stays. Block scope and monkey-patching
+  member (`Counter.x`, `Counter?.x`) or annotate a typed declaration;
+  otherwise the class may be shadowed and the verdict stays (a renaming
+  import in a related test file already refuses the rule). Block scope and monkey-patching
   (`c.inc = vi.fn()`) are not modeled. A call whose argument text holds `<` or `>` keeps the verdict,
   since the text argument reader splits type arguments at their comma
   (`new Map<string, number>()`) and would misplace the changed position. A method whose

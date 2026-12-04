@@ -971,7 +971,15 @@ fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String
         1,
     );
     let non_ascii = counter_test("café.inc(1)", "1").replacen("const c = ", "const café = ", 1);
-    let cases: [(&str, &str, &str, &str, &str); 5] = [
+    let static_optional = static_test.replacen("Counter.inc(1)", "Counter?.inc(1)", 1);
+    let cases: [(&str, &str, &str, &str, &str); 6] = [
+        (
+            "method-static-optional-filled",
+            &static_counter,
+            &static_old,
+            &static_new,
+            &static_optional,
+        ),
         (
             "method-non-ascii-receiver",
             COUNTER,
