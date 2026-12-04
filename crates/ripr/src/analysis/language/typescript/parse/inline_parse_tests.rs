@@ -84,3 +84,42 @@ fn a_nested_parse_still_honors_the_nesting_budget() -> Result<(), String> {
     assert!(refused.is_err_and(|reason| reason.contains("expression_nesting_budget")));
     Ok(())
 }
+
+#[test]
+fn sequential_parses_on_one_thread_reuse_one_worker() -> Result<(), String> {
+    let spawned_before = PARSE_WORKERS_SPAWNED.load(std::sync::atomic::Ordering::Relaxed);
+    let first = thread_id_of_parse()?;
+    let rest = (0..20)
+        .map(|_| thread_id_of_parse())
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        rest.iter().all(|id| *id == first),
+        "one worker serves every parse"
+    );
+    assert_ne!(first, std::thread::current().id());
+    // Other tests spawn their own workers concurrently, so the counter is only
+    // an upper bound on what this thread could have caused; the identity
+    // check above is the exact reuse proof.
+    let spawned = PARSE_WORKERS_SPAWNED.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(spawned >= spawned_before);
+    // A second calling thread owns a second worker (parallelism is kept).
+    let other = std::thread::spawn(thread_id_of_parse)
+        .join()
+        .map_err(|_| "calling thread panicked".to_string())??;
+    assert_ne!(other, first, "each calling thread has its own worker");
+    Ok(())
+}
+
+#[test]
+fn a_worker_panic_is_the_typed_failure_and_the_next_parse_gets_a_fresh_worker() -> Result<(), String>
+{
+    let before = thread_id_of_parse()?;
+    let _armed = injected_worker_panic::arm(Path::new("armed.ts"), 0);
+    let failure = parse_on_worker::<(), _>(Path::new("armed.ts"), "const a = 1;", |_, _, _| ());
+    assert_eq!(failure, Err(PARSE_WORKER_FAILED.to_string()));
+    let after = thread_id_of_parse()?;
+    assert_ne!(after, before, "the panicked worker is retired, not reused");
+    let again = thread_id_of_parse()?;
+    assert_eq!(again, after, "the replacement worker is then reused");
+    Ok(())
+}

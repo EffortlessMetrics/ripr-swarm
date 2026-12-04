@@ -385,21 +385,145 @@ where
     }
     let owned_file = file.to_path_buf();
     let owned_source = source.to_string();
-    let spawn = std::thread::Builder::new()
-        .name("ripr-ts-oxc-parse".to_string())
-        .stack_size(PARSE_WORKER_STACK_BYTES)
-        .spawn(move || {
-            PARSE_WORKER_DEPTH.with(|depth| depth.set(1));
+    let (reply, outcome) = std::sync::mpsc::channel();
+    let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
             analyze(&owned_file, &owned_source, &allocator)
-        });
-    match spawn {
-        Ok(handle) => handle
-            .join()
-            .map_err(|_join_error| PARSE_WORKER_FAILED.to_string()),
-        Err(err) => Err(format!("{PARSE_WORKER_UNAVAILABLE}: {err}")),
+        }));
+        if result.is_err() {
+            // Retire before replying: the caller's next parse must see this
+            // worker as gone and start a fresh one.
+            retire(retired);
+        }
+        // The caller may have gone; a lost reply has no one to tell.
+        let _ = reply.send(result.map_err(|_panic| ()));
+    });
+    PARSE_WORKER
+        .with(|slot| slot.borrow_mut().submit(job))
+        .map_err(|error| format!("{PARSE_WORKER_UNAVAILABLE}: {error}"))?;
+    match outcome.recv() {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(PARSE_WORKER_FAILED.to_string()),
+    }
+}
+
+/// One unit of work for a parse worker. It marks the worker retired (before
+/// it replies) when the parse panicked, so the next job starts on a fresh
+/// thread.
+type WorkerJob = Box<dyn FnOnce(&std::sync::Mutex<bool>) + Send>;
+
+/// How long an idle parse worker keeps its stack before it exits. A worker
+/// belongs to one calling thread (so rayon parallelism is unchanged); the
+/// bound keeps a long-running LSP or MCP process from holding a touched
+/// 256 MiB stack per analysis thread forever.
+const PARSE_WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct WorkerLink {
+    jobs: std::sync::mpsc::Sender<WorkerJob>,
+    /// Set by the worker, under the lock, when it retires; submission checks
+    /// it under the same lock, so a job is either run or returned.
+    retired: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+#[derive(Default)]
+struct ParseWorkerSlot(Option<WorkerLink>);
+
+thread_local! {
+    /// This calling thread's reusable parse worker (one 256 MiB-stack thread
+    /// reused across parses instead of one spawn per parse). Dropping the
+    /// slot (calling thread exit) closes the channel and the worker exits.
+    static PARSE_WORKER: std::cell::RefCell<ParseWorkerSlot> =
+        std::cell::RefCell::new(ParseWorkerSlot::default());
+}
+
+#[cfg(test)]
+static PARSE_WORKERS_SPAWNED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+impl ParseWorkerSlot {
+    /// Hand `job` to this thread's worker, starting a fresh one when there is
+    /// none, when it retired (idle or after a panic), or when it is gone.
+    /// `Err` is the thread-spawn failure text.
+    fn submit(&mut self, job: WorkerJob) -> Result<(), String> {
+        let mut job = job;
+        if let Some(link) = &self.0 {
+            // Send under the retire lock: the worker retires under the same
+            // lock, so the job is either queued for a live worker or comes
+            // back here unrun.
+            if let Ok(retired) = link.retired.lock()
+                && !*retired
+            {
+                match link.jobs.send(job) {
+                    Ok(()) => return Ok(()),
+                    Err(std::sync::mpsc::SendError(returned)) => job = returned,
+                }
+            }
+            self.0 = None;
+        }
+        let (jobs, inbox) = std::sync::mpsc::channel::<WorkerJob>();
+        let retired = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let worker_retired = std::sync::Arc::clone(&retired);
+        std::thread::Builder::new()
+            .name("ripr-ts-oxc-parse".to_string())
+            .stack_size(PARSE_WORKER_STACK_BYTES)
+            .spawn(move || {
+                PARSE_WORKER_DEPTH.with(|depth| depth.set(1));
+                parse_worker_loop(&inbox, &worker_retired);
+            })
+            .map_err(|error| error.to_string())?;
+        #[cfg(test)]
+        PARSE_WORKERS_SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The worker only exits on a closed channel, a panic or an idle
+        // timeout, none of which can precede this first job.
+        jobs.send(job)
+            .map_err(|_| "parse worker exited at start".to_string())?;
+        self.0 = Some(WorkerLink { jobs, retired });
+        Ok(())
+    }
+}
+
+fn parse_worker_loop(
+    inbox: &std::sync::mpsc::Receiver<WorkerJob>,
+    retired: &std::sync::Mutex<bool>,
+) {
+    let is_retired = || retired.lock().map(|flag| *flag).unwrap_or(true);
+    loop {
+        match inbox.recv_timeout(PARSE_WORKER_IDLE) {
+            Ok(job) => {
+                job(retired);
+                if is_retired() {
+                    return;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Retire under the lock the submitter holds while sending, so a
+                // job racing the timeout is run, not dropped.
+                let Ok(mut flag) = retired.lock() else { return };
+                match inbox.try_recv() {
+                    Ok(job) => {
+                        drop(flag);
+                        job(retired);
+                        if is_retired() {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        *flag = true;
+                        return;
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn retire(retired: &std::sync::Mutex<bool>) {
+    if let Ok(mut flag) = retired.lock() {
+        *flag = true;
     }
 }
 
