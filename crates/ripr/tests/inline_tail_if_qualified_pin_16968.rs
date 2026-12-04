@@ -138,6 +138,10 @@ fn a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed
         "assert_eq!(pkg::oneline(5), 1);",
         // The pinned value is neither version's result on the changed arm.
         "assert_eq!(pkg::oneline(50), 7);",
+    ] {
+        assert_eq!(class_of("", body)?, ExposureClass::WeaklyExposed, "{body}");
+    }
+    for body in [
         // The argument is not a literal the closed reader folds.
         "let n = 50;\n    assert_eq!(pkg::oneline(n), 2);",
         // Not an exact pin.
@@ -149,8 +153,11 @@ fn a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed
     Ok(())
 }
 
-/// A test-local rebinding of the owner's name is not the owner: the
-/// inline-arm credit, like every other owner-pin route, refuses it.
+/// A test-local rebinding of the owner's name is not the owner. These
+/// bare spellings never reach the inline-arm credit (it needs a
+/// crate-qualified owner call); the older owner-pin routes refuse them.
+/// The inline-arm shadow guard itself is pinned by
+/// `a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited`.
 #[test]
 fn a_test_local_namesake_of_the_owner_is_not_credited() -> Result<(), String> {
     for (prelude, body) in [
