@@ -259,9 +259,146 @@ mod more_tests {
 }
 "#;
 
+/// #8361: receivers built from a constructor instead of a `todo!()`.
+const FIXTURE_RECEIVER: &str = r#"pub struct Bucket {
+    tokens: u32,
+}
+
+impl Bucket {
+    pub fn new(capacity: u32) -> Self {
+        Bucket { tokens: capacity }
+    }
+
+    pub fn allow(&mut self, n: u32) -> bool {
+        if self.tokens > n { self.tokens -= n; true } else { false }
+    }
+}
+
+pub struct Ledger {
+    entries: Vec<i64>,
+}
+
+impl Ledger {
+    pub fn empty() -> Ledger {
+        Ledger { entries: Vec::new() }
+    }
+}
+
+impl Ledger {
+    pub fn total(&self, cap: i64) -> i64 {
+        let sum: i64 = self.entries.iter().sum();
+        if sum > cap { cap } else { sum }
+    }
+}
+
+#[derive(Default)]
+pub struct Counter {
+    pub hits: u8,
+}
+
+impl Counter {
+    // An inherent `default` taking an argument must not capture the
+    // derived `Default` call (#14825 review).
+    pub fn default(hits: u8) -> Self {
+        Counter { hits }
+    }
+
+    pub fn over(&self, n: u8) -> u8 {
+        if n > 21 { self.hits } else { 0 }
+    }
+}
+
+pub fn tier(qty: u32) -> (u32, &'static str) {
+    if qty > 30 { (20, "bulk") } else { (0, "retail") }
+}
+
+pub const MIN_NAME: usize = 3;
+
+pub fn name_ok(s: &str) -> bool {
+    let n = s.chars().count();
+    n > MIN_NAME
+}
+
+pub fn longer<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() > b.len() { a } else { b }
+}
+
+pub fn fee(amount: i64, rate: u32) -> i64 {
+    if rate > 500 { amount } else { 0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum State {
+    Idle,
+    Running,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    Start,
+    Fail,
+}
+
+pub struct Machine {
+    state: State,
+}
+
+impl Machine {
+    pub fn new() -> Self {
+        Machine { state: State::Idle }
+    }
+
+    pub fn step(&mut self, ev: Event) -> State {
+        self.state = match (self.state, ev) {
+            (State::Idle, Event::Start) => State::Running,
+            (State::Running, Event::Fail) => State::Failed,
+            (state, _) => state,
+        };
+        self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic]
+    fn panics_first() {
+        let _b = Bucket::new(7);
+        panic!("before");
+    }
+
+    #[test]
+    fn caught() {
+        // A call inside a closure is not copied (#14825 review).
+        let built = std::panic::catch_unwind(|| Bucket::new(0));
+        assert!(built.is_ok());
+    }
+
+    #[test]
+    fn drains() {
+        let mut b = Bucket::new(5);
+        assert!(b.allow(2));
+    }
+
+    #[test]
+    fn charges() {
+        assert_eq!(fee(-3, 900), -3);
+    }
+}
+"#;
+
 enum Expect {
     /// The stub is written, compiles, and its test stops at a `ripr:` todo.
     StopsAtRiprTodo,
+    /// As `StopsAtRiprTodo`, and the stub text holds this receiver line, so
+    /// the run proves the constructor call compiled and ran before the todo.
+    BuildsReceiver(&'static str),
+    /// As `StopsAtRiprTodo`, and the stub text holds this input value, so the
+    /// run proves the arm's pattern compiled as an argument (#8361).
+    WritesInput(&'static str),
     /// No stub; the refusal names this kind.
     Refused(&'static str),
 }
@@ -333,8 +470,8 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // `impl Into<String>` / `impl AsRef<str>` parameters are declared
         // with the concrete `String` / `&str` the argument accepts (#8361).
         ("n > 15", Expect::StopsAtRiprTodo),
-        // A trait method with a `&self` receiver is called through
-        // `<Parser as std::fmt::Display>::fmt(&subject, ..)`.
+        // A `Display::fmt` owner is observed by formatting the value
+        // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
@@ -346,7 +483,11 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // `impl<'a> Parser<'a>` with a `&mut self` method.
         ("end > start", Expect::StopsAtRiprTodo, Some("more_tests")),
         // `impl FromStr for Unit` returning `Result<Self, Self::Err>`.
-        ("\"m\" =>", Expect::StopsAtRiprTodo, Some("more_tests")),
+        (
+            "\"m\" =>",
+            Expect::WritesInput("\"m\";"),
+            Some("more_tests"),
+        ),
         // A field of the struct literal the owner returns.
         (
             "minor: self.minor + 1",
@@ -358,10 +499,55 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         ("n > 11", Expect::Refused("owner_unsupported"), None),
     ]
     .map(|(needle, expect, module)| (FIXTURE_5471, needle, expect, module));
+    let cases_receiver = [
+        // The first literal-argument constructor call in the test module,
+        // skipping a `should_panic` test (#8361).
+        (
+            "self.tokens > n",
+            Expect::BuildsReceiver("let mut subject: Bucket = Bucket::new(5);"),
+        ),
+        // A no-argument constructor in a sibling inherent impl.
+        (
+            "sum > cap",
+            Expect::BuildsReceiver("let subject: Ledger = Ledger::empty();"),
+        ),
+        // The written input decides the path to a constant: the expected
+        // fill-in names both candidates and still stops the test (#8361).
+        (
+            "qty > 30",
+            Expect::WritesInput(
+                r#"the changed code returns (0, \"retail\"); with `>=` it returns (20, \"bulk\")"#,
+            ),
+        ),
+        // A boundary on a `&str` length writes a string of that length,
+        // through a local bound from `.chars().count()` or between two
+        // parameters (#8361).
+        (
+            "n > MIN_NAME",
+            Expect::WritesInput("let s: &str = \"xxx\";"),
+        ),
+        ("a.len() > b.len()", Expect::WritesInput("= \"cd\";")),
+        // The boundary's other input comes from an existing test's call.
+        ("rate > 500", Expect::WritesInput("let amount: i64 = -3;")),
+        // A match arm's own pattern names the event that reaches it.
+        (
+            "(State::Running, Event::Fail) =>",
+            Expect::WritesInput("Event::Fail;"),
+        ),
+        // `#[derive(Default)]` beside an inherent `default(hits)`.
+        (
+            "n > 21",
+            Expect::BuildsReceiver(
+                "let subject: Counter = <Counter as ::core::default::Default>::default();",
+            ),
+        ),
+    ]
+    .map(|(needle, expect)| (FIXTURE_RECEIVER, needle, expect, Some("tests")));
     for (fixture, needle, expect, module) in cases
         .into_iter()
         .map(|(fixture, needle, expect)| (fixture, needle, expect, None))
         .chain(cases_5471)
+        .chain(cases_receiver)
     {
         let line = fixture
             .lines()
@@ -398,7 +584,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     "{needle}: a refusal must not touch the file"
                 );
             }
-            Expect::StopsAtRiprTodo => {
+            Expect::StopsAtRiprTodo | Expect::BuildsReceiver(_) | Expect::WritesInput(_) => {
                 assert!(output.status.success(), "{needle}: {stdout}{stderr}");
                 let ready: serde_json::Value =
                     serde_json::from_str(&stdout).map_err(|error| error.to_string())?;
@@ -410,6 +596,18 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     .as_str()
                     .ok_or_else(|| format!("{needle}: test_name"))?
                     .to_string();
+                if let Expect::BuildsReceiver(line) = expect {
+                    let text = document["text"].as_str().unwrap_or_default();
+                    assert!(text.contains(line), "{needle}: receiver `{line}`:\n{text}");
+                    assert!(
+                        !text.contains("that `"),
+                        "{needle}: no receiver todo remains:\n{text}"
+                    );
+                }
+                if let Expect::WritesInput(value) = expect {
+                    let text = document["text"].as_str().unwrap_or_default();
+                    assert!(text.contains(value), "{needle}: input `{value}`:\n{text}");
+                }
                 if fixture == FIXTURE_5471 {
                     // Two inline test modules: one is picked, not refused.
                     assert_eq!(
@@ -1970,6 +2168,65 @@ fn ambiguous_at_tied_seams_refuse_without_weakening_nested_selection() -> Result
 }
 
 #[test]
+fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
+    const SOURCE: &str = "pub fn classify(n: u8) -> u8 {\n    match n {\n        10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 => 1, _ => 0,\n    }\n}\n";
+    let control = SOURCE.replace("1, _ =>", "1,\n        _ =>");
+    let scratch = kind_refusal_crate(&control)?;
+    let result = (|| {
+        let root = &scratch.directory;
+        let at = "src/lib.rs:3";
+        let selected = run_bounded(
+            kind_refusal_command(root, at, Some("match_arm")),
+            root,
+            "single-match-arm",
+            Duration::from_mins(2),
+        )?;
+        assert!(
+            selected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+        let ready: serde_json::Value =
+            serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
+        assert_eq!(ready["state"], "ready");
+        assert_eq!(ready["owner"], "src/lib.rs::classify");
+        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["written"], false);
+
+        std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
+        let before = fixture_files(root)?;
+        let mut command = kind_refusal_command(root, at, Some("match_arm"));
+        command.arg("--write");
+        let refused = run_bounded(command, root, "ambiguous-seams", Duration::from_mins(2))?;
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let stdout = String::from_utf8_lossy(&refused.stdout);
+        assert_eq!(refused.status.code(), Some(3), "{stdout}{stderr}");
+        let (envelope, _) = split_refusal_envelope(&stdout, &stderr)?;
+        assert_selector_refusal(&envelope, "selector_ambiguous");
+        let reason = envelope["refusal"]["reason"]
+            .as_str()
+            .ok_or("missing refusal reason")?;
+        assert!(
+            reason.starts_with("src/lib.rs:3 holds more than one match_arm seam"),
+            "{reason}"
+        );
+        let ids = reason
+            .split("--seam-id ")
+            .skip(1)
+            .map(|id| id.trim_end_matches(", "))
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        let control_id = ready["seam_id"].as_str().ok_or("missing control seam ID")?;
+        assert!(ids.contains(&control_id), "{reason}");
+        assert_eq!(fixture_files(root)?, before);
+        Ok(())
+    })();
+    let cleanup = scratch.cleanup();
+    result.and(cleanup)
+}
+
+#[test]
 fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), String> {
     let scratch = kind_refusal_crate(KIND_REFUSAL_SOURCE)?;
     let root = &scratch.directory;
@@ -2736,14 +2993,14 @@ fn first_action_real_callee_only_wrapper_keeps_its_refusal() -> Result<(), Strin
             );
         }
     }
-    let wrapper_card = wrapper_guidance["comments"]
-        .as_array()
-        .and_then(|cards| cards.first())
-        .or_else(|| {
-            wrapper_guidance["summary_only"]
-                .as_array()
-                .and_then(|cards| cards.first())
-        })
+    // The wrapper line carries an error_variant card and a return_value card;
+    // the brief ranks error_variant first on a shared line (#14702), so pick
+    // the return_value card by kind rather than by position.
+    let wrapper_card = ["comments", "summary_only"]
+        .iter()
+        .filter_map(|bucket| wrapper_guidance[*bucket].as_array())
+        .flatten()
+        .find(|card| card["kind"] == "return_value")
         .ok_or("producer must retain its genuine non-actionable wrapper card")?;
     assert_eq!(wrapper_card["owner"], "src/lib.rs::parse_summary");
     assert_eq!(wrapper_card["kind"], "return_value");
@@ -3112,6 +3369,8 @@ fn existing_target_scratch(
 /// `[[test]]` exists, so the file is not a registered target and no command is
 /// offered; edition 2018+ still auto-discovers, and `autotests = true` restores
 /// discovery in 2015. The human output says the file is not a registered target.
+/// #15877: Cargo never builds the undiscovered `tests/discount.rs`, so it is not
+/// a related test and the stub proposes a new file, which is equally unregistered.
 #[test]
 fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), String> {
     let other = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
@@ -3144,13 +3403,20 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             let text = String::from_utf8_lossy(&out.stdout).to_string();
             assert!(
                 out.status.success()
-                    && text.contains("tests/discount.rs is not a registered cargo test target"),
+                    && text.contains(
+                        "tests/discount_boundary.rs is not a registered cargo test target"
+                    ),
                 "{edition}: {text}"
             );
         }
         let document = stub_json(root, "src/lib.rs:2")?;
         let case = format!("{edition} {tail}: {document}");
-        assert_eq!(document["placement"]["file"], "tests/discount.rs", "{case}");
+        let placed = if registered {
+            "tests/discount.rs"
+        } else {
+            "tests/discount_boundary.rs"
+        };
+        assert_eq!(document["placement"]["file"], placed, "{case}");
         if registered {
             let run = document["run_command"].as_str().ok_or(case.clone())?;
             assert!(run.contains("--test discount "), "{case}");
@@ -3217,12 +3483,15 @@ fn stub_for_an_existing_integration_target_is_unique_within_that_file() -> Resul
         .ok_or_else(|| format!("test_name: {first}"))?
         .to_string();
 
-    // Second write: either cleanly refused or a distinct name, never a duplicate.
+    // Second write: cleanly refused, already present, or a distinct name -
+    // never a duplicate. #14810: the stub's expected value is still an
+    // unfilled `todo!()`, so the seam stays an open gap and the second write
+    // reaches the #8891 "already written" path instead of refusing.
     let second = stub_json(&root, "src/lib.rs:2")?;
     let written = std::fs::read_to_string(root.join("tests/discount.rs"))
         .map_err(|error| error.to_string())?;
     assert_eq!(count_fn(&written, &name), 1, "duplicate fn:\n{written}");
-    if second["refused"] != true {
+    if second["refused"] != true && second["already_present"] != true {
         assert_ne!(second["test_name"], first["test_name"], "{second}");
         let compile = cargo_from_run_command(
             second["run_command"]
@@ -3239,15 +3508,18 @@ fn stub_for_an_existing_integration_target_is_unique_within_that_file() -> Resul
     }
 
     // A same-named test already present in the target is not shadowed.
-    std::fs::write(
-        root.join("tests/discount.rs"),
-        format!("{EXISTING_TEST}\n#[test]\nfn {name}() {{}}\n"),
-    )
-    .map_err(|error| error.to_string())?;
+    let collided = format!("{EXISTING_TEST}\n#[test]\nfn {name}() {{}}\n");
+    std::fs::write(root.join("tests/discount.rs"), &collided).map_err(|error| error.to_string())?;
     let third = stub_json(&root, "src/lib.rs:2")?;
     let written = std::fs::read_to_string(root.join("tests/discount.rs"))
         .map_err(|error| error.to_string())?;
     assert_eq!(count_fn(&written, &name), 1, "collision:\n{written}");
+    // The colliding fn has a different body, so a byte-identical render is
+    // not on disk: `already_present` would be a dishonest answer here, and
+    // the old `&& already_present != true` guard skipped the name check
+    // entirely when it was set. The honest outcomes are a refusal or a
+    // distinct name, and a distinct name must not be the colliding one.
+    assert_ne!(third["already_present"], true, "{third}");
     if third["refused"] != true {
         assert_ne!(third["test_name"].as_str(), Some(name.as_str()), "{third}");
     }
@@ -3323,8 +3595,10 @@ fn run_command_uses_the_effective_cargo_target_name() -> Result<(), String> {
         scratch.cleanup()?;
     }
 
-    // The target name cannot be established: omit the command rather than
-    // print one (`--test discount`) that cargo would reject.
+    // Under `autotests = false` with no `[[test]]`, `tests/discount.rs` is
+    // not a Cargo target, so its tests never run and it is not a related
+    // test (RIPR-SPEC-0356, #14972). The stub must not land there, and no
+    // command may name it (`--test discount`, which cargo would reject).
     let scratch = existing_target_scratch(
         "autotests = false\n",
         "src/lib.rs",
@@ -3335,12 +3609,15 @@ fn run_command_uses_the_effective_cargo_target_name() -> Result<(), String> {
     let root = scratch.directory.clone();
     let document = stub_json(&root, "src/lib.rs:2")?;
     assert_eq!(
-        document["placement"]["kind"], "existing_integration_file",
+        document["placement"]["kind"], "new_inline_module",
         "{document}"
     );
     assert!(
-        document["run_command"].is_null(),
-        "no command when the target is not registered: {document}"
+        !document["run_command"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("--test discount"),
+        "no command may name the unregistered file: {document}"
     );
     scratch.cleanup()
 }

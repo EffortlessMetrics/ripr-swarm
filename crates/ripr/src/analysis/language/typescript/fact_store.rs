@@ -36,8 +36,13 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 
 /// On-disk schema version of a `typescript-file-facts` envelope. Any change
 /// to a serialized fact spelling (field rename, type change, new label) is
-/// a schema change: bump this so stale entries read as misses.
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "8";
+/// a schema change: bump this so stale entries read as misses. `13`: module
+/// entries carry `closure` (#13592). `14`: test scope bindings carry
+/// `namespace_member_of` (#13592, implementation tables). `15`: module
+/// entries reach built values and module-private class methods (#15928).
+/// `16`: CommonJS export writes are module entries, which carry
+/// `commonjs_whole` (#16369).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "16";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -221,6 +226,8 @@ pub(crate) struct TypeScriptFileFactStore {
     /// content-invalidation signal the `-v` line and the stats disclose.
     known_paths: OnceLock<BTreeSet<String>>,
     remaining_store_bytes: AtomicUsize,
+    /// Set once this instance has recorded a hit for the retention prune.
+    use_noted: std::sync::Once,
 }
 
 impl TypeScriptFileFactStore {
@@ -249,6 +256,7 @@ impl TypeScriptFileFactStore {
             unusable_base_reason: OnceLock::new(),
             known_paths: OnceLock::new(),
             remaining_store_bytes: AtomicUsize::new(MAX_STORE_BYTES_PER_RUN),
+            use_noted: std::sync::Once::new(),
         }
     }
 
@@ -259,6 +267,29 @@ impl TypeScriptFileFactStore {
     /// the constructor pin both call this — never a hand-written copy.
     pub(crate) fn entry_dir(&self) -> (PathBuf, bool) {
         (self.dir.clone(), false)
+    }
+
+    /// The shared build-retention policy (#7047) over this store's layout
+    /// `{base}/typescript-file-facts/{schema}`, which `at_base` always builds.
+    fn with_retention(&self, act: impl FnOnce(&seam_cache::BuildRetention<'_>)) {
+        let Some(layer_dir) = self.dir.parent() else {
+            return;
+        };
+        let read_build = seam_cache::analyzer_version_from_entry_prefix;
+        act(&seam_cache::BuildRetention::new(
+            &self.base,
+            layer_dir.to_path_buf(),
+            TYPESCRIPT_FILE_FACT_SCHEMA_VERSION,
+            seam_cache::integer_schema_rank,
+            &read_build,
+        ));
+    }
+
+    /// Entries and bytes in this layer that this build never reads.
+    pub(crate) fn reclaimable(&self) -> seam_cache::Reclaimable {
+        let mut total = seam_cache::Reclaimable::default();
+        self.with_retention(|retention| total = retention.reclaimable());
+        total
     }
 
     /// Borrow of the versioned entry directory (`entry_dir` without the flag),
@@ -330,6 +361,10 @@ impl TypeScriptFileFactStore {
                 if let Some((tests, _, _)) = test_extraction.as_mut() {
                     super::types::reshare_file_lists(tests);
                 }
+                // A warm run never writes, so the hit itself marks this build
+                // as in use for the retention prune (#7047).
+                self.use_noted
+                    .call_once(|| self.with_retention(|retention| retention.note_use()));
                 CacheLoad::Hit(PersistedFileFacts {
                     file_facts: envelope.file_facts,
                     test_extraction,
@@ -434,6 +469,7 @@ impl TypeScriptFileFactStore {
             &bytes,
             "typescript file fact cache",
         )?;
+        self.with_retention(|retention| retention.prune_once());
         Ok(true)
     }
 }
@@ -528,113 +564,4 @@ fn header_from_prefix(prefix: &[u8]) -> Option<EntryHeader> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
-        // #11250 added per-line probe shapes to the persisted facts, so
-        // envelopes written before them must read as misses.
-        assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "8");
-        // A stale-schema envelope: the exact bytes the pre-#11250 ("3")
-        // binary wrote — same identity, valid integrity digest, older
-        // schema version — sitting at the entry path the current key
-        // computes, so only the version gate can refuse it.
-        let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
-        let store = TypeScriptFileFactStore::at(&root);
-        let relative = Path::new("src/a.ts");
-        let source = "export const a = 1;\n";
-        let key = TypeScriptFileFactKey::with_alias_digest(relative, source, &root, (0, 0));
-        let facts = FileFacts {
-            parse_error: None,
-            owners: Vec::new(),
-            export_facts: super::super::related_tests::ModuleExportFacts::default(),
-            phase_two: super::super::owners::PhaseTwoFacts::default(),
-        };
-        let mut stale = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-        stale.typescript_file_fact_schema_version = "3".to_string();
-        let digest = stale.expected_digest()?;
-        let bytes = seam_cache::encode_integrity_body(&stale, digest)?;
-        std::fs::create_dir_all(store.dir_path()).map_err(|err| {
-            format!(
-                "create stale-schema entry dir {}: {err}",
-                store.dir_path().display()
-            )
-        })?;
-        let entry = store.entry_path(relative, source);
-        std::fs::write(&entry, &bytes)
-            .map_err(|err| format!("write stale-schema entry {}: {err}", entry.display()))?;
-        let stale_load = store.load(&key);
-        // Positive control: a current-schema envelope at the same path is
-        // a hit, so the miss above is the version gate, not a misplaced
-        // file.
-        let current = TypeScriptFileFactEnvelope::new(&key, facts, None, None);
-        let digest = current.expected_digest()?;
-        let bytes = seam_cache::encode_integrity_body(&current, digest)?;
-        std::fs::write(&entry, &bytes)
-            .map_err(|err| format!("write current-schema entry {}: {err}", entry.display()))?;
-        let current_load = store.load(&key);
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(
-            matches!(stale_load, CacheLoad::Miss),
-            "a stale-schema envelope must read as a miss"
-        );
-        assert!(
-            matches!(current_load, CacheLoad::Hit(_)),
-            "a current-schema envelope at the same path must be a hit"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn envelope_round_trips_through_codec() -> Result<(), String> {
-        let key = TypeScriptFileFactKey::with_alias_digest(
-            Path::new("src/a.ts"),
-            "export const a = 1;\n",
-            Path::new("/workspace"),
-            (7, 9),
-        );
-        let facts = FileFacts {
-            parse_error: None,
-            owners: Vec::new(),
-            export_facts: super::super::related_tests::ModuleExportFacts::default(),
-            phase_two: super::super::owners::PhaseTwoFacts::default(),
-        };
-        let envelope = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-        let digest = envelope.expected_digest()?;
-        let bytes = seam_cache::encode_integrity_body(&envelope, digest)?;
-        let decoded: TypeScriptFileFactEnvelope = serde_json::from_slice(&bytes)
-            .map_err(|err| format!("decode round-tripped envelope: {err}"))?;
-        assert!(decoded.matches_key(&key));
-        decoded.validate_integrity()?;
-        assert_eq!(decoded.file_facts.parse_error, facts.parse_error);
-        Ok(())
-    }
-
-    #[test]
-    fn tampered_envelope_fails_integrity() -> Result<(), String> {
-        let key = TypeScriptFileFactKey::with_alias_digest(
-            Path::new("src/a.ts"),
-            "export const a = 1;\n",
-            Path::new("/workspace"),
-            (0, 0),
-        );
-        let facts = FileFacts {
-            parse_error: None,
-            owners: Vec::new(),
-            export_facts: super::super::related_tests::ModuleExportFacts::default(),
-            phase_two: super::super::owners::PhaseTwoFacts::default(),
-        };
-        let envelope = TypeScriptFileFactEnvelope::new(&key, facts, None, None);
-        let digest = envelope.expected_digest()?;
-        let mut bytes = seam_cache::encode_integrity_body(&envelope, digest)?;
-        let flip = bytes.len() / 2;
-        bytes[flip] = bytes[flip].wrapping_add(1);
-        // A tampered entry must not be served, whether the flip breaks the
-        // JSON outright (a decode refusal) or leaves a digest mismatch.
-        if let Ok(decoded) = serde_json::from_slice::<TypeScriptFileFactEnvelope>(&bytes) {
-            assert!(!decoded.matches_key(&key) || decoded.validate_integrity().is_err())
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -75,7 +75,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// module skip root is withheld; `23` entries lack both.
 /// `25`: a function records a single direct class return for validated
 /// factory discovery; `24` entries lack that return-identity evidence.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "25";
+/// `26`: try-body assertions respect ordered, binding-checked exception
+/// handlers; older entries may omit a re-raised assertion or credit an unknown handler.
+/// `27`: a bare boolean assertion records its plain-name arguments and whether
+/// the test settled each as a pytest parametrize argname (#15310); `26` entries
+/// drop such calls, so a parametrized bare assertion stays smoke.
+/// `28`: each test records the same-file value helpers its body calls
+/// (#15350); older entries lack them, so the helper never relates the test.
+/// `29`: a handler whose every decorator is a static route decorator records
+/// its bare callees (#14150); older entries leave them empty, so a helper the
+/// handler calls never relates through the route.
+/// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
+/// `31`: record final literal callee bindings and limit ID failure to
+/// demonstrably invalid values or failed evaluation (#16324).
+/// `32`: import-time collection controls follow the chosen literal Boolean
+/// branch in module and class bodies (#16324).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "32";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -151,6 +166,7 @@ struct StoredFacts {
 struct RebindingModuleLists {
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
+    noncallable_literals: Arc<Vec<String>>,
     attributes: Arc<Vec<String>>,
 }
 
@@ -216,6 +232,7 @@ impl StoredFacts {
             RebindingModuleLists {
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
+                noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
                 attributes: std::mem::take(&mut rebinding.attributes),
             }
         }));
@@ -287,10 +304,12 @@ impl StoredFacts {
             let RebindingModuleLists {
                 module_names,
                 module_bound,
+                noncallable_literals,
                 attributes,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
+            rebinding.noncallable_literals = noncallable_literals;
             rebinding.attributes = attributes;
             test.imports = imports;
             test.constant_rebinding = rebinding;
@@ -389,6 +408,8 @@ pub(crate) struct PythonFileFactStore {
     dir: PathBuf,
     unusable_base_reason: OnceLock<Option<String>>,
     remaining_store_bytes: AtomicUsize,
+    /// Set once this instance has recorded a hit for the retention prune.
+    use_noted: std::sync::Once,
 }
 
 impl PythonFileFactStore {
@@ -413,6 +434,7 @@ impl PythonFileFactStore {
             dir,
             unusable_base_reason: OnceLock::new(),
             remaining_store_bytes: AtomicUsize::new(MAX_STORE_BYTES_PER_RUN),
+            use_noted: std::sync::Once::new(),
         }
     }
 
@@ -420,6 +442,29 @@ impl PythonFileFactStore {
     /// subdirectories. Entry files are written directly in `dir`.
     pub(crate) fn entry_dir(&self) -> (PathBuf, bool) {
         (self.dir.clone(), false)
+    }
+
+    /// The shared build-retention policy (#7047) over this store's layout
+    /// `{base}/python-file-facts/{schema}`, which `at_base` always builds.
+    fn with_retention(&self, act: impl FnOnce(&seam_cache::BuildRetention<'_>)) {
+        let Some(layer_dir) = self.dir.parent() else {
+            return;
+        };
+        let read_build = seam_cache::analyzer_version_from_entry_prefix;
+        act(&seam_cache::BuildRetention::new(
+            &self.base,
+            layer_dir.to_path_buf(),
+            PYTHON_FILE_FACT_SCHEMA_VERSION,
+            seam_cache::integer_schema_rank,
+            &read_build,
+        ));
+    }
+
+    /// Entries and bytes in this layer that this build never reads.
+    pub(crate) fn reclaimable(&self) -> seam_cache::Reclaimable {
+        let mut total = seam_cache::Reclaimable::default();
+        self.with_retention(|retention| total = retention.reclaimable());
+        total
     }
 
     #[cfg(test)]
@@ -471,7 +516,13 @@ impl PythonFileFactStore {
                     return CacheLoad::Miss;
                 }
                 match envelope.stored.into_facts() {
-                    Some(facts) => CacheLoad::Hit(facts),
+                    Some(facts) => {
+                        // A warm run never writes, so the hit itself marks
+                        // this build as in use for the retention prune (#7047).
+                        self.use_noted
+                            .call_once(|| self.with_retention(|retention| retention.note_use()));
+                        CacheLoad::Hit(facts)
+                    }
                     None => corrupt_entry(&path, "interned table does not cover its items"),
                 }
             }
@@ -508,6 +559,7 @@ impl PythonFileFactStore {
             &bytes,
             "python file fact cache",
         )?;
+        self.with_retention(|retention| retention.prune_once());
         Ok(true)
     }
 }

@@ -41,6 +41,12 @@ pub(crate) const CODE_NO_SNAPSHOT: &str = "no_snapshot";
 pub(crate) const CODE_ANALYSIS_IN_FLIGHT: &str = "analysis_in_flight";
 pub(crate) const CODE_STALE_SNAPSHOT: &str = "stale_snapshot";
 pub(crate) const CODE_ITEM_NOT_FOUND: &str = "item_not_found";
+/// The requested id names a finding `ripr check` withholds because its
+/// changed owner opted out with `#[mutants::skip]` (#14138). Not an identity
+/// miss: the finding exists, but it is not offered as a repair target, so a
+/// gap, limitation, repair-card or repair-start read refuses with this code
+/// and `data.reason` `owner_mutants_skip` instead of a document.
+pub(crate) const CODE_OWNER_OPT_OUT: &str = "owner_opt_out";
 /// A call argument the model can correct (unknown name, wrong type, out of
 /// range, bad enum token). Returned as an `isError: true` tool result
 /// instead of a JSON-RPC `-32602`, which many hosts flatten (#11621).
@@ -133,7 +139,34 @@ pub(crate) struct GapListFilter {
 }
 
 impl GapListFilter {
+    /// Narrowed membership: every explicit dimension, plus the default
+    /// exposure exclusion (#14327). With no `class` filter, an `exposed` item
+    /// the shared seam gate refused as already gripped
+    /// ([`SEAM_ALREADY_GRIPPED`](crate::mcp::repair_admission::SEAM_ALREADY_GRIPPED):
+    /// its existing tests already check the seam)
+    /// is left out of the walked set. Only that positive cause omits: an
+    /// `exposed` item that is repair-ready, or unready for any other reason
+    /// (a truncated seam inventory, withheld worktree evidence, an ambiguous
+    /// or unfound seam, a finding-level gate), stays listed, because missing
+    /// or limited evidence never becomes a no-action conclusion. Omitted
+    /// items are counted by [`Self::default_excluded_exposed`] and disclosed
+    /// in the document, never silently dropped. Any explicit `class`
+    /// (including `exposed`) matches exactly that class.
     fn matches(&self, item: &GapItem) -> bool {
+        self.matches_dimensions(item) && !self.excludes_exposed_by_default(item)
+    }
+
+    fn excludes_exposed_by_default(&self, item: &GapItem) -> bool {
+        self.class.is_none() && item.is_closed_gap()
+    }
+
+    /// Items the default exposure exclusion removed: they satisfy every
+    /// other filter dimension but are `exposed` with no explicit `class`.
+    fn default_excluded_exposed(&self, item: &GapItem) -> bool {
+        self.matches_dimensions(item) && self.excludes_exposed_by_default(item)
+    }
+
+    fn matches_dimensions(&self, item: &GapItem) -> bool {
         if let Some(class) = self.class.as_deref()
             && item.class() != class
         {
@@ -221,6 +254,9 @@ struct GapListScope<'a> {
     requested: Option<&'a str>,
     filter: &'a GapListFilter,
     filtered: usize,
+    /// Selected items the default exposure exclusion left out (#14327); zero
+    /// whenever the caller named a `class`.
+    exposed_omitted: usize,
     /// Filtered items reached only by an unevaluated proof harness (#12921).
     proof_harness_only: usize,
 }
@@ -379,6 +415,34 @@ fn refresh_retry_arguments(base: Option<&str>, source: RefreshSource) -> String 
     arguments.to_string()
 }
 
+/// The innermost error text: `CoreError::Context` prefixes its Display, which
+/// would hide the producer's own wording from a prefix-anchored predicate.
+fn root_cause_text(error: &crate::core_error::CoreError) -> String {
+    match error {
+        crate::core_error::CoreError::Context { source, .. } => root_cause_text(source),
+        other => other.to_string(),
+    }
+}
+
+/// The repository root vanished after the server started: no tool call can
+/// succeed until the server is restarted against a valid root.
+pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no longer exists, so do not retry: no call can succeed until the server restarts; restart the server with `ripr mcp --stdio --root <repository>` pointing at an existing Git work tree";
+
+/// The command that fetches a shallow clone's missing history, with the root
+/// spelled as every other printed command spells it. The server root is
+/// canonical, so on Windows it arrives as `\\?\<drive>:\..`; the raw text
+/// put that verbatim prefix and backslashes inside the quoted `-C` argument
+/// (#15601). Host-explicit so the Windows spelling is tested on every host.
+fn history_fetch_command(root_text: &str, windows: bool) -> String {
+    format!(
+        "git -C {} fetch --unshallow",
+        crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::root_path_text_for_host(root_text, windows),
+            windows
+        )
+    )
+}
+
 fn check_retry_recovery(root: &Path, base: Option<&str>, source: RefreshSource) -> String {
     format!(
         "retry ripr_refresh with {}; if the failure persists, run `{}` outside MCP for the full diagnostic of the current repository state",
@@ -458,12 +522,62 @@ impl SourceCustody {
     }
 }
 
+/// One finding the snapshot does not serve as a gap because `ripr check`
+/// withholds it (#14138). The id set comes from
+/// [`crate::app::CheckOutput::withheld_finding_ids`]; the owner name comes from
+/// the producer's owner opt-out record. No attribute is read here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WithheldItem {
+    /// The identity the item would have been served under.
+    pub(crate) canonical_id: String,
+    pub(crate) finding_id: String,
+    /// The opted-out owner function as written, when the producer recorded it.
+    pub(crate) owner: Option<String>,
+}
+
+impl WithheldItem {
+    fn matches(&self, id: &str) -> bool {
+        self.canonical_id == id || self.finding_id == id
+    }
+
+    /// The typed refusal for a read that would offer this finding as a repair
+    /// target. It names the owner opt-out and returns no document.
+    fn refusal(&self) -> AttemptFailure {
+        let reason = OWNER_OPT_OUT_REASON.as_str();
+        let owner = self.owner.as_deref().unwrap_or("its owner");
+        AttemptFailure::new(
+            CODE_OWNER_OPT_OUT,
+            format!(
+                "{} is withheld: its changed owner {owner} opted out with #[mutants::skip] ({reason}), the same finding `ripr check` withholds",
+                self.canonical_id
+            ),
+            "this finding is not a repair target; remove #[mutants::skip] from the owner and call ripr_refresh to serve it, or list the remaining gaps with ripr_list_gaps",
+        )
+        .with_data(json!({
+            "reason": reason,
+            "canonical_id": self.canonical_id,
+            "finding_id": self.finding_id,
+            "owner": self.owner,
+        }))
+    }
+}
+
+/// The only owner opt-out reason the producer records. MCP supplies no
+/// suppression policy, so every withheld id is an owner opt-out.
+const OWNER_OPT_OUT_REASON: crate::analysis::owner_opt_out::OwnerOptOutReason =
+    crate::analysis::owner_opt_out::OwnerOptOutReason::MutantsSkip;
+
 /// The completed-snapshot authority for one MCP session. Immutable once
 /// committed: refresh replaces the whole snapshot, never mutates it.
 pub(crate) struct Snapshot {
     pub(crate) snapshot_id: String,
     pub(crate) outcome: AnalysisOutcome,
     pub(crate) items: Vec<GapItem>,
+    /// Findings withheld by an owner opt-out (#14138), sorted by canonical
+    /// id. They are not items: no list, gap, limitation, card or repair read
+    /// serves them, and the disclosure counts them so "all withheld" never
+    /// reads as "no gaps". Empty when no owner opted out.
+    pub(crate) withheld: Vec<WithheldItem>,
     /// The committed findings the evidence projections read (`ripr_get_gap`
     /// and the repair-card witness matcher both bind from this exact set).
     pub(crate) findings: Vec<crate::domain::Finding>,
@@ -607,9 +721,29 @@ impl Snapshot {
             | AnalysisOutcomeKind::PartialWithLimitations => {}
         }
 
+        // #14138: the findings `ripr check` withholds are not served as gaps.
+        // The id set is the shared `withheld_finding_ids` owner, not an
+        // MCP-side attribute matcher.
+        let withheld_ids = output.withheld_finding_ids();
+        let mut withheld = output
+            .findings
+            .iter()
+            .filter(|finding| withheld_ids.contains(finding.id.as_str()))
+            .map(|finding| WithheldItem {
+                canonical_id: gaps::canonical_id_of(finding),
+                finding_id: finding.id.clone(),
+                owner: output
+                    .owner_opt_outs
+                    .iter()
+                    .find(|opt_out| opt_out.finding_id == finding.id)
+                    .map(|opt_out| opt_out.owner.clone()),
+            })
+            .collect::<Vec<_>>();
+        withheld.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
         let mut items = output
             .findings
             .iter()
+            .filter(|finding| !withheld_ids.contains(finding.id.as_str()))
             .map(|finding| GapItem::from_finding_admitted(finding, &output.root, admission))
             .collect::<Result<Vec<_>, String>>()
             .map_err(|error| {
@@ -622,12 +756,19 @@ impl Snapshot {
         items.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
 
         let scope = ScopeFacts::from_output(output);
-        let snapshot_id = snapshot_identity(&outcome, &items, &scope, source, custody.commitment())
-            .map_err(|error| {
-                AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
-            })?
-            .as_str()
-            .to_string();
+        let snapshot_id = snapshot_identity(
+            &outcome,
+            &items,
+            &withheld,
+            &scope,
+            source,
+            custody.commitment(),
+        )
+        .map_err(|error| {
+            AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
+        })?
+        .as_str()
+        .to_string();
         // The profile identity names the mode the analysis actually ran
         // (`[analysis] mode`, #14347), so a draft and a deep selection never
         // share one identity; default runs keep `profile:diff:draft`.
@@ -658,6 +799,7 @@ impl Snapshot {
             snapshot_id,
             outcome,
             items,
+            withheld,
             findings: output.findings.clone(),
             card_producers: None,
             budget,
@@ -692,6 +834,45 @@ impl Snapshot {
             .iter()
             .find(|item| item.canonical_id == id || item.finding_id == id)
     }
+
+    /// The served item for `id`, or the typed refusal: `owner_opt_out` when
+    /// the id names a withheld finding (#14138), else `item_not_found`. Every
+    /// single-item read (gap, limitation, repair card, repair start) resolves
+    /// through here so a withheld id can never fall through to a document.
+    pub(crate) fn require_item(&self, id: &str) -> Result<&GapItem, AttemptFailure> {
+        if let Some(item) = self.item(id) {
+            return Ok(item);
+        }
+        if let Some(withheld) = self.withheld.iter().find(|withheld| withheld.matches(id)) {
+            return Err(withheld.refusal());
+        }
+        Err(AttemptFailure::new(
+            CODE_ITEM_NOT_FOUND,
+            format!(
+                "no canonical item {} exists in the current snapshot",
+                super::escape_echoed_argument(id)
+            ),
+            "list the current canonical ids with ripr_list_gaps, then retry",
+        ))
+    }
+
+    /// The additive owner opt-out disclosure (#14138), the same
+    /// `{withheld, reason}` shape `ripr check --format json` emits, plus
+    /// `all_withheld` when no item is left to serve. `None` when nothing is
+    /// withheld, so snapshots without the attribute keep their exact shape.
+    pub(crate) fn owner_opt_out_disclosure(&self) -> Option<Value> {
+        if self.withheld.is_empty() {
+            return None;
+        }
+        let mut disclosure = json!({
+            "withheld": self.withheld.len(),
+            "reason": OWNER_OPT_OUT_REASON.as_str(),
+        });
+        if self.items.is_empty() {
+            disclosure["all_withheld"] = json!(true);
+        }
+        Some(disclosure)
+    }
 }
 
 fn limitation_summary(outcome: &AnalysisOutcome) -> String {
@@ -706,6 +887,7 @@ fn limitation_summary(outcome: &AnalysisOutcome) -> String {
 fn snapshot_identity(
     outcome: &AnalysisOutcome,
     items: &[GapItem],
+    withheld: &[WithheldItem],
     scope: &ScopeFacts,
     source: RefreshSource,
     custody_commitment: Option<&str>,
@@ -743,10 +925,39 @@ fn snapshot_identity(
     if let Some(commitment) = custody_commitment {
         payload["consumed_source_commitment"] = json!(commitment);
     }
+    // #14138: the withheld set changes what the snapshot serves, so adding or
+    // removing an owner opt-out moves the identity. Absent when empty, so
+    // snapshots without the attribute keep their identities.
+    if !withheld.is_empty() {
+        payload["owner_opt_out_withheld"] = json!(
+            withheld
+                .iter()
+                .map(|item| item.canonical_id.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
     let bytes = serde_json::to_vec(&payload)
         .map_err(|error| format!("serialize snapshot identity: {error}"))?;
-    let wire = format!("snapshot:sha256:{}", sha256_hex(&bytes));
+    let wire = format!("{SNAPSHOT_ID_WIRE_PREFIX}{}", sha256_hex(&bytes));
     crate::domain::CompletedAnalysisSnapshotId::parse(&wire).map_err(|error| error.to_string())
+}
+
+/// The prefix of the portable snapshot identity this server issues:
+/// `snapshot:sha256:<64 lowercase hex>`.
+const SNAPSHOT_ID_WIRE_PREFIX: &str = "snapshot:sha256:";
+
+/// Whether `value` has the exact snapshot identity shape [`snapshot_identity`]
+/// produces. The one definition of that wire form for argument validation;
+/// the domain parser accepts other handle families, so it cannot serve here.
+pub(crate) fn is_snapshot_identity_wire(value: &str) -> bool {
+    value
+        .strip_prefix(SNAPSHOT_ID_WIRE_PREFIX)
+        .is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 fn evidence_identity(items: &[GapItem]) -> Result<String, String> {
@@ -854,7 +1065,10 @@ impl WorkspaceSession {
         {
             return Err(AttemptFailure::new(
                 CODE_STALE_SNAPSHOT,
-                format!("snapshot {requested} is not the current completed snapshot"),
+                format!(
+                    "snapshot {} is not the current completed snapshot",
+                    super::escape_echoed_argument(requested)
+                ),
                 "re-read ripr_workspace_status for the current snapshot identity, then retry",
             )
             .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })));
@@ -895,6 +1109,12 @@ impl WorkspaceSession {
         // `selected` count stays the full stored selection so the document
         // never lies about what filtering removed.
         let filtered = selected_items.len();
+        let exposed_omitted = snapshot
+            .items
+            .iter()
+            .filter(|item| selected_ids.contains(item.canonical_id.as_str()))
+            .filter(|item| filter.default_excluded_exposed(item))
+            .count();
         let proof_harness_only = selected_items
             .iter()
             .filter(|item| item.is_proof_harness_only())
@@ -915,6 +1135,7 @@ impl WorkspaceSession {
                 requested,
                 filter,
                 filtered,
+                exposed_omitted,
                 proof_harness_only,
             };
             self.gap_list_document(snapshot, &scope, Vec::new(), &shell_page)?
@@ -932,6 +1153,7 @@ impl WorkspaceSession {
                 requested,
                 filter: &GapListFilter::default(),
                 filtered,
+                exposed_omitted,
                 proof_harness_only,
             };
             self.gap_list_document(snapshot, &scope, Vec::new(), &shell_page)?
@@ -1022,6 +1244,7 @@ impl WorkspaceSession {
                 requested,
                 filter,
                 filtered,
+                exposed_omitted,
                 proof_harness_only,
             };
             let probe = self.gap_list_document(
@@ -1082,6 +1305,7 @@ impl WorkspaceSession {
             requested,
             filter,
             filtered,
+            exposed_omitted,
             proof_harness_only,
         };
         let document = self.gap_list_document(snapshot, &scope, items, &page)?;
@@ -1206,10 +1430,48 @@ impl WorkspaceSession {
                 .map(|limitation| limitation.kind.as_str())
                 .collect::<Vec<_>>(),
         });
-        // #13280: a committed zero-item no-scope snapshot examined no behavior;
-        // say so beside the typed kind so zero items never read as clean.
-        if snapshot_analyzed_no_behavior(snapshot) {
+        // Closed gap: every selected item is an `exposed` item the shared seam
+        // gate refused as already gripped, so the default listing is empty
+        // because nothing remains to do. The typed `kind` stays
+        // `complete_with_findings` (findings exist, all already pinned); the
+        // label must not say "findings below" over an empty list.
+        if snapshot.outcome.kind == AnalysisOutcomeKind::CompleteWithFindings
+            && scope.exposed_omitted > 0
+            // Fail closed: an overflowed budget omits items this list cannot
+            // see, and a narrowed list says nothing about the rest.
+            && selection.omitted.is_empty()
+            // An owner opt-out withholds a finding no item serves and no test
+            // was shown to grip, so the snapshot is not all-clear.
+            && snapshot.withheld.is_empty()
+            && snapshot.items.len() == selection.selected.len()
+            && scope.filter.file.is_none()
+            && scope.filter.language.is_none()
+            && scope.filter.repair_ready.is_none()
+            && scope.filter.class.is_none()
+            && snapshot
+                .items
+                .iter()
+                .filter(|item| {
+                    selection
+                        .selected_ids()
+                        .any(|id| id == item.canonical_id.as_str())
+                })
+                .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
+        {
+            outcome["label"] =
+                json!("no test gap found: every finding is already gripped by existing tests");
+        }
+        // #13280: a zero-item no-scope snapshot examined no behavior, from
+        // either capture source (#13096); say so beside the typed kind so
+        // zero items never read as clean.
+        if snapshot_examined_no_behavior(snapshot) {
             outcome["analysis_status"] = json!("not_analyzed");
+            outcome["clean"] = json!(false);
+        }
+        // #14138: a snapshot whose every finding an owner opted out serves no
+        // item; it is withheld, not clean.
+        let owner_opt_outs = snapshot.owner_opt_out_disclosure();
+        if snapshot.items.is_empty() && owner_opt_outs.is_some() {
             outcome["clean"] = json!(false);
         }
         let mut document = json!({
@@ -1267,6 +1529,22 @@ impl WorkspaceSession {
         if scope.proof_harness_only > 0 {
             document["proof_harness_only"] = json!(scope.proof_harness_only);
         }
+        // Additive (#14138): findings `ripr check` withholds for an owner
+        // opt-out are not items; disclose their count and reason. Absent when
+        // zero. `total`, `selected` and `items` count served items only.
+        if let Some(disclosure) = owner_opt_outs {
+            document["owner_opt_outs"] = disclosure;
+        }
+        // Additive (#14327): with no `class` filter the list leaves out
+        // `exposed` items refused as `seam_already_gripped`. Disclose the
+        // count and the route; absent when zero or when `class` was named.
+        // `total`, `eligible`, `selected` and `outcome` still describe the
+        // whole snapshot; only `filtered` and `items` narrow.
+        if scope.exposed_omitted > 0 {
+            document["exposed_omitted"] = json!(scope.exposed_omitted);
+            document["exposed_route"] =
+                json!("call ripr_list_gaps with class: \"exposed\" to list them");
+        }
         Ok(document)
     }
 
@@ -1277,13 +1555,7 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let Some(item) = snapshot.item(canonical_id) else {
-            return Err(AttemptFailure::new(
-                CODE_ITEM_NOT_FOUND,
-                format!("no canonical item {canonical_id} exists in the current snapshot"),
-                "list the current canonical ids with ripr_list_gaps, then retry",
-            ));
-        };
+        let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
@@ -1333,13 +1605,7 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let Some(item) = snapshot.item(canonical_id) else {
-            return Err(AttemptFailure::new(
-                CODE_ITEM_NOT_FOUND,
-                format!("no canonical item {canonical_id} exists in the current snapshot"),
-                "list the current canonical ids with ripr_list_gaps, then retry",
-            ));
-        };
+        let item = snapshot.require_item(canonical_id)?;
         bounded_document(
             item.limitation_document(&snapshot.snapshot_id),
             RECOVERY_LIMITATION_TOO_LARGE,
@@ -1352,14 +1618,19 @@ impl WorkspaceSession {
     pub(crate) fn snapshot_document(&self, requested: &str) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(Some(requested))?;
         let selection = &snapshot.selection;
-        let outcome = serde_json::to_value(&snapshot.outcome).map_err(|error| {
+        let mut outcome = serde_json::to_value(&snapshot.outcome).map_err(|error| {
             AttemptFailure::new(
                 CODE_ANALYSIS_FAILED,
                 format!("serialize analysis outcome: {error}"),
                 "retry with ripr_refresh",
             )
         })?;
-        let document = json!({
+        // #14138: like the gap list, an all-withheld snapshot is not clean.
+        let owner_opt_outs = snapshot.owner_opt_out_disclosure();
+        if snapshot.items.is_empty() && owner_opt_outs.is_some() {
+            outcome["clean"] = json!(false);
+        }
+        let mut document = json!({
             "schema_version": SNAPSHOT_SCHEMA_VERSION,
             "snapshot_id": snapshot.snapshot_id,
             "outcome": outcome,
@@ -1393,6 +1664,10 @@ impl WorkspaceSession {
                 "item entries are identities and locations, not evidence; read one item through ripr_get_gap or ripr://gap/{canonical_id}",
             ],
         });
+        // Additive (#14138): owner opt-out withheld count and reason.
+        if let Some(disclosure) = owner_opt_outs {
+            document["owner_opt_outs"] = disclosure;
+        }
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
@@ -1407,13 +1682,15 @@ impl WorkspaceSession {
                 "total_items": snapshot.selection.total_canonical_items,
             });
             // #13096: the status session block is the other primary place an
-            // agent reads `finding_count: 0`; a committed empty-scope snapshot
-            // examined no behavior, so say so beside the count, using the same
-            // predicate as the refresh and gap-list surfaces.
-            if snapshot_analyzed_no_behavior(snapshot) {
+            // agent reads `finding_count: 0`; an empty-scope snapshot from
+            // either source examined no behavior, so say so beside the
+            // count, using the same predicate as the refresh and gap-list
+            // surfaces.
+            if snapshot_examined_no_behavior(snapshot) {
                 summary["analysis_status"] = json!("not_analyzed");
                 summary["clean"] = json!(false);
             }
+            disclose_owner_opt_outs(&mut summary, snapshot);
             tag_source(summary, snapshot)
         });
         let analysis_outcome = self
@@ -1805,15 +2082,36 @@ fn tag_source(mut summary: Value, snapshot: &Snapshot) -> Value {
     summary
 }
 
-/// A committed, zero-item snapshot whose outcome kind says no behavior was
-/// examined (`no_scope`, `no_changed_lines`, `no_behavioral_candidates`). One
-/// owner for the refresh disclosure and the gap-list outcome (#13096, #13280):
-/// a complete-clean result, a filtered or past-end page over a nonempty
-/// snapshot, and a worktree snapshot never qualify.
+/// A zero-item snapshot whose outcome kind says no behavior was examined
+/// (`no_scope`, `no_changed_lines`, `no_behavioral_candidates`), whatever
+/// its capture source. The `analysis_status`/`clean` fields on the refresh,
+/// gap-list and status surfaces describe this outcome, not the source
+/// (#13096, #13280): a complete-clean result and a filtered or past-end page
+/// over a nonempty snapshot never qualify.
+fn snapshot_examined_no_behavior(snapshot: &Snapshot) -> bool {
+    snapshot.outcome.kind.is_empty_scope() && snapshot.items.is_empty()
+}
+
+/// #14138: the refresh and status snapshot summaries carry `finding_count`
+/// (the producer count, withheld findings included) beside `total_items`
+/// (served items only). Name the difference, and say a snapshot whose every
+/// finding is withheld is not clean. Absent when nothing is withheld.
+fn disclose_owner_opt_outs(summary: &mut Value, snapshot: &Snapshot) {
+    if let Some(disclosure) = snapshot.owner_opt_out_disclosure() {
+        if snapshot.items.is_empty() {
+            summary["clean"] = json!(false);
+        }
+        summary["owner_opt_outs"] = disclosure;
+    }
+}
+
+/// The committed variant of `snapshot_examined_no_behavior`: only a committed
+/// capture carries the
+/// `empty_scope_hint`, whose cause sentence and base/source retry wording
+/// describe a committed diff. A worktree snapshot gets the primary fields
+/// but never that hint.
 fn snapshot_analyzed_no_behavior(snapshot: &Snapshot) -> bool {
-    snapshot.outcome.kind.is_empty_scope()
-        && snapshot.items.is_empty()
-        && snapshot.source == RefreshSource::Committed
+    snapshot_examined_no_behavior(snapshot) && snapshot.source == RefreshSource::Committed
 }
 
 /// #11213: a committed snapshot that analyzed nothing (`no_scope`,
@@ -1856,9 +2154,33 @@ fn empty_scope_hint(session: &WorkspaceSession) -> Option<Value> {
     Some(hint)
 }
 
+/// #13096 worktree leg: a worktree snapshot whose saved diff changed files
+/// but held no behavior candidate (most often only tests were edited after
+/// the production change was committed onto the base) says `not_analyzed`
+/// with no route out. The CLI names the base retry for the same state
+/// (#13036); this is the MCP counterpart. Additive, worktree-only, and it
+/// never changes the outcome kind: the committed `empty_scope_hint` and its
+/// source wording stay committed-only.
+fn worktree_base_hint(session: &WorkspaceSession) -> Option<Value> {
+    let snapshot = session.last_good.as_ref()?;
+    if snapshot.source != RefreshSource::Worktree
+        || !snapshot.items.is_empty()
+        || !snapshot.outcome.kind.is_no_behavioral_candidates()
+    {
+        return None;
+    }
+    let why = snapshot.outcome.kind.empty_scope_cause_sentence(
+        snapshot.base.as_deref(),
+        crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
+    );
+    Some(json!({
+        "why": why,
+        "pass_base": AnalysisOutcomeKind::EMPTY_SCOPE_MCP_WORKTREE_BASE_RETRY_ROUTE,
+    }))
+}
+
 /// The refresh-time attempt document returned by `ripr_refresh`.
 pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
-    let empty_scope = empty_scope_hint(session).is_some();
     let snapshot = session.last_good.as_ref().map(|snapshot| {
         let mut summary = json!({
             "snapshot_id": snapshot.snapshot_id,
@@ -1869,13 +2191,15 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             "snapshot_resource": format!("ripr://snapshot/{}", snapshot.snapshot_id),
         });
         // #13096: an empty-scope snapshot completed without examining any
-        // behavior. Say so in the primary fields an agent reads first, not
-        // only in the later `empty_scope_hint`, so zero findings never read
-        // as a clean result.
-        if empty_scope {
+        // behavior, from either capture source. Say so in the primary
+        // fields an agent reads first, not only in the later
+        // `empty_scope_hint` (which stays committed-only), so zero
+        // findings never read as a clean result.
+        if snapshot_examined_no_behavior(snapshot) {
             summary["analysis_status"] = json!("not_analyzed");
             summary["clean"] = json!(false);
         }
+        disclose_owner_opt_outs(&mut summary, snapshot);
         tag_source(summary, snapshot)
     });
     // `requested_base` appears only when the request named one, so a base-less
@@ -1932,6 +2256,9 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     }
     if let Some(hint) = empty_scope_hint(session) {
         document["empty_scope_hint"] = hint;
+    }
+    if let Some(hint) = worktree_base_hint(session) {
+        document["worktree_base_hint"] = hint;
     }
     // #7357: requested and captured source are distinct facts. Both appear
     // only once a worktree source is involved, so source-less callers keep
@@ -2477,23 +2804,8 @@ pub(crate) fn committed_card_withheld_detail(reason: &str) -> String {
 /// Test-only barrier between the findings producer and the seam inventory, so
 /// a test can move the saved source exactly where a concurrent edit would.
 #[cfg(test)]
-pub(crate) mod after_worktree_findings_hook {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    pub(crate) fn install(hook: impl FnOnce() + 'static) {
-        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    pub(super) fn run() {
-        if let Some(hook) = HOOK.with(|slot| slot.borrow_mut().take()) {
-            hook();
-        }
-    }
-}
+#[path = "workspace/after_worktree_findings_hook_tests.rs"]
+pub(crate) mod after_worktree_findings_hook;
 
 /// Why a saved tracked-worktree snapshot carries no repair readiness or
 /// repair card when its source custody is not established (#7357).
@@ -2502,6 +2814,10 @@ pub(crate) fn worktree_card_withheld_detail(reason: &str) -> String {
         "this snapshot analyzed saved tracked-worktree edits, but the findings and the live seam inventory were not shown to have consumed the same Rust source bytes ({reason}), so repair readiness and cards are withheld rather than claimed current. Edits settle by refreshing again; commit the change and run ripr_refresh with source `committed` for committed repair cards"
     )
 }
+
+/// Leads a shared-check detail that names the CLI's `--base` flag (#15105),
+/// so an agent reading the detail alone maps it to this server.
+const CLI_BASE_FLAG_NOTE: &str = "CLI wording: `--base <ref>` is ripr_refresh's `base` argument, `--worktree` is `source: \"worktree\"`, commands run outside MCP";
 
 /// Project a shared-check refusal into the attempt failure. The recovery
 /// names routes this server can actually take: base resolution is retried
@@ -2514,13 +2830,29 @@ fn check_failure(
     base: Option<&str>,
     source: RefreshSource,
 ) -> AttemptFailure {
-    let detail = format!("shared check authority failed: {error}");
+    // #15105: the shared authority words its repair for the CLI. A session
+    // cannot pass a flag, so a detail that names one says once which tool
+    // argument carries it; the shared wording itself keeps one owner. The
+    // note leads, because the detail is cut at a fixed length and the
+    // shared text varies with the repository's branch names.
+    let shared = error.to_string();
+    let detail = if shared.contains("--base") {
+        format!("shared check authority failed ({CLI_BASE_FLAG_NOTE}): {shared}")
+    } else {
+        format!("shared check authority failed: {shared}")
+    };
     // #13096: every retry names the source it was refused under. A
     // base-only retry would re-run the default input selection, which reads
     // saved tracked edits on a dirty tree even after an explicit committed
     // request, so committed and worktree recoveries share one builder.
     let retry = |base: Option<&str>| refresh_retry_arguments(base, source);
     let recovery = match (error.check_refusal().identity, base) {
+        // A vanished root fails every kind that reaches this builder the same
+        // way (configuration refusals raised before the analysis keep their
+        // own recovery): no retry or other
+        // `base` can succeed until the server restarts against a valid root,
+        // so this filesystem fact outranks each typed route.
+        _ if !root.is_dir() => RESTART_ROOT_GONE_RECOVERY.to_string(),
         ("base_unresolvable", None) => format!(
             "retry ripr_refresh with the `base` argument set to a branch, tag or commit this repository has (the detail names candidates), for example {}",
             retry(Some("<ref>"))
@@ -2534,6 +2866,38 @@ fn check_failure(
             "restart the server with `ripr mcp --stdio --root <repository>` pointing inside a Git work tree, then retry ripr_refresh with {}",
             retry(base)
         ),
+        // A kind with no typed route of its own: the retry is only honest when
+        // the failure is not one that the same call reproduces. These arms
+        // run only for the untyped `analysis_failed` family, so a typed
+        // refusal keeps its own recovery. Both read the producing owner's
+        // verdict from the innermost error text through that owner's own
+        // predicate: a text contract, not a typed kind, and no second probe.
+        //
+        // The named diff-scope guard is deterministic for this base: the same
+        // call hits the same limit. Every `diff_scope_oversized` limit is
+        // parsed as a positive integer, so the only lever besides a nearer
+        // base is a higher limit.
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _)
+            if crate::analysis::is_diff_scope_oversized(&root_cause_text(error)) =>
+        {
+            format!(
+                "do not retry the same ripr_refresh, it fails the same way; call ripr_refresh with a nearer `base`, a commit on HEAD's history after the current merge base (the comparison already starts at the merge base, so passing it changes nothing), for example {}, or, when no nearer commit narrows the diff enough, restart the server with a higher value in the environment variable the detail names",
+                retry(Some("<nearer-ref>"))
+            )
+        }
+        // The diff loader's no-merge-base diagnosis already decided whether a
+        // shallow clone is the cause; only that verdict routes to the fetch.
+        // Unrelated histories, a cancellation or another error on a shallow
+        // clone keep the retry.
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _)
+            if crate::analysis::names_shallow_no_merge_base(&root_cause_text(error)) =>
+        {
+            format!(
+                "fetch the missing history with `{}` (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then retry ripr_refresh with {}; retrying before the fetch fails the same way",
+                history_fetch_command(&root.to_string_lossy(), cfg!(windows)),
+                retry(base)
+            )
+        }
         _ => check_retry_recovery(root, base, source),
     };
     AttemptFailure::new(CODE_ANALYSIS_FAILED, detail, recovery)
@@ -2596,3768 +2960,4 @@ pub(crate) fn bounded_document(document: Value, recovery: &str) -> Result<Value,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis_outcome::{
-        AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcomeCounts, AnalysisRecovery,
-        AnalysisRecoveryKind, AnalysisStage,
-    };
-    use std::path::PathBuf;
-
-    #[test]
-    fn check_retry_recovery_remedy_is_the_tool_not_the_conditional_command() {
-        // Real producer: the instructed step is `ripr_refresh`; the `ripr
-        // check` command is only the `if the failure persists` fallback.
-        let recovery = check_retry_recovery(Path::new("."), Some("main"), RefreshSource::Committed);
-        let value = AttemptFailure::new("analysis_failed", "x", recovery).value();
-        assert_eq!(value["remedy"]["kind"], "mcp_tool", "{value}");
-        assert_eq!(value["remedy"]["tool"], "ripr_refresh", "{value}");
-        assert_eq!(value["remedy"]["command"], Value::Null, "{value}");
-        assert!(
-            value["remedy"]["alternatives"]
-                .as_array()
-                .is_some_and(|alternatives| alternatives.len() == 1),
-            "{value}"
-        );
-    }
-
-    fn limitation(kind: AnalysisLimitationKind) -> Result<AnalysisLimitation, String> {
-        Ok(AnalysisLimitation::new(
-            kind,
-            AnalysisStage::DiffParse,
-            AnalysisRecovery::new(
-                AnalysisRecoveryKind::Retry,
-                "inspect the typed limitation before retrying",
-            )?,
-        ))
-    }
-
-    fn outcome(
-        kind: AnalysisOutcomeKind,
-        findings: u64,
-        limitations: Vec<AnalysisLimitation>,
-    ) -> Result<AnalysisOutcome, String> {
-        AnalysisOutcome::new(
-            kind,
-            Default::default(),
-            AnalysisOutcomeCounts {
-                changed_file_count: 1,
-                changed_line_count: 2,
-                candidate_line_count: 2,
-                probe_count: 2,
-                finding_count: findings,
-            },
-            limitations,
-        )
-    }
-
-    /// A CheckOutput shell carrying only what snapshot binding reads. No
-    /// analysis runs in these tests: the session contract is exercised
-    /// against typed producer outcomes directly.
-    fn output(
-        kind: AnalysisOutcomeKind,
-        findings: u64,
-        limitations: Vec<AnalysisLimitation>,
-    ) -> Result<crate::app::CheckOutput, String> {
-        Ok(crate::app::CheckOutput {
-            value_origins: Default::default(),
-            schema_version: crate::app::CHECK_OUTPUT_SCHEMA_VERSION.to_string(),
-            harness_projections: Vec::new(),
-            tool: "ripr".to_string(),
-            mode: crate::app::Mode::Draft,
-            root: PathBuf::from("."),
-            base: None,
-            analysis_outcome: Some(outcome(kind, findings, limitations)?),
-            summary: crate::domain::Summary::default(),
-            findings: Vec::new(),
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            owner_opt_outs: Vec::new(),
-            suppression: None,
-            partial_scope: None,
-            file_fact_cache: None,
-
-            analyzed_revisions: None,
-        })
-    }
-
-    fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSession, String> {
-        let output = output(kind, findings, Vec::new())?;
-        let snapshot = Snapshot::from_output(&output, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        Ok(WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        })
-    }
-
-    fn expect_code(result: Result<Value, AttemptFailure>, code: &str) -> Result<(), String> {
-        match result {
-            Ok(value) => Err(format!("expected {code}, got success: {value}")),
-            Err(failure) if failure.code == code => Ok(()),
-            Err(failure) => Err(format!("expected {code}, got {}", failure.code)),
-        }
-    }
-
-    /// A session whose committed snapshot carries a producer view: rust ran
-    /// to its boundary with nothing found, python was not selected.
-    fn session_with_language_view() -> Result<WorkspaceSession, String> {
-        use crate::analysis::language_outcome::{
-            FixtureDiffResult, LanguageAggregate, LanguageAnalysisOutcomeV1,
-            LanguageCompletenessView,
-        };
-        let touched = std::collections::BTreeSet::from(["rust".to_string()]);
-        let mut aggregate = LanguageAggregate::new("full".to_string());
-        for child in LanguageAnalysisOutcomeV1::from_diff_result(
-            crate::domain::LanguageId::Rust,
-            &FixtureDiffResult {
-                changed_files: 1,
-                ..FixtureDiffResult::default()
-            },
-            &[],
-            &touched,
-            "full",
-        ) {
-            aggregate.record(child);
-        }
-        aggregate.record(LanguageAnalysisOutcomeV1::not_selected(
-            "python",
-            1,
-            "language not in the effective [languages].enabled set",
-            "full",
-        ));
-        let view = LanguageCompletenessView::from_aggregate(&aggregate.finish());
-        let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let mut snapshot = Snapshot::from_output(
-            &output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?,
-            Some("root:sha256:test"),
-        )
-        .map_err(|failure| failure.detail)?;
-        snapshot.language_view = Some(view);
-        session.last_good = Some(Arc::new(snapshot));
-        Ok(session)
-    }
-
-    #[test]
-    fn status_serves_per_language_completeness_from_the_view() -> Result<(), String> {
-        let document = session_with_language_view()?.session_document(&SessionProfile::built_in());
-        // Literal expectation, independent of the view code under test.
-        assert_eq!(
-            document["language_completeness"],
-            json!([
-                { "language": "python", "status": "not_selected" },
-                { "language": "rust", "status": "complete_zero" }
-            ])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn status_without_a_view_keeps_the_unchanged_shape() -> Result<(), String> {
-        for session in [
-            WorkspaceSession::default(),
-            session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?,
-        ] {
-            let document = session.session_document(&SessionProfile::built_in());
-            assert!(
-                document.get("language_completeness").is_none(),
-                "{document}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn every_emitted_session_key_is_declared_by_the_status_schema() -> Result<(), String> {
-        let document = session_with_language_view()?.session_document(&SessionProfile::built_in());
-        let schema = super::super::protocol::status_success_schema();
-        let declared = schema["properties"]["session"]["properties"]
-            .as_object()
-            .ok_or("session schema must declare properties")?;
-        let required = schema["properties"]["session"]["required"]
-            .as_array()
-            .ok_or("session schema must declare required")?;
-        for key in document
-            .as_object()
-            .ok_or("session must be an object")?
-            .keys()
-        {
-            assert!(declared.contains_key(key), "undeclared session key {key}");
-        }
-        // The addition is optional: absent from `required`, so a document
-        // without it (no snapshot) still satisfies the closed schema.
-        assert!(!required.contains(&json!("language_completeness")));
-        let item = &declared["language_completeness"]["items"];
-        for row in document["language_completeness"]
-            .as_array()
-            .ok_or("language_completeness must be an array")?
-        {
-            let status = row["status"].as_str().ok_or("status must be a string")?;
-            assert!(
-                item["properties"]["status"]["enum"]
-                    .as_array()
-                    .ok_or("status enum")?
-                    .iter()
-                    .any(|allowed| allowed == status),
-                "{status}"
-            );
-        }
-        Ok(())
-    }
-
-    /// #6475: MCP carries no per-language state of its own. What it commits
-    /// and serves (the typed outcome and its limitations) must agree with
-    /// the aggregate-owned view on every shared mixed-language fixture.
-    /// Expectations are literal and independent of the view code.
-    #[test]
-    fn committed_snapshot_agrees_with_the_language_completeness_view() -> Result<(), String> {
-        use crate::analysis::language_outcome::{DiffCompleteness, LanguageCompletenessView};
-        use crate::output::language_view_agreement_tests as shared;
-        // (fixture, committed limitation kinds); `None` = refused as unsupported.
-        let expected: [(&str, Option<&[&str]>); 9] = [
-            ("complete", Some(&[])),
-            ("complete_zero", Some(&[])),
-            ("partial", Some(&["producer_failure"])),
-            ("unavailable", Some(&["language_adapter_unavailable"])),
-            ("invalid", Some(&["language_adapter_unavailable"])),
-            ("failed", Some(&["producer_failure"])),
-            ("unsupported", None),
-            (
-                "repo_partial_with_not_selected",
-                Some(&["language_adapter_unavailable"]),
-            ),
-            (
-                "configured_uncompiled_perl_dual_row",
-                Some(&["language_adapter_unavailable"]),
-            ),
-        ];
-        let fixtures = shared::fixtures()?;
-        assert_eq!(fixtures.len(), expected.len());
-        for (name, kinds) in expected {
-            let fixture = fixtures
-                .iter()
-                .find(|fixture| fixture.name == name)
-                .ok_or_else(|| format!("missing fixture {name}"))?;
-            let aggregate = shared::aggregate_for(fixture);
-            let view = LanguageCompletenessView::from_aggregate(&aggregate);
-            let produced = view.total_findings;
-            let findings = (0..produced)
-                .map(|_| shared::rust_finding())
-                .collect::<Result<Vec<_>, _>>()?;
-            let outcome = shared::analysis_outcome(fixture, produced as u64)?;
-            let output = shared::check_output(findings, view.public_runs.clone(), outcome);
-            let committed = Snapshot::from_output(&output, Some("root:sha256:test"));
-            match (kinds, committed) {
-                (None, Err(failure)) => {
-                    assert_eq!(failure.code, CODE_UNSUPPORTED_PROFILE, "{name}");
-                    assert!(
-                        failure.detail.contains("language_scope_unsupported"),
-                        "{name}: {}",
-                        failure.detail
-                    );
-                }
-                (Some(kinds), Ok(snapshot)) => {
-                    let served: Vec<String> = serde_json::to_value(&snapshot.outcome)
-                        .map_err(|error| format!("{name}: {error}"))?["limitations"]
-                        .as_array()
-                        .map(|limitations| {
-                            limitations
-                                .iter()
-                                .filter_map(|item| item["kind"].as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    assert_eq!(served, kinds, "{name}");
-                    // The view calls a run incomplete exactly when MCP serves
-                    // a non-complete outcome.
-                    assert_eq!(
-                        view.completeness == DiffCompleteness::Incomplete,
-                        !snapshot.outcome.kind.is_complete(),
-                        "{name}"
-                    );
-                }
-                (None, Ok(_)) => return Err(format!("{name}: unsupported input was committed")),
-                (Some(_), Err(failure)) => {
-                    return Err(format!("{name}: refused: {}", failure.detail));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
-        let complete = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let limited = output(
-            AnalysisOutcomeKind::PartialWithLimitations,
-            0,
-            vec![limitation(AnalysisLimitationKind::ProducerFailure)?],
-        )?;
-        let limited_snapshot = Snapshot::from_output(&limited, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        let incomplete = WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(limited_snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        };
-        let _ = complete
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let incomplete_doc = incomplete
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let complete_snapshot = complete
-            .last_good
-            .as_ref()
-            .ok_or_else(|| "complete session lost its snapshot".to_string())?;
-        let incomplete_snapshot = incomplete
-            .last_good
-            .as_ref()
-            .ok_or_else(|| "incomplete session lost its snapshot".to_string())?;
-        if complete_snapshot.snapshot_id == incomplete_snapshot.snapshot_id {
-            return Err(
-                "complete-zero and incomplete-zero must not share a snapshot identity".to_string(),
-            );
-        }
-        if complete_snapshot.outcome.kind == incomplete_snapshot.outcome.kind {
-            return Err(
-                "complete-zero and incomplete-zero must keep distinct outcome kinds".to_string(),
-            );
-        }
-        let incomplete_list = incomplete_doc
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "incomplete-zero list lost its items array".to_string())?;
-        if !incomplete_list.is_empty() {
-            return Err("incomplete-zero must not project phantom items".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unsupported_input_never_becomes_a_snapshot() -> Result<(), String> {
-        let unsupported = output(
-            AnalysisOutcomeKind::UnsupportedInput,
-            0,
-            vec![limitation(AnalysisLimitationKind::CombinedHunkUnsupported)?],
-        )?;
-        let failure = Snapshot::from_output(&unsupported, None)
-            .err()
-            .ok_or_else(|| "unsupported input must fail closed".to_string())?;
-        if failure.code != CODE_UNSUPPORTED_PROFILE {
-            return Err(format!("unexpected failure code: {}", failure.code));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn list_get_snapshot_before_any_refresh_fail_closed() -> Result<(), String> {
-        let session = WorkspaceSession::default();
-        expect_code(
-            session.list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            ),
-            CODE_NO_SNAPSHOT,
-        )?;
-        expect_code(session.get_gap("gap:any", None), CODE_NO_SNAPSHOT)?;
-        expect_code(
-            session.snapshot_document("snapshot:sha256:none"),
-            CODE_NO_SNAPSHOT,
-        )?;
-        let document = session.session_document(&SessionProfile::built_in());
-        if document.pointer("/attempt_state").and_then(Value::as_str) != Some("no_snapshot") {
-            return Err(format!("fresh session must be no_snapshot: {document}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn in_flight_session_reports_analysis_in_flight() -> Result<(), String> {
-        let session = WorkspaceSession {
-            in_flight: true,
-            ..Default::default()
-        };
-        expect_code(
-            session.list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            ),
-            CODE_ANALYSIS_IN_FLIGHT,
-        )?;
-        expect_code(session.get_gap("gap:any", None), CODE_ANALYSIS_IN_FLIGHT)?;
-        expect_code(
-            session.snapshot_document("snapshot:sha256:any"),
-            CODE_ANALYSIS_IN_FLIGHT,
-        )?;
-        let document = session.session_document(&SessionProfile::built_in());
-        if document.pointer("/attempt_state").and_then(Value::as_str) != Some("in_flight") {
-            return Err(format!("in-flight session state drifted: {document}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn stale_snapshot_identity_fails_closed_with_current_identity() -> Result<(), String> {
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let current = session
-            .last_good
-            .as_ref()
-            .ok_or_else(|| "missing snapshot".to_string())?
-            .snapshot_id
-            .clone();
-        match session.list_gaps(
-            Some("snapshot:sha256:old"),
-            GapListWindow::default(),
-            &GapListFilter::default(),
-            crate::mcp::MAX_RESPONSE_BYTES,
-        ) {
-            Ok(value) => Err(format!("stale snapshot must fail closed: {value}")),
-            Err(failure) if failure.code != CODE_STALE_SNAPSHOT => {
-                Err(format!("unexpected failure code: {}", failure.code))
-            }
-            Err(failure) => {
-                if failure
-                    .data
-                    .pointer("/current_snapshot_id")
-                    .and_then(Value::as_str)
-                    != Some(current.as_str())
-                {
-                    return Err(format!(
-                        "stale failure lost the current identity: {}",
-                        failure.data
-                    ));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn a_missing_stale_or_unknown_limitation_read_never_yields_a_limitation_document()
-    -> Result<(), String> {
-        // #11821: the limitation read is committed-facts only. Every state in
-        // which the item's limitation cannot be established answers with a
-        // typed failure (and its recovery), never with a limitation document a
-        // client could read as "no limitation, so a repair route".
-        expect_code(
-            WorkspaceSession::default().get_limitation("gap:any", None),
-            CODE_NO_SNAPSHOT,
-        )?;
-        expect_code(
-            WorkspaceSession {
-                in_flight: true,
-                ..Default::default()
-            }
-            .get_limitation("gap:any", None),
-            CODE_ANALYSIS_IN_FLIGHT,
-        )?;
-        let session = session_with_findings(1)?;
-        expect_code(
-            session.get_limitation("gap:any", Some("snapshot:sha256:old")),
-            CODE_STALE_SNAPSHOT,
-        )?;
-        expect_code(
-            session.get_limitation("gap:does-not-exist", None),
-            CODE_ITEM_NOT_FOUND,
-        )?;
-        Ok(())
-    }
-
-    /// A snapshot carrying `count` distinct canonical items, built from the
-    /// shared gaps test finding with per-index identities. No analysis runs:
-    /// the session contract is exercised against typed producer output.
-    fn session_with_findings(count: usize) -> Result<WorkspaceSession, String> {
-        session_with_padded_findings(count, 0)
-    }
-
-    /// Like [`session_with_findings`], with `id_pad` filler bytes in every
-    /// canonical gap identity so omission windows can be byte-bound.
-    fn session_with_padded_findings(
-        count: usize,
-        id_pad: usize,
-    ) -> Result<WorkspaceSession, String> {
-        let findings = (0..count)
-            .map(|index| {
-                let mut finding = gaps::test_finding()?;
-                finding.id = format!("finding:test:{index}");
-                if let Some(gap) = finding.canonical_gap.as_mut() {
-                    gap.id = format!("gap:test:{index}:{}", "x".repeat(id_pad));
-                }
-                finding.probe.id = crate::domain::ProbeId(format!("probe:test:{index}"));
-                // Distinct files: the shared budget caps items per document,
-                // and this fixture needs a workspace-scale selection.
-                finding.probe.location =
-                    crate::domain::SourceLocation::new(format!("src/module{index}.rs"), 12, 5);
-                Ok(finding)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let output = crate::app::CheckOutput {
-            value_origins: Default::default(),
-            schema_version: crate::app::CHECK_OUTPUT_SCHEMA_VERSION.to_string(),
-            harness_projections: Vec::new(),
-            tool: "ripr".to_string(),
-            mode: crate::app::Mode::Draft,
-            root: PathBuf::from("."),
-            base: None,
-            analysis_outcome: Some(outcome(
-                AnalysisOutcomeKind::CompleteWithFindings,
-                count as u64,
-                Vec::new(),
-            )?),
-            summary: crate::domain::Summary::default(),
-            findings,
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            owner_opt_outs: Vec::new(),
-            suppression: None,
-            partial_scope: None,
-            file_fact_cache: None,
-
-            analyzed_revisions: None,
-        };
-        let snapshot = Snapshot::from_output(&output, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        Ok(WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        })
-    }
-
-    /// A session with four deterministically varied canonical items for the
-    /// #7464 filter proof: distinct files, classes, languages, and
-    /// commit-time repair readiness. No analysis runs.
-    fn session_with_varied_findings() -> Result<WorkspaceSession, String> {
-        let mut ready = gaps::test_finding()?;
-        ready.id = "finding:test:ready".to_string();
-        if let Some(gap) = ready.canonical_gap.as_mut() {
-            gap.id = "gap:test:ready".to_string();
-        }
-        ready.probe.id = crate::domain::ProbeId("probe:test:ready".to_string());
-        ready.probe.location = crate::domain::SourceLocation::new("src/checkout.rs", 12, 5);
-
-        let mut exposed_python = gaps::test_finding()?;
-        exposed_python.id = "finding:test:exposed-python".to_string();
-        if let Some(gap) = exposed_python.canonical_gap.as_mut() {
-            gap.id = "gap:test:exposed-python".to_string();
-        }
-        exposed_python.probe.id = crate::domain::ProbeId("probe:test:exposed-python".to_string());
-        exposed_python.probe.location = crate::domain::SourceLocation::new("src/cart.py", 7, 1);
-        exposed_python.class = crate::domain::ExposureClass::Exposed;
-        exposed_python.language = Some(crate::domain::LanguageId::Python);
-
-        let mut unready = gaps::test_finding()?;
-        unready.id = "finding:test:unready".to_string();
-        unready.canonical_gap = None;
-        unready.probe.id = crate::domain::ProbeId("probe:test:unready".to_string());
-        unready.probe.location = crate::domain::SourceLocation::new("src/checkout.rs", 30, 1);
-        unready.class = crate::domain::ExposureClass::ReachableUnrevealed;
-
-        let mut unlocalized = gaps::test_finding()?;
-        unlocalized.id = "finding:test:unlocalized".to_string();
-        if let Some(gap) = unlocalized.canonical_gap.as_mut() {
-            gap.id = "gap:test:unlocalized".to_string();
-        }
-        unlocalized.probe.id = crate::domain::ProbeId("probe:test:unlocalized".to_string());
-        unlocalized.probe.location = crate::domain::SourceLocation::new("src/limits.rs", 3, 1);
-        unlocalized.class = crate::domain::ExposureClass::NoStaticPath;
-        unlocalized.language = None;
-
-        let findings = vec![ready, exposed_python, unready, unlocalized];
-        let output = crate::app::CheckOutput {
-            value_origins: Default::default(),
-            schema_version: crate::app::CHECK_OUTPUT_SCHEMA_VERSION.to_string(),
-            harness_projections: Vec::new(),
-            tool: "ripr".to_string(),
-            mode: crate::app::Mode::Draft,
-            root: PathBuf::from("."),
-            base: None,
-            analysis_outcome: Some(outcome(
-                AnalysisOutcomeKind::CompleteWithFindings,
-                findings.len() as u64,
-                Vec::new(),
-            )?),
-            summary: crate::domain::Summary::default(),
-            findings,
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            owner_opt_outs: Vec::new(),
-            suppression: None,
-            partial_scope: None,
-            file_fact_cache: None,
-
-            analyzed_revisions: None,
-        };
-        let snapshot = Snapshot::from_output(&output, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        Ok(WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        })
-    }
-
-    fn gap_ids(document: &Value) -> Result<Vec<String>, String> {
-        document
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "list lost its items array".to_string())?
-            .iter()
-            .map(|item| {
-                item.pointer("/canonical_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| "item summary lost its identity".to_string())
-            })
-            .collect()
-    }
-
-    /// #7464: every list summary projects the commit-time repair-readiness
-    /// fact, and the projected `repair_packet_ready` bit matches the same
-    /// item's `ripr_get_gap` readiness block — so agents can sort actionable
-    /// items without one evidence call per candidate.
-    #[test]
-    fn gap_list_summaries_project_readiness_matching_get_gap() -> Result<(), String> {
-        let session = session_with_varied_findings()?;
-        let document = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if document.pointer("/selected").and_then(Value::as_u64) != Some(4) {
-            return Err(format!("varied fixture must select four items: {document}"));
-        }
-        let items = document
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "list lost its items array".to_string())?;
-        for item in items {
-            let id = item
-                .pointer("/canonical_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "item summary lost its identity".to_string())?;
-            let summary_ready = item
-                .pointer("/repair_packet_ready")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| format!("summary {id} lost its readiness projection"))?;
-            let ineligibility = item
-                .get("repair_ineligibility")
-                .ok_or_else(|| format!("summary {id} lost its ineligibility projection"))?;
-            if summary_ready != ineligibility.is_null() {
-                return Err(format!(
-                    "summary {id} must carry a null ineligibility exactly when ready: {item}"
-                ));
-            }
-            let gap = session
-                .get_gap(id, None)
-                .map_err(|failure| failure.detail)?;
-            let gap_ready = gap
-                .pointer("/item/readiness/repair_packet_ready")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| format!("gap {id} lost its readiness block"))?;
-            if summary_ready != gap_ready {
-                return Err(format!(
-                    "summary readiness ({summary_ready}) must match get_gap ({gap_ready}) for {id}"
-                ));
-            }
-        }
-        let by_id = |id: &str| {
-            items
-                .iter()
-                .find(|item| item.pointer("/canonical_id").and_then(Value::as_str) == Some(id))
-                .ok_or_else(|| format!("missing summary {id}"))
-        };
-        if by_id("gap:test:ready")?.pointer("/repair_packet_ready") != Some(&Value::Bool(true))
-            || by_id("gap:test:ready")?.get("repair_ineligibility") != Some(&Value::Null)
-        {
-            return Err(
-                "the established finding must project ready with null ineligibility".to_string(),
-            );
-        }
-        if by_id("finding:test:unready")?.pointer("/repair_packet_ready")
-            != Some(&Value::Bool(false))
-            || by_id("finding:test:unready")?
-                .pointer("/repair_ineligibility")
-                .and_then(Value::as_str)
-                != Some("discriminator_not_populated_for_language")
-        {
-            return Err(format!(
-                "the gapless finding must project the typed refusal: {}",
-                by_id("finding:test:unready")?
-            ));
-        }
-        Ok(())
-    }
-
-    /// #9604 batch G finding 29: a gap list over a partial run must disclose
-    /// the run's outcome, not read as clean. The block embeds the snapshot's
-    /// typed outcome kind, a plain label, and the limitation kinds — and stays
-    /// consistent with the snapshot resource.
-    #[test]
-    fn gap_list_discloses_the_snapshots_analysis_outcome() -> Result<(), String> {
-        let session = session_with_varied_findings()?;
-        let document = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let snapshot_id = document
-            .pointer("/snapshot_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("gap list lost its snapshot identity: {document}"))?
-            .to_string();
-        let snapshot = session
-            .snapshot_document(&snapshot_id)
-            .map_err(|failure| failure.detail)?;
-        let snapshot_kind = snapshot
-            .pointer("/outcome/kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("snapshot resource lost its outcome kind: {snapshot}"))?;
-        let list_kind = document
-            .pointer("/outcome/kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("gap list omitted the run outcome: {document}"))?;
-        if list_kind != snapshot_kind {
-            return Err(format!(
-                "gap list outcome ({list_kind}) must match the snapshot resource ({snapshot_kind})"
-            ));
-        }
-        if document
-            .pointer("/outcome/label")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(format!("gap list outcome lost its plain label: {document}"));
-        }
-        let outcome_limitations = document
-            .pointer("/outcome/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("gap list outcome lost its limitations array: {document}"))?;
-        let snapshot_limitations = snapshot
-            .pointer("/outcome/limitations")
-            .and_then(Value::as_array)
-            .map(|limitations| limitations.len())
-            .unwrap_or(0);
-        if outcome_limitations.len() != snapshot_limitations {
-            return Err(format!(
-                "gap list carried {} outcome limitations where the snapshot carries {snapshot_limitations}",
-                outcome_limitations.len()
-            ));
-        }
-        Ok(())
-    }
-
-    /// #13280: a committed zero-item snapshot that examined no behavior says
-    /// `not_analyzed` and not clean in the gap list too; complete-clean,
-    /// worktree and nonempty-but-filtered-to-zero lists never do.
-    #[test]
-    fn gap_list_says_not_analyzed_only_for_a_committed_empty_scope_snapshot() -> Result<(), String>
-    {
-        let list = |session: &WorkspaceSession, filter: &GapListFilter| {
-            session
-                .list_gaps(
-                    None,
-                    GapListWindow::default(),
-                    filter,
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| failure.detail)
-        };
-        for kind in [
-            AnalysisOutcomeKind::NoScope,
-            AnalysisOutcomeKind::NoChangedLines,
-            AnalysisOutcomeKind::NoBehavioralCandidates,
-        ] {
-            let counts = if kind == AnalysisOutcomeKind::NoBehavioralCandidates {
-                AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 2,
-                    ..Default::default()
-                }
-            } else {
-                AnalysisOutcomeCounts::default()
-            };
-            let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-            empty.analysis_outcome = Some(AnalysisOutcome::new(
-                kind,
-                Default::default(),
-                counts,
-                Vec::new(),
-            )?);
-            let snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
-                .map_err(|failure| failure.detail)?;
-            let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-            session.last_good = Some(Arc::new(snapshot));
-            let document = list(&session, &GapListFilter::default())?;
-            assert_eq!(document["total"], json!(0), "{kind:?}: {document}");
-            assert_eq!(
-                document["outcome"]["kind"],
-                json!(kind.as_str()),
-                "{document}"
-            );
-            assert_eq!(
-                document["outcome"]["analysis_status"],
-                json!("not_analyzed"),
-                "{kind:?} list must say not_analyzed: {document}"
-            );
-            assert_eq!(document["outcome"]["clean"], json!(false), "{document}");
-            // Control: the same zero-item snapshot from a worktree source
-            // keeps the pre-existing outcome shape.
-            let mut worktree = Snapshot::from_output(&empty, Some("root:sha256:test"))
-                .map_err(|failure| failure.detail)?;
-            worktree.source = RefreshSource::Worktree;
-            session.last_good = Some(Arc::new(worktree));
-            let document = list(&session, &GapListFilter::default())?;
-            assert!(
-                document["outcome"].get("analysis_status").is_none()
-                    && document["outcome"].get("clean").is_none(),
-                "a worktree snapshot must not be labeled committed-empty: {document}"
-            );
-        }
-        // Control: a complete-clean zero-item snapshot is a decision, not an
-        // unexamined scope.
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let document = list(&session, &GapListFilter::default())?;
-        assert!(
-            document["outcome"].get("analysis_status").is_none()
-                && document["outcome"].get("clean").is_none(),
-            "complete-clean must not say not_analyzed: {document}"
-        );
-        Ok(())
-    }
-
-    /// #9604 batch G finding 34: ignored-file disclosure must name the
-    /// languages the snapshot actually analyzed, not hardcode Rust.
-    #[test]
-    fn analyzed_language_label_follows_the_committed_findings() -> Result<(), String> {
-        let rust_only = vec![gaps::test_finding()?];
-        assert_eq!(analyzed_language_label(&rust_only), "Rust");
-        let mut python = gaps::test_finding()?;
-        python.language = Some(crate::domain::LanguageId::Python);
-        assert_eq!(analyzed_language_label(&[python]), "Python");
-        let mut typescript = gaps::test_finding()?;
-        typescript.language = Some(crate::domain::LanguageId::TypeScript);
-        let mixed = vec![rust_only[0].clone(), typescript];
-        assert_eq!(analyzed_language_label(&mixed), "mixed-language");
-        let no_language: Vec<crate::domain::Finding> = Vec::new();
-        assert_eq!(analyzed_language_label(&no_language), "source");
-        Ok(())
-    }
-    /// dimensions combine conjunctively, and `offset`/`limit` page the
-    /// narrowed set — while `selected` stays the full stored-selection count
-    /// and `filters` echoes the request.
-    #[test]
-    fn gap_list_filters_narrow_each_dimension_then_combine_before_paging() -> Result<(), String> {
-        let session = session_with_varied_findings()?;
-        let filtered = |filter: &GapListFilter| {
-            session
-                .list_gaps(
-                    None,
-                    GapListWindow::default(),
-                    filter,
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| failure.detail)
-        };
-        let file = |value: &str| GapListFilter {
-            file: Some(value.to_string()),
-            ..Default::default()
-        };
-        let class = |value: &str| GapListFilter {
-            class: Some(value.to_string()),
-            ..Default::default()
-        };
-        let language = |value: &str| GapListFilter {
-            language: Some(value.to_string()),
-            ..Default::default()
-        };
-        let ready = |value: bool| GapListFilter {
-            repair_ready: Some(value),
-            ..Default::default()
-        };
-
-        // One dimension at a time.
-        let cases: &[(&str, GapListFilter, &[&str])] = &[
-            ("class", class("exposed"), &["gap:test:exposed-python"]),
-            ("language", language("python"), &["gap:test:exposed-python"]),
-            (
-                "language rust",
-                language("rust"),
-                &["gap:test:ready", "finding:test:unready"],
-            ),
-            (
-                "file exact",
-                file("./src/checkout.rs"),
-                &["gap:test:ready", "finding:test:unready"],
-            ),
-            (
-                "file bare",
-                file("src/checkout.rs"),
-                &["gap:test:ready", "finding:test:unready"],
-            ),
-            (
-                "file basename",
-                file("checkout.rs"),
-                &["gap:test:ready", "finding:test:unready"],
-            ),
-            (
-                "file prefix",
-                file("src/"),
-                &[
-                    "gap:test:ready",
-                    "gap:test:exposed-python",
-                    "finding:test:unready",
-                    "gap:test:unlocalized",
-                ],
-            ),
-            (
-                "ready true",
-                ready(true),
-                &[
-                    "gap:test:ready",
-                    "gap:test:exposed-python",
-                    "gap:test:unlocalized",
-                ],
-            ),
-            ("ready false", ready(false), &["finding:test:unready"]),
-        ];
-        for (name, filter, expected) in cases {
-            let document = filtered(filter)?;
-            let mut ids = gap_ids(&document)?;
-            ids.sort();
-            let mut expected = expected.to_vec();
-            expected.sort();
-            if ids != expected {
-                return Err(format!("{name} narrowed to {ids:?}, expected {expected:?}"));
-            }
-            if document.pointer("/filtered").and_then(Value::as_u64) != Some(expected.len() as u64)
-            {
-                return Err(format!("{name} lost its filtered count: {document}"));
-            }
-            if document.pointer("/selected").and_then(Value::as_u64) != Some(4) {
-                return Err(format!(
-                    "{name} must not rewrite the stored-selection count: {document}"
-                ));
-            }
-        }
-
-        // `selected` stays the budget count while `filtered` counts the
-        // narrowed set, and the request is echoed for audit.
-        let document = filtered(&file("src/checkout.rs"))?;
-        if document.pointer("/filters/file").and_then(Value::as_str) != Some("src/checkout.rs")
-            || document.pointer("/filters/class") != Some(&Value::Null)
-            || document.pointer("/filters/language") != Some(&Value::Null)
-            || document.pointer("/filters/repair_ready") != Some(&Value::Null)
-        {
-            return Err(format!("narrowed list must echo its filters: {document}"));
-        }
-
-        // Dimensions combine conjunctively.
-        let combined = filtered(&GapListFilter {
-            file: Some("src/checkout.rs".to_string()),
-            repair_ready: Some(false),
-            ..Default::default()
-        })?;
-        if gap_ids(&combined)? != vec!["finding:test:unready".to_string()] {
-            return Err(format!("combined filters must conjoin: {combined}"));
-        }
-        let combined = filtered(&GapListFilter {
-            class: Some("weakly_exposed".to_string()),
-            repair_ready: Some(true),
-            ..Default::default()
-        })?;
-        if gap_ids(&combined)? != vec!["gap:test:ready".to_string()] {
-            return Err(format!("combined filters must conjoin: {combined}"));
-        }
-
-        // An unknown value narrows to an empty disclosed page, not an error.
-        let empty = filtered(&class("bogus"))?;
-        if !gap_ids(&empty)?.is_empty()
-            || empty.pointer("/filtered").and_then(Value::as_u64) != Some(0)
-            || empty.pointer("/page/returned").and_then(Value::as_u64) != Some(0)
-            || empty.pointer("/page/has_more").and_then(Value::as_bool) != Some(false)
-            || empty.pointer("/selected").and_then(Value::as_u64) != Some(4)
-        {
-            return Err(format!(
-                "unknown filter value must be an empty disclosed page: {empty}"
-            ));
-        }
-
-        // Filter-then-page: the window walks the narrowed set, and the bound
-        // continuation resumes narrowed.
-        let first = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: 0,
-                    limit: Some(1),
-                    ..GapListWindow::default()
-                },
-                &file("src/checkout.rs"),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if first.pointer("/page/returned").and_then(Value::as_u64) != Some(1)
-            || first.pointer("/page/has_more").and_then(Value::as_bool) != Some(true)
-            || first.pointer("/page/next_offset").and_then(Value::as_u64) != Some(1)
-            || first.pointer("/filtered").and_then(Value::as_u64) != Some(2)
-        {
-            return Err(format!(
-                "first narrowed page must disclose its window: {first}"
-            ));
-        }
-        if first
-            .pointer("/continuation/next_page/arguments/file")
-            .and_then(Value::as_str)
-            != Some("src/checkout.rs")
-            || first
-                .pointer("/continuation/next_page/arguments/offset")
-                .and_then(Value::as_u64)
-                != Some(1)
-            || first
-                .pointer("/continuation/next_page/arguments/limit")
-                .and_then(Value::as_u64)
-                != Some(1)
-        {
-            return Err(format!(
-                "the bound continuation must pin the narrowed walk: {first}"
-            ));
-        }
-        let second = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: 1,
-                    limit: Some(1),
-                    ..GapListWindow::default()
-                },
-                &file("src/checkout.rs"),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if second.pointer("/page/has_more").and_then(Value::as_bool) != Some(false) {
-            return Err(format!("second narrowed page must terminate: {second}"));
-        }
-        let mut walked = gap_ids(&first)?;
-        walked.extend(gap_ids(&second)?);
-        walked.sort();
-        if walked
-            != vec![
-                "finding:test:unready".to_string(),
-                "gap:test:ready".to_string(),
-            ]
-        {
-            return Err(format!(
-                "paged walk must cover the narrowed set once: {walked:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #7464: the file matcher accepts exact, prefix, and trailing-segment
-    /// spellings across the `./` boundary, and refuses partial-segment
-    /// prefixes and empty filters.
-    #[test]
-    fn gap_file_filter_matching_is_segment_bounded() {
-        for filter in [
-            "./src/checkout.rs",
-            "src/checkout.rs",
-            "checkout.rs",
-            "./src",
-            "src",
-            "src/",
-        ] {
-            assert!(
-                gap_file_matches("./src/checkout.rs", filter),
-                "{filter} must match ./src/checkout.rs"
-            );
-        }
-        for filter in [
-            "src/check",
-            "src/checkout",
-            "checkout.r",
-            "src/other.rs",
-            "src/checkout.rs/",
-            "",
-        ] {
-            assert!(
-                !gap_file_matches("./src/checkout.rs", filter),
-                "{filter} must not match ./src/checkout.rs"
-            );
-        }
-        assert!(!gap_file_matches("./src/checkout.rs", "./src/checkout.rs/"));
-    }
-
-    /// The shared recovery owner emits a bounded failure without cutting an
-    /// executable command, even for a pathological captured root spelling.
-    #[test]
-    fn oversized_gap_item_recovery_leaves_mcp() -> Result<(), String> {
-        let mut output = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        output.root = PathBuf::from("captured repository with spaces");
-        output.base = Some("nondefault-base".to_string());
-        let recovery = gap_item_recovery(&output, RefreshSource::Worktree);
-        let document = json!({"evidence": "x".repeat(crate::mcp::MAX_RESPONSE_BYTES)});
-        let Err(failure) = bounded_document(document, &recovery) else {
-            return Err("an oversized gap item was accepted".to_string());
-        };
-        assert_eq!(failure.code, CODE_RESULT_TOO_LARGE);
-        assert!(failure.recovery.contains("--worktree --json"));
-        assert!(
-            failure
-                .recovery
-                .contains("related tests are capped per finding")
-        );
-        assert!(!failure.recovery.contains("one item through ripr_get_gap"));
-        output.root = PathBuf::from("\"\\".repeat(MAX_FAILURE_RECOVERY_BYTES));
-        let long = gap_item_recovery(&output, RefreshSource::Worktree);
-        assert_eq!(long, RECOVERY_TOO_LONG);
-        assert!(!long.contains("ripr check"));
-        assert!(long.len() <= MAX_FAILURE_RECOVERY_BYTES);
-        Ok(())
-    }
-
-    #[test]
-    fn generic_check_failure_recovery_binds_requested_root_base_and_source() -> Result<(), String> {
-        let root = std::env::temp_dir().join("captured failure root");
-        for source in [RefreshSource::Committed, RefreshSource::Worktree] {
-            let failure = check_failure(
-                &crate::core_error::CoreError::message("an untyped diagnostic"),
-                &root,
-                Some("captured-base"),
-                source,
-            );
-            assert!(failure.recovery.contains("captured failure root"));
-            assert!(failure.recovery.contains("--root "));
-            assert!(failure.recovery.contains("captured-base"));
-            assert!(failure.recovery.contains("--base "));
-            let (expected, wrong) = match source {
-                RefreshSource::Committed => ("--committed --json", "--worktree"),
-                RefreshSource::Worktree => ("--worktree --json", "--committed"),
-            };
-            assert!(failure.recovery.contains(expected), "{}", failure.recovery);
-            assert!(!failure.recovery.contains(wrong), "{}", failure.recovery);
-            let begin = failure
-                .recovery
-                .find('{')
-                .ok_or_else(|| format!("missing JSON retry: {}", failure.recovery))?;
-            let end = failure.recovery[begin..]
-                .find('}')
-                .map(|end| begin + end + 1);
-            let end = end.ok_or_else(|| format!("unfinished JSON retry: {}", failure.recovery))?;
-            let arguments: Value = serde_json::from_str(&failure.recovery[begin..end])
-                .map_err(|error| format!("invalid retry JSON: {error}"))?;
-            assert_eq!(arguments["base"], "captured-base");
-            // #13096: the retry always names its source, because an omitted
-            // source follows the tree's current state.
-            assert_eq!(arguments["source"], source.as_str());
-        }
-        Ok(())
-    }
-
-    /// #13096: a base refusal under an explicit committed request names
-    /// `source: "committed"` in every retry it prints. A base-only retry would
-    /// take the default input selection, which reads saved tracked edits on a
-    /// dirty tree and so analyzes different input than the refused request.
-    #[test]
-    fn base_refusal_retries_keep_the_requested_source() -> Result<(), String> {
-        let root = std::env::temp_dir().join("base refusal root");
-        for source in [RefreshSource::Committed, RefreshSource::Worktree] {
-            for base in [None, Some("missing-base")] {
-                let failure = check_failure(
-                    &crate::core_error::CoreError::base_unresolvable("no such ref"),
-                    &root,
-                    base,
-                    source,
-                );
-                let retries: Vec<Value> = failure
-                    .recovery
-                    .match_indices('{')
-                    .filter_map(|(begin, _)| {
-                        let end = failure.recovery[begin..].find('}')? + begin + 1;
-                        serde_json::from_str(&failure.recovery[begin..end]).ok()
-                    })
-                    .collect();
-                if retries.is_empty() {
-                    return Err(format!("no JSON retry: {}", failure.recovery));
-                }
-                for retry in retries {
-                    assert_eq!(retry["source"], source.as_str(), "{}", failure.recovery);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refused_output_recovery_preserves_root_base_and_source() -> Result<(), String> {
-        for source in [RefreshSource::Committed, RefreshSource::Worktree] {
-            for (kind, limitation_kind) in [
-                (
-                    AnalysisOutcomeKind::AnalysisFailed,
-                    AnalysisLimitationKind::ProducerFailure,
-                ),
-                (
-                    AnalysisOutcomeKind::UnsupportedInput,
-                    AnalysisLimitationKind::CombinedHunkUnsupported,
-                ),
-            ] {
-                let mut output = output(kind, 0, vec![limitation(limitation_kind)?])?;
-                output.root = std::env::temp_dir().join("refused output root");
-                output.base = Some("refused-output-base".to_string());
-                let failure = Snapshot::from_output_admitted(
-                    &output,
-                    None,
-                    &super::super::repair_admission::SeamAdmission::unevaluated(),
-                    source,
-                )
-                .err()
-                .ok_or("a refused producer outcome became a snapshot")?;
-                assert!(
-                    failure.recovery.contains("refused output root"),
-                    "{}",
-                    failure.recovery
-                );
-                assert!(
-                    failure.recovery.contains("refused-output-base"),
-                    "{}",
-                    failure.recovery
-                );
-                let expected = if source == RefreshSource::Worktree {
-                    "--worktree --json"
-                } else {
-                    "--committed --json"
-                };
-                assert!(failure.recovery.contains(expected), "{}", failure.recovery);
-                let begin = failure.recovery.find('{').ok_or("missing MCP retry")?;
-                let end = failure.recovery[begin..]
-                    .find('}')
-                    .map(|end| begin + end + 1)
-                    .ok_or("unfinished MCP retry")?;
-                let arguments: Value = serde_json::from_str(&failure.recovery[begin..end])
-                    .map_err(|error| error.to_string())?;
-                assert_eq!(arguments["source"], source.as_str());
-                if kind == AnalysisOutcomeKind::AnalysisFailed {
-                    assert_eq!(arguments["base"], "refused-output-base");
-                } else {
-                    assert_eq!(arguments["base"], "<revision>");
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// #9360: the omission disclosure pages on its own axis. A selection with
-    /// more omitted identities than one window used to render all of them
-    /// inside the non-pageable shell, so enough omissions failed the whole
-    /// listing with `result_too_large`. Now each response carries at most
-    /// [`OMITTED_WINDOW`] identities and `omitted_page` walks the rest
-    /// exactly once.
-    #[test]
-    fn omission_disclosure_pages_independently_of_items() -> Result<(), String> {
-        let session = session_with_findings(700)?;
-        let list = |omitted_offset: usize| -> Result<Value, String> {
-            session
-                .list_gaps(
-                    None,
-                    GapListWindow {
-                        limit: Some(1),
-                        omitted_offset,
-                        ..GapListWindow::default()
-                    },
-                    &GapListFilter::default(),
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| failure.detail)
-        };
-        let first = list(0)?;
-        let total = first["omitted"].as_u64().ok_or("missing omitted count")? as usize;
-        if total <= OMITTED_WINDOW {
-            return Err(format!(
-                "fixture must omit more than one window ({OMITTED_WINDOW}), got {total}"
-            ));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        let mut document = first;
-        let mut windows = 0usize;
-        loop {
-            let ids = document["omitted_items"]
-                .as_array()
-                .ok_or("omitted_items must be an array")?;
-            if ids.len() > OMITTED_WINDOW {
-                return Err(format!("window exceeded the cap: {}", ids.len()));
-            }
-            if document["omitted_page"]["returned"] != json!(ids.len()) {
-                return Err(format!("returned must count the window: {document}"));
-            }
-            for item in ids {
-                let id = item["canonical_id"].as_str().ok_or("omitted id")?;
-                if !seen.insert(id.to_string()) {
-                    return Err(format!("omitted identity repeated across windows: {id}"));
-                }
-            }
-            windows += 1;
-            let page = &document["omitted_page"];
-            match page["next_offset"].as_u64() {
-                Some(next) => {
-                    if page["has_more"] != json!(true)
-                        || document["continuation"]["next_omitted_page"]["arguments"]["omitted_offset"]
-                            != json!(next)
-                    {
-                        return Err(format!(
-                            "continuation must name the next window: {document}"
-                        ));
-                    }
-                    document = list(next as usize)?;
-                }
-                None => {
-                    if page["has_more"] != json!(false)
-                        || !document["continuation"]["next_omitted_page"].is_null()
-                    {
-                        return Err(format!("last window must close the route: {document}"));
-                    }
-                    break;
-                }
-            }
-        }
-        if seen.len() != total || windows < 2 {
-            return Err(format!(
-                "walk must cover every omission once: saw {} of {total} in {windows} windows",
-                seen.len()
-            ));
-        }
-        // A past-end window is an empty disclosed window at the echoed offset.
-        let past = list(total + 50)?;
-        if past["omitted_items"] != json!([])
-            || past["omitted_page"]["offset"] != json!(total + 50)
-            || past["omitted_page"]["has_more"] != json!(false)
-        {
-            return Err(format!("past-end window must be empty and closed: {past}"));
-        }
-        Ok(())
-    }
-
-    /// #9360 review: the omission window is byte-bound as well as
-    /// count-bound. Long canonical identities used to make a 200-entry
-    /// window outgrow the document ceiling; now the window stops at its byte
-    /// budget and the walk still covers every omission once.
-    #[test]
-    fn long_omitted_identities_are_byte_fitted_and_fully_walked() -> Result<(), String> {
-        let session = session_with_padded_findings(700, 600)?;
-        let list = |omitted_offset: usize| -> Result<Value, String> {
-            session
-                .list_gaps(
-                    None,
-                    GapListWindow {
-                        limit: Some(1),
-                        omitted_offset,
-                        ..GapListWindow::default()
-                    },
-                    &GapListFilter::default(),
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| format!("window at {omitted_offset} failed: {}", failure.detail))
-        };
-        let mut document = list(0)?;
-        let total = document["omitted"]
-            .as_u64()
-            .ok_or("missing omitted count")?;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut shortened = false;
-        loop {
-            let ids = document["omitted_items"]
-                .as_array()
-                .ok_or("omitted_items must be an array")?;
-            if ids.is_empty() {
-                return Err(format!("a window must make progress: {document}"));
-            }
-            shortened |=
-                ids.len() < OMITTED_WINDOW && document["omitted_page"]["has_more"] == json!(true);
-            for item in ids {
-                let id = item["canonical_id"].as_str().ok_or("omitted id")?;
-                if !seen.insert(id.to_string()) {
-                    return Err(format!("omitted identity repeated: {id}"));
-                }
-            }
-            match document["omitted_page"]["next_offset"].as_u64() {
-                Some(next) => {
-                    let next = usize::try_from(next).map_err(|error| error.to_string())?;
-                    document = list(next)?;
-                }
-                None => break,
-            }
-        }
-        if !shortened {
-            return Err("fixture must exercise the byte budget, not only the count cap".into());
-        }
-        if seen.len() as u64 != total {
-            return Err(format!("walk saw {} of {total} omissions", seen.len()));
-        }
-        Ok(())
-    }
-
-    /// #9360 review: each continuation route replays the whole request and
-    /// advances only its own axis. Following `next_page` keeps the requested
-    /// omission window; following `next_omitted_page` keeps the filters and
-    /// item window.
-    #[test]
-    fn continuation_routes_preserve_the_other_axis() -> Result<(), String> {
-        let session = session_with_findings(700)?;
-        let filter = GapListFilter {
-            file: Some("src".to_string()),
-            ..GapListFilter::default()
-        };
-        let document = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: 1,
-                    limit: Some(2),
-                    omitted_offset: 5,
-                    ..GapListWindow::default()
-                },
-                &filter,
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let next_page = &document["continuation"]["next_page"]["arguments"];
-        if next_page["omitted_offset"] != json!(5) || next_page["file"] != json!("src") {
-            return Err(format!(
-                "next_page lost the omission window or filter: {next_page}"
-            ));
-        }
-        let next_omitted = &document["continuation"]["next_omitted_page"]["arguments"];
-        if next_omitted["offset"] != json!(1)
-            || next_omitted["limit"] != json!(2)
-            || next_omitted["file"] != json!("src")
-            || next_omitted["snapshot_id"] != document["snapshot_id"]
-        {
-            return Err(format!(
-                "next_omitted_page lost the item window or filter: {next_omitted}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Following both opt-in routes walks each axis once, with no cross-axis
-    /// inventory replay. The expected identities come from the stored selection.
-    #[test]
-    fn independent_continuations_cover_both_axes_without_replay() -> Result<(), String> {
-        use std::collections::BTreeSet;
-
-        let session = session_with_findings(700)?;
-        let snapshot = session
-            .active_snapshot(None)
-            .map_err(|failure| failure.detail)?;
-        let expected_items: BTreeSet<String> = snapshot
-            .selection
-            .selected_ids()
-            .map(str::to_string)
-            .collect();
-        let expected_omitted: BTreeSet<String> = snapshot
-            .selection
-            .omitted
-            .iter()
-            .map(|item| item.canonical_id.clone())
-            .collect();
-        if expected_items.len() < 3 || expected_omitted.len() <= OMITTED_WINDOW {
-            return Err("fixture must cover multiple item and omission pages".into());
-        }
-        let filter = GapListFilter {
-            file: Some("src".to_string()),
-            ..GapListFilter::default()
-        };
-        let list = |args: &Value| -> Result<Value, String> {
-            if args["snapshot_id"] != json!(snapshot.snapshot_id)
-                || args["file"] != json!("src")
-                || args["limit"] != json!(2)
-                || args["independent_pages"] != json!(true)
-            {
-                return Err(format!("continuation lost a binding: {args}"));
-            }
-            let offset = args["offset"].as_u64().ok_or("missing offset")? as usize;
-            let omitted_offset = args
-                .get("omitted_offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            session
-                .list_gaps(
-                    Some(&snapshot.snapshot_id),
-                    GapListWindow {
-                        offset,
-                        omitted_offset,
-                        limit: Some(2),
-                        independent_pages: true,
-                    },
-                    &filter,
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| failure.detail)
-        };
-        let first = list(&json!({
-            "snapshot_id": snapshot.snapshot_id,
-            "file": "src",
-            "limit": 2,
-            "offset": 0,
-            "independent_pages": true,
-        }))?;
-        let mut items = BTreeSet::new();
-        let mut omitted = BTreeSet::new();
-        let collect =
-            |document: &Value, key: &str, seen: &mut BTreeSet<String>| -> Result<(), String> {
-                for entry in document[key].as_array().ok_or("missing array")? {
-                    let id = entry["canonical_id"].as_str().ok_or("missing id")?;
-                    if !seen.insert(id.to_string()) {
-                        return Err(format!("repeated {key}: {id}"));
-                    }
-                }
-                Ok(())
-            };
-        collect(&first, "items", &mut items)?;
-        collect(&first, "omitted_items", &mut omitted)?;
-        let mut item_route = first.pointer("/continuation/next_page/arguments").cloned();
-        let mut omission_route = first
-            .pointer("/continuation/next_omitted_page/arguments")
-            .cloned();
-        let mut item_pages = 0;
-        while let Some(args) = item_route {
-            let doc = list(&args)?;
-            if doc["omitted_items"] != json!([]) || doc["omitted_page"]["has_more"] != json!(false)
-            {
-                return Err(format!("item continuation replayed omissions: {doc}"));
-            }
-            collect(&doc, "items", &mut items)?;
-            item_route = doc.pointer("/continuation/next_page/arguments").cloned();
-            item_pages += 1;
-            if item_pages > expected_items.len() {
-                return Err("item walk did not terminate".into());
-            }
-        }
-        let mut omission_pages = 0;
-        while let Some(args) = omission_route {
-            let doc = list(&args)?;
-            if doc["items"] != json!([]) || doc["page"]["has_more"] != json!(false) {
-                return Err(format!("omission continuation replayed items: {doc}"));
-            }
-            collect(&doc, "omitted_items", &mut omitted)?;
-            omission_route = doc
-                .pointer("/continuation/next_omitted_page/arguments")
-                .cloned();
-            omission_pages += 1;
-            if omission_pages > expected_omitted.len() {
-                return Err("omission walk did not terminate".into());
-            }
-        }
-        if item_pages == 0
-            || omission_pages == 0
-            || items != expected_items
-            || omitted != expected_omitted
-        {
-            return Err(format!(
-                "walk coverage mismatch: items {} / {}, omissions {} / {}",
-                items.len(),
-                expected_items.len(),
-                omitted.len(),
-                expected_omitted.len()
-            ));
-        }
-        let changed = session_with_findings(701)?;
-        let failure = changed
-            .list_gaps(
-                Some(&snapshot.snapshot_id),
-                GapListWindow {
-                    independent_pages: true,
-                    ..GapListWindow::default()
-                },
-                &filter,
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .err()
-            .ok_or("stale pin accepted")?;
-        if failure.code != CODE_STALE_SNAPSHOT {
-            return Err(format!("wrong stale refusal: {failure:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn independent_omission_route_uses_filtered_end_and_respects_envelope() -> Result<(), String> {
-        let session = session_with_findings(700)?;
-        let snapshot = session
-            .active_snapshot(None)
-            .map_err(|failure| failure.detail)?;
-        let selected: std::collections::BTreeSet<&str> =
-            snapshot.selection.selected_ids().collect();
-        let file = snapshot
-            .items
-            .iter()
-            .find(|item| selected.contains(item.canonical_id.as_str()))
-            .ok_or("no selected item")?
-            .file
-            .clone();
-        let filter = GapListFilter {
-            file: Some(file),
-            ..GapListFilter::default()
-        };
-        let window = GapListWindow {
-            limit: Some(1),
-            independent_pages: true,
-            ..GapListWindow::default()
-        };
-        let page = session
-            .list_gaps(
-                Some(&snapshot.snapshot_id),
-                window,
-                &filter,
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let filtered = page["filtered"].as_u64().ok_or("missing filtered count")?;
-        if filtered == 0 || filtered >= selected.len() as u64 {
-            return Err(format!(
-                "fixture must select a strict nonempty subset: {page}"
-            ));
-        }
-        let args = &page["continuation"]["next_omitted_page"]["arguments"];
-        if args["offset"] != json!(filtered)
-            || args["file"] != json!(filter.file)
-            || args["snapshot_id"] != json!(snapshot.snapshot_id)
-            || args["independent_pages"] != json!(true)
-        {
-            return Err(format!(
-                "omission route lost filtered end or binding: {args}"
-            ));
-        }
-        let size = crate::mcp::protocol::structured_envelope_bytes(&page)?;
-        let fit = session
-            .list_gaps(Some(&snapshot.snapshot_id), window, &filter, size)
-            .map_err(|failure| format!("exact-fit envelope refused: {}", failure.detail))?;
-        let fitted_size = crate::mcp::protocol::structured_envelope_bytes(&fit)?;
-        if fitted_size > size {
-            return Err("fitted envelope exceeded budget".into());
-        }
-        match session.list_gaps(
-            Some(&snapshot.snapshot_id),
-            window,
-            &filter,
-            size.saturating_sub(1),
-        ) {
-            Ok(smaller) => {
-                let actual = crate::mcp::protocol::structured_envelope_bytes(&smaller)?;
-                if actual >= size {
-                    return Err("smaller budget admitted oversized envelope".into());
-                }
-            }
-            Err(failure) if failure.code == CODE_RESULT_TOO_LARGE => {}
-            Err(failure) => return Err(format!("unexpected boundary refusal: {failure:?}")),
-        }
-        Ok(())
-    }
-
-    /// #6021: an aggregate listing too large for one wire response degrades
-    /// to disclosed pages. The old behavior returned the whole budget-
-    /// approved document and let the tool envelope fail `result_too_large`
-    /// after approval — the approved-then-dead sequence. Now the default
-    /// call byte-fills one wire-fitting page, discloses the window, and
-    /// walking `page.next_offset` covers the selection exactly once.
-    #[test]
-    fn oversized_aggregate_listing_pages_instead_of_dying_after_budget_approval()
-    -> Result<(), String> {
-        let session = session_with_findings(700)?;
-        let document = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-
-        // The page itself must fit the wire envelope end to end, with the
-        // advertised structured copy intact: the tool declares an
-        // outputSchema, so a paged success may not drop structuredContent
-        // (#6021 review).
-        let envelope =
-            crate::mcp::protocol::tool_result(document.clone(), crate::mcp::MAX_RESPONSE_BYTES)
-                .map_err(|error| format!("paged listing must ship: {error}"))?;
-        let envelope_bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        if envelope_bytes.len() > crate::mcp::MAX_RESPONSE_BYTES {
-            return Err(format!(
-                "the paged envelope must fit the wire bound, got {} bytes",
-                envelope_bytes.len()
-            ));
-        }
-        if envelope.get("structuredContent").is_none() {
-            return Err(
-                "a paged listing must keep its structured result; the page trim must size the \
-                 double envelope, not fall back to text-only"
-                    .to_string(),
-            );
-        }
-        // A byte-filled page must actually sit at the tool document ceiling.
-        let document_bytes = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
-        if document_bytes.len() > crate::mcp::MAX_TOOL_DOCUMENT_BYTES {
-            return Err(format!(
-                "the default page must respect the tool document ceiling, got {} bytes",
-                document_bytes.len()
-            ));
-        }
-
-        let selected = document
-            .pointer("/selected")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "list lost its selected count".to_string())?;
-        let returned = document
-            .pointer("/page/returned")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "list lost its page window".to_string())?;
-        if returned == 0 || returned >= selected {
-            return Err(format!(
-                "a byte-filled page must be partial: returned {returned} of {selected}"
-            ));
-        }
-        if document.pointer("/page/has_more").and_then(Value::as_bool) != Some(true) {
-            return Err("a partial page must disclose has_more".to_string());
-        }
-        if document
-            .pointer("/page/next_offset")
-            .and_then(Value::as_u64)
-            != Some(returned)
-        {
-            return Err("next_offset must resume after the returned page".to_string());
-        }
-        if document
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .map(|items| items.len())
-            != Some(returned as usize)
-        {
-            return Err("items must carry exactly the returned page".to_string());
-        }
-        if document
-            .pointer("/continuation/next_page/tool")
-            .and_then(Value::as_str)
-            != Some("ripr_list_gaps")
-        {
-            return Err("a partial page must name the next-page route".to_string());
-        }
-        // The generated next-page route pins the snapshot identity, so a
-        // refresh between pages fails closed with stale_snapshot instead of
-        // silently mixing snapshots (#6021 review).
-        let snapshot_id = document
-            .pointer("/snapshot_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "list lost its snapshot identity".to_string())?
-            .to_string();
-        if document
-            .pointer("/continuation/next_page/arguments/snapshot_id")
-            .and_then(Value::as_str)
-            != Some(snapshot_id.as_str())
-        {
-            return Err(format!(
-                "next_page must pin the snapshot identity {snapshot_id}: {document}"
-            ));
-        }
-
-        // Walking next_offset covers the selection exactly once, in order,
-        // ending in a disclosed final page.
-        let mut seen = std::collections::BTreeSet::new();
-        let mut pages = 0usize;
-        let mut offset = 0usize;
-        loop {
-            let document = session
-                .list_gaps(
-                    None,
-                    GapListWindow {
-                        offset,
-                        limit: None,
-                        ..GapListWindow::default()
-                    },
-                    &GapListFilter::default(),
-                    crate::mcp::MAX_RESPONSE_BYTES,
-                )
-                .map_err(|failure| failure.detail)?;
-            let ids = document
-                .pointer("/items")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "page lost its items".to_string())?;
-            if ids.is_empty() {
-                return Err(format!("page at offset {offset} returned no items"));
-            }
-            for id in ids {
-                let id = id
-                    .pointer("/canonical_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "item summary lost its identity".to_string())?;
-                if !seen.insert(id.to_string()) {
-                    return Err(format!("identity {id} appeared on two pages"));
-                }
-            }
-            pages += 1;
-            match document.pointer("/page/has_more").and_then(Value::as_bool) {
-                Some(true) => {
-                    offset = document
-                        .pointer("/page/next_offset")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| "has_more without next_offset".to_string())?
-                        as usize;
-                }
-                Some(false) => break,
-                other => return Err(format!("page lost has_more: {other:?}")),
-            }
-            if pages > selected as usize {
-                return Err("paging must terminate".to_string());
-            }
-        }
-        if seen.len() != selected as usize {
-            return Err(format!(
-                "walked {} identities but the selection holds {selected}",
-                seen.len()
-            ));
-        }
-
-        // An explicit limit caps the page and is disclosed.
-        let limited = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: 0,
-                    limit: Some(1),
-                    ..GapListWindow::default()
-                },
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if limited.pointer("/page/limit").and_then(Value::as_u64) != Some(1)
-            || limited.pointer("/page/returned").and_then(Value::as_u64) != Some(1)
-            || limited.pointer("/page/has_more").and_then(Value::as_bool) != Some(true)
-        {
-            return Err(format!(
-                "an explicit limit must cap and disclose: {limited}"
-            ));
-        }
-        // An offset past the selection is an empty disclosed page, not an
-        // error, and the window echoes the requested offset rather than the
-        // clamped slice start (#6021 review).
-        let requested_offset = selected as usize + 5;
-        let beyond = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: requested_offset,
-                    limit: None,
-                    ..GapListWindow::default()
-                },
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if beyond
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .map(|items| !items.is_empty())
-            != Some(false)
-            || beyond.pointer("/page/has_more").and_then(Value::as_bool) != Some(false)
-            || beyond.pointer("/page/next_offset") != Some(&Value::Null)
-            || beyond.pointer("/page/offset").and_then(Value::as_u64)
-                != Some(requested_offset as u64)
-        {
-            return Err(format!(
-                "an offset past the selection must be an empty final page echoing the request: {beyond}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #6021: below the wire ceiling the default listing still ships the
-    /// whole selection in one page — the small-workspace contract is
-    /// unchanged apart from the added page disclosure.
-    #[test]
-    fn fitting_listing_ships_whole_with_a_closed_page_window() -> Result<(), String> {
-        let session = session_with_findings(3)?;
-        let document = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        if document.pointer("/selected").and_then(Value::as_u64) != Some(3)
-            || document
-                .pointer("/items")
-                .and_then(Value::as_array)
-                .map(|items| items.len())
-                != Some(3)
-        {
-            return Err(format!("small selection must ship whole: {document}"));
-        }
-        if document.pointer("/page/has_more").and_then(Value::as_bool) != Some(false)
-            || document.pointer("/page/next_offset") != Some(&Value::Null)
-            || document.pointer("/page/returned").and_then(Value::as_u64) != Some(3)
-        {
-            return Err(format!(
-                "a complete listing must close its window: {document}"
-            ));
-        }
-        let envelope = crate::mcp::protocol::tool_result(document, crate::mcp::MAX_RESPONSE_BYTES)
-            .map_err(|error| format!("small listing must ship: {error}"))?;
-        if envelope.get("structuredContent").is_none() {
-            return Err("a fitting listing must keep structuredContent".to_string());
-        }
-        Ok(())
-    }
-
-    /// #9895: the refusal recovery names what the caller can change. A
-    /// shell that overflows only because of the echoed filter value names
-    /// the filter; a shell that overflows on its own keeps the snapshot
-    /// identity route.
-    #[test]
-    fn list_gaps_overflow_recovery_names_the_shrinkable_cause() -> Result<(), String> {
-        let session = session_with_findings(2)?;
-        // An empty page at a past-end offset with no filter echo IS the
-        // no-echo shell probe: its envelope sizes every later comparison.
-        let shell_probe = session
-            .list_gaps(
-                None,
-                GapListWindow {
-                    offset: 10,
-                    limit: None,
-                    ..GapListWindow::default()
-                },
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let shell_envelope = crate::mcp::protocol::structured_envelope_bytes(&shell_probe)
-            .map_err(|error| error.to_string())?;
-        // A budget the no-echo shell fits with slack to spare: only the
-        // echoed filter can push the with-filter shell past it.
-        let filter_budget = shell_envelope + 64;
-        let huge_echo = GapListFilter {
-            file: Some("x".repeat(4_000)),
-            ..GapListFilter::default()
-        };
-        let filter_refusal: AttemptFailure = match session.list_gaps(
-            None,
-            GapListWindow::default(),
-            &huge_echo,
-            filter_budget,
-        ) {
-            Ok(value) => {
-                return Err(format!(
-                    "a 4000-character filter echo must overflow the {filter_budget}-byte budget: {value}"
-                ));
-            }
-            Err(failure) => failure,
-        };
-        if filter_refusal.code != CODE_RESULT_TOO_LARGE
-            || filter_refusal.recovery != RECOVERY_GAP_LIST_FILTER_TOO_LARGE
-        {
-            return Err(format!(
-                "filter-driven overflow must name the filter: {filter_refusal:?}"
-            ));
-        }
-        // No filter echo at all: a budget a few bytes below the same shell
-        // refuses with the identity route, because nothing caller-side can
-        // shrink the disclosure. (The probe's past-end offset renders one
-        // byte longer than the default window's, hence the margin.)
-        let identity_refusal = match session.list_gaps(
-            None,
-            GapListWindow::default(),
-            &GapListFilter::default(),
-            shell_envelope.saturating_sub(4),
-        ) {
-            Ok(value) => {
-                return Err(format!(
-                    "a budget below the empty shell must refuse: {value}"
-                ));
-            }
-            Err(failure) => failure,
-        };
-        if identity_refusal.code != CODE_RESULT_TOO_LARGE
-            || identity_refusal.recovery != RECOVERY_GAP_LIST_IDENTITY_ROUTE
-        {
-            return Err(format!(
-                "shell-driven overflow must keep the identity route: {identity_refusal:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #9895 review: the document-branch attribution charges the same
-    /// `reserve` margin the page budget charges. A shell that fits raw at
-    /// the zero offset but overflows once the echoed window gains a digit
-    /// (a past-end offset renders longer than the zero-page shell probe) is
-    /// still echo-driven and must name the filter, not the identity route.
-    /// The reserve-only negative control — shell plus reserve over the
-    /// ceiling, the final rendered document under it — must keep shipping.
-    #[test]
-    fn document_branch_attribution_charges_the_page_metadata_reserve() -> Result<(), String> {
-        let session = session_with_findings(2)?;
-        let window = |offset: usize| GapListWindow {
-            offset,
-            limit: None,
-            ..GapListWindow::default()
-        };
-        let echo = |len: usize| GapListFilter {
-            file: Some("x".repeat(len)),
-            ..GapListFilter::default()
-        };
-        let refuses_at_offset_zero = |len: usize| -> Result<bool, String> {
-            match session.list_gaps(None, window(0), &echo(len), crate::mcp::MAX_RESPONSE_BYTES) {
-                Ok(_) => Ok(false),
-                Err(failure) if failure.code == CODE_RESULT_TOO_LARGE => Ok(true),
-                Err(failure) => Err(format!("unexpected refusal: {failure:?}")),
-            }
-        };
-        // Largest echo whose zero-offset page still ships: the document
-        // guard measures the raw document against MAX_TOOL_DOCUMENT_BYTES,
-        // and the envelope stays clear (the double envelope only exceeds the
-        // wire budget well above the document ceiling), so the search edge
-        // sits exactly at the document ceiling.
-        let (mut low, mut high) = (0usize, 70_000usize);
-        while low < high {
-            let mid = (low + high).div_ceil(2);
-            if refuses_at_offset_zero(mid)? {
-                high = mid - 1;
-            } else {
-                low = mid;
-            }
-        }
-        let edge_echo = low;
-        if session
-            .list_gaps(
-                None,
-                window(0),
-                &echo(edge_echo),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .is_err()
-        {
-            return Err("the edge echo must still ship at offset zero".to_string());
-        }
-        // One more window digit (offset ten renders two digits) pushes the
-        // final document past the ceiling; without the echo the shell fits
-        // with reserve to spare, so the attribution must name the filter.
-        let metadata_refusal = match session.list_gaps(
-            None,
-            window(10),
-            &echo(edge_echo),
-            crate::mcp::MAX_RESPONSE_BYTES,
-        ) {
-            Ok(value) => {
-                return Err(format!(
-                    "the echoed window metadata must tip the edge echo over: {value}"
-                ));
-            }
-            Err(failure) => failure,
-        };
-        if metadata_refusal.code != CODE_RESULT_TOO_LARGE
-            || metadata_refusal.recovery != RECOVERY_GAP_LIST_FILTER_TOO_LARGE
-        {
-            return Err(format!(
-                "echo-driven document overflow must name the filter: {metadata_refusal:?}"
-            ));
-        }
-        // Reserve-only negative control: 255 fewer echo bytes leave the
-        // shell plus reserve under the ceiling even though the shell alone
-        // is within 256 bytes of it; the widest window echo (20 digits)
-        // must still ship.
-        let reserve_echo = edge_echo.saturating_sub(255);
-        if session
-            .list_gaps(
-                None,
-                window(usize::MAX),
-                &echo(reserve_echo),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .is_err()
-        {
-            return Err(
-                "reserve exhaustion alone must not refuse: the rendered document fits".to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    /// #7768: the pager's structured-envelope fit decision runs on the
-    /// caller's id-aware budget. One byte below the empty-page envelope
-    /// (the minimum page) refuses typed with the current snapshot bound;
-    /// one byte below the whole listing bisects to a smaller structured
-    /// page with its continuation intact instead of shipping an envelope
-    /// the wire must replace.
-    #[test]
-    fn list_gaps_honors_the_id_aware_envelope_budget() -> Result<(), String> {
-        let session = session_with_findings(4)?;
-        let whole = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let whole_items = whole
-            .pointer("/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "whole listing lost its items".to_string())?
-            .len();
-        let snapshot_id = whole["snapshot_id"]
-            .as_str()
-            .ok_or("whole listing lost its snapshot identity")?
-            .to_string();
-        let no_match = GapListFilter {
-            file: Some("src/no-such-file.rs".to_string()),
-            ..GapListFilter::default()
-        };
-        let empty = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &no_match,
-                crate::mcp::MAX_RESPONSE_BYTES,
-            )
-            .map_err(|failure| failure.detail)?;
-        let empty_bytes = crate::mcp::protocol::structured_envelope_bytes(&empty)
-            .map_err(|error| error.to_string())?;
-        let refusal = session.list_gaps(None, GapListWindow::default(), &no_match, empty_bytes - 1);
-        let checked: Result<(), String> = match refusal {
-            Ok(value) => Err(format!(
-                "a budget below the empty page must refuse typed: {value}"
-            )),
-            Err(failure) => {
-                if failure.code != CODE_RESULT_TOO_LARGE
-                    || !failure.detail.contains("even one page")
-                    || !failure.detail.contains(&(empty_bytes - 1).to_string())
-                    || failure
-                        .data
-                        .pointer("/current_snapshot_id")
-                        .and_then(Value::as_str)
-                        != Some(snapshot_id.as_str())
-                {
-                    return Err(format!(
-                        "the empty-page refusal lost its typed shape or identity: {failure:?}"
-                    ));
-                }
-                Ok(())
-            }
-        };
-        checked?;
-        let whole_bytes = crate::mcp::protocol::structured_envelope_bytes(&whole)
-            .map_err(|error| error.to_string())?;
-        let truncated = session
-            .list_gaps(
-                None,
-                GapListWindow::default(),
-                &GapListFilter::default(),
-                whole_bytes - 1,
-            )
-            .map_err(|failure| {
-                format!("a one-byte-narrower budget must still page: {failure:?}")
-            })?;
-        let returned = truncated
-            .pointer("/page/returned")
-            .and_then(Value::as_u64)
-            .ok_or("truncated page lost its window")?;
-        if returned == 0
-            || returned as usize >= whole_items
-            || truncated.pointer("/page/has_more").and_then(Value::as_bool) != Some(true)
-            || truncated.pointer("/page/next_offset").is_none()
-            || truncated
-                .pointer("/items")
-                .and_then(Value::as_array)
-                .is_none()
-        {
-            return Err(format!(
-                "the truncated page must make progress and disclose the window: {truncated}"
-            ));
-        }
-        let truncated_bytes = crate::mcp::protocol::structured_envelope_bytes(&truncated)
-            .map_err(|error| error.to_string())?;
-        if truncated_bytes > whole_bytes - 1 {
-            return Err(format!(
-                "the truncated page must fit the narrowed budget: {truncated_bytes} > {}",
-                whole_bytes - 1
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn snapshot_resource_binds_identity_and_typed_outcome() -> Result<(), String> {
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let current = session
-            .last_good
-            .as_ref()
-            .ok_or_else(|| "missing snapshot".to_string())?
-            .snapshot_id
-            .clone();
-        let document = session
-            .snapshot_document(&current)
-            .map_err(|failure| failure.detail)?;
-        if document.pointer("/schema_version").and_then(Value::as_str)
-            != Some(SNAPSHOT_SCHEMA_VERSION)
-        {
-            return Err(format!("snapshot resource lost its schema: {document}"));
-        }
-        if document.pointer("/snapshot_id").and_then(Value::as_str) != Some(current.as_str()) {
-            return Err("snapshot resource lost its identity".to_string());
-        }
-        if document.pointer("/outcome/kind").and_then(Value::as_str) != Some("complete_no_findings")
-        {
-            return Err(format!(
-                "snapshot resource lost the typed outcome: {document}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_item_fails_closed_and_never_fabricates_evidence() -> Result<(), String> {
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        expect_code(session.get_gap("gap:missing", None), CODE_ITEM_NOT_FOUND)?;
-        Ok(())
-    }
-
-    #[test]
-    fn session_document_projects_attempt_state_and_built_in_profile() -> Result<(), String> {
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let document = session.session_document(&SessionProfile::built_in());
-        if document.pointer("/attempt_state").and_then(Value::as_str) != Some("completed") {
-            return Err(format!("completed session state drifted: {document}"));
-        }
-        if document
-            .pointer("/profile/project_config")
-            .and_then(Value::as_str)
-            != Some("built_in_defaults")
-        {
-            return Err(format!(
-                "built-in profile must disclose its defaults posture: {document}"
-            ));
-        }
-        if document.pointer("/profile/support").and_then(Value::as_str) != Some("built_in_defaults")
-        {
-            return Err(format!(
-                "built-in profile lost its support fact: {document}"
-            ));
-        }
-        let limitations = document
-            .pointer("/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session lost its limitations".to_string())?;
-        let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-        if !text.contains("no workspace ripr.toml was loaded") {
-            return Err(format!(
-                "a defaults session must disclose the missing config: {text}"
-            ));
-        }
-        if document
-            .pointer("/last_completed_snapshot/snapshot_id")
-            .is_none()
-        {
-            return Err("session lost its last completed snapshot identity".to_string());
-        }
-        if document.pointer("/analysis_outcome/kind").is_none() {
-            return Err("session lost its typed analysis outcome".to_string());
-        }
-        let profile = SessionProfile::built_in();
-        if profile.languages.is_empty() {
-            return Err("built-in profile must name at least one language".to_string());
-        }
-        Ok(())
-    }
-
-    /// #6825: the session profile resolves the workspace's own
-    /// configuration, so a Python-enabled workspace discloses `loaded` with
-    /// its config identity and the enabled language — never a rust-only
-    /// built-in default.
-    #[test]
-    fn session_profile_resolves_the_workspace_configuration() -> Result<(), String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!(
-            "ripr-mcp-profile-resolve-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-
-        // No config: built-in defaults (no python markers in an empty root).
-        let defaults = SessionProfile::resolve(Some(&root));
-        if defaults.languages != vec!["rust".to_string()]
-            || defaults.posture != SessionConfigPosture::BuiltInDefaults
-        {
-            return Err(format!(
-                "a config-less empty root must keep built-in defaults: {defaults:?}"
-            ));
-        }
-        let document =
-            crate::mcp::workspace::WorkspaceSession::default().session_document(&defaults);
-        let limitations = document
-            .pointer("/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session lost its limitations".to_string())?;
-        let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-        if !text.contains("no workspace ripr.toml was loaded") {
-            return Err(format!("defaults posture must be disclosed: {text}"));
-        }
-
-        // A python-enabled workspace: loaded posture with the config
-        // identity and the enabled language. Python-only (#4252): a build
-        // without `lang-python` refuses the enabled language at load, so
-        // the loaded posture is not observable there.
-        #[cfg(feature = "lang-python")]
-        {
-            std::fs::write(
-                root.join("ripr.toml"),
-                "[languages]\nenabled = [\"python\"]\n",
-            )
-            .map_err(|error| error.to_string())?;
-            let loaded = SessionProfile::resolve(Some(&root));
-            match &loaded.posture {
-                SessionConfigPosture::Loaded { identity }
-                    if identity.starts_with("fnv1a64:") && loaded.languages == vec!["python"] => {}
-                other => {
-                    return Err(format!(
-                        "a python-enabled workspace must project loaded with its language: {other:?}"
-                    ));
-                }
-            }
-            let document =
-                crate::mcp::workspace::WorkspaceSession::default().session_document(&loaded);
-            if document.pointer("/profile/config_identity").is_none() {
-                return Err(format!(
-                    "a loaded profile must publish its config identity: {document}"
-                ));
-            }
-            let limitations = document
-                .pointer("/limitations")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "session lost its limitations".to_string())?;
-            let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-            if text.contains("could not be loaded") || !text.contains("re-resolves") {
-                return Err(format!(
-                    "a loaded profile must carry only the startup-freshness disclosure: {text}"
-                ));
-            }
-        }
-
-        // A present but unparseable config: detected-not-loaded, refresh
-        // fails closed with config_invalid.
-        std::fs::write(root.join("ripr.toml"), "not valid toml =\n")
-            .map_err(|error| error.to_string())?;
-        let detected = SessionProfile::resolve(Some(&root));
-        if detected.posture != SessionConfigPosture::DetectedNotLoaded
-            || detected.languages != vec!["rust".to_string()]
-        {
-            return Err(format!(
-                "an unparseable ripr.toml must project detected-not-loaded: {detected:?}"
-            ));
-        }
-        let document =
-            crate::mcp::workspace::WorkspaceSession::default().session_document(&detected);
-        let limitations = document
-            .pointer("/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session lost its limitations".to_string())?;
-        let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-        if !text.contains("config_invalid") {
-            return Err(format!(
-                "detected-not-loaded must name the refresh failure: {text}"
-            ));
-        }
-
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    #[test]
-    fn failure_detail_is_bounded_and_documents_carry_schema() -> Result<(), String> {
-        let long = "x".repeat(MAX_FAILURE_DETAIL_CHARS * 2);
-        let failure = AttemptFailure::new(CODE_ANALYSIS_FAILED, long, "retry");
-        if failure.detail.chars().count() > MAX_FAILURE_DETAIL_CHARS + 1 {
-            return Err(format!(
-                "failure detail was not bounded: {}",
-                failure.detail.len()
-            ));
-        }
-        let document = failure.document(REFRESH_SCHEMA_VERSION);
-        if document.pointer("/schema_version").and_then(Value::as_str)
-            != Some(REFRESH_SCHEMA_VERSION)
-            || document.pointer("/failure/code").and_then(Value::as_str)
-                != Some(CODE_ANALYSIS_FAILED)
-        {
-            return Err(format!("failure document lost its contract: {document}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Result<(), String> {
-        // A cancel notification does not stop a running attempt: it still
-        // commits as completed. Only transport teardown abandons an attempt
-        // before commit (#5254 item 2).
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let document = refresh_document(&session);
-        let limitations = document
-            .pointer("/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "refresh document lost its limitations".to_string())?;
-        let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-        if !text.contains("still commits as a completed snapshot")
-            || !text.contains("only transport teardown abandons an attempt before it commits")
-        {
-            return Err(format!("cancel/commit limitations drifted: {text}"));
-        }
-        if text.contains("is never committed as a completed snapshot") {
-            return Err(format!("false never-committed claim remained: {text}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refresh_limitations_contain_no_internal_issue_references() -> Result<(), String> {
-        use crate::mcp::agent_facing_text_tests::assert_agent_text_has_no_internal_issue_or_adr_references;
-        let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let document = refresh_document(&session);
-        let limitations = document
-            .pointer("/limitations")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "refresh document lost its limitations".to_string())?;
-        let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-        assert_agent_text_has_no_internal_issue_or_adr_references(&text)
-    }
-
-    #[test]
-    fn refresh_document_reports_failure_without_dropping_last_known_good() -> Result<(), String> {
-        let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        let failure = AttemptFailure::new(CODE_ANALYSIS_FAILED, "producer hiccup", "retry");
-        session.last_failure = Some(failure);
-        let document = refresh_document(&session);
-        if document.pointer("/attempt/state").and_then(Value::as_str) != Some("failed") {
-            return Err(format!("failed attempt state drifted: {document}"));
-        }
-        if document
-            .pointer("/attempt/failure/code")
-            .and_then(Value::as_str)
-            != Some(CODE_ANALYSIS_FAILED)
-        {
-            return Err("failed attempt lost its typed failure".to_string());
-        }
-        if document.pointer("/last_known_good/snapshot_id").is_none() {
-            return Err("a failed refresh must not drop the last-known-good snapshot".to_string());
-        }
-        if document.pointer("/snapshot/snapshot_id").is_none() {
-            return Err("the committed snapshot summary must survive a later failure".to_string());
-        }
-        Ok(())
-    }
-
-    /// #5995: the refresh analyzes only the committed default-branch diff.
-    /// On a dirty tracked file it reports `no_scope` with zero findings
-    /// while `ripr check --worktree` and an LSP session both report the
-    /// finding — so the refresh result and the workspace status must carry
-    /// the producer's unanalyzed-working-tree fact as a typed scope
-    /// disclosure naming the `--worktree` route, and must stay silent on a
-    /// clean tracked tree. Without it, `no_scope` reads as all-clear.
-    #[test]
-    fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(), String> {
-        let mut dirty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        // The issue's shape verbatim: `no_scope` with every count zero.
-        dirty.analysis_outcome = Some(AnalysisOutcome::new(
-            AnalysisOutcomeKind::NoScope,
-            Default::default(),
-            AnalysisOutcomeCounts::default(),
-            Vec::new(),
-        )?);
-        dirty.unanalyzed_working_tree = true;
-        let snapshot =
-            Snapshot::from_output(&dirty, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        assert!(
-            snapshot.scope.uncommitted_edits,
-            "the producer fact must bind onto the snapshot"
-        );
-        let session = WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        };
-
-        let refresh = refresh_document(&session);
-        // The audit's silent-staleness case: an uncommitted edit the analysis
-        // cannot see is a top-level `false`, with the worktree re-check named.
-        if refresh["fresh_for_working_tree"] != json!(false)
-            || refresh["verify"]["mcp"]["arguments"]["source"] != "worktree"
-        {
-            return Err(format!(
-                "a dirty-tree committed refresh must say it is not fresh: {refresh}"
-            ));
-        }
-        if refresh.pointer("/scope/analyzed").and_then(Value::as_str)
-            != Some("committed default-branch diff")
-        {
-            return Err(format!(
-                "refresh must disclose the analyzed scope: {refresh}"
-            ));
-        }
-        if refresh
-            .pointer("/scope/uncommitted_edits")
-            .and_then(Value::as_str)
-            != Some("outside this analysis")
-        {
-            return Err(format!(
-                "refresh must disclose the excluded edits: {refresh}"
-            ));
-        }
-        let note = refresh
-            .pointer("/scope/note")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("scope disclosure must name the repair route: {refresh}"))?;
-        if !note.contains("--worktree") {
-            return Err(format!(
-                "scope note must name `ripr check --worktree`: {note}"
-            ));
-        }
-
-        let status = session.session_document(&SessionProfile::built_in());
-        if status.pointer("/scope/analyzed").and_then(Value::as_str)
-            != Some("committed default-branch diff")
-        {
-            return Err(format!("status must disclose the analyzed scope: {status}"));
-        }
-        if !status
-            .pointer("/scope/note")
-            .and_then(Value::as_str)
-            .is_some_and(|note| note.contains("--worktree"))
-        {
-            return Err(format!(
-                "status scope note must name the worktree route: {status}"
-            ));
-        }
-
-        // A clean tracked tree carries no exclusion to disclose.
-        let clean = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-        if !refresh_document(&clean)["scope"].is_null() {
-            return Err("a clean tree must not invent a scope exclusion".to_string());
-        }
-        if !clean.session_document(&SessionProfile::built_in())["scope"].is_null() {
-            return Err("a clean tree must not invent a scope exclusion".to_string());
-        }
-
-        // #5995 review: an untracked-only tree must not receive the bare
-        // `--worktree` remedy — untracked files are invisible to it (#5258).
-        // The disclosure names staging or an explicit diff instead.
-        let mut untracked_only = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        untracked_only.analysis_outcome = dirty.analysis_outcome.clone();
-        untracked_only.unanalyzed_working_tree = true;
-        untracked_only.untracked_working_tree_source_paths =
-            vec!["src/new.rs".to_string(), "src/other_new.rs".to_string()];
-        let untracked_snapshot = Snapshot::from_output(&untracked_only, Some("root:sha256:test"))
-            .map_err(|f| f.detail)?;
-        let untracked_session = WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(untracked_snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: RefreshSource::Committed,
-            desired_source_defaulted: false,
-            superseded_order: std::collections::VecDeque::new(),
-        };
-        let untracked_refresh = refresh_document(&untracked_session);
-        let note = untracked_refresh
-            .pointer("/scope/note")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                format!("untracked disclosure must carry a note: {untracked_refresh}")
-            })?;
-        if !note.contains("staged and unstaged tracked edits only") {
-            return Err(format!(
-                "an untracked tree must bound the worktree remedy: {note}"
-            ));
-        }
-        if !note.contains("stage them") {
-            return Err(format!(
-                "an untracked tree must name the staging remedy: {note}"
-            ));
-        }
-        let files = untracked_refresh
-            .pointer("/scope/untracked_edits/files")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                format!("untracked disclosure must name the files: {untracked_refresh}")
-            })?;
-        if files.len() != 2 {
-            return Err(format!(
-                "the disclosure must name both untracked files: {files:?}"
-            ));
-        }
-        if untracked_refresh
-            .pointer("/scope/untracked_edits/total")
-            .and_then(Value::as_u64)
-            != Some(2)
-        {
-            return Err(format!(
-                "untracked disclosure must carry the total: {untracked_refresh}"
-            ));
-        }
-
-        Ok(())
-    }
-
-    /// #5995 review: the scope facts change what the served documents
-    /// disclose, so two otherwise identical snapshots with different
-    /// exclusions must not share a snapshot identity.
-    #[test]
-    fn snapshot_identity_distinguishes_excluded_edit_facts() -> Result<(), String> {
-        let no_scope_outcome = AnalysisOutcome::new(
-            AnalysisOutcomeKind::NoScope,
-            Default::default(),
-            AnalysisOutcomeCounts::default(),
-            Vec::new(),
-        )?;
-        let mut clean = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        clean.analysis_outcome = Some(no_scope_outcome.clone());
-        let mut dirty = clean.clone();
-        dirty.unanalyzed_working_tree = true;
-        let clean_snapshot =
-            Snapshot::from_output(&clean, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        let dirty_snapshot =
-            Snapshot::from_output(&dirty, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        if clean_snapshot.snapshot_id == dirty_snapshot.snapshot_id {
-            return Err(
-                "two snapshots differing only in the excluded-edit facts must not share an id"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn portable_snapshot_identity_ignores_the_concrete_root() -> Result<(), String> {
-        let first = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        let second = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        let one = Snapshot::from_output(&first, Some("root:sha256:one")).map_err(|f| f.detail)?;
-        let two = Snapshot::from_output(&second, Some("root:sha256:two")).map_err(|f| f.detail)?;
-        if one.snapshot_id != two.snapshot_id {
-            return Err(
-                "equivalent roots must preserve one portable snapshot identity".to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn related_test_totals_change_snapshot_identity_without_changing_rows() -> Result<(), String> {
-        let mut before = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        let mut finding = gaps::test_finding()?;
-        finding.related_tests = vec![finding.related_tests[0].clone(); 8];
-        finding.related_tests_matched_total = Some(12);
-        before.findings.push(finding);
-        let mut after = before.clone();
-        after.findings[0].related_tests_matched_total = Some(13);
-        let twelve =
-            Snapshot::from_output(&before, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        let thirteen =
-            Snapshot::from_output(&after, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        assert_eq!(twelve.items.len(), 1);
-        assert_eq!(thirteen.items.len(), 1);
-        assert_eq!(
-            twelve.items[0].evidence_core["related_tests"],
-            thirteen.items[0].evidence_core["related_tests"]
-        );
-        assert_eq!(
-            twelve.items[0].evidence_bytes,
-            thirteen.items[0].evidence_bytes
-        );
-        assert_ne!(
-            twelve.items[0].evidence_sha256,
-            thirteen.items[0].evidence_sha256
-        );
-        assert_ne!(twelve.snapshot_id, thirteen.snapshot_id);
-        Ok(())
-    }
-
-    /// #7357: identical producer output captured under the committed and the
-    /// saved-worktree source must never share a snapshot identity, the
-    /// committed identity stays the unchanged pre-source payload, and a
-    /// worktree snapshot discloses its limits and refuses repair readiness.
-    #[test]
-    fn worktree_source_tags_identity_and_withholds_repair_claims() -> Result<(), String> {
-        let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        equal.findings.push(gaps::test_finding()?);
-        let committed = Snapshot::from_output(&equal, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        let admission = super::super::repair_admission::SeamAdmission::withheld(
-            &equal.findings,
-            super::super::repair_admission::SEAM_WORKTREE_SOURCE,
-            &worktree_card_withheld_detail("test: agreement not evaluated"),
-        );
-        let worktree = Snapshot::from_output_admitted(
-            &equal,
-            Some("root:sha256:test"),
-            &admission,
-            RefreshSource::Worktree,
-        )
-        .map_err(|failure| failure.detail)?;
-        assert_eq!(worktree.source, RefreshSource::Worktree);
-        assert_eq!(committed.source, RefreshSource::Committed);
-        assert_eq!(committed.items.len(), worktree.items.len());
-        assert_ne!(
-            committed.snapshot_id, worktree.snapshot_id,
-            "equal findings under different sources must not share an identity"
-        );
-        // The committed payload carries no source key, so existing committed
-        // identities do not move.
-        let outcome_digest = committed.outcome.semantic_digest()?;
-        let expected = json!({
-            "outcome_digest": outcome_digest,
-            "items": committed.items.iter().map(|item| item.canonical_id.as_str()).collect::<Vec<_>>(),
-            "evidence": committed.items.iter().map(|item| item.evidence_sha256.as_str()).collect::<Vec<_>>(),
-            "scope": committed.scope.identity_key(),
-        });
-        let bytes = serde_json::to_vec(&expected).map_err(|error| error.to_string())?;
-        assert_eq!(
-            committed.snapshot_id,
-            format!("snapshot:sha256:{}", sha256_hex(&bytes))
-        );
-        let scope = scope_disclosure(&worktree).ok_or("a worktree snapshot always discloses")?;
-        assert_eq!(scope["consumed_source_commitment"], "not_established");
-        assert_eq!(scope["repair_cards"], "withheld");
-        assert_eq!(scope["uncommitted_edits"], "saved tracked edits included");
-        assert!(
-            scope["analyzed"]
-                .as_str()
-                .is_some_and(|analyzed| analyzed.starts_with("saved tracked-worktree diff"))
-        );
-        assert!(scope_disclosure(&committed).is_none());
-        assert!(
-            worktree
-                .items
-                .iter()
-                .all(|item| !item.repair_readiness.ready
-                    && item.repair_readiness.ineligibility.is_some()),
-            "no worktree item is repair ready"
-        );
-        assert!(worktree.card_producers.is_none());
-        Ok(())
-    }
-
-    fn refusal_inputs(
-        language: crate::domain::LanguageId,
-        producer_head: Option<&str>,
-        findings_digest: &[u8],
-        inventory_digest: &[u8],
-    ) -> Result<
-        (
-            crate::app::CheckOutput,
-            crate::analysis::consumed_source::ConsumedRustSources,
-            super::super::repair_card::SeamInventory,
-        ),
-        String,
-    > {
-        let mut out = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        let mut finding = crate::mcp::gaps::test_finding()?;
-        finding.language = Some(language);
-        out.findings = vec![finding];
-        out.analyzed_revisions = producer_head.map(|head| crate::analysis::AnalyzedRevisions {
-            head_commit: Some(head.to_string()),
-            ..Default::default()
-        });
-        let mut findings = crate::analysis::consumed_source::ConsumedRustSources::default();
-        findings.record(Path::new("src/lib.rs"), Some(findings_digest));
-        let mut inventory_sources =
-            crate::analysis::consumed_source::ConsumedRustSources::default();
-        inventory_sources.record(Path::new("src/lib.rs"), Some(inventory_digest));
-        let inventory = super::super::repair_card::SeamInventory {
-            repository_head: "head-a".to_string(),
-            candidate_seams: Vec::new(),
-            completeness: Default::default(),
-            config: crate::config::RiprConfig::default(),
-            consumed_sources: inventory_sources,
-        };
-        Ok((out, findings, inventory))
-    }
-
-    /// #7357: the committed custody decision itself, with the agreement Ok so
-    /// the dirty-Rust rule is the only thing that can withhold.
-    #[test]
-    fn committed_refusal_dirty_rust_rule_is_isolated_from_the_agreement() -> Result<(), String> {
-        use crate::domain::LanguageId::{Python, Rust};
-        let reason = |language, head, dirty: Result<Vec<String>, String>| {
-            let (out, findings, inventory) = refusal_inputs(language, head, b"a", b"a")?;
-            Ok::<_, String>(committed_over_uncommitted_refusal(
-                &out,
-                &findings,
-                &inventory,
-                || dirty,
-            ))
-        };
-        // Agreement Ok, a dirty Rust path: withheld by the dirty rule's own text.
-        let dirty = reason(Rust, Some("head-a"), Ok(vec!["src/h.rs".to_string()]))?
-            .ok_or("a dirty Rust path must withhold")?;
-        if !dirty.contains("uncommitted Rust source or test files") || !dirty.contains("src/h.rs") {
-            return Err(format!("unexpected dirty reason: {dirty}"));
-        }
-        // An unestablishable list fails closed.
-        let failed = reason(Rust, Some("head-a"), Err("git failed".to_string()))?
-            .ok_or("an unestablishable dirty list must withhold")?;
-        if !failed.contains("could not be established")
-            || committed_withheld_remedy(&failed).contains("Commit the uncommitted")
-        {
-            return Err(format!("unexpected probe-failure reason: {failed}"));
-        }
-        // Rust findings and no dirty path: no withholding.
-        if reason(Rust, Some("head-a"), Ok(Vec::new()))?.is_some() {
-            return Err("a clean Rust checkout must not withhold".to_string());
-        }
-        // An unobserved producer head is not compared.
-        if reason(Rust, None, Ok(Vec::new()))?.is_some() {
-            return Err("an unobserved head is not a mismatch".to_string());
-        }
-        // A producer head that differs from the inventory's withholds.
-        let moved =
-            reason(Rust, Some("head-b"), Ok(Vec::new()))?.ok_or("a moved head must withhold")?;
-        if moved != COMMITTED_HEAD_MOVED_REASON
-            || committed_withheld_remedy(&moved).contains("Commit the uncommitted")
-        {
-            return Err(format!("the head remedy must be a plain refresh: {moved}"));
-        }
-        // Non-Rust findings never consult the dirty list.
-        let (out, findings, inventory) = refusal_inputs(Python, Some("head-a"), b"a", b"a")?;
-        let consulted = std::cell::Cell::new(false);
-        let python = committed_over_uncommitted_refusal(&out, &findings, &inventory, || {
-            consulted.set(true);
-            Ok(vec!["src/h.rs".to_string()])
-        });
-        if python.is_some() || consulted.get() {
-            return Err("non-Rust findings must not consult the dirty-Rust list".to_string());
-        }
-        // No findings never consult it either.
-        let (mut out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-        out.findings.clear();
-        let none = committed_over_uncommitted_refusal(&out, &findings, &inventory, || {
-            consulted.set(true);
-            Ok(vec!["src/h.rs".to_string()])
-        });
-        if none.is_some() || consulted.get() {
-            return Err("no findings must not consult the dirty-Rust list".to_string());
-        }
-        // The agreement still names a moved consumed path first.
-        let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"b")?;
-        let moved_path =
-            committed_over_uncommitted_refusal(&out, &findings, &inventory, || Ok(Vec::new()))
-                .ok_or("a moved consumed path must withhold")?;
-        if !moved_path.contains("src/lib.rs") || !moved_path.contains("changed between") {
-            return Err(format!("the owner must name the moved path: {moved_path}"));
-        }
-        Ok(())
-    }
-
-    /// #7357: an established consumed-source commitment is load-bearing
-    /// snapshot identity; absent, the payload is the unchanged worktree one.
-    #[test]
-    fn established_custody_commitment_is_load_bearing_snapshot_identity() -> Result<(), String> {
-        let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        equal.findings.push(gaps::test_finding()?);
-        let snapshot = Snapshot::from_output(&equal, Some("root:sha256:test"))
-            .map_err(|failure| failure.detail)?;
-        let id = |commitment: Option<&str>| {
-            snapshot_identity(
-                &snapshot.outcome,
-                &snapshot.items,
-                &snapshot.scope,
-                RefreshSource::Worktree,
-                commitment,
-            )
-        };
-        let none = id(None)?;
-        let one = id(Some("sha256:one"))?;
-        let two = id(Some("sha256:two"))?;
-        assert_ne!(none, one, "an established commitment must move identity");
-        assert_ne!(one, two, "different commitments must not share identity");
-        assert_eq!(one, id(Some("sha256:one"))?, "identity is deterministic");
-        Ok(())
-    }
-
-    #[test]
-    fn portable_snapshot_identity_survives_distinct_absolute_checkouts() -> Result<(), String> {
-        // #5254 item 6: the same finding content committed from two checkouts
-        // at different absolute roots must share one snapshot identity, since
-        // every served file renders root-relative. Absolute host paths in
-        // evidence would fork the identity per checkout. Host-native roots
-        // (no filesystem touch) so the pin holds on every host.
-        let one_root = std::env::temp_dir().join("ripr-portable-one");
-        let two_root = std::env::temp_dir().join("ripr-portable-two");
-        let mut first = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        first.root = one_root.clone();
-        let mut first_finding = gaps::test_finding()?;
-        first_finding.probe.location.file = one_root.join("src/lib.rs");
-        first_finding.related_tests[0].file = one_root.join("tests/checkout.rs");
-        first.findings.push(first_finding);
-
-        let mut second = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        second.root = two_root.clone();
-        let mut second_finding = gaps::test_finding()?;
-        second_finding.probe.location.file = two_root.join("src/lib.rs");
-        second_finding.related_tests[0].file = two_root.join("tests/checkout.rs");
-        second.findings.push(second_finding);
-
-        let one = Snapshot::from_output(&first, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        let two = Snapshot::from_output(&second, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        if one.snapshot_id != two.snapshot_id {
-            return Err(format!(
-                "distinct checkouts must share one portable snapshot identity: {} vs {}",
-                one.snapshot_id, two.snapshot_id
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Result<(), String>
-    {
-        let mut before = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        let mut finding = gaps::test_finding()?;
-        finding.recommended_next_step = Some("assert boundary a".to_string());
-        before.findings.push(finding);
-        let before_snapshot =
-            Snapshot::from_output(&before, Some("root:sha256:test")).map_err(|f| f.detail)?;
-
-        let mut after = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
-        let mut finding = gaps::test_finding()?;
-        finding.recommended_next_step = Some("assert boundary b".to_string());
-        after.findings.push(finding);
-        let after_snapshot =
-            Snapshot::from_output(&after, Some("root:sha256:test")).map_err(|f| f.detail)?;
-
-        let before_id = before_snapshot.snapshot_id.clone();
-        let after_id = after_snapshot.snapshot_id.clone();
-        let mut lengths = Vec::new();
-        for snapshot in [before_snapshot, after_snapshot] {
-            assert_eq!(
-                snapshot.items.len(),
-                1,
-                "the snapshot must contain evidence"
-            );
-            let mut original_items = snapshot
-                .findings
-                .iter()
-                // Same root the `output()` shell commits with, so the
-                // re-projection reproduces the committed bytes exactly.
-                .map(|finding| GapItem::from_finding(finding, Path::new(".")))
-                .collect::<Result<Vec<_>, _>>()?;
-            for item in &mut original_items {
-                let bytes = serde_json::to_vec(&item.evidence_core).map_err(|e| e.to_string())?;
-                item.evidence_bytes = bytes.len();
-                item.evidence_sha256 = sha256_hex(&bytes);
-                lengths.push(bytes.len());
-            }
-            let original_id = snapshot_identity(
-                &snapshot.outcome,
-                &original_items,
-                &snapshot.scope,
-                RefreshSource::Committed,
-                None,
-            )?;
-            assert_eq!(snapshot.snapshot_id, original_id.as_str());
-
-            let session = WorkspaceSession {
-                in_flight: false,
-                last_good: Some(Arc::new(snapshot)),
-                last_failure: None,
-                workspace_failure: None,
-                repairs: std::collections::BTreeMap::new(),
-                superseded_attempts: std::collections::BTreeMap::new(),
-                desired_base: None,
-                desired_source: RefreshSource::Committed,
-                desired_source_defaulted: false,
-                superseded_order: std::collections::VecDeque::new(),
-            };
-            let item = original_items
-                .first()
-                .ok_or_else(|| "the original item oracle must not be empty".to_string())?;
-            let document = session
-                .get_gap(&item.canonical_id, Some(original_id.as_str()))
-                .map_err(|f| f.detail)?;
-            assert_eq!(document, item.document(original_id.as_str()));
-        }
-        assert_eq!(lengths.len(), 2);
-        assert_eq!(
-            lengths[0], lengths[1],
-            "the changed evidence has equal length"
-        );
-        assert_ne!(before_id, after_id);
-        Ok(())
-    }
-
-    #[test]
-    fn reserved_failure_vocabulary_stays_named() -> Result<(), String> {
-        for code in RESERVED_FAILURE_CODES {
-            if code.is_empty() || code.contains(' ') {
-                return Err(format!("reserved code is not a wire token: {code}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// #9190: an explicit-base committed refresh names the analyzed base in
-    /// `scope` even when the worktree is clean.
-    #[test]
-    fn explicit_base_scope_disclosure_on_clean_committed_snapshot() -> Result<(), String> {
-        let mut snapshot = Snapshot::from_output(
-            &output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?,
-            Some("root:sha256:test"),
-        )
-        .map_err(|failure| failure.detail)?;
-        assert!(scope_disclosure(&snapshot).is_none());
-        snapshot.base = Some("trunk".to_string());
-        let disclosure = scope_disclosure(&snapshot).ok_or("explicit base must disclose")?;
-        assert_eq!(disclosure.get("analyzed_base"), Some(&json!("trunk")));
-        assert_eq!(
-            disclosure.get("uncommitted_edits"),
-            Some(&json!("outside this analysis"))
-        );
-        Ok(())
-    }
-
-    /// #7467 review: gitignored exclusions ride the snapshot identity and
-    /// are disclosed even when no tracked or untracked edit exists.
-    #[test]
-    fn ignored_only_exclusions_change_identity_and_are_disclosed() -> Result<(), String> {
-        let snap = |paths: &[&str]| -> Result<Snapshot, String> {
-            let mut out = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-            out.ignored_working_tree_source_paths = paths.iter().map(|p| p.to_string()).collect();
-            Snapshot::from_output(&out, Some("root:sha256:test")).map_err(|f| f.detail)
-        };
-        let a = snap(&["src/gen_a.rs"])?;
-        let b = snap(&["src/gen_b.rs"])?;
-        let a2 = snap(&["src/gen_a.rs"])?;
-        let none = snap(&[])?;
-        assert_ne!(a.snapshot_id, b.snapshot_id, "different ignored sets");
-        assert_eq!(
-            a.snapshot_id, a2.snapshot_id,
-            "identical sets keep identity"
-        );
-        assert_ne!(a.snapshot_id, none.snapshot_id);
-        assert!(scope_disclosure(&none).is_none());
-        let disclosure = scope_disclosure(&a).ok_or("ignored-only must disclose")?;
-        let text = disclosure.to_string();
-        assert!(text.contains("src/gen_a.rs"), "{text}");
-        assert!(text.contains("not analyzed"), "{text}");
-        assert!(text.contains("git add -f"), "{text}");
-        // Dirty + untracked + ignored keeps both exclusions disclosed.
-        let mut out = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-        out.unanalyzed_working_tree = true;
-        out.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
-        out.ignored_working_tree_source_paths = vec!["src/gen_a.rs".to_string()];
-        let both = Snapshot::from_output(&out, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        let both = scope_disclosure(&both).ok_or("dirty must disclose")?;
-        assert!(both.pointer("/untracked_edits/files").is_some(), "{both}");
-        assert_eq!(
-            both.pointer("/ignored_edits/total"),
-            Some(&json!(1)),
-            "{both}"
-        );
-        out.untracked_working_tree_source_paths.clear();
-        let dirty = Snapshot::from_output(&out, Some("root:sha256:test")).map_err(|f| f.detail)?;
-        let dirty = scope_disclosure(&dirty).ok_or("dirty must disclose")?;
-        assert_eq!(
-            dirty.pointer("/ignored_edits/total"),
-            Some(&json!(1)),
-            "{dirty}"
-        );
-        Ok(())
-    }
-
-    /// #11213: an empty committed snapshot says why and what to pass; a
-    /// populated or complete-clean one invents no hint.
-    #[test]
-    fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
-        for kind in [
-            AnalysisOutcomeKind::NoScope,
-            AnalysisOutcomeKind::NoChangedLines,
-            AnalysisOutcomeKind::NoBehavioralCandidates,
-        ] {
-            let counts = if kind == AnalysisOutcomeKind::NoBehavioralCandidates {
-                AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 2,
-                    ..Default::default()
-                }
-            } else {
-                AnalysisOutcomeCounts::default()
-            };
-            let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-            empty.analysis_outcome = Some(AnalysisOutcome::new(
-                kind,
-                Default::default(),
-                counts,
-                Vec::new(),
-            )?);
-            let snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
-                .map_err(|failure| failure.detail)?;
-            let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-            session.last_good = Some(Arc::new(snapshot));
-            let document = refresh_document(&session);
-            let hint = document
-                .get("empty_scope_hint")
-                .ok_or_else(|| format!("{kind:?} must carry a hint: {document}"))?;
-            let text = hint.to_string();
-            if !text.contains("default base")
-                || !text.contains("\\\"base\\\"")
-                || !text.contains("worktree")
-            {
-                return Err(format!("hint must name why, base and source: {text}"));
-            }
-            // #13096: the primary snapshot fields disclose the empty scope.
-            if document["snapshot"]["analysis_status"] != json!("not_analyzed")
-                || document["snapshot"]["clean"] != json!(false)
-            {
-                return Err(format!(
-                    "{kind:?} snapshot must say not_analyzed and not clean: {document}"
-                ));
-            }
-            let default_why = document["empty_scope_hint"]["why"].to_string();
-            if (kind == AnalysisOutcomeKind::NoBehavioralCandidates)
-                == default_why.contains("the diff is empty")
-            {
-                return Err(format!("why must match the outcome kind: {default_why}"));
-            }
-            // #13096: the last-commit retry is named only for the kinds whose
-            // default base resolved to the analyzed commit.
-            let last_commit = document["empty_scope_hint"].get("pass_base_last_commit");
-            let expected = (kind != AnalysisOutcomeKind::NoBehavioralCandidates)
-                .then(|| json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_LAST_COMMIT_RETRY_ROUTE));
-            if last_commit != expected.as_ref()
-                || last_commit.is_some_and(|route| !route.to_string().contains("HEAD~1"))
-            {
-                return Err(format!("{kind:?} last-commit retry mismatch: {document}"));
-            }
-            // #13273: a later request names a newer base and fails; the
-            // retained snapshot still analyzed the default base, so its hint
-            // must keep saying so. This is the removal control: deriving the
-            // sentence from `session.desired_base` again names `origin/main`
-            // here and fails this assertion.
-            session.desired_base = Some("origin/main".to_string());
-            session.last_failure = Some(AttemptFailure::new(
-                CODE_CONFIG_INVALID,
-                "the workspace configuration could not be loaded: malformed ripr.toml",
-                "fix ripr.toml and retry ripr_refresh",
-            ));
-            let retained = refresh_document(&session);
-            let retained_why = retained["empty_scope_hint"]["why"].to_string();
-            if retained_why.contains("origin/main") || !retained_why.contains("default base") {
-                return Err(format!(
-                    "retained default-base snapshot inherited the failed request's base: {retained_why}"
-                ));
-            }
-            // The failed request stays honest about what IT asked for and why
-            // it failed; only the retained snapshot's explanation is
-            // snapshot-first.
-            if retained.get("requested_base") != Some(&json!("origin/main")) {
-                return Err(format!(
-                    "the failed request's requested_base must stay named: {retained}"
-                ));
-            }
-            if retained.pointer("/attempt/state") != Some(&json!("failed"))
-                || retained.pointer("/attempt/failure/code") != Some(&json!(CODE_CONFIG_INVALID))
-            {
-                return Err(format!(
-                    "the typed attempt failure must survive untouched: {retained}"
-                ));
-            }
-            // #13196: the post-edit re-check follows the retained snapshot's
-            // base, never a later request's.
-            // Retained default-base snapshot (`base: None`) keeps the base-less
-            // route even though a later (failed) request named a base.
-            let retained_none = retained["verify"]["mcp"]["arguments"].clone();
-            if retained_none != json!({ "source": "worktree" }) {
-                return Err(format!(
-                    "retained default-base snapshot inherited the request base: {retained_none}"
-                ));
-            }
-            // Retained explicit-base snapshot keeps its own base in every
-            // snapshot-derived surface: the hint's cause sentence and the
-            // verify route, never the later request's.
-            let snapshot = session
-                .last_good
-                .as_mut()
-                .and_then(Arc::get_mut)
-                .ok_or("snapshot should be uniquely owned in the test")?;
-            snapshot.base = Some("snapshot-base".to_string());
-            let named = refresh_document(&session);
-            let named_why = named["empty_scope_hint"]["why"].to_string();
-            if !named_why.contains("snapshot-base") || named_why.contains("origin/main") {
-                return Err(format!(
-                    "retained explicit-base snapshot must explain its own base: {named_why}"
-                ));
-            }
-            // A snapshot analyzed against an explicit base never offers the
-            // default-base last-commit retry.
-            if named["empty_scope_hint"]
-                .get("pass_base_last_commit")
-                .is_some()
-            {
-                return Err(format!("explicit-base hint offered HEAD~1: {named}"));
-            }
-            let retained_some = named["verify"]["mcp"]["arguments"].clone();
-            if retained_some != json!({ "source": "worktree", "base": "snapshot-base" }) {
-                return Err(format!(
-                    "retained snapshot base was replaced: {retained_some}"
-                ));
-            }
-            // No last-good snapshot: no hint at all, even with a desired base
-            // pending; only the verify route falls back to the request's base.
-            let snapshot_slot = session.last_good.take();
-            let no_snapshot_doc = refresh_document(&session);
-            if no_snapshot_doc.get("empty_scope_hint").is_some() {
-                return Err(format!(
-                    "no last-good snapshot must yield no hint: {no_snapshot_doc}"
-                ));
-            }
-            let no_snapshot = no_snapshot_doc["verify"]["mcp"]["arguments"].clone();
-            if no_snapshot != json!({ "source": "worktree", "base": "origin/main" }) {
-                return Err(format!(
-                    "no-snapshot fallback lost the request base: {no_snapshot}"
-                ));
-            }
-            session.last_good = snapshot_slot;
-            session.last_failure = None;
-            if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
-                snapshot.base = None;
-            }
-        }
-        for (kind, findings) in [
-            (AnalysisOutcomeKind::CompleteNoFindings, 0),
-            (AnalysisOutcomeKind::CompleteWithFindings, 1),
-        ] {
-            let document = refresh_document(&session_with(kind, findings)?);
-            if document["snapshot"].get("analysis_status").is_some() {
-                return Err(format!(
-                    "{kind:?} must not carry analysis_status: {document}"
-                ));
-            }
-            if document.get("empty_scope_hint").is_some() {
-                return Err(format!("{kind:?} must not carry a hint: {document}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// #13096: the `ripr_workspace_status` session block must not present a
-    /// committed zero-item empty-scope snapshot as a bare `finding_count: 0`.
-    #[test]
-    fn session_last_completed_snapshot_says_not_analyzed_for_an_empty_scope() -> Result<(), String>
-    {
-        for kind in [
-            AnalysisOutcomeKind::NoScope,
-            AnalysisOutcomeKind::NoChangedLines,
-            AnalysisOutcomeKind::NoBehavioralCandidates,
-        ] {
-            let counts = if kind == AnalysisOutcomeKind::NoBehavioralCandidates {
-                AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 2,
-                    ..Default::default()
-                }
-            } else {
-                AnalysisOutcomeCounts::default()
-            };
-            let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
-            empty.analysis_outcome = Some(AnalysisOutcome::new(
-                kind,
-                Default::default(),
-                counts,
-                Vec::new(),
-            )?);
-            let snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
-                .map_err(|failure| failure.detail)?;
-            let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
-            session.last_good = Some(Arc::new(snapshot));
-            // Fixture construction: the retained snapshot is the zero-item
-            // committed empty-scope kind under test.
-            let retained = session.last_good.as_ref().ok_or("snapshot retained")?;
-            if retained.outcome.kind != kind || !retained.items.is_empty() {
-                return Err(format!("fixture must be an empty {kind:?} snapshot"));
-            }
-            let document = session.session_document(&SessionProfile::built_in());
-            let completed = &document["last_completed_snapshot"];
-            if completed["analysis_status"] != json!("not_analyzed")
-                || completed["clean"] != json!(false)
-                || completed["finding_count"] != json!(0)
-            {
-                return Err(format!(
-                    "{kind:?} status must say not_analyzed: {completed}"
-                ));
-            }
-        }
-        // Complete-clean zero findings is a real analysis: no disclosure.
-        let clean = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?
-            .session_document(&SessionProfile::built_in());
-        let completed = &clean["last_completed_snapshot"];
-        if completed["outcome_kind"] != json!("complete_no_findings")
-            || completed.get("analysis_status").is_some()
-            || completed.get("clean").is_some()
-        {
-            return Err(format!("complete-clean must stay undisclosed: {completed}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn failure_detail_bound_is_exact_character_counted_and_marks_truncation() {
-        let exact = "x".repeat(MAX_FAILURE_DETAIL_CHARS);
-        assert_eq!(bounded_detail(exact.clone()), exact);
-        let over = "x".repeat(MAX_FAILURE_DETAIL_CHARS + 1);
-        let truncated = bounded_detail(over);
-        assert_eq!(
-            truncated,
-            format!("{}…", "x".repeat(MAX_FAILURE_DETAIL_CHARS))
-        );
-        // The bound counts characters, not bytes: a multibyte detail at the
-        // character limit is whole, and one more character truncates cleanly.
-        let wide = "é".repeat(MAX_FAILURE_DETAIL_CHARS);
-        assert_eq!(bounded_detail(wide.clone()), wide);
-        let wide_over = bounded_detail("é".repeat(MAX_FAILURE_DETAIL_CHARS + 1));
-        assert_eq!(wide_over.chars().count(), MAX_FAILURE_DETAIL_CHARS + 1);
-        assert!(wide_over.ends_with('…'));
-        assert!(wide_over.starts_with(&wide));
-    }
-
-    #[test]
-    fn failure_recovery_bound_is_exact_byte_counted_and_never_truncated() {
-        let exact = "r".repeat(MAX_FAILURE_RECOVERY_BYTES);
-        assert_eq!(bounded_recovery(exact.clone()), exact);
-        assert_eq!(
-            bounded_recovery("r".repeat(MAX_FAILURE_RECOVERY_BYTES + 1)),
-            RECOVERY_TOO_LONG
-        );
-        // Bytes, not characters: 2049 two-byte characters are 4098 bytes.
-        assert_eq!(
-            bounded_recovery("é".repeat(MAX_FAILURE_RECOVERY_BYTES / 2 + 1)),
-            RECOVERY_TOO_LONG
-        );
-        let kept = "é".repeat(MAX_FAILURE_RECOVERY_BYTES / 2);
-        assert_eq!(bounded_recovery(kept.clone()), kept);
-        // The constructor applies both bounds and the value block carries the
-        // typed code, the bounded text and the (default empty) data object.
-        let failure = AttemptFailure::new(
-            CODE_ANALYSIS_FAILED,
-            "d".repeat(MAX_FAILURE_DETAIL_CHARS + 1),
-            "r".repeat(MAX_FAILURE_RECOVERY_BYTES + 1),
-        );
-        let value = failure.value();
-        assert_eq!(value["code"], CODE_ANALYSIS_FAILED);
-        assert_eq!(value["recovery"], RECOVERY_TOO_LONG);
-        assert_eq!(value["data"], json!({}));
-        assert!(
-            value["detail"]
-                .as_str()
-                .is_some_and(|detail| detail.ends_with('…'))
-        );
-        let with_data = failure.with_data(json!({"current_snapshot_id": "snapshot:x"}));
-        assert_eq!(
-            with_data.value()["data"]["current_snapshot_id"],
-            "snapshot:x"
-        );
-    }
-
-    #[test]
-    fn available_root_serves_the_resolved_root_and_names_a_restart_otherwise() -> Result<(), String>
-    {
-        let root = PathBuf::from("resolved-root");
-        assert_eq!(available_root(Some(&root)), Ok(root.as_path()));
-        let Err(failure) = available_root(None) else {
-            return Err("an unresolved root must not yield a path".to_string());
-        };
-        assert_eq!(failure.code, CODE_WORKSPACE_UNAVAILABLE);
-        assert!(
-            failure
-                .recovery
-                .contains("restart the server with `ripr mcp --stdio --root <repository>`"),
-            "{}",
-            failure.recovery
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn document_byte_measure_counts_compact_utf8_bytes() -> Result<(), String> {
-        let value = json!({"a": "é"});
-        // `{"a":"é"}` is nine characters and ten bytes: the wire cap is bytes.
-        assert_eq!(document_bytes(&value).map_err(|f| f.detail)?, 10);
-        assert_eq!(
-            document_bytes(&value).map_err(|f| f.detail)?,
-            value.to_string().len()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn bounded_document_admits_exactly_the_wire_cap_and_refuses_one_byte_more() -> Result<(), String>
-    {
-        let cap = crate::mcp::MAX_RESPONSE_BYTES;
-        // `{"k":""}` is eight bytes of framing around the padded value.
-        let at_cap = json!({"k": "x".repeat(cap - 8)});
-        assert_eq!(document_bytes(&at_cap).map_err(|f| f.detail)?, cap);
-        assert_eq!(
-            bounded_document(at_cap.clone(), "unused").map_err(|f| f.detail)?,
-            at_cap
-        );
-        let over = json!({"k": "x".repeat(cap - 7)});
-        let Err(failure) = bounded_document(over, "narrow the read") else {
-            return Err("a document one byte over the cap was accepted".to_string());
-        };
-        assert_eq!(failure.code, CODE_RESULT_TOO_LARGE);
-        assert_eq!(failure.recovery, "narrow the read");
-        assert_eq!(
-            failure.detail,
-            format!(
-                "document is {} bytes; the MCP response bound is {cap}",
-                cap + 1
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn committed_withheld_remedy_routes_each_reason_to_its_own_recovery() {
-        let head = committed_withheld_remedy(COMMITTED_HEAD_MOVED_REASON);
-        assert!(head.starts_with("Run ripr_refresh again once the repository head settles"));
-        let unestablished = format!("{COMMITTED_DIRTY_LIST_UNESTABLISHED} (git failed)");
-        let list = committed_withheld_remedy(&unestablished);
-        assert!(list.contains("check that git can read the repository"));
-        let dirty = committed_withheld_remedy(
-            "uncommitted Rust source or test files (src/h.rs) are read by the seam inventory and the committed findings never saw them",
-        );
-        assert!(dirty.starts_with("Commit the uncommitted Rust source or test files"));
-        assert!(dirty.contains("source `worktree`"));
-        // The head reason is matched exactly, not as a prefix.
-        let extended = format!("{COMMITTED_HEAD_MOVED_REASON} again");
-        assert!(committed_withheld_remedy(&extended).starts_with("Commit the uncommitted"));
-        let distinct = [head, list, dirty];
-        assert_eq!(
-            distinct
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            3
-        );
-    }
-
-    #[test]
-    fn card_withheld_details_embed_the_reason_and_their_own_recovery() {
-        let committed = committed_card_withheld_detail("reason-alpha");
-        assert!(committed.contains("analyzed committed content"));
-        assert!(committed.contains("(reason-alpha)"));
-        assert!(committed.contains("repair readiness and cards are withheld"));
-        assert!(committed.ends_with(committed_withheld_remedy("reason-alpha")));
-        let moved = committed_card_withheld_detail(COMMITTED_HEAD_MOVED_REASON);
-        assert!(moved.ends_with("Run ripr_refresh again once the repository head settles"));
-        let worktree = worktree_card_withheld_detail("reason-beta");
-        assert!(worktree.contains("saved tracked-worktree edits"));
-        assert!(worktree.contains("(reason-beta)"));
-        assert!(worktree.contains("repair readiness and cards are withheld"));
-        assert!(
-            worktree
-                .contains("run ripr_refresh with source `committed` for committed repair cards")
-        );
-        assert!(!worktree.contains("analyzed committed content"));
-        assert!(!committed.contains("saved tracked-worktree edits"));
-    }
-
-    #[test]
-    fn refresh_retry_arguments_name_only_the_requested_source_and_base() -> Result<(), String> {
-        let parse = |text: String| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string());
-        assert_eq!(
-            parse(refresh_retry_arguments(None, RefreshSource::Committed))?,
-            json!({"source": "committed"})
-        );
-        assert_eq!(
-            parse(refresh_retry_arguments(Some("b"), RefreshSource::Committed))?,
-            json!({"source": "committed", "base": "b"})
-        );
-        assert_eq!(
-            parse(refresh_retry_arguments(None, RefreshSource::Worktree))?,
-            json!({"source": "worktree"})
-        );
-        assert_eq!(
-            parse(refresh_retry_arguments(Some("b"), RefreshSource::Worktree))?,
-            json!({"source": "worktree", "base": "b"})
-        );
-        Ok(())
-    }
-
-    fn typed_failure(
-        error: crate::core_error::CoreError,
-        base: Option<&str>,
-        source: RefreshSource,
-    ) -> AttemptFailure {
-        let failure = check_failure(&error, Path::new("typed-root"), base, source);
-        assert_eq!(failure.code, CODE_ANALYSIS_FAILED);
-        assert!(
-            failure
-                .detail
-                .starts_with("shared check authority failed: "),
-            "{}",
-            failure.detail
-        );
-        failure
-    }
-
-    #[test]
-    fn committed_check_failures_route_by_typed_identity_and_requested_base() {
-        use crate::core_error::CoreError;
-        let committed = RefreshSource::Committed;
-        let unset = typed_failure(CoreError::base_unresolvable("no base"), None, committed);
-        assert!(unset.recovery.contains("(the detail names candidates)"));
-        // #13096: an omitted source no longer means committed, so the
-        // committed retry names its source explicitly.
-        assert!(
-            unset
-                .recovery
-                .contains(r#"{"base":"<ref>","source":"committed"}"#)
-        );
-        assert!(!unset.recovery.contains("worktree"));
-        let given = typed_failure(
-            CoreError::base_unresolvable("bad base"),
-            Some("gone"),
-            committed,
-        );
-        assert!(given.recovery.contains("a different `base`"));
-        // Omitting only `base` keeps the committed source.
-        assert!(
-            given
-                .recovery
-                .contains(r#"omit only `base` to use the default branch: {"source":"committed"}"#)
-        );
-        assert!(!given.recovery.contains("(the detail names candidates)"));
-        for base in [None, Some("b")] {
-            let unusable = typed_failure(
-                CoreError::repository_root_unusable("no repo"),
-                base,
-                committed,
-            );
-            assert!(
-                unusable
-                    .recovery
-                    .starts_with("restart the server with `ripr mcp --stdio --root <repository>`")
-            );
-            assert!(unusable.recovery.contains("then retry ripr_refresh"));
-        }
-        // Any other typed identity keeps the generic, source-bound retry.
-        let other = typed_failure(
-            CoreError::config_invalid("bad config"),
-            Some("b"),
-            committed,
-        );
-        assert!(other.recovery.starts_with("retry ripr_refresh with "));
-        assert!(other.recovery.contains("run `"));
-        assert!(!other.recovery.contains("(the detail names candidates)"));
-        assert!(!other.recovery.contains("restart the server"));
-    }
-
-    #[test]
-    fn worktree_check_failures_carry_the_worktree_source_in_every_retry() -> Result<(), String> {
-        use crate::core_error::CoreError;
-        let worktree = RefreshSource::Worktree;
-        let unset = typed_failure(CoreError::base_unresolvable("no base"), None, worktree);
-        assert!(
-            unset
-                .recovery
-                .contains(r#"{"base":"<ref>","source":"worktree"}"#)
-        );
-        let given = typed_failure(
-            CoreError::base_unresolvable("bad base"),
-            Some("gone"),
-            worktree,
-        );
-        assert!(
-            given
-                .recovery
-                .contains(r#"{"base":"<ref>","source":"worktree"}"#)
-        );
-        // Omitting only `base` keeps the worktree source.
-        assert!(
-            given
-                .recovery
-                .contains(r#"default branch: {"source":"worktree"}"#)
-        );
-        assert!(!given.recovery.contains("gone"));
-        let unusable = typed_failure(
-            CoreError::repository_root_unusable("no repo"),
-            Some("kept"),
-            worktree,
-        );
-        assert!(
-            unusable
-                .recovery
-                .starts_with("restart the server with `ripr mcp --stdio --root <repository>`")
-        );
-        assert!(
-            unusable
-                .recovery
-                .ends_with(r#"retry ripr_refresh with {"base":"kept","source":"worktree"}"#),
-            "{}",
-            unusable.recovery
-        );
-        let other = typed_failure(CoreError::config_invalid("bad config"), None, worktree);
-        assert!(other.recovery.contains("--worktree --json"));
-        Ok(())
-    }
-
-    #[test]
-    fn diagnostic_reason_vocabulary_is_the_exact_wire_spelling() {
-        let overflow = [
-            (
-                DiagnosticOverflowReason::DocumentItemLimit,
-                "document_item_limit",
-            ),
-            (
-                DiagnosticOverflowReason::WorkspaceItemLimit,
-                "workspace_item_limit",
-            ),
-            (
-                DiagnosticOverflowReason::SerializedByteLimit,
-                "serialized_byte_limit",
-            ),
-            (
-                DiagnosticOverflowReason::InlineDetailLimit,
-                "inline_detail_limit",
-            ),
-        ];
-        for (reason, wire) in overflow {
-            assert_eq!(overflow_reason_as_str(reason), wire);
-        }
-        let omitted = [
-            (OmittedDiagnosticReason::ProfileFiltered, "profile_filtered"),
-            (
-                OmittedDiagnosticReason::DocumentItemLimit,
-                "document_item_limit",
-            ),
-            (
-                OmittedDiagnosticReason::WorkspaceItemLimit,
-                "workspace_item_limit",
-            ),
-            (
-                OmittedDiagnosticReason::SerializedByteLimit,
-                "serialized_byte_limit",
-            ),
-        ];
-        for (reason, wire) in omitted {
-            assert_eq!(omitted_reason_as_str(reason), wire);
-        }
-    }
-
-    #[test]
-    fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Result<(), String>
-    {
-        use crate::domain::LanguageId::Rust;
-        // Agreeing digests and an observed matching head establish a commitment.
-        let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-        let commitment = worktree_custody(&out, &findings, &inventory)?;
-        assert!(!commitment.is_empty());
-        // No findings: nothing was bound, so no commitment is claimed.
-        let (mut none, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-        none.findings.clear();
-        let Err(reason) = worktree_custody(&none, &findings, &inventory) else {
-            return Err("an empty refresh must not claim custody".to_string());
-        };
-        assert!(reason.contains("no findings"), "{reason}");
-        // Unlike the committed path, an unobserved producer head is a refusal.
-        let (out, findings, inventory) = refusal_inputs(Rust, None, b"a", b"a")?;
-        let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
-            return Err("an unobserved head must not establish custody".to_string());
-        };
-        assert!(reason.contains("or was not observed"), "{reason}");
-        // A moved head refuses even though the source digests agree.
-        let (out, findings, inventory) = refusal_inputs(Rust, Some("head-b"), b"a", b"a")?;
-        if worktree_custody(&out, &findings, &inventory).is_ok() {
-            return Err("a moved head must not establish custody".to_string());
-        }
-        // Moved source bytes refuse and name the owner's path.
-        let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"b")?;
-        let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
-            return Err("moved source must not establish custody".to_string());
-        };
-        assert!(reason.contains("src/lib.rs"), "{reason}");
-        Ok(())
-    }
-}
+mod tests;

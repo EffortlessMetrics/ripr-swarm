@@ -1,0 +1,79 @@
+{
+  "schema_version": "0.4",
+  "tool": "ripr",
+  "ripr_version": "0.11.0",
+  "ripr_build_msrv": "1.95",
+  "root": "",
+  "profile": "source-build",
+  "status": "fail",
+  "checks": [
+    {
+      "name": "root_directory",
+      "status": "fail",
+      "evidence": "root directory does not exist at ; create the directory or pass an existing path with `--root`"
+    },
+    {
+      "name": "cargo_toml",
+      "status": "skipped",
+      "evidence": "Cargo.toml check skipped: the root directory does not exist"
+    },
+    {
+      "name": "git_repository",
+      "status": "skipped",
+      "evidence": "Git work tree check skipped: the root directory does not exist"
+    },
+    {
+      "name": "config",
+      "status": "pass",
+      "evidence": "ripr.toml not found; using built-in defaults"
+    },
+    {
+      "name": "tool_git",
+      "status": "pass",
+      "evidence": "git version 2.52.0"
+    },
+    {
+      "name": "tool_cargo",
+      "status": "skipped",
+      "evidence": "cargo check skipped: the root directory does not exist"
+    },
+    {
+      "name": "tool_rustc",
+      "status": "skipped",
+      "evidence": "rustc check skipped: the root directory does not exist"
+    }
+  ],
+  "runtime_probes": [],
+  "languages": [
+    "rust"
+  ],
+  "binary": {
+    "version": "ripr 0.11.0 (5c18a18d00e923a51e6892148c709956c534c6ee)",
+    "commit": "5c18a18d00e923a51e6892148c709956c534c6ee",
+    "commit_dirty": false,
+    "executable": "/workspace/ripr-swarm/target/debug/ripr",
+    "executable_is_cargo_build_output": true,
+    "path_ripr": null,
+    "path_ripr_is_cargo_build_output": false,
+    "path_ripr_is_running_executable": null,
+    "warnings": []
+  },
+  "config_defaults": {
+    "source_path": null,
+    "analysis_mode": "draft",
+    "lsp_seam_diagnostics": true,
+    "suppressions_path": ".ripr/suppressions.toml",
+    "bun_ub_profile_configured": false,
+    "bun_ub_test_roots": [],
+    "bun_ub_bridge_hints": null
+  },
+  "cache": {
+    "cache_dir": "target/ripr/cache",
+    "relocated_by_env": false,
+    "size_bytes": 0,
+    "size_display": "0 B",
+    "artifact_ignore": "no_artifacts",
+    "artifact_tracking": "not_checked"
+  },
+  "perl_preview": null
+}

@@ -80,6 +80,9 @@ every condition holds; anything else registers nothing.
   test-only edge), and the manifest keeps that root (`autolib` on, no moved
   `[lib] path`), leaves `[lib] doctest` on, and builds a Rust library a
   doctest can link (`lib`, `rlib`, or no `crate-type`, and not `proc-macro`).
+  In a committed-history check, the analyzed commit supplies the manifest at
+  the exact package directory. Its target settings and default features govern
+  registration, and the selected manifests bind the example’s library import.
   Without manifest authority, nothing registers.
 - The comment documents a public production function of that file: the
   first item line after it is `pub` and function qualifiers, then `fn`
@@ -149,6 +152,10 @@ package (`[lib] name`, else the package name with `-` read as `_`):
   library: a path or `use` rooted there refuses.
 - A method or associated call, and an owner with same-named rivals (whose
   identity is settled in the holding file's scopes), refuse.
+
+The same binding is required to credit a direct call in the related-test set
+(#14935). A matching function name in an unresolved path supplies no reach
+evidence, even when the example documents that function directly.
 
 ### Decisions
 
