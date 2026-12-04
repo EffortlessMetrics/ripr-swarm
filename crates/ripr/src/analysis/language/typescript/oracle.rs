@@ -1622,6 +1622,7 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_strength,
         mock_payload,
         error_payload,
+        observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -1804,6 +1805,7 @@ pub(crate) fn ava_assertion_from_expression(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2637,6 +2639,7 @@ fn assert_call_assertion(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2981,6 +2984,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -4246,6 +4250,11 @@ pub(crate) fn oracle_metadata_evidence_lines(
 /// Returns an empty `Vec` when no candidate observes an owner call or no
 /// family-matching assertions with metadata exist.
 pub(crate) fn collect_oracle_metadata_evidence_lines(
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
     probe_family: &ProbeFamily,
     candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> Vec<String> {
@@ -4269,10 +4278,625 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
 
     match strongest_assertion_with_file {
         Some((assertion, test)) => {
-            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion))
+            let mut lines = oracle_metadata_evidence_lines(
+                assertion,
+                &test.file,
+                test.evidence_line(assertion),
+            );
+            lines.extend(repair_callable_evidence(
+                assertion,
+                test,
+                owner,
+                reexport_index,
+                sources,
+                alias_map,
+                workspace_root,
+            ));
+            lines
         }
         None => Vec::new(),
     }
+}
+
+/// Resolve the selected test call before using a renamed import or namespace
+/// member in a repair. The public finding retains the production owner.
+fn repair_callable_evidence(
+    assertion: &TypeScriptAssertion,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return Vec::new();
+    };
+    let imports: Vec<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| {
+            !import.namespace
+                && !owner.commonjs_whole_function
+                && (import.imported.as_deref() == Some(owner.name.as_str())
+                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .collect();
+    let erased: std::collections::BTreeSet<_> = test
+        .type_only_import_locals
+        .iter()
+        .filter(|name| !imports.iter().any(|import| import.local == **name))
+        .cloned()
+        .collect();
+    let test_source = sources.and_then(|files| files.get(&test.file));
+    let namespaces: std::collections::BTreeSet<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace && import.imported.is_none())
+        .filter(|import| {
+            test.imports_in_file
+                .iter()
+                .filter(|other| other.local == import.local)
+                .count()
+                == 1
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .filter(|import| {
+            test.namespace_member_calls_in_file()
+                .any(|(local, member)| local == &import.local && member == &owner.name)
+                || (observed.starts_with(&format!("{}.{}(", import.local, owner.name))
+                    && test_source.is_some_and(|source| {
+                        tests_extract::namespace_repair_member_in_file(
+                            &test.file,
+                            source,
+                            import,
+                            &owner.name,
+                        )
+                    }))
+        })
+        .map(|import| import.local.clone())
+        .collect();
+    let receivers: std::collections::BTreeSet<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace && import.imported.is_none())
+        .map(|import| import.local.clone())
+        .collect();
+    let has_owner_import = !imports.is_empty()
+        || test.imports_in_file.iter().any(|import| {
+            import.namespace
+                && import.imported.is_none()
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+    let direct_callable = has_owner_import
+        && matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
+        );
+    let aliases = imports
+        .iter()
+        .filter(|import| import.local != owner.name)
+        .map(|import| import.local.clone())
+        .collect();
+    let member_name = owner.name.clone();
+    let referenced = erased.clone();
+    let (needs_binding, plain_owner_call, selected) = if !erased.is_empty()
+        || !receivers.is_empty()
+        || has_owner_import
+    {
+        parse_on_worker(&test.file, observed, move |file, text, allocator| {
+            let Ok(expr) = Parser::new(allocator, text, source_type_for(file)).parse_expression()
+            else {
+                return (true, false, None);
+            };
+            use oxc_ast_visit::{Visit, walk};
+            struct NeedsBinding<'s> {
+                receivers: &'s std::collections::BTreeSet<String>,
+                erased: &'s std::collections::BTreeSet<String>,
+                member: Option<&'s str>,
+                found: bool,
+            }
+            impl<'a> Visit<'a> for NeedsBinding<'_> {
+                fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+                fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+                    self.found |= self.erased.contains(id.name.as_str());
+                }
+                fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                    if let Some(access) = call.callee.get_member_expr() {
+                        self.found |= matches!(access.object(), Expression::Identifier(id) if self.receivers.contains(id.name.as_str()))
+                            || self.member.is_some_and(|owner| access.static_property_name().is_none_or(|name| name == owner));
+                    }
+                    if !self.found { walk::walk_call_expression(self, call); }
+                }
+            }
+            // Wrapping an unresolved receiver cannot route the suggestion back
+            // through the legacy short-name projection.
+            let mut needs = NeedsBinding {receivers: &receivers, erased: &referenced,
+                member: has_owner_import.then_some(member_name.as_str()), found: false};
+            needs.visit_expression(&expr);
+            let selected = direct_callable.then(|| selected_repair_call(
+                &expr, text, &member_name, &aliases, &receivers,
+            )).flatten();
+            let plain = selected.as_ref().is_some_and(|call|
+                call.bare && call.spelling == member_name
+            );
+            let mut other_aliases = RepairValueReads {names: &aliases, reads: Vec::new()};
+            if plain { other_aliases.visit_expression(&expr); }
+            (needs.found || selected.is_some(), !needs.found && plain && other_aliases.reads.is_empty(), selected)
+        })
+        .unwrap_or((true, false, None))
+    } else {
+        (false, false, None)
+    };
+    let stable = || {
+        sources
+            .and_then(|files| files.get(&owner.file))
+            .is_some_and(|source| related_tests::stable_repair_callable(owner, source))
+    };
+    let named_export =
+        || reexport_index.direct_named_callable_export(owner, test, alias_map, workspace_root);
+    let valid_import = |import: &TypeScriptImport| {
+        test.imports_in_file
+            .iter()
+            .filter(|other| other.local == import.local)
+            .count()
+            == 1
+            && match import.imported.as_deref() {
+                Some("default") => owner.exported_as_default,
+                Some(name) if name == owner.name => named_export(),
+                _ => false,
+            }
+    };
+    // A sole runtime binding makes every bare use of this spelling the
+    // validated import, including an assertion specialized from a table row.
+    if plain_owner_call
+        && imports
+            .iter()
+            .any(|import| import.local == owner.name && valid_import(import))
+        && stable()
+        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && test_source.is_some_and(|source| {
+            related_tests::sole_repair_binding(&test.file, source, &owner.name)
+        })
+    {
+        return repair_witness_lines(&owner.name, &owner.name, observed, selected);
+    }
+    if !needs_binding
+        && !imports.iter().any(|import| {
+            import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
+        })
+    {
+        if let Some(import) = imports.iter().find(|import| {
+            observed
+                .strip_prefix(&import.local)
+                .is_some_and(|tail| tail.starts_with('('))
+        }) && (!stable() || !valid_import(import))
+        {
+            return vec!["typescript_repair_owner_identity: unresolved".to_owned()];
+        }
+        return Vec::new();
+    }
+    let owner_names: std::collections::BTreeSet<String> = imports
+        .iter()
+        .map(|import| import.local.clone())
+        .chain(std::iter::once(owner.name.clone()))
+        .chain(namespaces.iter().cloned())
+        .collect();
+    let selected_span = selected.as_ref().map(|call| call.span);
+    let original = observed;
+    let observed = observed.to_string();
+    // A specialized row or older cache may lack an original source offset.
+    // A different call with the same text cannot stand in for that witness.
+    let bound = assertion
+        .observed_start
+        .zip(test_source)
+        .and_then(|(start, source)| {
+            let end = start.checked_add(u32::try_from(observed.len()).ok()?)?;
+            if source.get(start as usize..end as usize)? != observed {
+                return None;
+            }
+            let span = selected_span.unwrap_or(oxc_span::Span::new(0, end - start));
+            let offset = start.checked_add(span.start)?;
+            let text = span.source_text(&observed).to_string();
+            parse_on_worker(&test.file, source, move |file, source, allocator| {
+                repair_call_binding(
+                    file,
+                    source,
+                    allocator,
+                    (&text, offset),
+                    &owner_names,
+                    &erased,
+                )
+            })
+            .ok()
+            .flatten()
+        })
+        .and_then(|(local, member)| {
+            if enclosing_scope_shadows(test, &local)
+                || !stable()
+                || function_replacement::owner_function_replaced_in_file(test, owner)
+            {
+                return None;
+            }
+            match member {
+                Some(member)
+                    if member == owner.name && namespaces.contains(&local) && named_export() =>
+                {
+                    Some(format!("{local}.{member}"))
+                }
+                None if imports
+                    .iter()
+                    .any(|import| import.local == local && valid_import(import)) =>
+                {
+                    Some(local)
+                }
+                _ => None,
+            }
+        });
+    let Some(bound) = bound else {
+        return vec!["typescript_repair_owner_identity: unresolved".to_string()];
+    };
+    repair_witness_lines(&bound, &owner.name, original, selected)
+}
+
+fn repair_witness_lines(
+    bound: &str,
+    owner: &str,
+    original: &str,
+    selected: Option<SelectedRepairCall>,
+) -> Vec<String> {
+    let mut proof = vec![format!("typescript_repair_witness: {bound} = {original}")];
+    if bound != owner {
+        proof.push(format!("typescript_repair_callable: {bound}"));
+    }
+    if let Some(call) = selected.filter(|call| call.projected != original) {
+        proof.push(format!(
+            "typescript_repair_observed_call: {}",
+            call.projected
+        ));
+    }
+    proof
+}
+
+struct SelectedRepairCall {
+    span: oxc_span::Span,
+    spelling: String,
+    projected: String,
+    candidate: bool,
+    bare: bool,
+}
+
+/// Select the call whose result the assertion actually reads. Keep its span
+/// relative to the original argument so the binding check uses that same AST
+/// site in the test file. Multiple possible argument calls are ambiguous.
+fn selected_repair_call(
+    expression: &Expression<'_>,
+    source: &str,
+    owner: &str,
+    aliases: &std::collections::BTreeSet<String>,
+    receivers: &std::collections::BTreeSet<String>,
+) -> Option<SelectedRepairCall> {
+    use oxc_ast::ast::CallExpression;
+
+    let site = |call: &CallExpression<'_>| {
+        let (id, member) = static_repair_callee(call, source)?;
+        let local = id.name.as_str();
+        let spelling = member.map_or_else(|| local.to_string(), |field| format!("{local}.{field}"));
+        let candidate = match member {
+            Some(field) => receivers.contains(local) || field == owner,
+            None => local == owner || aliases.contains(local),
+        };
+        let callee = call.callee.span();
+        let tail = source.get(callee.end as usize..call.span.end as usize)?;
+        Some(SelectedRepairCall {
+            span: call.span,
+            projected: format!("{spelling}{tail}"),
+            spelling,
+            candidate,
+            bare: member.is_none(),
+        })
+    };
+    let direct_operand = |expr: &Expression<'_>| {
+        let Expression::CallExpression(inner) = expr.without_parentheses() else {
+            return None;
+        };
+        site(inner).filter(|call| call.candidate)
+    };
+    let Expression::CallExpression(outer) = expression.without_parentheses() else {
+        let mut selected = match expression.get_inner_expression() {
+            Expression::AwaitExpression(value) => direct_operand(&value.argument),
+            Expression::UnaryExpression(value) => direct_operand(&value.argument),
+            Expression::BinaryExpression(value) => {
+                match (direct_operand(&value.left), direct_operand(&value.right)) {
+                    (Some(call), None) | (None, Some(call)) => Some(call),
+                    _ => None,
+                }
+            }
+            Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
+                arrow.get_expression().and_then(direct_operand)
+            }
+            Expression::CallExpression(call) => site(call).filter(|call| call.candidate),
+            _ => None,
+        }?;
+        // The existing output rules own await, thunk, operator and typed-value
+        // semantics. Supply identity without rewriting these expressions.
+        selected.projected = source.to_owned();
+        return Some(selected);
+    };
+    let outer_site = site(outer)?;
+    if outer_site.candidate {
+        return Some(outer_site);
+    }
+    let mut calls = outer.arguments.iter().filter_map(|arg| {
+        let Expression::CallExpression(inner) = arg.as_expression()?.without_parentheses() else {
+            return None;
+        };
+        Some(inner)
+    });
+    if let Some(inner) = calls.next() {
+        // A wrapper with two call results does not select either result.
+        return if calls.next().is_some() {
+            Some(outer_site)
+        } else {
+            site(inner)
+        };
+    }
+    // A different bare call is also a candidate: its binding must be refused.
+    outer_site.bare.then_some(outer_site)
+}
+
+/// The syntax admitted for both selection and declaration resolution.
+fn static_repair_callee<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    source: &str,
+) -> Option<(&'b oxc_ast::ast::IdentifierReference<'a>, Option<&'b str>)> {
+    if call.optional {
+        return None;
+    }
+    match call.callee.without_parentheses() {
+        Expression::Identifier(id) => Some((id.as_ref(), None)),
+        Expression::StaticMemberExpression(access)
+            if !access.optional && call.type_arguments.is_none() =>
+        {
+            let Expression::Identifier(id) = &access.object else {
+                return None;
+            };
+            let member = access.property.name.as_str();
+            (access.span.source_text(source) == format!("{}.{member}", id.name))
+                .then_some((id.as_ref(), Some(member)))
+        }
+        _ => None,
+    }
+}
+
+struct RepairValueReads<'s> {
+    names: &'s std::collections::BTreeSet<String>,
+    reads: Vec<(String, oxc_span::Span)>,
+}
+impl<'a> oxc_ast_visit::Visit<'a> for RepairValueReads<'_> {
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.names.contains(id.name.as_str()) {
+            self.reads.push((id.name.to_string(), id.span));
+        }
+    }
+}
+
+/// Locate the observed call in the parsed registration body. The parser
+/// decides which side of a declaration or expression a binding belongs to.
+fn repair_call_binding(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    observed: (&str, u32),
+    owner_names: &std::collections::BTreeSet<String>,
+    erased: &std::collections::BTreeSet<String>,
+) -> Option<(String, Option<String>)> {
+    use oxc_ast::ast::{BindingIdentifier, CallExpression};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_span::Span;
+
+    struct CallTarget {
+        local: String,
+        member: Option<String>,
+    }
+
+    /// One observed call: its bound name, its span and its argument reads.
+    type CallMatch = (CallTarget, Span, Vec<(String, Span)>);
+
+    struct Calls<'s> {
+        source: &'s str,
+        observed: (&'s str, u32),
+        matches: Vec<CallMatch>,
+        erased: &'s std::collections::BTreeSet<String>,
+        owner_names: &'s std::collections::BTreeSet<String>,
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let binding = static_repair_callee(call, self.source);
+            if let Some((id, member)) = binding
+                && call.span.start == self.observed.1
+                && call.span.source_text(self.source) == self.observed.0
+            {
+                let mut reads = RepairValueReads {
+                    names: self.owner_names,
+                    reads: Vec::new(),
+                };
+                reads.visit_call_expression(call);
+                if matches!(reads.reads.as_slice(), [(_, span)] if *span == id.span) {
+                    let mut arguments = RepairValueReads {
+                        names: self.erased,
+                        reads: Vec::new(),
+                    };
+                    arguments.visit_call_expression(call);
+                    let target = CallTarget {
+                        local: id.name.to_string(),
+                        member: member.map(str::to_owned),
+                    };
+                    self.matches.push((target, id.span, arguments.reads));
+                }
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    // OXC supplies the lexical scope boundaries, including loops, catch
+    // parameters and functions. On exit only the call propagates to its
+    // ancestors. A sibling scope never contributes its lexical bindings.
+    #[derive(Default)]
+    struct Scope {
+        var_scope: bool,
+        has_binding: bool,
+        initialized_local: bool,
+        has_read: bool,
+    }
+    struct Bindings<'s> {
+        name: &'s str,
+        read: Span,
+        scopes: Vec<Scope>,
+        resolved: Option<bool>,
+    }
+    impl<'a> Visit<'a> for Bindings<'_> {
+        // Import provenance is checked against the resolved module and export.
+        // Other declarations still shadow the selected reference normally.
+        fn visit_import_declaration(&mut self, _: &oxc_ast::ast::ImportDeclaration<'a>) {}
+        // Only value-space declarations can shadow the runtime callable.
+        // OXC classifies interfaces and type aliases separately from enums,
+        // namespaces, classes and functions, which can all bind a value.
+        fn visit_declaration(&mut self, decl: &Declaration<'a>) {
+            if !decl.is_type() {
+                walk::walk_declaration(self, decl);
+            }
+        }
+        fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+        fn visit_ts_type_parameter_declaration(
+            &mut self,
+            _: &oxc_ast::ast::TSTypeParameterDeclaration<'a>,
+        ) {
+        }
+        fn enter_scope(
+            &mut self,
+            flags: oxc_syntax::scope::ScopeFlags,
+            _: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+        ) {
+            self.scopes.push(Scope {
+                var_scope: flags.is_var(),
+                ..Scope::default()
+            });
+        }
+        fn leave_scope(&mut self) {
+            if let Some(scope) = self.scopes.pop() {
+                if scope.has_read && scope.has_binding {
+                    self.resolved = Some(scope.initialized_local);
+                }
+                if let Some(parent) = self.scopes.last_mut() {
+                    parent.has_read |= scope.has_read && !scope.has_binding;
+                }
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.span == self.read
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_read = true;
+            }
+        }
+        fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'a>) {
+            if decl.declare {
+                for declarator in &decl.declarations {
+                    self.visit_binding_pattern(&declarator.id);
+                }
+            } else {
+                walk::walk_variable_declaration(self, decl);
+            }
+        }
+        fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+            // Only accept an erased-name argument when its nearest lexical
+            // binding is a concrete local initialized before this read.
+            if !decl.kind.is_var()
+                && decl.init.is_some()
+                && decl.span.end <= self.read.start
+                && let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &decl.id
+                && id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.initialized_local = true;
+            }
+            if decl.kind.is_var()
+                && decl
+                    .id
+                    .get_binding_identifiers()
+                    .iter()
+                    .any(|id| id.name == self.name)
+                && let Some(scope) = self.scopes.iter_mut().rev().find(|scope| scope.var_scope)
+            {
+                scope.has_binding = true;
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+        fn visit_function(
+            &mut self,
+            function: &Function<'a>,
+            flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            // OXC visits the function's id inside its own scope. A declaration
+            // also binds that name in the surrounding scope.
+            if function.is_declaration()
+                && let Some(id) = &function.id
+            {
+                self.visit_binding_identifier(id);
+            }
+            walk::walk_function(self, function, flags);
+        }
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            // A class expression's private id is visited before its class
+            // scope opens. It can only bind a call within the expression.
+            if matches!(expr, Expression::ClassExpression(_))
+                && !expr.span().contains_inclusive(self.read)
+            {
+                return;
+            }
+            walk::walk_expression(self, expr);
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_binding = true;
+            }
+        }
+    }
+    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+    if !parsed.errors.is_empty() {
+        return None;
+    }
+    let mut calls = Calls {
+        source,
+        observed,
+        matches: Vec::new(),
+        owner_names,
+        erased,
+    };
+    calls.visit_program(&parsed.program);
+    let [(target, read, arguments)] = calls.matches.as_slice() else {
+        return None;
+    };
+    let resolve = |name: &str, read: Span| {
+        let mut bindings = Bindings {
+            name,
+            read,
+            scopes: Vec::new(),
+            resolved: None,
+        };
+        bindings.visit_program(&parsed.program);
+        bindings.resolved
+    };
+    (resolve(&target.local, *read).is_none()
+        && arguments
+            .iter()
+            .all(|(arg, read)| resolve(arg, *read) == Some(true)))
+    .then(|| (target.local.clone(), target.member.clone()))
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a

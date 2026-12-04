@@ -1,0 +1,765 @@
+use super::{run_command, workspace_root};
+use serde_json::Value;
+use std::fs;
+
+#[test]
+fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = workspace_root().join("fixtures/typescript_vitest_wrapped_owner_call_boundary");
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    for file in ["package.json", "ripr.toml"] {
+        fs::copy(fixture.join("input").join(file), root.join(file))?;
+    }
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir(root.join("test"))?;
+    for (from, to) in [
+        ("input/src/price.ts", "src/price.ts"),
+        ("diff.patch", "diff.patch"),
+    ] {
+        let text = fs::read_to_string(fixture.join(from))?;
+        fs::write(
+            root.join(to),
+            text.replace("total: number)", "total: number, tier?: number)"),
+        )?;
+    }
+    for (import, helper, expression, expected) in [
+        (
+            "discount as d",
+            "const discount = (value: number) => value;",
+            "d(90, discount(100))",
+            None,
+        ),
+        (
+            "discount as d",
+            "const helpers = { d: Math.round };",
+            "d(90, helpers.d(100))",
+            Some("expect(d(100, helpers.d(100))).toBe(expected)"),
+        ),
+        (
+            "discount as d",
+            "const helpers = { round: Math.round };",
+            "d(90, helpers.round(100))",
+            Some("expect(d(100, helpers.round(100))).toBe(expected)"),
+        ),
+        ("discount as d", "", "d(90, d(100))", None),
+        (
+            "discount",
+            "",
+            "discount(90)",
+            Some("expect(discount(100)).toBe(expected)"),
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\n{helper}\nit('checks price', () => {{\n  expect({expression}).toBe(90);\n}});\n"
+            ),
+        )?;
+        assert_repair(root, expression, expected)?;
+    }
+    for (setup, expected) in [
+        ("const { discount } = helpers;", None),
+        ("const { round: discount } = helpers;", None),
+        ("", Some("expect(discount(100)).toBe(expected)")),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nconst helpers = {{ discount: Math.round, round: Math.round }};\nit('checks price', () => {{\n  {setup}\n  d(90);\n  expect(discount(90)).toBe(90);\n}});\n"
+            ),
+        )?;
+        assert_repair(root, setup, expected)?;
+    }
+    for (name, production) in [("discount", "d"), ("d", "discount")] {
+        for keyword in ["const", "let", "var"] {
+            let binding = format!("{keyword} {name} = Math.round;");
+            let outside = format!("{{ {binding} }} {production}(90); expect({name}(90)).toBe(90);");
+            let inside = format!("{production}(90); {{ {binding} expect({name}(90)).toBe(90); }}");
+            let before = format!("{production}(90); expect({name}(90)).toBe(90); {{ {binding} }}");
+            let nested = format!(
+                "function sibling() {{ {binding} }} {production}(90); expect({name}(90)).toBe(90);"
+            );
+            let inner_free =
+                format!("{{ {production}(90); expect({name}(90)).toBe(90); }} {{ {binding} }}");
+            for (body, shadowed) in [
+                (outside, keyword == "var"),
+                (inside, true),
+                (before, keyword == "var"),
+                (nested, false),
+                (inner_free, keyword == "var"),
+            ] {
+                check_scope_body(root, name, &body, shadowed)?;
+            }
+        }
+        for keyword in ["const", "let", "var"] {
+            for trivia in [" ", "/* local */", "\n", "// local\n"] {
+                for (setup, shadowed) in [
+                    (format!("{keyword}{trivia}{name} = Math.round;"), true),
+                    (
+                        format!(
+                            "{keyword} helper ={trivia}async function {name}(v: number) {{ return v; }};"
+                        ),
+                        false,
+                    ),
+                ] {
+                    check_declaration_case(root, name, production, &setup, shadowed)?;
+                }
+            }
+        }
+        for (declaration, shadowed) in [
+            ("type NAME = number;", false),
+            ("interface NAME { x: number }", false),
+            ("enum NAME { x }", true),
+            ("class NAME {}", true),
+            ("function NAME(value: number) { return value; }", true),
+            ("function NAME<T>(value: T): T { return value; }", true),
+            ("async function NAME(value: number) { return value; }", true),
+            ("function* NAME(value: number) { yield value; }", true),
+            (
+                "async function /* note */ * NAME<T>(value: T) { yield value; }",
+                true,
+            ),
+            ("function\n NAME(value: number) { return value; }", true),
+            (
+                "const helper = function NAME<T>(value: T) { return value; };",
+                false,
+            ),
+            ("", false),
+        ] {
+            check_declaration_case(
+                root,
+                name,
+                production,
+                &declaration.replace("NAME", name),
+                shadowed,
+            )?;
+        }
+    }
+    for (import, name) in [("discount", "discount"), ("discount as d", "d")] {
+        for (before, after, valid) in [
+            ("const Tier = 2;", "", true),
+            ("const Tier = 2; {", "}", true),
+            ("{ const Tier = 2;", "}", true),
+            ("{ const Tier = 2; }", "", false),
+            ("", "", false),
+            ("", "const Tier = 2;", false),
+            ("const Tier = 2; {", "const Tier = 3; }", false),
+        ] {
+            let body = format!("{before} expect({name}(90, Tier)).toBe(90); {after}");
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\nimport type {{ Tier }} from '../src/types';\nit('checks price', () => {{\n  {body}\n}});\n"
+                ),
+            )?;
+            let expected = format!("expect({name}(100, Tier)).toBe(expected)");
+            assert_repair(root, &body, valid.then_some(expected.as_str()))?;
+        }
+    }
+    for (imports, production, selected) in [
+        (
+            "import { discount, type discount as d } from '../src/price';",
+            "discount",
+            "d",
+        ),
+        (
+            "import { discount as d } from '../src/price';\nimport type { discount } from '../src/price';",
+            "d",
+            "discount",
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\n{imports}\nit('checks price', () => {{\n  {production}(90);\n  expect({selected}(90)).toBe(90);\n}});\n"
+            ),
+        )?;
+        assert_repair(root, imports, None)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_repair_requires_the_selected_static_owner_member()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-namespace", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    fs::write(
+        root.join("src/other.ts"),
+        "export const discount = Math.round;",
+    )?;
+    let alias = "import { discount as d } from '../src/price';";
+    let selected = "expect(pricing.discount(200)).toBe(180);";
+    let shape = Some("expect(pricing.discount(100)).toBe(expected)");
+    for (imports, module, body, expected) in [
+        ("", "price", selected, shape),
+        (alias, "price", selected, shape),
+        (
+            "",
+            "price",
+            "{ const pricing = { discount: Math.round }; } expect(pricing.discount(200)).toBe(180);",
+            shape,
+        ),
+        (
+            alias,
+            "price",
+            "{ const pricing = { discount: Math.round }; } expect(pricing.discount(200)).toBe(180);",
+            shape,
+        ),
+        (
+            alias,
+            "price",
+            "{ const pricing = { discount: Math.round }; } d(200); const inspect = (x: unknown) => x; inspect(pricing); expect(pricing.discount(200)).toBe(180);",
+            None,
+        ),
+        (
+            alias,
+            "other",
+            "d(200); expect(pricing.discount(200)).toBe(180);",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "d(200); { const pricing = { discount: Math.round }; expect(pricing.discount(200)).toBe(200); }",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "d(200); const key = 'discount'; expect(pricing[key](200)).toBe(180);",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "d(200); expect(pricing['discount'](200)).toBe(180);",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "d(200); expect(pricing.other(200)).toBe(180);",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "d(200); const other = { discount: Math.round }; expect(other.discount(200)).toBe(200);",
+            None,
+        ),
+        (
+            alias,
+            "price",
+            "pricing.discount(200); expect(pricing.discount(200)).toBe(180);",
+            shape,
+        ),
+        (
+            alias,
+            "price",
+            "expect(d(200)).toBe(180);",
+            Some("expect(d(100)).toBe(expected)"),
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\n{imports}\nimport * as pricing from '../src/{module}';\nit('checks price', () => {{ {body} }});\n"
+            ),
+        )?;
+        assert_repair(&root, body, expected)?;
+    }
+    // These calls reach the production file independently of the selected
+    // expression. Removing a rename must not license the wrong receiver.
+    for (module, body, expected) in [
+        ("other", selected, None),
+        (
+            "price",
+            "{ const pricing = { discount: Math.round }; expect(pricing.discount(200)).toBe(200); }",
+            None,
+        ),
+        (
+            "price",
+            "const key = 'discount'; expect(pricing[key](200)).toBe(180);",
+            None,
+        ),
+        (
+            "price",
+            "pricing.discount(200); expect(pricing.discount(200)).toBe(180);",
+            shape,
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ discount }} from '../src/price';\nimport * as pricing from '../src/{module}';\nit('checks price', () => {{ discount(200); {body} }});\n"
+            ),
+        )?;
+        assert_repair(&root, body, expected)?;
+    }
+    for (selected_module, selected_expression) in [
+        ("other", "pricing.discount(200)"),
+        ("price", "pricing[key](200)"),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport * as real from '../src/price';\nimport * as pricing from '../src/{selected_module}';\nit('checks price', () => {{ real.discount(200); const key = 'discount'; expect({selected_expression}).toBe(180); }});\n"
+            ),
+        )?;
+        assert_repair(&root, selected_expression, None)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_repair_verifies_the_spied_receiver_and_live_export()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-namespace-spy", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    let patch = fs::read_to_string(fixture.join("diff.patch"))?;
+    fs::write(root.join("diff.patch"), &patch)?;
+    fs::write(
+        root.join("src/other.ts"),
+        "export const discount = Math.round; export const helper = { discount };",
+    )?;
+    let price = fs::read_to_string(root.join("src/price.ts"))?;
+    let right = "import * as pricing from '../src/price';";
+    let wrong = "import * as real from '../src/price'; import * as pricing from '../src/other';";
+    let shape = Some("expect(pricing.discount(100)).toBe(expected)");
+    for alias in ["", "import { discount as d } from '../src/price';"] {
+        let check = |imports, setup, call, expected| -> Result<(), Box<dyn std::error::Error>> {
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "{alias}\nimport {{ it, expect, vi }} from 'vitest';\n{imports}\nit('checks price', () => {{ {setup} expect({call}).toBe(180); }});\n"
+                ),
+            )?;
+            assert_repair(&root, call, expected)
+        };
+        fs::write(root.join("src/price.ts"), &price)?;
+        fs::write(root.join("diff.patch"), &patch)?;
+        for (imports, setup, call, expected) in [
+            (
+                wrong,
+                "real.discount(200); const other = { discount: Math.round }; vi.spyOn(other, 'discount');",
+                "pricing.discount(200)",
+                None,
+            ),
+            (
+                wrong,
+                "real.discount(200); const other = { discount: Math.round };",
+                "other.discount(200)",
+                None,
+            ),
+            (
+                wrong,
+                "real.discount(200);",
+                "pricing.helper.discount(200)",
+                None,
+            ),
+            (
+                wrong,
+                "real.discount(200);",
+                "(pricing.discount(200))",
+                None,
+            ),
+            (
+                wrong,
+                "real.discount(200);",
+                "Math.round(pricing.discount(200))",
+                None,
+            ),
+            (
+                right,
+                "vi.spyOn(pricing, 'discount');",
+                "pricing.discount(200)",
+                shape,
+            ),
+            (
+                right,
+                "vi.spyOn(pricing, 'discount').mockReturnValue(180);",
+                "pricing.discount(200)",
+                None,
+            ),
+            (
+                right,
+                "const spy = vi.spyOn(pricing, 'discount'); const handle = spy; handle.mockReturnValue(180);",
+                "pricing.discount(200)",
+                None,
+            ),
+            (
+                right,
+                "const vi = { spyOn(obj: any, key: string) { obj[key] = Math.round; } }; vi.spyOn(pricing, 'discount');",
+                "pricing.discount(200)",
+                None,
+            ),
+        ] {
+            check(imports, setup, call, expected)?;
+        }
+        let decl = "export function discount(total: number): number {";
+        for replacement in [decl, "export let discount = (total: number): number => {"] {
+            fs::write(
+                root.join("src/price.ts"),
+                format!(
+                    "{}\nfunction reset() {{ discount = Math.round; }}\nreset();\n",
+                    price.replace(decl, replacement)
+                ),
+            )?;
+            fs::write(root.join("diff.patch"), patch.replace(decl, replacement))?;
+            check(right, "", "pricing.discount(200)", None)?;
+            check(
+                "import { discount } from '../src/price';",
+                "",
+                "discount(200)",
+                None,
+            )?;
+        }
+        let private = price.replace("export function", "function");
+        let private_patch = patch.replace("export function", "function");
+        for exports in [
+            "export { discount as publicPrice };",
+            "const other = Math.round; export { other as discount };",
+        ] {
+            fs::write(root.join("src/price.ts"), format!("{private}\n{exports}\n"))?;
+            fs::write(root.join("diff.patch"), &private_patch)?;
+            check(
+                "import {discount as candidate} from '../src/price';",
+                "",
+                "candidate(200)",
+                None,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repair_tracks_writes_to_the_exported_binding() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-export-binding", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    let price = fs::read_to_string(root.join("src/price.ts"))?;
+    let keep = "const keep = (x: number) => x === 200 ? 180 : x;";
+    for (helper, stable) in [
+        (
+            "function reset(){ (discount as typeof discount) = keep; } reset();",
+            false,
+        ),
+        (
+            "function reset(){ [(discount! as typeof keep)] = [keep]; } reset();",
+            false,
+        ),
+        (
+            "function reset(x = (discount = keep)){ let discount = 1; } reset();",
+            false,
+        ),
+        (
+            "function other(discount: number){ discount = 4; } other(1);",
+            true,
+        ),
+        (
+            "function other(amount: number){ amount = 4; } other(1);",
+            true,
+        ),
+        (
+            "function other(discount: number){ return () => { discount = 4; }; } other(1)();",
+            true,
+        ),
+    ] {
+        fs::write(
+            root.join("src/price.ts"),
+            format!("{price}\n{keep}\n{helper}\n"),
+        )?;
+        for (imports, setup, call) in [
+            (
+                "import * as pricing from '../src/price';",
+                "",
+                "pricing.discount",
+            ),
+            (
+                "import * as pricing from '../src/price'; import {discount as d} from '../src/price';",
+                "vi.spyOn(pricing, 'discount');",
+                "pricing.discount",
+            ),
+            ("import {discount as d} from '../src/price';", "", "d"),
+        ] {
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "import {{it, expect, vi}} from 'vitest';\n{imports}\nit('checks price', () => {{ {setup} expect({call}(200)).toBe(180); }});\n"
+                ),
+            )?;
+            let shape = format!("expect({call}(100)).toBe(expected)");
+            assert_repair(&root, helper, stable.then_some(shape.as_str()))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repair_uses_the_selected_call_and_keeps_class_names_private()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-selected-witness", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    let path = root.join("src/price.ts");
+    let price = fs::read_to_string(&path)?;
+    let private = "const Private = class discount { static f() { (discount as any) ||= keep; } }; Private.f();";
+    let namespace = "import * as pricing from '../src/price';";
+    let named = "import { discount } from '../src/price';";
+    for (extension, imports, body, expected) in [
+        (
+            private,
+            namespace,
+            "expect(pricing.discount(200)).toBe(180);",
+            Some("pricing.discount"),
+        ),
+        (
+            "",
+            namespace,
+            "pricing.discount(200); const discount = (x: number) => x === 200 ? 180 : x; expect(Math.round(discount(200))).toBe(180);",
+            None,
+        ),
+        (
+            "",
+            namespace,
+            "pricing.discount(200); const discount = pricing.keep; expect((discount)(200)).toBe(180);",
+            None,
+        ),
+        (
+            "",
+            namespace,
+            "pricing.discount(200); expect(Math.round(pricing.discount(200))).toBe(180);",
+            Some("pricing.discount"),
+        ),
+        (
+            "",
+            named,
+            "discount(200); expect(((discount))(200)).toBe(180);",
+            Some("discount"),
+        ),
+        (
+            "",
+            namespace,
+            "pricing.discount(200); const discount = pricing.keep; expect(discount(200)).toBe(180);",
+            None,
+        ),
+        (
+            "",
+            "import * as pricing from '../src/price'; import {keep as d} from '../src/price';",
+            "pricing.discount(200); expect(d(200)).toBe(180);",
+            None,
+        ),
+        (
+            "",
+            namespace,
+            "pricing.discount(200); expect(pricing.discount(200)).toBe(180);",
+            Some("pricing.discount"),
+        ),
+        (
+            "",
+            named,
+            "discount(200); expect(discount(200)).toBe(180);",
+            Some("discount"),
+        ),
+        (
+            "",
+            "import { discount } from '../src/price'; import * as pricing from '../src/price';",
+            "pricing.discount(200); {const discount = Math.round; discount(200);} expect(discount(200)).toBe(180);",
+            Some("discount"),
+        ),
+        (
+            "",
+            "import { discount } from '../src/price'; import * as pricing from '../src/price';",
+            "pricing.discount(200); discount(200); {const discount = Math.round; expect(discount(200)).toBe(200);}",
+            None,
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!(
+                "{price}\nexport const keep = (x: number) => x === 200 ? 180 : x;\n{extension}\n"
+            ),
+        )?;
+        for alias in ["", "import {discount as unusedOwner} from '../src/price';"] {
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "{alias}\n{imports}\nimport {{it,expect}} from 'vitest';\nit('checks price',()=>{{ {body} }});\n"
+                ),
+            )?;
+            let shape = expected.map(|name| format!("expect({name}(100)).toBe(expected)"));
+            assert_repair(&root, body, shape.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+fn check_declaration_case(
+    root: &std::path::Path,
+    name: &str,
+    production: &str,
+    setup: &str,
+    shadowed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_scope_body(
+        root,
+        name,
+        &format!("{setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);"),
+        shadowed,
+    )
+}
+
+fn check_scope_body(
+    root: &std::path::Path,
+    name: &str,
+    body: &str,
+    shadowed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expected = format!("expect({name}(100)).toBe(expected)");
+    fs::write(
+        root.join("test/price.test.ts"),
+        format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {body}\n}});\n"
+        ),
+    )?;
+    assert_repair(root, body, (!shadowed).then_some(expected.as_str()))
+}
+
+#[test]
+fn typeof_repair_uses_the_import_alias_and_ignores_property_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixtures = workspace_root().join("fixtures");
+    let fixture = fixtures.join("typescript_typeof_kind_gap");
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir(root.join("tests"))?;
+    fs::copy(
+        fixtures.join("typescript_vitest_wrapped_owner_call_boundary/input/package.json"),
+        root.join("package.json"),
+    )?;
+    for (from, to) in [
+        ("input/src/utils.ts", "src/utils.ts"),
+        ("input/ripr.toml", "ripr.toml"),
+        ("diff.patch", "diff.patch"),
+    ] {
+        fs::copy(fixture.join(from), root.join(to))?;
+    }
+    for expression in ["d(42)", "d(helpers.d(42))", "d(helpers.round(42))"] {
+        fs::write(
+            root.join("tests/utils.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ resolveValue as d }} from '../src/utils';\nconst resolveValue = (n: number) => n;\nconst helpers = {{ d: Math.round, round: Math.round }};\nit('checks', () => {{\n  expect({expression}).toBe(42);\n}});\n"
+            ),
+        )?;
+        assert_repair(
+            root,
+            expression,
+            Some("expect(d(/* an object value, e.g. {} */)).toBe(expected)"),
+        )?;
+    }
+    for alias in ["", "import { resolveValue as d } from '../src/utils';"] {
+        fs::write(
+            root.join("tests/utils.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\n{alias}\nimport * as utils from '../src/utils';\nit('checks', () => {{ expect(utils.resolveValue(42)).toBe(42); }});\n"
+            ),
+        )?;
+        assert_repair(
+            root,
+            alias,
+            Some("expect(utils.resolveValue(/* an object value, e.g. {} */)).toBe(expected)"),
+        )?;
+    }
+    Ok(())
+}
+
+fn assert_repair(
+    root: &std::path::Path,
+    expression: &str,
+    expected: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let check = |format| {
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                format,
+            ],
+        )
+    };
+    let json = check("json")?;
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let report: Value = serde_json::from_slice(&json.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert_eq!(findings.len(), 1);
+    let finding = &findings[0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{expression}");
+    assert_eq!(
+        finding["preview_actionability"]["repair_packet_ready"],
+        expected.is_some(),
+        "{expression}"
+    );
+    assert_eq!(
+        finding["typescript_preview_card"]["repair_packet_ready"],
+        expected.is_some(),
+        "{expression}"
+    );
+    let human = check("human-full")?;
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let human = String::from_utf8(human.stdout)?;
+    assert!(!human.contains("expect(resolveValue(/*"), "{human}");
+    if let Some(shape) = expected {
+        assert_eq!(
+            finding["typescript_repair_packet"]["assertion_shape"],
+            shape
+        );
+        let packet = &finding["typescript_repair_packet"];
+        assert_eq!(packet["owner"], finding["typescript_preview_card"]["owner"]);
+        assert_eq!(
+            finding["typescript_preview_card"]["repair_route"],
+            finding["preview_actionability"]["repair_route"]
+        );
+        assert!(
+            finding["preview_actionability"]["repair_route"]
+                .as_str()
+                .is_some_and(|s| s.contains(shape))
+        );
+        assert!(human.contains(shape), "{human}");
+    } else {
+        assert!(finding["typescript_repair_packet"].is_null(), "{finding}");
+        assert!(
+            !finding["evidence"].as_array().unwrap().iter().any(|e| e
+                .as_str()
+                .is_some_and(|line| line.starts_with("typescript_repair_callable: "))),
+            "{finding}"
+        );
+        assert!(!human.contains(".toBe(expected)"), "{human}");
+    }
+    Ok(())
+}

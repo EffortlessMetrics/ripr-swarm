@@ -14,7 +14,8 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // module-private class methods (#15928): an envelope written without
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "16");
+    // "17" retains the selected assertion argument offset for repair binding.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "17");
     // A stale-schema envelope: the exact bytes the pre-#11250 ("3")
     // binary wrote — same identity, valid integrity digest, older
     // schema version — sitting at the entry path the current key
