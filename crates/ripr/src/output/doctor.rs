@@ -2051,6 +2051,51 @@ fn path_under_root(root: &Path, path: &Path) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// The located manifest's path, whichever way doctor found it.
+fn cargo_toml_manifest(found: &CargoTomlFound) -> &Path {
+    match found {
+        CargoTomlFound::AtSelectedRoot(manifest)
+        | CargoTomlFound::Ancestor { manifest, .. }
+        | CargoTomlFound::Nested { manifest, .. } => manifest,
+    }
+}
+
+/// Fail evidence for a located Cargo.toml that cannot be read or is not valid
+/// TOML (#17036), or `None` when it parses. Reads through the same bounded
+/// metadata reader as the workspace probe.
+fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<String> {
+    let manifest = cargo_toml_manifest(found);
+    let shown = match found {
+        CargoTomlFound::AtSelectedRoot(_) => human_path(manifest),
+        _ => human_path(&path_under_root(root, manifest)),
+    };
+    let contents = match crate::bounded_input::read_metadata_toml(manifest) {
+        Ok(contents) => contents,
+        Err(error) => {
+            return Some(format!(
+                "Cargo.toml found at {shown} but could not be read: {error}; check permissions, then run `ripr doctor` again"
+            ));
+        }
+    };
+    let error = toml::from_str::<toml::Value>(&contents).err()?;
+    let cause = error.message().trim().replace('\n', " ");
+    let location = error
+        .span()
+        .map(|span| {
+            let line = contents
+                .bytes()
+                .take(span.start)
+                .filter(|byte| *byte == b'\n')
+                .count()
+                + 1;
+            format!(" (line {line})")
+        })
+        .unwrap_or_default();
+    Some(format!(
+        "Cargo.toml found at {shown} but it is not valid TOML{location}: {cause}; correct the TOML at that line (run `cargo metadata --no-deps` for Cargo's own error), then run `ripr doctor` again"
+    ))
+}
+
 fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
     match found {
         CargoTomlFound::AtSelectedRoot(manifest) => {
@@ -2113,11 +2158,17 @@ fn evaluate_doctor_core_with_probe_for_profile(
         // fail only `root_directory` and skip here like the tool checks.
         report.add_skipped_check("cargo_toml", format!("Cargo.toml check skipped: {reason}"));
     } else if let Some(found) = located {
-        report.add_check(
-            "cargo_toml",
-            DoctorStatus::Pass,
-            Some(cargo_toml_evidence(root, found)),
-        );
+        // #17036: finding the file is not enough. `check`, `pilot` and
+        // `repair` all stop on a manifest that does not parse, so doctor must
+        // not report it as a passing setup.
+        match cargo_toml_parse_failure(root, &found) {
+            Some(evidence) => report.add_check("cargo_toml", DoctorStatus::Fail, Some(evidence)),
+            None => report.add_check(
+                "cargo_toml",
+                DoctorStatus::Pass,
+                Some(cargo_toml_evidence(root, found)),
+            ),
+        }
     } else {
         report.add_check(
             "cargo_toml",
