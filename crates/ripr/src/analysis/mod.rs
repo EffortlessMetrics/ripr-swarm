@@ -1,5 +1,7 @@
-pub(crate) mod cancellation;
+pub(crate) use ripr_contract::analysis::cancellation;
 pub(crate) mod canonical_gap;
+#[cfg(test)]
+mod classification_properties;
 mod classifier;
 mod classify;
 pub(crate) mod committed_source;
@@ -7,8 +9,12 @@ pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
+mod executable_tests;
 mod extract;
 mod facts;
+pub(crate) use classify::compares_value_with_its_own_copy;
+#[cfg(all(test, feature = "lang-rust"))]
+pub(crate) use facts::index_build_probe;
 mod generated_rust_corpus;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
@@ -27,16 +33,26 @@ pub(crate) use input_facts::{
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 pub(crate) mod new_test_target;
+pub(crate) mod owner_opt_out;
 pub(crate) mod path_glob;
 mod pipeline;
+pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
 // consumers outside `analysis` ask it instead of matching attribute text.
-pub(crate) use facts::cfg_predicates::attribute_is_plain_test_gate;
-pub(crate) use pipeline::NON_TEXT_ONLY_DETAIL;
+pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
+// A long-lived server keeps unchanged files' parse facts in memory across
+// refreshes; one-shot commands leave this off.
+pub(crate) use facts::enable_process_fact_memo;
+pub(crate) use pipeline::capture_disclosures;
+pub(crate) use pipeline::is_excluded_from_diff_and_workspace_index;
+pub(crate) use pipeline::is_rust_excluded_by_config_detail;
+pub(crate) use pipeline::names_parsed_file_limitation;
 pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
+    diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
+mod diff_intake_disclosure;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
 /// Installed by the app progress owner for the duration of one walk; the
 /// evidence pass reports `processed`/`total` here instead of inventing a
@@ -52,6 +68,7 @@ pub(crate) mod repair_route;
 pub(crate) mod resource_cost;
 mod rust_index;
 pub(crate) mod rust_snapshot_files;
+pub(crate) mod scip;
 pub(crate) mod seam_cache;
 mod seam_classification;
 mod seam_inventory;
@@ -59,11 +76,13 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+pub(crate) mod stale_raised_type_pin;
 pub(crate) mod summary;
 mod sync_memo;
 mod syntax;
 mod test_changes;
 mod trybuild_fixtures;
+pub(crate) mod verus;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -81,10 +100,14 @@ pub use diff_scope_filter::DiffScopeFilter;
 /// analysis tree and name the type through inference.
 #[cfg(test)]
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
+// The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
+pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;
 /// Shared NUL-delimited Git path-record authority (#4006), consumed by the
@@ -94,14 +117,15 @@ pub use diff::records::{
 };
 pub(crate) use diff::{
     AnalyzedRevisions, ChangedFile, HeadRefState, another_base_candidate,
-    artifact_root_gitignore_entry, artifact_root_pathspec, is_shallow_repository, load_diff,
-    load_diff_core, load_diff_range_with_deadline_and_git_stdout_limit_core,
-    load_diff_with_effective_base_core, load_worktree_diff,
-    load_worktree_diff_with_effective_base_core, no_merge_base_diagnosis, parse_unified_diff,
-    probe_head_ref_state, probe_working_tree_tracked_changes_within, resolve_base_commit,
-    resolve_effective_base, resolve_effective_base_core, ripr_artifact_roots,
-    untrack_artifacts_command, working_tree_has_tracked_changes,
-    working_tree_has_uncommitted_changes,
+    artifact_root_gitignore_entry, artifact_root_pathspec, base_is_checked_out_head,
+    base_is_checked_out_head_with_parent, default_base_unresolved_message, doctor_base_history,
+    git_operation_advisory, is_shallow_repository, load_diff, load_diff_core,
+    load_diff_range_with_deadline_and_git_stdout_limit_core, load_diff_with_effective_base_core,
+    load_worktree_diff, load_worktree_diff_with_effective_base_core, names_shallow_no_merge_base,
+    no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff, probe_head_ref_state,
+    probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
+    resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
+    working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
 };
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
@@ -113,9 +137,9 @@ pub(crate) use facts::cfg_predicates;
 pub(crate) use facts::validated_file_wide_harness_targets;
 pub(crate) use generated_rust_corpus::{CorpusPayloadSize, analyzable_corpus_payload_size};
 pub(crate) use language::{
-    DIFF_SCOPE_OVERSIZED_PREFIX, JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS,
-    TsJsSourceKind, is_diff_scope_oversized, is_generated_rust_file_with_patterns,
-    is_ts_js_source_extension, route, ts_js_source_kind,
+    DIFF_CHANGED_RUST_LINE_LIMIT_ENV, DIFF_SCOPE_OVERSIZED_PREFIX, JAVASCRIPT_SOURCE_EXTENSIONS,
+    TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind, is_diff_scope_oversized,
+    is_generated_rust_file_with_patterns, is_ts_js_source_extension, route, ts_js_source_kind,
 };
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use language::{
@@ -123,18 +147,24 @@ pub(crate) use language::{
     with_concrete_discriminator,
 };
 pub use language::{
-    PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION, PartialDiffScope,
-    PartialDiffStopReason,
+    OverLimitFile, PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION,
+    PartialDiffScope, PartialDiffStopReason,
 };
 #[cfg(all(test, feature = "lang-python"))]
-pub(crate) use language::{python_direct_and_advisory_finding, python_miss_matrix_findings};
-pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_expression,
-    normalize_rust_expression, sanitize_path,
+pub(crate) use language::{
+    python_direct_and_advisory_finding, python_miss_matrix_findings,
+    python_module_fstring_reader_finding, python_module_reader_assertion_parses,
+    python_module_string_reader_finding, python_module_value_without_import_identity,
 };
-pub(crate) use rust_index::DeclinedRustFile;
+#[cfg(feature = "lang-typescript")]
+pub(crate) use probes::normalize_expression;
+pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
+pub(crate) use probes::{
+    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+};
+pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
-pub(crate) use rust_index::{FileFacts, RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter};
+pub(crate) use rust_index::{FileFacts, RaRustSyntaxAdapter, RustSyntaxAdapter};
 /// Parser-backed related-test retention fixture for consumer tests (#9175);
 /// a narrow cfg(test) entry so output tests need no analysis internals.
 #[cfg(test)]
@@ -145,6 +175,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;
 #[cfg(test)]
@@ -153,7 +184,12 @@ pub(crate) use seam_classification::SeamGripClassCounts;
 pub(crate) use seam_classification::classify_seam;
 #[cfg(test)]
 pub(crate) use seam_inventory::apply_pilot_seam_budget_inner;
+#[cfg(test)]
+pub(crate) use seam_inventory::evaluation_probe;
 pub(crate) use seam_inventory::file_fact_store_failure_rows;
+#[cfg(test)]
+pub(crate) use seam_inventory::hold_seam_limit_mutators;
+#[cfg(test)]
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
@@ -161,29 +197,40 @@ pub(crate) use seam_inventory::{
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotInventoryDefault,
     PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput,
     REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
-    SeamLimitInfo, SeamLimitSource, TargetedTestInventoryError, announce_seam_facts_cache_misses,
-    apply_pilot_seam_budget, classify_seams_in_file_with_shared_index,
-    classify_seams_in_files_at_with_config, diff_only_rust_files,
-    evaluate_diff_scoped_classified_seams_from_prepared,
+    SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
+    announce_seam_facts_cache_misses, apply_pilot_seam_budget,
+    classify_seams_in_file_with_shared_index, classify_seams_in_files_at_with_config,
+    diff_only_rust_files, evaluate_diff_scoped_classified_seams_from_prepared,
     inventory_changed_test_classified_seams_at_with_config_node,
     inventory_classified_seams_at_with_config, inventory_classified_seams_report_at_with_config,
     inventory_compact_classified_seams_at_with_config,
     inventory_diff_scoped_bound_seams_at_with_config,
     inventory_diff_scoped_classified_seams_at_with_config,
-    inventory_diff_scoped_streamed_seams_at_with_config,
+    inventory_diff_scoped_seam_at_with_config, inventory_diff_scoped_streamed_seams_at_with_config,
     inventory_diff_scoped_streamed_seams_with_optional_prepared,
-    inventory_pilot_seams_report_at_with_config, inventory_seams_at_with_config,
-    prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repo_exposure_seam_limit,
-    scoped_file_seams, seam_kind_for_probe_family,
-    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
+    inventory_file_guidance_at_with_config, inventory_pilot_seams_report_at_with_config,
+    inventory_repair_seams_report, inventory_seams_at_with_config, inventory_stub_choices,
+    locate_seam_file_at_with_config, prepare_diff_scoped_classified_workspace,
+    probe_family_for_seam_kind, repo_exposure_seam_limit, scoped_file_seams,
+    seam_kind_for_probe_family, workspace_cache_key_and_production_files_at_with_config,
+    workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
-pub(crate) use seams::{RepoSeam, RequiredDiscriminator};
+#[cfg(test)]
+pub(crate) use seam_inventory::{
+    SEAM_FILE_LOCATIONS, WORKSPACE_CLASSIFIED_INVENTORIES, WORKSPACE_SEAMS_CLASSIFIED,
+};
+pub(crate) use seam_inventory::{file_fact_cache_receipt, file_fact_store_failure_summary};
+pub(crate) use seams::{RepoSeam, RequiredDiscriminator, match_arm_seam_result};
 pub(crate) use syntax::fn_signature::{
     owner_call_shape_at_line, owner_fn_line_span, rust_source_parses_cleanly,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::parse_clean_source_file;
+
+pub(crate) use executable_tests::{
+    executable_test_function_bodies, executable_test_function_names,
+};
 pub(crate) use workspace::DiffOnlySource;
 pub(crate) use workspace::PathDependencyAdjacency;
 pub(crate) use workspace::SourceRoleContext;
@@ -191,10 +238,14 @@ pub(crate) use workspace::apply_module_graph_evidence;
 pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
+pub(crate) use workspace::is_declared_cargo_test_surface;
+pub(crate) use workspace::is_regular_source_below_root;
+pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
+pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
 /// Re-export workspace discovery helpers for the output layer so it can
 /// detect TS-predominant workspaces without importing through analysis::workspace
@@ -232,8 +283,21 @@ pub(crate) fn root_has_no_inspectable_workspace(root: &Path) -> bool {
 
 /// Re-export workspace Rust file discovery for the output layer so it can
 /// check whether a workspace has any Rust source.
+///
+/// An unreadable subdirectory or file is skipped, not turned into an empty
+/// set: use [`workspace_has_rust_source`] for a "no Rust here" verdict.
 pub(crate) fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
-    workspace::discover_rust_files(root).unwrap_or_default()
+    workspace::discover_readable_rust_files(root, &Default::default())
+        .map(|(files, _)| files)
+        .unwrap_or_default()
+}
+
+/// Whether the root holds any Rust source, counting a path the walk could not
+/// read: an unreadable directory may hold Rust, so it never reads as "no Rust
+/// files" (an unreadable root still does, as before).
+pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
+    workspace::discover_readable_rust_files(root, &Default::default())
+        .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
 }
 
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
@@ -564,7 +628,9 @@ fn top_typescript_readiness_blocker(
 use crate::config::OraclePolicy;
 use crate::core_error::CoreError;
 use crate::domain::{Finding, Summary};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+#[cfg(feature = "lang-typescript")]
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 /// #11398: whether `seam` is a field write in a method (`self.count += 1`)
@@ -603,8 +669,53 @@ pub(crate) fn field_write_read(seam: &seams::RepoSeam) -> Option<FieldWriteRead>
 
 /// Render a path for textual identity without collapsing distinct Unix byte
 /// paths through U+FFFD. Valid paths retain their usual spelling except that
-/// `%` is escaped, reserving `%XX` for bytes that are not valid UTF-8.
+/// `%` is escaped, reserving `%XX` for bytes that are not valid UTF-8, and
+/// that a literal Unix backslash is spelled `%5C` (#15908): it is a file-name
+/// byte there, so folding it to `/` gave `src/a\b.rs` the path and gap id of
+/// `src/a/b.rs`. On Windows a backslash is a separator and renders as `/`.
 pub(crate) fn stable_path_text(path: &Path) -> String {
+    stable_source_path_text(path)
+}
+
+/// Reader-facing slash spelling of a path: [`stable_path_text`] with every
+/// backslash shown as `/` on every host, so prose and reports about a path
+/// that was recorded with Windows separators read the same everywhere. It is
+/// for prose only and never an identity or a path in a machine artifact: on
+/// Unix it shows `src/a\b.rs` and `src/a/b.rs` alike.
+pub(crate) fn stable_display_path_text(path: &Path) -> String {
+    stable_native_path_text(path).replace('\\', "/")
+}
+
+/// [`stable_path_text`] with the separator rule taken from `windows` instead
+/// of the host, for renderers whose platform flag makes Windows behavior
+/// testable on every host. With `windows` set a backslash is a separator and
+/// renders as `/`; otherwise this is the host encoder (on Unix a literal
+/// backslash stays `%5C`, #15908).
+pub(crate) fn stable_path_text_on(path: &Path, windows: bool) -> String {
+    if windows {
+        stable_display_path_text(path)
+    } else {
+        stable_path_text(path)
+    }
+}
+
+/// Retain native source identity before display normalization. On Unix a
+/// backslash is a literal filename byte, so reserve `%5C` for it; a literal
+/// percent spelling has already been escaped by the shared native encoder.
+/// On Windows backslashes remain native separators and render as slashes.
+pub(crate) fn stable_source_path_text(path: &Path) -> String {
+    let encoded = stable_native_path_text(path);
+    #[cfg(unix)]
+    {
+        encoded.replace('\\', "%5C")
+    }
+    #[cfg(not(unix))]
+    {
+        encoded.replace('\\', "/")
+    }
+}
+
+fn stable_native_path_text(path: &Path) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -631,14 +742,14 @@ pub(crate) fn stable_path_text(path: &Path) -> String {
                 }
             }
         }
-        output.replace('\\', "/")
+        output
     }
 
     #[cfg(not(unix))]
     {
         let mut output = String::new();
         push_stable_path_text(&mut output, &path.to_string_lossy());
-        output.replace('\\', "/")
+        output
     }
 }
 
@@ -699,26 +810,37 @@ fn uppercase_hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// The one renderer for a finding's file location across every surface
-/// (#5996): workspace-relative with the CLI `./` prefix when the location
+/// The shared renderer for a finding's file location (#5996):
+/// workspace-relative with the CLI `./` prefix when the location
 /// lives inside the analyzed root, its plain spelling otherwise — never the
 /// Windows verbatim `//?/` drive form, which external consumers cannot join
 /// against a workspace. A remainder containing `..` resolves outside the
 /// root, so it keeps the plain spelling too. A relative location passes
 /// through with stable separators, so a producer that already names the
-/// workspace (the CLI's `./src/main.rs`) keeps its exact rendering on every
-/// surface.
+/// workspace (the CLI's `./src/main.rs`) keeps its exact rendering.
 pub(crate) fn finding_location_text(root: &Path, file: &Path) -> String {
     finding_location_text_with_platform(root, file, cfg!(windows))
 }
 
-/// The pure core of [`finding_location_text`]: the platform flag stands in
-/// for `cfg!(windows)` so the verbatim-prefix behavior is testable on every
-/// host, the same pure-over-platform pattern the human path renderer uses.
+/// The MCP gap spelling for matched locations, with the shared fallback.
+pub(crate) fn finding_location_text_bare(root: &Path, file: &Path) -> String {
+    render_finding_location_text(root, file, cfg!(windows), "")
+}
+
+/// The platform flag makes verbatim-prefix behavior testable on every host.
 pub(crate) fn finding_location_text_with_platform(
     root: &Path,
     file: &Path,
     windows: bool,
+) -> String {
+    render_finding_location_text(root, file, windows, "./")
+}
+
+fn render_finding_location_text(
+    root: &Path,
+    file: &Path,
+    windows: bool,
+    relative_prefix: &str,
 ) -> String {
     let file = plain_drive_verbatim_path(file, windows);
     let root = plain_drive_verbatim_path(root, windows);
@@ -735,8 +857,11 @@ pub(crate) fn finding_location_text_with_platform(
                 .any(|component| matches!(component, Component::ParentDir))
         });
     match relative {
-        Some(relative) => format!("./{}", stable_path_text(relative)),
-        None => stable_path_text(&file),
+        Some(relative) => format!(
+            "{relative_prefix}{}",
+            stable_path_text_on(relative, windows)
+        ),
+        None => stable_path_text_on(&file, windows),
     }
 }
 
@@ -884,6 +1009,11 @@ pub struct PreviewLanguageAdvisory {
     /// `false` means the preview-language files were detected in scope but not
     /// analyzed because the adapter is not enabled in `ripr.toml`.
     pub enabled: bool,
+    /// Root-relative (forward-slash) Python package roots below an analysis
+    /// root that has no Python markers of its own, so a not-enabled Python
+    /// note can suggest `--root <package>` (#13618). Empty for every other
+    /// language and when the root is already a Python, Rust or TS/JS project.
+    pub nested_packages: Vec<String>,
 }
 
 /// Prose names `(adapter, files)` for a preview language (#4908). The
@@ -1002,65 +1132,7 @@ impl PreviewLanguageAdvisory {
     }
 }
 
-/// Per-language run status for one language adapter invocation.
-///
-/// A `LanguageRun` is recorded for every language that was *attempted* but
-/// did not complete successfully. Languages that ran to completion are
-/// omitted (their findings speak for themselves). This keeps the field
-/// conditional on non-success so the common single-language-success case
-/// stays silent and no golden re-bless is needed.
-///
-/// This is the non-abort contract (Campaign 31 PR 10, ripr-swarm#1403): a
-/// single language's failure (e.g. a Perl preview adapter that returns
-/// `Err`, or a packet-ingestion rejection) must not abort the whole report.
-/// Instead the failed language is recorded here and the other languages'
-/// findings still emit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LanguageRun {
-    /// Stable language wire string (e.g. `"rust"`, `"perl"`).
-    pub language: String,
-    /// Outcome of the run.
-    pub status: LanguageRunStatus,
-    /// Human-readable reason for a non-ok status (absent for `Ok`).
-    pub reason: Option<String>,
-}
-
-/// Outcome of one language adapter invocation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LanguageRunStatus {
-    /// The adapter completed (findings, if any, are in `result.findings`).
-    /// Recorded only when the caller explicitly asks for full accounting;
-    /// the pipeline omits `Ok` runs by default to keep the field conditional.
-    Ok,
-    /// The adapter was invoked but returned a named limitation (e.g. a Perl
-    /// preview adapter that is scaffold-only and returns `Err`).
-    Unavailable,
-    /// The adapter ran but produced a partial result (e.g. a packet was
-    /// rejected by ingestion checks; some findings may still be present).
-    Partial,
-    /// The adapter could not run at all (e.g. required Cargo feature is off,
-    /// or the producer binary is missing).
-    Invalid,
-    /// A *configured* managed fact producer was invoked and failed (spawn
-    /// error, timeout, or non-zero exit). Distinct from `Unavailable`
-    /// (nothing configured) so the typed limitation and `language_runs`
-    /// reason carry the real exporter failure instead of re-advising a
-    /// configuration the user already made (#6828).
-    Failed,
-}
-
-impl LanguageRunStatus {
-    /// Stable wire string for JSON / human output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Unavailable => "unavailable",
-            Self::Partial => "partial",
-            Self::Invalid => "invalid",
-            Self::Failed => "failed",
-        }
-    }
-}
+pub use ripr_contract::analysis::language_run::{LanguageRun, LanguageRunStatus};
 
 #[derive(Clone, Debug)]
 pub struct AnalysisResult {
@@ -1126,10 +1198,18 @@ pub struct AnalysisResult {
     pub(crate) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
     /// Raw per-path Rust producer observations, separate from decoded geometry.
     pub(crate) rust_consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Findings whose changed owner opted out (#13819). The app layer
+    /// withholds them from actionable output and discloses the withholding;
+    /// empty when no owner opted out.
+    pub(crate) owner_opt_outs: Vec<owner_opt_out::OwnerOptOut>,
     /// Crate-private mixed-language completeness view of this run's sealed
     /// aggregate (#6475). A sidecar for in-process consumers (the editor);
     /// never serialized and not part of the public output contract.
     pub(crate) language_view: Option<language_outcome::LanguageCompletenessView>,
+    /// The diff's changed new-side lines per file (#15039), for the
+    /// location-miss diagnosis. `None` for repo-scope runs, which have no
+    /// diff. Never serialized.
+    pub(crate) changed_lines: Option<crate::analysis_outcome::ChangedLineIndex>,
     /// Per-language persistent fact-cache admissions for this run (#10725),
     /// collected from each adapter's `LanguageDiffResult`. Rendered into the
     /// verbose disclosure line by `app::check`; empty when no adapter did
@@ -1258,11 +1338,16 @@ pub(crate) fn owner_symbols_for_lines(
 /// every function whose span contains a changed line, so a consumer can tell
 /// whether an outer owner's span overlaps the diff even when attribution named
 /// a nested function. A line outside every function span has no entry in
-/// either list.
+/// either list. `edited_function_headers` holds the `(file, start_line)` of
+/// each of those enclosing functions and of each indexed test (including a
+/// macro-generated one, pinned to its invocation) whose span contains a
+/// changed line, sorted and deduplicated, so a consumer can tell whether a
+/// test, identified by its header line, was edited.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedLineOwnership {
     pub(crate) owners: Vec<ChangedLineOwner>,
     pub(crate) enclosing_owners: Vec<ChangedLineOwner>,
+    pub(crate) edited_function_headers: Vec<(PathBuf, usize)>,
 }
 
 pub(crate) fn changed_line_ownership_for_lines(
@@ -1299,10 +1384,210 @@ pub(crate) fn changed_line_ownership_for_lines(
             })
         })
         .collect::<Vec<_>>();
+    // A test produced by a `macro_rules!` expansion is pinned to its
+    // invocation span and has no function fact, so read test spans too.
+    let edited_function_headers = lines
+        .iter()
+        .flat_map(|(file, line)| {
+            let functions = rust_index::find_enclosing_functions(&index, file, *line)
+                .map(|function| (file.clone(), function.start_line));
+            let tests = index
+                .tests()
+                .iter()
+                .filter(|test| {
+                    test.file == *file && test.start_line <= *line && *line <= test.end_line
+                })
+                .map(|test| (file.clone(), test.start_line))
+                .collect::<Vec<_>>();
+            functions
+                .chain(tests)
+                .chain(attribute_edited_headers(&index, file, *line))
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     Ok(ChangedLineOwnership {
         owners: sorted_owners(owners),
         enclosing_owners: sorted_owners(enclosing_owners),
+        edited_function_headers,
     })
+}
+
+/// Longest attribute/comment prefix above a `fn` token that is walked before
+/// the edit is treated as unattributable.
+const MAX_ATTRIBUTE_PREFIX_LINES: usize = 256;
+
+/// Headers of functions and tests whose attribute prefix holds `line`: an
+/// indexed start line is the `fn` token, so editing `#[test]` (or any
+/// attribute, including an argument line of a multi-line attribute) above an
+/// existing function edits that test without touching its span (#12940
+/// review). The prefix is walked upward from the next item's `fn` line,
+/// tracking `[`/`]` depth, across blank lines, comments, and attributes.
+///
+/// When the walk cannot decide (unbalanced brackets, a raw string, or a prefix longer
+/// than [`MAX_ATTRIBUTE_PREFIX_LINES`]), or the edit is an inner attribute
+/// or an attribute of a `mod` item, every test header in the file is
+/// returned, so an unattributable edit reads as "possibly edited" rather
+/// than "not edited" and second-stage pruning stays conservative.
+fn attribute_edited_headers(index: &RustIndex, file: &Path, line: usize) -> Vec<(PathBuf, usize)> {
+    let Some(facts) = rust_index::find_file_facts(index, file) else {
+        return Vec::new();
+    };
+    let starts = facts
+        .functions
+        .iter()
+        .map(|function| function.start_line)
+        .chain(facts.tests.iter().map(|test| test.start_line))
+        .collect::<BTreeSet<_>>();
+    let Some(next_start) = starts.range(line + 1..).next().copied() else {
+        return Vec::new();
+    };
+    let source_lines = facts.source.lines().collect::<Vec<_>>();
+    let every_test_header = || {
+        facts
+            .tests
+            .iter()
+            .map(|test| (file.to_path_buf(), test.start_line))
+            .collect::<Vec<_>>()
+    };
+    if gates_a_module(&source_lines, line) {
+        return every_test_header();
+    }
+    if next_start - line > MAX_ATTRIBUTE_PREFIX_LINES {
+        // Walk only the bounded prefix; still inside it at the cap means the
+        // edit cannot be placed, so stay conservative.
+        let mut depth: i64 = 0;
+        for number in (next_start - MAX_ATTRIBUTE_PREFIX_LINES..next_start).rev() {
+            let trimmed = source_lines.get(number - 1).map_or("", |text| text.trim());
+            if depth == 0 && !attribute_prefix_line(trimmed) {
+                return Vec::new();
+            }
+            let Some(balance) = bracket_balance(trimmed) else {
+                return every_test_header();
+            };
+            depth += balance;
+        }
+        return every_test_header();
+    }
+    let mut depth: i64 = 0;
+    for number in (line..next_start).rev() {
+        let Some(text) = number
+            .checked_sub(1)
+            .and_then(|position| source_lines.get(position))
+        else {
+            return every_test_header();
+        };
+        let trimmed = text.trim();
+        if depth == 0 && !attribute_prefix_line(trimmed) {
+            // `line` sits above the item's attribute prefix.
+            return Vec::new();
+        }
+        let Some(balance) = bracket_balance(trimmed) else {
+            return every_test_header();
+        };
+        depth += balance;
+        if depth < 0 {
+            return every_test_header();
+        }
+    }
+    if depth != 0 {
+        // `line` is inside an attribute whose opening line lies above it.
+        let mut probe_depth = depth;
+        for number in (1..line).rev().take(MAX_ATTRIBUTE_PREFIX_LINES) {
+            let Some(text) = source_lines.get(number - 1) else {
+                break;
+            };
+            let trimmed = text.trim();
+            let Some(balance) = bracket_balance(trimmed) else {
+                break;
+            };
+            probe_depth += balance;
+            if probe_depth == 0 && trimmed.starts_with("#[") {
+                return vec![(file.to_path_buf(), next_start)];
+            }
+            if probe_depth < 0 {
+                break;
+            }
+        }
+        return every_test_header();
+    }
+    vec![(file.to_path_buf(), next_start)]
+}
+
+/// A line that can sit, at bracket depth zero, in an item's attribute
+/// prefix: blank, a line or block comment, an attribute opener, or a line
+/// closing a bracket (an attribute closer, possibly with a trailing comment).
+/// Reading a non-attribute line with `]` as prefix only over-credits a test
+/// as edited, which keeps pruning conservative.
+fn attribute_prefix_line(trimmed: &str) -> bool {
+    trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.ends_with("*/")
+        || trimmed.starts_with("#[")
+        || trimmed.contains(']')
+}
+
+/// `]` minus `[` on one line, read upward. Brackets inside a string literal
+/// or after a `//` comment marker do not count, so `doc = "see [docs"` or a
+/// trailing `// see [1` cannot close an attribute early. `None` when the line
+/// opens a raw string (`r"`, `r#"`), whose end this line scan cannot find.
+fn bracket_balance(trimmed: &str) -> Option<i64> {
+    let mut balance: i64 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous = ' ';
+    for character in trimmed.chars() {
+        if in_string {
+            match (escaped, character) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '/' if previous == '/' => break,
+            '"' if previous == 'r' || previous == '#' => return None,
+            '"' => in_string = true,
+            ']' => balance += 1,
+            '[' => balance -= 1,
+            _ => {}
+        }
+        previous = character;
+    }
+    Some(balance)
+}
+
+/// True when `line` is an inner attribute (`#![...]`) or an attribute of a
+/// `mod` item: such an edit can gate every test in the file (for example
+/// `#[cfg(test)]` above `mod tests {`), so it is not placed on one test.
+fn gates_a_module(source_lines: &[&str], line: usize) -> bool {
+    let text_at = |number: usize| {
+        number
+            .checked_sub(1)
+            .and_then(|position| source_lines.get(position))
+            .map_or("", |text| text.trim())
+    };
+    let changed = text_at(line);
+    if changed.starts_with("#![") {
+        return true;
+    }
+    if !changed.starts_with("#[") {
+        return false;
+    }
+    (line + 1..=line + MAX_ATTRIBUTE_PREFIX_LINES)
+        .map(text_at)
+        .find(|text| !text.is_empty() && !text.starts_with("#[") && !text.starts_with("//"))
+        .is_some_and(|text| {
+            text.trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub(super) ")
+                .trim_start_matches("pub ")
+                .starts_with("mod ")
+        })
 }
 
 /// #11400: the returned expressions a changed `const` reaches, as
@@ -1379,794 +1664,12 @@ fn sorted_owners(mut owners: Vec<ChangedLineOwner>) -> Vec<ChangedLineOwner> {
     clippy::unwrap_used,
     reason = "Test fixture builders use unwrap on fs operations against fresh temp dirs; receipted via policy/no-panic-allowlist.toml entries for crates/ripr/src/analysis/mod.rs."
 )]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn stable_path_text_escapes_reserved_percent_on_every_platform() {
-        assert_eq!(
-            stable_path_text(Path::new("pricing_%FF.rs")),
-            "pricing_%25FF.rs"
-        );
-        assert_ne!(
-            stable_path_text(Path::new("pricing_%FF.rs")),
-            "pricing_%FF.rs"
-        );
-    }
-
-    /// The decoder inverts the encoder's `%` layer on every platform: a
-    /// literal `%` round-trips, while lowercase hex and stray `%` — spellings
-    /// the encoder never emits — stay literal instead of manufacturing bytes
-    /// (#6874).
-    #[test]
-    fn decode_stable_path_text_inverts_the_encoder_percent_layer() {
-        assert_eq!(
-            decode_stable_path_text("pricing_%25FF.rs"),
-            PathBuf::from("pricing_%FF.rs")
-        );
-        assert_eq!(
-            decode_stable_path_text(&stable_path_text(Path::new("100% sure.rs"))),
-            PathBuf::from("100% sure.rs")
-        );
-        // Not URI decoding: only the encoder's own uppercase spellings decode.
-        assert_eq!(decode_stable_path_text("a%2fb"), PathBuf::from("a%2fb"));
-        assert_eq!(
-            decode_stable_path_text("100% sure.rs"),
-            PathBuf::from("100% sure.rs")
-        );
-        assert_eq!(decode_stable_path_text("%"), PathBuf::from("%"));
-    }
-
-    /// Non-UTF-8 bytes round-trip exactly, and the literal-`%` name never
-    /// merges with the invalid-byte name it resembles (#6874).
-    #[cfg(unix)]
-    #[test]
-    fn decode_stable_path_text_keeps_invalid_bytes_distinct() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt;
-
-        let invalid = PathBuf::from(OsString::from_vec(b"pricing_\xff.rs".to_vec()));
-        assert_eq!(stable_path_text(&invalid), "pricing_%FF.rs");
-        assert_eq!(decode_stable_path_text("pricing_%FF.rs"), invalid);
-        assert_ne!(
-            decode_stable_path_text("pricing_%25FF.rs"),
-            decode_stable_path_text("pricing_%FF.rs")
-        );
-    }
-
-    /// #5996: one finding, one location string. The verbatim-root MCP form
-    /// and the absolute-root LSP form must both render as the CLI's
-    /// workspace-relative shape, and an already-relative CLI location must
-    /// keep its exact bytes.
-    #[test]
-    fn finding_location_text_renders_one_shape_for_every_root_spelling() {
-        let drive = "F:";
-        // MCP: a verbatim absolute root joined into every finding location.
-        let verbatim_root = PathBuf::from(format!(r"\\?\{drive}\repo"));
-        let verbatim_file = verbatim_root.join("src").join("main.rs");
-        assert_eq!(
-            finding_location_text_with_platform(&verbatim_root, &verbatim_file, true),
-            "./src/main.rs",
-            "the verbatim //?/ prefix must never reach a rendered location"
-        );
-        // LSP: a plain absolute root, same file bytes as the CLI form.
-        let absolute_root = PathBuf::from(format!(r"{drive}\repo"));
-        let absolute_file = absolute_root.join("src").join("main.rs");
-        assert_eq!(
-            finding_location_text_with_platform(&absolute_root, &absolute_file, true),
-            "./src/main.rs"
-        );
-        // CLI: the producer already joined the relative root; bytes stay.
-        assert_eq!(
-            finding_location_text_with_platform(Path::new("."), Path::new("./src/main.rs"), true),
-            "./src/main.rs"
-        );
-        // Outside the root renders plain absolute; other verbatim forms stay.
-        let outside = PathBuf::from(format!(r"{drive}\other\lib.rs"));
-        assert_eq!(
-            finding_location_text_with_platform(&absolute_root, &outside, true),
-            format!("{drive}/other/lib.rs")
-        );
-        assert_eq!(
-            finding_location_text_with_platform(
-                &absolute_root,
-                Path::new(r"\\?\UNC\server\share\x.rs"),
-                true
-            ),
-            "//?/UNC/server/share/x.rs"
-        );
-        // Unix shapes are never verbatim-stripped: the prefix would be a
-        // filename character there.
-        assert_eq!(
-            finding_location_text_with_platform(
-                Path::new("/repo"),
-                Path::new("/repo/src/main.rs"),
-                false
-            ),
-            "./src/main.rs"
-        );
-        assert_eq!(
-            finding_location_text_with_platform(
-                Path::new("/repo"),
-                Path::new(r"\\?\F:\repo\src\main.rs"),
-                false
-            ),
-            r"//?/F:/repo/src/main.rs"
-        );
-    }
-
-    /// A `strip_prefix` remainder containing `..` resolves outside the root,
-    /// so it keeps the plain full spelling instead of serving a
-    /// workspace-joined `./..` escape on the wire (#6877).
-    #[test]
-    fn finding_location_text_rejects_a_parent_escape() {
-        assert_eq!(
-            finding_location_text_with_platform(
-                Path::new("/repo"),
-                Path::new("/repo/../outside.rs"),
-                false
-            ),
-            "/repo/../outside.rs"
-        );
-        assert_eq!(
-            finding_location_text_with_platform(
-                Path::new("/repo"),
-                Path::new("/repo/sub/../../outside.rs"),
-                false
-            ),
-            "/repo/sub/../../outside.rs"
-        );
-        // The guard runs after the verbatim rewrite, so a verbatim drive
-        // path with `..` falls back too. Same spelling on both hosts: where
-        // the drive path does not parse, the strip already fails. Built via
-        // `format!` like the sibling cases: a literal drive-absolute
-        // path trips check-local-context.
-        let drive = "F:";
-        let verbatim_root = PathBuf::from(format!(r"\\?\{drive}\repo"));
-        // Concatenated, not joined: `PathBuf::join("..")` would normalize
-        // the escape away before the renderer sees it.
-        let verbatim_escape = PathBuf::from(format!(r"\\?\{drive}\repo\..\outside.rs"));
-        assert_eq!(
-            finding_location_text_with_platform(&verbatim_root, &verbatim_escape, true),
-            format!("{drive}/repo/../outside.rs")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stable_path_text_keeps_invalid_byte_encoding_distinct_from_literal_escape() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt;
-
-        let invalid = PathBuf::from(OsString::from_vec(b"pricing_\xff.rs".to_vec()));
-        let literal = Path::new("pricing_%FF.rs");
-
-        assert_eq!(stable_path_text(&invalid), "pricing_%FF.rs");
-        assert_eq!(stable_path_text(literal), "pricing_%25FF.rs");
-        assert_ne!(stable_path_text(&invalid), stable_path_text(literal));
-    }
-
-    /// Each rejection branch of the rerun-anchor guard, asserted by reason so a
-    /// single platform's `is_absolute()` behavior cannot mask an unexercised
-    /// branch.
-    ///
-    /// These shapes are platform-independent: a leading separator yields
-    /// `RootDir` on both Windows and Unix, and `..` yields `ParentDir` on both.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn scope_anchor_escape_reason_names_each_rejection_branch() {
-        // Accepted: strictly root-relative anchors.
-        for accepted in ["foo", "src/discount.ts", "./src/discount.ts", "a/b/c.tsx"] {
-            assert_eq!(
-                scope_anchor_escape_reason(Path::new(accepted)),
-                None,
-                "{accepted} is root-relative and must be accepted"
-            );
-        }
-
-        assert_eq!(
-            scope_anchor_escape_reason(Path::new("")),
-            Some("empty anchor")
-        );
-        for traversal in ["../outside.ts", "src/../../outside.ts", ".."] {
-            assert_eq!(
-                scope_anchor_escape_reason(Path::new(traversal)),
-                Some("parent traversal"),
-                "{traversal} must be refused as traversal"
-            );
-        }
-        // The regression this guard exists for: rooted but NOT absolute on
-        // Windows. Only a *forward* slash is a separator on both platforms, so
-        // only these shapes yield `RootDir` everywhere. Backslash-leading and
-        // drive-prefixed shapes are Windows-only and are asserted separately.
-        for rooted in ["/etc/hostname", "/foo", "/a/b/c.ts"] {
-            assert_eq!(
-                scope_anchor_escape_reason(Path::new(rooted)),
-                Some("rooted path"),
-                "{rooted} must be refused as rooted"
-            );
-        }
-    }
-
-    /// Backslash separators, drive letters, and UNC prefixes are Windows-only
-    /// path syntax, so these shapes can only be asserted there.
-    #[cfg(all(windows, feature = "lang-typescript"))]
-    #[test]
-    fn scope_anchor_escape_reason_refuses_windows_rooted_and_prefixed_paths() {
-        // A backslash is a separator on Windows, yielding `RootDir`.
-        assert_eq!(
-            scope_anchor_escape_reason(Path::new(r"\foo")),
-            Some("rooted path")
-        );
-        // `check-local-context` forbids drive-letter path literals in tracked
-        // files, so the drive shapes are assembled from parts.
-        let drive = "C:";
-        for prefixed in [
-            format!(r"{drive}\x"),
-            r"\\srv\share\x".to_string(),
-            format!(r"\\?\{drive}\x"),
-        ] {
-            assert_eq!(
-                scope_anchor_escape_reason(Path::new(&prefixed)),
-                Some("drive or UNC prefix"),
-                "{prefixed} must be refused as a prefixed path"
-            );
-        }
-    }
-
-    /// On Unix neither a backslash nor a drive letter is path syntax, so both
-    /// are ordinary relative filenames and must be accepted rather than refused
-    /// by accident.
-    #[cfg(all(unix, feature = "lang-typescript"))]
-    #[test]
-    fn scope_anchor_escape_reason_treats_windows_syntax_as_unix_filenames() {
-        // Assembled from parts: `check-local-context` forbids drive-letter
-        // literals in tracked files.
-        let drive = "C:";
-        for filename in [r"\foo".to_string(), format!(r"{drive}\x")] {
-            assert_eq!(
-                scope_anchor_escape_reason(Path::new(&filename)),
-                None,
-                "{filename} is an ordinary Unix filename"
-            );
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn analyzes_simple_predicate_gap() -> Result<(), String> {
-        let root = temp_dir("simple");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|error| format!("failed to create src directory: {error}"))?;
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|error| format!("failed to create tests directory: {error}"))?;
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname='x'\nversion='0.1.0'\nedition='2024'\n",
-        )
-        .map_err(|error| format!("failed to write Cargo.toml: {error}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn price(amount: i32, threshold: i32) -> i32 {
-    if amount >= threshold { amount - 10 } else { amount }
-}
-"#,
-        )
-        .map_err(|error| format!("failed to write src/lib.rs: {error}"))?;
-        fs::write(
-            root.join("tests/pricing.rs"),
-            r#"
-#[test]
-fn premium_customer_gets_discount() {
-    let total = x::price(10000, 100);
-    assert!(total > 0);
-}
-"#,
-        )
-        .map_err(|error| format!("failed to write tests/pricing.rs: {error}"))?;
-        fs::write(
-            root.join("diff.patch"),
-            r#"diff --git a/src/lib.rs b/src/lib.rs
-index 0000000..1111111 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,3 +1,3 @@
- pub fn price(amount: i32, threshold: i32) -> i32 {
-+    if amount >= threshold { amount - 10 } else { amount }
- }
-"#,
-        )
-        .map_err(|error| format!("failed to write diff.patch: {error}"))?;
-        let out = run_analysis(&AnalysisOptions {
-            root: root.clone(),
-            base: None,
-            diff_file: Some(root.join("diff.patch")),
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-        assert!(!out.findings.is_empty());
-        assert!(
-            out.findings
-                .iter()
-                .any(|f| f.class == crate::domain::ExposureClass::WeaklyExposed
-                    || f.class == crate::domain::ExposureClass::InfectionUnknown)
-        );
-
-        let instant = run_analysis(&AnalysisOptions {
-            root: root.clone(),
-            base: None,
-            diff_file: Some(root.join("diff.patch")),
-            mode: AnalysisMode::Instant,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-        assert!(instant.findings.iter().any(|finding| {
-            finding.class == crate::domain::ExposureClass::NoStaticPath
-                && finding.related_tests.is_empty()
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn repo_analysis_finds_predicate_in_production_file() -> Result<(), String> {
-        let root = temp_dir("repo_pred");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|e| format!("failed to create tests dir: {e}"))?;
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname='x'\nversion='0.1.0'\nedition='2024'\n",
-        )
-        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn price(amount: i32, threshold: i32) -> i32 {
-    if amount >= threshold { amount - 10 } else { amount }
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write src/lib.rs: {e}"))?;
-        fs::write(
-            root.join("tests/pricing.rs"),
-            r#"
-#[test]
-fn premium_customer_gets_discount() {
-    let total = x::price(10000, 100);
-    assert!(total > 0);
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write tests/pricing.rs: {e}"))?;
-
-        let out = run_repo_analysis(&AnalysisOptions {
-            root,
-            base: None,
-            diff_file: None,
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-
-        if out.findings.is_empty() {
-            return Err("expected at least one finding from repo analysis".to_string());
-        }
-        if !out
-            .findings
-            .iter()
-            .any(|f| f.probe.family == crate::domain::ProbeFamily::Predicate)
-        {
-            return Err("expected at least one Predicate family finding".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "lang-typescript")]
-    fn typescript_repo_readiness_uses_preview_file_scope() -> Result<(), String> {
-        let root = temp_dir("ts_readiness_scope");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::create_dir_all(root.join("fixtures/noise/src"))
-            .map_err(|e| format!("failed to create ignored fixture dir: {e}"))?;
-        fs::write(
-            root.join("package.json"),
-            r#"{"devDependencies":{"vitest":"^1.0.0"}}"#,
-        )
-        .map_err(|e| format!("failed to write package.json: {e}"))?;
-        fs::write(root.join("pnpm-lock.yaml"), "")
-            .map_err(|e| format!("failed to write pnpm-lock.yaml: {e}"))?;
-        fs::write(root.join("src/app.ts"), "export const value = 1;\n")
-            .map_err(|e| format!("failed to write source file: {e}"))?;
-        fs::write(
-            root.join("src/app.test.ts"),
-            "import { value } from './app';\n",
-        )
-        .map_err(|e| format!("failed to write test file: {e}"))?;
-        fs::write(
-            root.join("fixtures/noise/src/noise.test.ts"),
-            "test('noise', () => {});\n",
-        )
-        .map_err(|e| format!("failed to write ignored fixture test file: {e}"))?;
-
-        let readiness = workspace_typescript_repo_readiness(&root)
-            .ok_or_else(|| "expected TypeScript readiness card".to_string())?;
-
-        assert_eq!(readiness.source_file_count, 1);
-        assert_eq!(readiness.test_file_count, 1);
-        assert_eq!(readiness.verify_command_count, 1);
-        assert_eq!(readiness.runner_status, "resolved");
-
-        fs::remove_dir_all(&root).map_err(|e| format!("failed to remove temp dir: {e}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn owner_symbols_for_lines_names_containing_function() -> Result<(), String> {
-        let root = temp_dir("owner_lines");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
-    let discount = 10;
-    if amount >= threshold {
-        amount - discount
-    } else {
-        amount
-    }
-}
-
-pub fn unrelated() -> i32 {
-    0
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write src/lib.rs: {e}"))?;
-
-        let owners = owner_symbols_for_lines(
-            &root,
-            &[
-                (PathBuf::from("src/lib.rs"), 3),
-                (PathBuf::from("src/lib.rs"), 11),
-            ],
-        )?;
-
-        if !owners
-            .iter()
-            .any(|owner| owner.line == 3 && owner.owner.ends_with("discounted_total"))
-        {
-            return Err(format!("expected discounted_total owner, got {owners:?}"));
-        }
-        if !owners
-            .iter()
-            .any(|owner| owner.line == 11 && owner.owner.ends_with("unrelated"))
-        {
-            return Err(format!("expected unrelated owner, got {owners:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn changed_line_ownership_names_outer_owner_of_nested_function_line() -> Result<(), String> {
-        // Review placement (RIPR-SPEC-0012) needs the outer owner span for a
-        // changed line inside a nested fn; a blank line between functions
-        // has no owner at all.
-        let root = temp_dir("owner_chain_lines");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
-    fn clamp(value: i32) -> i32 {
-        value.max(0)
-    }
-    if amount >= threshold { clamp(amount - 10) } else { amount }
-}
-
-pub fn unrelated() -> i32 {
-    0
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write src/lib.rs: {e}"))?;
-
-        let ownership = changed_line_ownership_for_lines(
-            &root,
-            &[
-                (PathBuf::from("src/lib.rs"), 4),
-                (PathBuf::from("src/lib.rs"), 8),
-                (PathBuf::from("src/lib.rs"), 10),
-            ],
-        );
-        fs::remove_dir_all(&root).map_err(|e| format!("failed to remove temp dir: {e}"))?;
-        let ownership = ownership?;
-
-        let owners_at = |owners: &[ChangedLineOwner], line: usize| {
-            let mut names = owners
-                .iter()
-                .filter(|owner| owner.line == line)
-                .map(|owner| {
-                    owner
-                        .owner
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or_default()
-                        .to_string()
-                })
-                .collect::<Vec<_>>();
-            names.sort();
-            names
-        };
-        assert_eq!(owners_at(&ownership.owners, 4), vec!["clamp"]);
-        assert_eq!(
-            owners_at(&ownership.enclosing_owners, 4),
-            vec!["clamp", "discounted_total"]
-        );
-        assert!(owners_at(&ownership.owners, 8).is_empty());
-        assert!(owners_at(&ownership.enclosing_owners, 8).is_empty());
-        assert_eq!(
-            owners_at(&ownership.enclosing_owners, 10),
-            vec!["unrelated"]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn repo_analysis_excludes_test_files_from_probe_seed() -> Result<(), String> {
-        let root = temp_dir("repo_exclude_tests");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|e| format!("failed to create tests dir: {e}"))?;
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname='x'\nversion='0.1.0'\nedition='2024'\n",
-        )
-        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn dummy() {
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write src/lib.rs: {e}"))?;
-        fs::write(
-            root.join("tests/test_file.rs"),
-            r#"
-#[test]
-fn test_with_predicate() {
-    let x = 5;
-    if x > 3 {
-        assert!(true);
-    }
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write tests/test_file.rs: {e}"))?;
-
-        let out = run_repo_analysis(&AnalysisOptions {
-            root,
-            base: None,
-            diff_file: None,
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-
-        for finding in &out.findings {
-            let file_str = finding.probe.location.file.to_string_lossy().to_lowercase();
-            if file_str.contains("test") || file_str.contains("tests") {
-                return Err(format!(
-                    "expected no findings from test files, but found one at {}",
-                    file_str
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn empty_diff_yields_zero_diff_findings_but_repo_has_findings() -> Result<(), String> {
-        let root = temp_dir("repo_vs_diff");
-        fs::create_dir_all(root.join("src"))
-            .map_err(|e| format!("failed to create src dir: {e}"))?;
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|e| format!("failed to create tests dir: {e}"))?;
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname='x'\nversion='0.1.0'\nedition='2024'\n",
-        )
-        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn price(amount: i32, threshold: i32) -> i32 {
-    if amount >= threshold { amount - 10 } else { amount }
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write src/lib.rs: {e}"))?;
-        fs::write(
-            root.join("tests/pricing.rs"),
-            r#"
-#[test]
-fn premium_customer_gets_discount() {
-    let total = x::price(10000, 100);
-    assert!(total > 0);
-}
-"#,
-        )
-        .map_err(|e| format!("failed to write tests/pricing.rs: {e}"))?;
-        fs::write(
-            root.join("empty.patch"),
-            r#"diff --git a/src/lib.rs b/src/lib.rs
-index 0000000..1111111 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-"#,
-        )
-        .map_err(|e| format!("failed to write empty.patch: {e}"))?;
-
-        let diff_out = run_analysis(&AnalysisOptions {
-            root: root.clone(),
-            base: None,
-            diff_file: Some(root.join("empty.patch")),
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-
-        if !diff_out.findings.is_empty() {
-            return Err("expected zero findings from empty diff".to_string());
-        }
-
-        let repo_out = run_repo_analysis(&AnalysisOptions {
-            root,
-            base: None,
-            diff_file: None,
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })?;
-
-        if repo_out.findings.is_empty() {
-            return Err("expected at least one finding from repo analysis".to_string());
-        }
-        Ok(())
-    }
-}
+mod tests;
 
 pub(crate) mod git_candidate_execution;
 
 #[cfg(test)]
-mod git_candidate_entry_tests {
-    use super::*;
-    use crate::domain::{GitCandidateBase, GitCandidateSubject, GitObjectId};
-
-    fn subject_options() -> Result<AnalysisOptions, String> {
-        Ok(AnalysisOptions {
-            git_candidate: Some(GitCandidateSubject::new(
-                std::env::temp_dir(),
-                GitCandidateBase::EmptyTree,
-                GitObjectId::parse(
-                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                )
-                .map_err(|error| error.to_string())?,
-            )),
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            ..default_options_for_entry_test()?
-        })
-    }
-
-    fn default_options_for_entry_test() -> Result<AnalysisOptions, String> {
-        Ok(AnalysisOptions {
-            root: std::env::temp_dir(),
-            base: None,
-            diff_file: None,
-            mode: AnalysisMode::Draft,
-            include_unchanged_tests: true,
-            resolve_tsconfig_paths: false,
-            perl_facts_path: None,
-            perl_producer_failure: None,
-            git_timeout: None,
-            git_candidate: None,
-            resolved_subject_identity: None,
-            open_rust_index_paths: Default::default(),
-            production_like_targets: Default::default(),
-            test_harnesses: Vec::new(),
-        })
-    }
-
-    #[test]
-    fn direct_analysis_entries_reject_git_candidate_subjects() -> Result<(), String> {
-        // #3276: the direct public entries must never execute a subject
-        // against worktree/diff semantics. The named error is the single
-        // authority (GitCandidateSubjectError::ExecutionUnsupported).
-        let options = subject_options()?;
-        let error = run_analysis(&options)
-            .err()
-            .unwrap_or_else(|| "expected rejection".to_string());
-        assert!(
-            error.contains("refusing to fall back"),
-            "run_analysis must fail closed: {error:?}"
-        );
-        let repo_error = run_repo_analysis(&options)
-            .err()
-            .unwrap_or_else(|| "expected rejection".to_string());
-        assert!(
-            repo_error.contains("refusing to fall back"),
-            "run_repo_analysis must fail closed: {repo_error:?}"
-        );
-        Ok(())
-    }
-}
+mod git_candidate_entry_tests;
 
 pub(crate) mod input_boundary;
 #[cfg(test)]

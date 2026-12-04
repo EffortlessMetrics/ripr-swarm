@@ -2,10 +2,14 @@
 //! evidence strength, recommendation selection, or current-line placement.
 
 use super::diff::{ChangedFile, reconstruct_old_source};
-use super::facts::{RustIndex, normalize_reconstructed_source_roles};
+use super::facts::{
+    RustIndex, imported_test_alias_crate, member_crates::MemberCrates,
+    normalize_reconstructed_source_roles,
+};
 use super::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use super::workspace::{SourceRole, SourceRoleContext, classify_with};
 use crate::config::RiprConfig;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +17,31 @@ use std::time::Duration;
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) unresolved: bool,
+    /// Test-evidence functions the diff touched, as `(file, function name)`.
+    /// Best-effort positive evidence only: a file whose functions could not
+    /// be attributed contributes nothing here, so absence never proves a
+    /// test is unchanged (#13893).
+    pub(crate) functions: BTreeSet<(PathBuf, String)>,
+    /// Head-side touched test functions with their head start line, so a
+    /// related test can be matched by position as well as name.
+    pub(crate) head_functions: BTreeSet<(PathBuf, String, usize)>,
+    /// Test-evidence function names defined more than once in one file (for
+    /// example `checks` in two modules), on either side of the diff. A name
+    /// match alone cannot identify which of them changed, so matching such a
+    /// name requires the head start line too (#13893).
+    pub(crate) ambiguous_names: BTreeSet<(PathBuf, String)>,
+}
+
+#[cfg(test)]
+impl DiffTestChanges {
+    /// Whether the diff touched the named test function in `file`. Test-only:
+    /// production matching goes through `changed_reaching_tests`, which also
+    /// normalizes paths.
+    pub(crate) fn touches_function(&self, file: &Path, name: &str) -> bool {
+        self.functions
+            .iter()
+            .any(|(changed_file, changed_name)| changed_file == file && changed_name == name)
+    }
 }
 
 /// Read changed Rust files within the remaining admission budget, at the
@@ -25,8 +54,8 @@ pub(crate) fn diff_test_changes(
     head: &str,
     diff_text: &str,
     config: &RiprConfig,
-    mut remaining_files: usize,
-    mut remaining_bytes: u64,
+    remaining_files: usize,
+    remaining_bytes: u64,
 ) -> DiffTestChanges {
     let parsed = super::diff::parse_unified_diff_with_metadata(diff_text);
     // Whole-file deletions have no new-side ChangedFile. The shared parser
@@ -36,7 +65,16 @@ pub(crate) fn diff_test_changes(
         unresolved: parsed.deleted_file_count > 0,
         ..DiffTestChanges::default()
     };
+    let mut budget = DisclosureBudget {
+        files: remaining_files,
+        bytes: remaining_bytes,
+    };
     let layout = SourceRoleContext::empty();
+    // Whole test-evidence files are disclosed by path alone. Their functions
+    // are attributed afterwards with whatever budget the source files leave,
+    // so the extra attribution can never turn a resolved source file into an
+    // unresolved one.
+    let mut test_files = Vec::new();
     for file in parsed.changed_files {
         if super::cancellation::checkpoint().is_err() {
             changes.unresolved = true;
@@ -46,78 +84,136 @@ pub(crate) fn diff_test_changes(
             continue;
         }
         if classify_with(&file.path, &layout) == SourceRole::TestEvidence {
-            changes.files.push(file.path);
+            changes.files.push(file.path.clone());
+            test_files.push(file);
             continue;
         }
-        if file
-            .path
-            .extension()
-            .is_none_or(|extension| extension != "rs")
+        match attribute_changed_functions(root, head, &file, config, &mut budget) {
+            Some((added, removed)) => {
+                let touched = added.as_ref().is_some_and(|side| !side.touched.is_empty())
+                    || removed
+                        .as_ref()
+                        .is_some_and(|side| !side.touched.is_empty());
+                if !touched && (added.is_none() || removed.is_none()) {
+                    changes.unresolved = true;
+                }
+                record_functions(&mut changes, &file.path, (added, removed));
+                if touched {
+                    changes.files.push(file.path);
+                }
+            }
+            None if is_rust_path(&file.path) => changes.unresolved = true,
+            None => {}
+        }
+    }
+    for file in test_files {
+        if super::cancellation::checkpoint().is_err() {
+            break;
+        }
+        if let Some((added, removed)) =
+            attribute_changed_functions(root, head, &file, config, &mut budget)
         {
-            continue;
-        }
-        if !file
-            .path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            changes.unresolved = true;
-            continue;
-        }
-        let Some(path) = file.path.to_str() else {
-            changes.unresolved = true;
-            continue;
-        };
-        // Git paths are already slash-separated. A literal Unix backslash
-        // belongs to the object name and must not be rewritten for display.
-        let object = format!("{head}:{path}");
-        if remaining_files == 0 {
-            changes.unresolved = true;
-            continue;
-        }
-        remaining_files -= 1;
-        let Some(size) = blob_size(root, &object) else {
-            changes.unresolved = true;
-            continue;
-        };
-        let Ok(output_limit) = usize::try_from(size.max(1)) else {
-            changes.unresolved = true;
-            continue;
-        };
-        if size > remaining_bytes {
-            changes.unresolved = true;
-            continue;
-        }
-        remaining_bytes -= size;
-        let source = crate::git::run_git_output_with_deadline_and_limit(
-            root,
-            &["show", "--no-textconv", &object],
-            Duration::from_mins(1),
-            output_limit,
-        )
-        .ok()
-        .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
-        .and_then(|output| String::from_utf8(output.stdout).ok());
-        let Some(source) = source else {
-            changes.unresolved = true;
-            continue;
-        };
-        let added = touches_test(root, &file, &source, false, config);
-        let removed = if file.removed_lines.is_empty() {
-            Some(false)
-        } else {
-            reconstruct_old_source(&source, &file)
-                .and_then(|old| touches_test(root, &file, &old, true, config))
-        };
-        if added == Some(true) || removed == Some(true) {
-            changes.files.push(file.path);
-        } else if added.is_none() || removed.is_none() {
-            changes.unresolved = true;
+            record_functions(&mut changes, &file.path, (added, removed));
         }
     }
     changes.files.sort();
     changes.files.dedup();
     changes
+}
+
+/// Remaining Git-blob admission for changed files and wrapper-alias companions.
+struct DisclosureBudget {
+    files: usize,
+    bytes: u64,
+}
+
+fn is_rust_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "rs")
+}
+
+fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSides) {
+    let (added, removed) = sides;
+    for (side, head) in [(added, true), (removed, false)] {
+        let Some(side) = side else {
+            continue;
+        };
+        for name in side.duplicate_names {
+            changes.ambiguous_names.insert((path.to_path_buf(), name));
+        }
+        for (name, start_line) in side.touched {
+            if head {
+                changes
+                    .head_functions
+                    .insert((path.to_path_buf(), name.clone(), start_line));
+            }
+            changes.functions.insert((path.to_path_buf(), name));
+        }
+    }
+}
+
+/// Test-evidence functions one side of a diff touched, as `(name, start line
+/// in that side's coordinates)`, plus the evidence names that side defines
+/// more than once.
+#[derive(Debug, Default)]
+struct TouchedSide {
+    touched: BTreeSet<(String, usize)>,
+    duplicate_names: BTreeSet<String>,
+}
+
+/// Test-evidence functions touched on the added and removed sides of one
+/// changed Rust file. `None` means the file itself could not be read within
+/// budget (or is not Rust); a side of `None` means that side's syntax could
+/// not be attributed.
+type ChangedSides = (Option<TouchedSide>, Option<TouchedSide>);
+
+fn attribute_changed_functions(
+    root: &Path,
+    head: &str,
+    file: &ChangedFile,
+    config: &RiprConfig,
+    budget: &mut DisclosureBudget,
+) -> Option<ChangedSides> {
+    if !is_rust_path(&file.path) {
+        return None;
+    }
+    if !file
+        .path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    // Git paths are already slash-separated. A literal Unix backslash
+    // belongs to the object name and must not be rewritten for display.
+    let path = file.path.to_str()?;
+    let object = format!("{head}:{path}");
+    if budget.files == 0 {
+        return None;
+    }
+    budget.files -= 1;
+    let size = blob_size(root, &object)?;
+    let output_limit = usize::try_from(size.max(1)).ok()?;
+    if size > budget.bytes {
+        return None;
+    }
+    budget.bytes -= size;
+    let source = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["show", "--no-textconv", &object],
+        Duration::from_mins(1),
+        output_limit,
+    )
+    .ok()
+    .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
+    .and_then(|output| String::from_utf8(output.stdout).ok())?;
+    let added = touches_test(root, head, file, &source, false, config, budget);
+    let removed = if file.removed_lines.is_empty() {
+        Some(TouchedSide::default())
+    } else {
+        reconstruct_old_source(&source, file)
+            .and_then(|old| touches_test(root, head, file, &old, true, config, budget))
+    };
+    Some((added, removed))
 }
 
 fn blob_size(root: &Path, object: &str) -> Option<u64> {
@@ -146,18 +242,20 @@ fn blob_size(root: &Path, object: &str) -> Option<u64> {
 
 fn touches_test(
     root: &Path,
+    head: &str,
     changed: &ChangedFile,
     source: &str,
     old: bool,
     config: &RiprConfig,
-) -> Option<bool> {
+    budget: &mut DisclosureBudget,
+) -> Option<TouchedSide> {
     let lines = if old {
         &changed.removed_lines
     } else {
         &changed.added_lines
     };
     if lines.is_empty() {
-        return Some(false);
+        return Some(TouchedSide::default());
     }
     let facts = RaRustSyntaxAdapter
         .summarize_file(&changed.path, source)
@@ -165,17 +263,316 @@ fn touches_test(
     if facts.used_lexical_fallback {
         return None;
     }
+    let needs_alias = facts
+        .functions
+        .iter()
+        .any(|function| function.attrs.iter().any(|attr| is_wrapper_test_attr(attr)));
     let mut index = RustIndex::default();
     index.insert_file(changed.path.clone(), facts, true);
+    if needs_alias {
+        insert_alias_support(&mut index, root, head, &changed.path, source, budget)?;
+    }
     normalize_reconstructed_source_roles(&mut index, root, config.analysis().test_harnesses())
         .ok()?;
-    Some(lines.iter().any(|line| {
-        index.functions().iter().any(|function| {
-            function.source_role.is_evidence_role()
+    let evidence = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.file == changed.path
+                && function.source_role.is_evidence_role()
                 // A proof harness is verification source, not a test.
                 && function.source_role != crate::analysis::facts::FunctionSourceRole::ProofHarness
-                && function.start_line <= line.line
-                && line.line <= function.end_line
         })
-    }))
+        .collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let mut side = TouchedSide::default();
+    for function in &evidence {
+        if !seen.insert(function.name.as_str()) {
+            side.duplicate_names.insert(function.name.clone());
+        }
+        if lines
+            .iter()
+            .any(|line| function.start_line <= line.line && line.line <= function.end_line)
+        {
+            side.touched
+                .insert((function.name.clone(), function.start_line));
+        }
+    }
+    Some(side)
 }
+
+fn is_wrapper_test_attr(attr: &str) -> bool {
+    let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let Some(body) = compact.strip_prefix("#[") else {
+        return false;
+    };
+    let Some(body) = body.strip_suffix(']') else {
+        return false;
+    };
+    matches!(
+        body.split('(').next().unwrap_or(body),
+        "crate::test" | "self::test"
+    )
+}
+
+/// Load the crate root and path-bound wrapper crate so `#[crate::test]` in a
+/// module can use the same alias authority as a full index (#10141 item 3).
+/// Registry imports, workspace-inherited deps, and unreadable companions stay
+/// uncredited. Exhausting the disclosure budget while a wrapper attribute is
+/// present is unresolved rather than a false `unchanged_tests`.
+fn insert_alias_support(
+    index: &mut RustIndex,
+    root: &Path,
+    head: &str,
+    changed: &Path,
+    changed_source: &str,
+    budget: &mut DisclosureBudget,
+) -> Option<()> {
+    index.member_crates = MemberCrates::new(root);
+    let mut loaded = BTreeSet::from([changed.to_path_buf()]);
+    let mut alias_crates = Vec::new();
+    if let Some(name) = imported_test_alias_crate(changed_source) {
+        alias_crates.push(name);
+    }
+    for crate_root in crate_root_paths(changed) {
+        if !loaded.insert(crate_root.clone()) {
+            continue;
+        }
+        match head_blob(root, head, &crate_root, budget)? {
+            None => continue,
+            Some(source) => {
+                if let Some(name) = imported_test_alias_crate(&source) {
+                    alias_crates.push(name);
+                }
+                let facts = RaRustSyntaxAdapter
+                    .summarize_file(&crate_root, &source)
+                    .ok()?;
+                if facts.used_lexical_fallback {
+                    return None;
+                }
+                index.insert_file(crate_root, facts, true);
+            }
+        }
+    }
+    for name in alias_crates {
+        let Some(lib) = path_bound_library_root(root, head, changed, &name) else {
+            continue;
+        };
+        if !loaded.insert(lib.clone()) {
+            index.package_names.insert(name.clone());
+            index.package_names.insert(name.replace('-', "_"));
+            continue;
+        }
+        let Some(source) = head_blob(root, head, &lib, budget)? else {
+            continue;
+        };
+        let facts = RaRustSyntaxAdapter.summarize_file(&lib, &source).ok()?;
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        index.insert_file(lib, facts, true);
+        index.package_names.insert(name.clone());
+        index.package_names.insert(name.replace('-', "_"));
+    }
+    Some(())
+}
+
+/// Default crate roots (`src/lib.rs`, `src/main.rs`), matching
+/// `LocalTestAliases`. Custom `[lib] path` remains an unresolved route.
+fn crate_root_paths(file: &Path) -> Vec<PathBuf> {
+    let Some(src) = file
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "src"))
+    else {
+        return vec![file.to_path_buf()];
+    };
+    if file.starts_with(src.join("bin")) {
+        return vec![file.to_path_buf()];
+    }
+    ["lib.rs", "main.rs"]
+        .into_iter()
+        .map(|name| src.join(name))
+        .collect()
+}
+
+fn path_bound_library_root(
+    root: &Path,
+    head: &str,
+    consumer: &Path,
+    crate_name: &str,
+) -> Option<PathBuf> {
+    let mut dir = consumer.to_path_buf();
+    if !dir.pop() {
+        return None;
+    }
+    loop {
+        let manifest = if dir.as_os_str().is_empty() {
+            PathBuf::from("Cargo.toml")
+        } else {
+            dir.join("Cargo.toml")
+        };
+        match head_metadata_toml(root, head, &manifest)? {
+            None => {}
+            Some(text) => {
+                let table = text.parse::<toml::Table>().ok()?;
+                if table.get("package").is_some() {
+                    let rel = dep_path_in_table(&table, crate_name)?;
+                    let mut package = dir;
+                    for part in rel.components() {
+                        match part {
+                            Component::CurDir => {}
+                            Component::ParentDir => {
+                                if !package.pop() {
+                                    return None;
+                                }
+                            }
+                            Component::Normal(name) => package.push(name),
+                            _ => return None,
+                        }
+                    }
+                    package.push("src");
+                    package.push("lib.rs");
+                    if package
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+                    {
+                        return Some(package);
+                    }
+                    return None;
+                }
+            }
+        }
+        if dir.as_os_str().is_empty() {
+            return None;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn dep_path_in_table(manifest: &toml::Table, crate_name: &str) -> Option<PathBuf> {
+    let hyphen = crate_name.replace('_', "-");
+    let underscore = crate_name.replace('-', "_");
+    for table_name in ["dependencies", "dev-dependencies", "dev_dependencies"] {
+        let Some(deps) = manifest.get(table_name).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for key in [crate_name, hyphen.as_str(), underscore.as_str()] {
+            let Some(value) = deps.get(key) else {
+                continue;
+            };
+            match value {
+                toml::Value::String(_) => return None,
+                toml::Value::Table(dep) => {
+                    if dep.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                        return None;
+                    }
+                    let path = dep.get("path").and_then(toml::Value::as_str)?;
+                    return Some(PathBuf::from(path));
+                }
+                _ => return None,
+            }
+        }
+    }
+    None
+}
+
+/// Manifest text at `head`. Does not consume the source-companion disclosure
+/// budget. Outer `None` is a path, oversize, or decode failure; `Some(None)`
+/// is a missing object; `Some(Some(text))` is the blob.
+fn head_metadata_toml(root: &Path, head: &str, path: &Path) -> Option<Option<String>> {
+    let path = path.to_str()?;
+    if Path::new(path)
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    // Companion paths are built with native joins; Git object names use `/`.
+    // On Unix a backslash is part of the filename, not a separator.
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+    let object = format!("{head}:{path}");
+    let kind = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["cat-file", "-t", &object],
+        Duration::from_mins(1),
+        128,
+    )
+    .ok()?;
+    if !kind.status.success() || kind.stdout != b"blob\n" {
+        return Some(None);
+    }
+    let size = blob_size(root, &object)?;
+    if size > crate::bounded_input::MAX_METADATA_TOML_BYTES {
+        return None;
+    }
+    let Ok(output_limit) = usize::try_from(size.max(1)) else {
+        return None;
+    };
+    let source = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["show", "--no-textconv", &object],
+        Duration::from_mins(1),
+        output_limit,
+    )
+    .ok()
+    .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
+    .and_then(|output| String::from_utf8(output.stdout).ok())?;
+    Some(Some(source))
+}
+
+/// `None` is a budget or decode failure (unresolved). `Some(None)` is a
+/// missing object. `Some(Some(source))` is the blob at `head`.
+fn head_blob(
+    root: &Path,
+    head: &str,
+    path: &Path,
+    budget: &mut DisclosureBudget,
+) -> Option<Option<String>> {
+    let path = path.to_str()?;
+    if Path::new(path)
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    // Preserve literal Unix backslashes while serializing native Windows joins.
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+    let object = format!("{head}:{path}");
+    let kind = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["cat-file", "-t", &object],
+        Duration::from_mins(1),
+        128,
+    )
+    .ok()?;
+    if !kind.status.success() || kind.stdout != b"blob\n" {
+        return Some(None);
+    }
+    if budget.files == 0 {
+        return None;
+    }
+    budget.files -= 1;
+    let size = blob_size(root, &object)?;
+    let Ok(output_limit) = usize::try_from(size.max(1)) else {
+        return None;
+    };
+    if size > budget.bytes {
+        return None;
+    }
+    budget.bytes -= size;
+    let source = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["show", "--no-textconv", &object],
+        Duration::from_mins(1),
+        output_limit,
+    )
+    .ok()
+    .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
+    .and_then(|output| String::from_utf8(output.stdout).ok())?;
+    Some(Some(source))
+}
+
+#[cfg(all(test, feature = "lang-rust"))]
+mod tests;
