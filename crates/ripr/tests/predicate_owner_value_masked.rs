@@ -175,6 +175,31 @@ fn assert_repo_grips_with_summary(
     expected: &str,
     summary_fragment: Option<&str>,
 ) -> Result<(), String> {
+    let (strength, state) = grip_oracle(expected)?;
+    let outcome = (expected, strength, state);
+    assert_repo_outcomes(body, [outcome, outcome], summary_fragment)
+}
+
+/// The (oracle strength, discriminate state) a seam's grip class publishes.
+fn grip_oracle(class: &str) -> Result<(&'static str, &'static str), String> {
+    match class {
+        "strongly_gripped" => Ok(("strong", "yes")),
+        "weakly_gripped" => Ok(("weak", "weak")),
+        // A test-local macro leaves the oracle itself unread, which is more
+        // conservative than weak credit: no grip, nothing to repair.
+        "propagation_unknown" => Ok(("unknown", "unknown")),
+        other => Err(format!("unmodelled grip class {other}")),
+    }
+}
+
+/// Like `assert_repo_grips_with_summary`, with a (grip class, related-test
+/// oracle strength, discriminate state) per seam kind, in the order
+/// `[predicate_boundary, return_value]`.
+fn assert_repo_outcomes(
+    body: &str,
+    expected: [(&str, &str, &str); 2],
+    summary_fragment: Option<&str>,
+) -> Result<(), String> {
     let scratch = subject(body)?;
     let output = ripr::app::repo_seam_inventory_input(CheckInput {
         root: scratch.0.clone(),
@@ -185,10 +210,14 @@ fn assert_repo_grips_with_summary(
     let summary = render_check(&output, &OutputFormat::RepoExposureSummaryJson)?;
     let summary: Value = serde_json::from_str(&summary).map_err(|error| error.to_string())?;
     assert_eq!(summary["metrics"]["raw_seams"], 2, "{body}: {summary}");
-    assert_eq!(
-        summary["metrics"]["grip_class"][expected], 2,
-        "{body}: {summary}"
-    );
+    let classes: std::collections::BTreeSet<_> = expected.iter().map(|e| e.0).collect();
+    for class in &classes {
+        let count = expected.iter().filter(|other| other.0 == *class).count();
+        assert_eq!(
+            summary["metrics"]["grip_class"][*class], count,
+            "{body}: {summary}"
+        );
+    }
     let rendered = render_check(&output, &OutputFormat::RepoExposureJson)?;
     let report: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
     assert_eq!(report["run_status"], "complete");
@@ -203,17 +232,15 @@ fn assert_repo_grips_with_summary(
         2,
         "must inspect both actual owner seams: {report}"
     );
-    for kind in ["predicate_boundary", "return_value"] {
+    for (kind, (expected, strength, state)) in ["predicate_boundary", "return_value"]
+        .into_iter()
+        .zip(expected)
+    {
         let seam = seams
             .iter()
             .find(|seam| seam["kind"] == kind)
             .ok_or_else(|| format!("missing {kind}: {report}"))?;
         assert_eq!(seam["grip_class"], expected, "{body}: {seam}");
-        let strength = if expected == "strongly_gripped" {
-            "strong"
-        } else {
-            "weak"
-        };
         let related = seam["related_tests"]
             .as_array()
             .ok_or("missing related tests")?;
@@ -228,11 +255,7 @@ fn assert_repo_grips_with_summary(
                 "{body}: {seam}"
             );
         }
-        assert_eq!(
-            discriminate["state"],
-            if strength == "strong" { "yes" } else { "weak" },
-            "{body}: {seam}"
-        );
+        assert_eq!(discriminate["state"], state, "{body}: {seam}");
     }
     Ok(())
 }
@@ -356,10 +379,18 @@ fn repo_unresolved_owner_binding_does_not_preserve_strong_credit() -> Result<(),
     ] {
         assert_repo_grips_with_summary(body, "weakly_gripped", Some("masks the owner"))?;
     }
-    assert_repo_grips_with_summary(
+    // The assertion compares an unrelated binding, so masking is not claimed
+    // and the return seam keeps its pre-existing kind-match credit. The
+    // predicate seam is held to weak grip by the boundary-pairing rule
+    // (#15664): the owner call here is not paired with this exact assertion,
+    // though the related test's own oracle stays strong.
+    assert_repo_outcomes(
         "let _got = over(10); let other = false; let other = true; assert_eq!(other, true);",
-        "strongly_gripped",
-        Some("kind-match true"),
+        [
+            ("weakly_gripped", "strong", "weak"),
+            ("strongly_gripped", "strong", "yes"),
+        ],
+        None,
     )
 }
 
@@ -368,11 +399,17 @@ fn repo_discarded_owner_aliases_mask_both_seams() -> Result<(), String> {
     for body in [
         "let got = over(10); assert_eq!((got, true).1, true);",
         "let got = over(10); let alias = got; assert_eq!({ let _ = alias; true }, true);",
-        "let got = over(10); macro_rules! ignore { ($v:expr) => { true }; } assert_eq!(ignore!(got), true);",
         "let got = over(10); assert_eq!(Some(true).unwrap_or(got), true);",
     ] {
         assert_repo_grips_with_summary(body, "weakly_gripped", Some("masks the owner"))?;
     }
+    // A test-local macro makes the whole oracle unread, so the owner's
+    // value is still masked and the seams earn no grip at all.
+    assert_repo_grips_with_summary(
+        "let got = over(10); macro_rules! ignore { ($v:expr) => { true }; } assert_eq!(ignore!(got), true);",
+        "propagation_unknown",
+        Some("masks the owner"),
+    )?;
     assert_repo_grips(
         "let got = over(10); assert_eq!((got, true).0, true);",
         "strongly_gripped",

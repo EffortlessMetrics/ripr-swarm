@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_owner_value_masked_is_some (6)
+
+Reason:
+RIPR-SPEC-0094:repo-agrees-masked-owner-value-weak-no-conflict
+
+Command:
+`cargo xtask goldens bless rust_predicate_owner_value_masked_is_some --reason "..."`
+
+Updated:
+- `expected/human.txt`
