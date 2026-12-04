@@ -627,6 +627,7 @@ tests = [
   "crates/ripr/src/app/context/tests.rs::context_gap_identity_resolves_its_unique_finding",
   "crates/ripr/src/app/context/tests.rs::context_unmatched_and_seam_shaped_selectors_refuse_as_no_match",
   "crates/ripr/tests/cli_smoke.rs::selector_ambiguity_and_gap_identity_route_through_explain_and_context",
+  "crates/ripr/tests/cli_smoke.rs::finding_selector_flags_refuse_duplicates_and_typos",
   "crates/ripr/tests/cli_smoke.rs::selector_location_misses_explain_syntax_and_preserve_retry_scope",
   "crates/ripr/src/app/selector/tests.rs::location_miss_hint_names_lines_files_and_the_column_form",
   "crates/ripr/tests/cli_smoke.rs::location_miss_names_where_findings_are_on_fresh_and_artifact_routes",
@@ -9396,6 +9397,7 @@ tests = [
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::ledger_carrier_bounds_written_fields_and_readers",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::shared_method_names_scan_once_for_successive_carriers",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::classifier_reuses_effect_method_names_across_probes",
+  "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::census_preserves_receiver_groups_and_exact_dispatch_targets",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::whole_object_equality_confirms_only_when_it_can_hold_the_written_field",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::unbounded_effects_keep_the_part_c_reading",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::a_mutating_reader_called_by_the_test_carries_the_written_state",
@@ -9475,6 +9477,7 @@ code = [
   "crates/ripr/src/analysis/classifier/evidence.rs",
   "crates/ripr/src/analysis/classify/owner_pin.rs",
   "crates/ripr/src/analysis/classify/effect_carrier.rs",
+  "crates/ripr/src/analysis/classify/effect_carrier/methods.rs",
   "crates/ripr/src/analysis/classify/propagation_witness.rs"
 ]
 outputs = [

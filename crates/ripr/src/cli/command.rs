@@ -332,7 +332,7 @@ fn unknown_command_error(command: &str, command_typed: bool) -> String {
 
 /// `ripr help <topic>` where the topic is a plain word that is neither a
 /// command nor a near miss the command-position message already answers
-/// (`version`, a nested subcommand, the workflow route). The request was for
+/// (`version`, the workflow route). The request was for
 /// help, so the refusal says so instead of claiming the user ran an unknown
 /// command (#16374). `ripr help` with no topic prints the same overview as
 /// `ripr --help`, and `ripr help workflow` lists workflows.
@@ -341,12 +341,13 @@ fn unknown_help_topic_error(topic: &str) -> Option<String> {
         || topic.starts_with('-')
         || topic == "version"
         || crate::cli::command_catalog::resolve_top_level(topic).is_some()
-        || crate::cli::command_catalog::nested_route_for_subcommand(topic).is_some()
         || closest_of(topic, &["workflow"]).is_some()
     {
         return None;
     }
-    let hint = match closest_command(topic) {
+    let suggestion = crate::cli::command_catalog::nested_route_for_subcommand(topic)
+        .or_else(|| closest_command(topic));
+    let hint = match suggestion {
         Some(suggestion) => format!(" Did you mean `ripr help {suggestion}`?"),
         None => String::new(),
     };
