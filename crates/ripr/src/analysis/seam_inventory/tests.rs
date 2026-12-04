@@ -11945,7 +11945,10 @@ fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
     write_file(&root.join("src/lib.rs"), "pub fn foo() {}\n")?;
     let config = RiprConfig::default();
     let corpus = scan_corpus_fingerprint(&root, &config)?;
-    let fingerprint = corpus.fingerprint.clone().expect("Unix corpus signature");
+    let fingerprint = corpus
+        .fingerprint
+        .clone()
+        .ok_or_else(|| "Unix corpus signature missing".to_string())?;
     let state = collect_workspace_state_from_files(&root, &config, corpus.analyzable.clone())?;
     let key = state.cache_key();
     let token = cancellation::AnalysisCancellationToken::new();
