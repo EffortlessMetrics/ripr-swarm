@@ -12411,8 +12411,10 @@ fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
         };
         let callee = callee.trim_end();
         let start = callee
-            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.'))
-            .map_or(0, |at| at + 1);
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$' || *ch == '.'))
+            .map_or(0, |(at, ch)| at + ch.len_utf8());
         let head = callee[start..].split('.').next().unwrap_or_default();
         REGISTRARS.contains(&head) && rest.trim_start().starts_with(',')
     };
@@ -12423,12 +12425,52 @@ fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
     })
 }
 
+/// The byte offset just past `new ClassName(...)` when `text` starts with
+/// that construction (whitespace after `new` required, so a `newCounter()`
+/// factory does not match), or `None`.
+fn ts_construction_end(text: &str, class_name: &str) -> Option<usize> {
+    let rest = text.strip_prefix("new")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start().strip_prefix(class_name)?;
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+    {
+        return None;
+    }
+    let arguments = rest.trim_start().strip_prefix('(')?;
+    let mut depth = 0usize;
+    for (at, ch) in arguments.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                return Some(text.len() - arguments.len() + at + 1);
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The start of the trailing identifier of `text` (char-boundary safe).
+fn ts_trailing_identifier_start(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$'))
+        .map_or(0, |(at, ch)| at + ch.len_utf8())
+}
+
 /// `true` when every member call of method `name` in masked test `body` is
 /// made on the owner's class (`Counter.inc(1)`), on a fresh instance
-/// (`new Counter().inc(1)`), or on a local every assignment of which is
-/// `new Counter(...)`. Any other receiver (`[new Counter()].at(0)` calls
-/// `Array.at`, a shadowed `c`) may be another type's method, so its filled
-/// call is no witness for the owner (#16970 review).
+/// (`new Counter().inc(1)`), or on a local declared as `new Counter(...)`
+/// whose every other mention is a member access or `expect(c)`. Any other
+/// receiver (`[new Cursor()].at(0)` calls `Array.at`; a reassigned,
+/// destructured or shadowing `c`) may be another type's method, so its
+/// filled call is no witness for the owner (#16970 review).
 fn ts_method_receivers_are_owner_instances(
     body: &str,
     name: &str,
@@ -12438,44 +12480,61 @@ fn ts_method_receivers_are_owner_instances(
         return false;
     };
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
-    let construct = format!("new{class_name}(");
-    // Whether `ident` is only ever assigned `new ClassName(...)`
-    // (`const c = new Counter()`, `let c: Counter = new Counter()`).
+    // Whether `ident` is declared once as `new ClassName(...)` and every
+    // other mention only reads a member or is passed to `expect`.
     let bound_to_owner = |ident: &str| {
-        let mut assignments = 0usize;
-        let mut constructions = 0usize;
+        let mut declarations = 0usize;
         for (at, _) in body.match_indices(ident) {
-            if body[..at].chars().next_back().is_some_and(is_ident) {
+            let before = &body[..at];
+            let after = &body[at + ident.len()..];
+            if before.chars().next_back().is_some_and(is_ident)
+                || after.chars().next().is_some_and(is_ident)
+            {
                 continue;
             }
-            let mut rest = body[at + ident.len()..].trim_start();
-            if rest.chars().next().is_some_and(is_ident) {
+            let lead = before.trim_end();
+            let trail = after.trim_start();
+            if lead.ends_with('.') && !lead.ends_with("..") {
+                // `x.c` names another object's member, not this local.
                 continue;
             }
-            if let Some(typed) = rest.strip_prefix(':') {
-                let typed = typed.trim_start();
-                let Some(after_type) = typed.strip_prefix(class_name) else {
-                    continue;
+            if trail.starts_with('.') && !trail.starts_with("..")
+                || trail.starts_with("?.")
+                || trail.starts_with("!.")
+            {
+                continue;
+            }
+            if trail.starts_with(')') && lead.ends_with("expect(") {
+                continue;
+            }
+            let declared = ["const", "let", "var"].iter().any(|keyword| {
+                lead.strip_suffix(keyword)
+                    .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
+            });
+            if !declared {
+                return false;
+            }
+            let mut value = trail;
+            if let Some(typed) = value.strip_prefix(':') {
+                let Some(rest) = typed.trim_start().strip_prefix(class_name) else {
+                    return false;
                 };
-                rest = after_type.trim_start();
+                value = rest.trim_start();
             }
-            let Some(value) = rest.strip_prefix('=') else {
-                continue;
+            let Some(value) = value.strip_prefix('=') else {
+                return false;
             };
-            if value.starts_with('=') || value.starts_with('>') {
-                continue;
+            let value = value.trim_start();
+            let Some(end) = ts_construction_end(value, class_name) else {
+                return false;
+            };
+            let tail = value[end..].trim_start_matches([' ', '\t']);
+            if !(tail.is_empty() || tail.starts_with(';') || tail.starts_with('\n')) {
+                return false;
             }
-            assignments += 1;
-            let value: String = value
-                .chars()
-                .take(construct.len() + 16)
-                .filter(|ch| !ch.is_whitespace())
-                .collect();
-            if value.starts_with(&construct) {
-                constructions += 1;
-            }
+            declarations += 1;
         }
-        assignments > 0 && assignments == constructions
+        declarations == 1
     };
     body.match_indices(name).all(|(idx, _)| {
         let before = &body[..idx];
@@ -12495,40 +12554,28 @@ fn ts_method_receivers_are_owner_instances(
             return false;
         };
         let receiver = receiver.trim_end();
-        if let Some(call) = receiver.strip_suffix(')') {
-            // `new Counter(...)` immediately before the member access.
-            let compact_receiver: String = call.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(at) = compact_receiver.rfind(&construct) else {
-                return false;
-            };
-            let arguments = &compact_receiver[at + construct.len()..];
-            let mut depth = 0usize;
-            for ch in arguments.chars() {
-                match ch {
-                    '(' => depth += 1,
-                    ')' => {
-                        if depth == 0 {
-                            return false;
-                        }
-                        depth -= 1;
-                    }
-                    _ => {}
-                }
-            }
-            return depth == 0
-                && !compact_receiver[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| is_ident(ch) || ch == '.');
+        if receiver.ends_with(')') {
+            // `new Counter(...)` ending exactly at the member access, with
+            // nothing but an opening delimiter before it.
+            return receiver.match_indices("new").any(|(at, _)| {
+                let lead = receiver[..at].trim_end();
+                ts_construction_end(&receiver[at..], class_name) == Some(receiver.len() - at)
+                    && (lead.is_empty() || lead.ends_with(['(', ',', '[', '{', ';', '=']))
+                    && !lead.ends_with("?.(")
+            });
         }
-        let start = receiver
-            .rfind(|ch: char| !is_ident(ch))
-            .map_or(0, |at| at + 1);
+        let start = ts_trailing_identifier_start(receiver);
         let ident = &receiver[start..];
         if ident.is_empty() || receiver[..start].trim_end().ends_with('.') {
             return false;
         }
-        ident == class_name || bound_to_owner(ident)
+        if ident == class_name {
+            // A local that shadows the class name is not the class.
+            return !["const", "let", "var", "class", "function", "import"]
+                .iter()
+                .any(|keyword| body.contains(&format!("{keyword} {class_name}")));
+        }
+        bound_to_owner(ident)
     })
 }
 

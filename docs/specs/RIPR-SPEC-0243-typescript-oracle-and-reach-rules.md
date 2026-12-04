@@ -3623,10 +3623,12 @@ keys); do not take the next number.
   the owner's module keeps the verdict, for functions and methods alike
   (#17019); a test or suite title (`describe('pick', ...)`) is not a key.
   In a related test, each method call's receiver must be the class
-  (`Counter.inc(1)`), a fresh `new Counter(...)`, or a local whose every
-  assignment is `new Counter(...)`; any other receiver (`[new Cursor()].at(0)`
-  calls `Array.at`) keeps the verdict, since its filled call is no witness
-  for the owner. A call whose argument text holds `<` or `>` keeps the verdict,
+  (`Counter.inc(1)`, not shadowed in the test), a fresh `new Counter(...)`,
+  or a local declared once as exactly `new Counter(...)` whose every other
+  mention reads a member or is `expect(c)`; any other receiver
+  (`[new Cursor()].at(0)` calls `Array.at`; a reassigned, destructured,
+  chained or factory-built local; a shadowing callback parameter) keeps the
+  verdict, since its filled call is no witness for the owner. A call whose argument text holds `<` or `>` keeps the verdict,
   since the text argument reader splits type arguments at their comma
   (`new Map<string, number>()`) and would misplace the changed position. A method whose
   class has an `extends` clause (or whose class declaration is not found)

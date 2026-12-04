@@ -627,7 +627,9 @@ type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str
 /// name (`toString`, a stream's `start`), a call whose type arguments the
 /// argument reader splits (`new Map<string, number>()`), a quoted
 /// destructuring alias or variable key, a receiver that is not an owner
-/// instance (`[new Cursor()].at(0)`, a reassigned local), an omitting
+/// instance (`[new Cursor()].at(0)`, a reassigned, destructured, chained,
+/// factory-built or shadowing local, a shadowed class name, a non-ASCII
+/// name the identifier reader does not take), an omitting
 /// optional-chain call, another workspace
 /// file naming the method, and an omitting static call.
 #[test]
@@ -709,7 +711,73 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
         "  let c: any = new Counter();\n  c = makeOther();",
         1,
     );
-    let cases: [MethodCase<'_>; 16] = [
+    let with_line = |line: &str| {
+        filled.replacen(
+            "  expect(c.inc(1)).toBe(1);",
+            &format!("  expect(c.inc(1)).toBe(1);\n  {line}"),
+            1,
+        )
+    };
+    let destructured = with_line("[c] = [other];").replacen("const c", "let c", 1);
+    let shadowing_parameter = with_line("[other].forEach(c => c.inc(1));");
+    let chained = filled.replacen("new Counter();", "new Counter().clone();", 1);
+    let factory = filled.replacen("new Counter();", "newCounter();", 1);
+    let non_ascii =
+        filled
+            .replacen("const c = ", "const café = ", 1)
+            .replacen("c.inc(1)", "café.inc(1)", 1);
+    let non_ascii_title = with_line("données('inc', 1);");
+    let class_shadow = "import { it, expect } from 'vitest';\n\nit('counts', () => {\n  const Counter = other;\n  expect(Counter.inc(1)).toBe(1);\n});\n";
+    let cases: [MethodCase<'_>; 23] = [
+        (
+            "method-destructured-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &destructured)],
+        ),
+        (
+            "method-shadowing-parameter",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &shadowing_parameter)],
+        ),
+        (
+            "method-chained-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &chained)],
+        ),
+        (
+            "method-factory-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &factory)],
+        ),
+        (
+            "method-non-ascii-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &non_ascii)],
+        ),
+        (
+            "method-non-ascii-title-callee",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &non_ascii_title)],
+        ),
+        (
+            "method-shadowed-class",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", class_shadow)],
+        ),
         (
             "method-array-receiver",
             cursor,
@@ -860,7 +928,19 @@ fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n});\n";
     let optional = counter_test("c?.inc(1)", "1");
     let titled = "import { describe, it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\ndescribe('inc', () => {\n  it('inc', () => {\n    const c: Counter = new Counter();\n    expect(c.inc(1)).toBe(1);\n    expect(new Counter().inc(1)).toBe(1);\n  });\n});\n";
-    let cases: [(&str, &str, &str, &str, &str); 3] = [
+    let expect_receiver = counter_test("c.inc(1)", "1").replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  expect(c).toBeDefined();",
+        1,
+    );
+    let cases: [(&str, &str, &str, &str, &str); 4] = [
+        (
+            "method-expect-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &expect_receiver,
+        ),
         (
             "method-titled-typed-fresh",
             COUNTER,
