@@ -8,9 +8,11 @@
 //! files whenever the result is empty.
 //!
 //! Git prints `Binary files a/x and b/x differ` instead of hunks for a file
-//! it treats as binary. For a source file that is almost always a `-diff` or
-//! `binary` attribute in `.gitattributes`, or a NUL byte in the file, and the
-//! change is then invisible to ripr. The diff parser records each such
+//! it treats as binary. For a source file that is a `-diff` or `binary`
+//! attribute, or a NUL byte in the file, and the change is then invisible to
+//! ripr. A patch ripr loads from Git reads through the attribute (#14230), so
+//! there only a file that is not text arrives this way; a `--diff` file can
+//! carry either cause. The diff parser records each such
 //! section's path through the same header, prefix, quoting and scope rules as
 //! every other section; [`binary_rendered_source_paths`] keeps the source
 //! files among them so the run can name the files, the cause and the recovery
@@ -63,9 +65,11 @@ pub(crate) fn binary_rendered_source_paths(
 }
 
 /// The recovery text for the typed limitation on binary-rendered sources.
-pub(crate) const BINARY_SOURCE_RECOVERY: &str = "Git printed these source files as binary, \
-     usually because of a `-diff` or `binary` attribute in .gitattributes or a NUL byte in the \
-     file. Remove the attribute for source files, or pass a `git diff --text` patch with --diff.";
+pub(crate) const BINARY_SOURCE_RECOVERY: &str = "Git printed these source files as binary. \
+     In a patch ripr loads from Git, the changed lines hold a NUL byte (a UTF-16 file, for \
+     example) or the file could not be read again as text: save the file as UTF-8 text. A \
+     patch passed with --diff can also come from a `-diff` or `binary` attribute: make it \
+     with `git diff --text`.";
 
 /// The limitation detail naming the binary-rendered source files.
 /// Each path is escaped before the listing is bounded, so the detail stays
