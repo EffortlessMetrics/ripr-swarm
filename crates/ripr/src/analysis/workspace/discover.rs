@@ -175,6 +175,12 @@ pub(crate) fn worktree_regular_source_file(root: &Path, relative: &Path) -> Opti
     if is_regular_source_below_root(root, relative) {
         return Some(root.join(relative));
     }
+    // A name that is not valid UTF-8 has no lossless string form: match the
+    // crate-subroot suffix by raw components, or a raw name would be looked
+    // up as its U+FFFD twin (#17008).
+    if relative.to_str().is_none() {
+        return raw_suffix_below_root(root, relative);
+    }
     // Git diffs keep the repository-relative path. `--root` is often a
     // crate subdirectory, so `root.join(diff_path)` misses a file that
     // is on disk as the matching suffix (`src/lib.rs` under
@@ -197,6 +203,36 @@ pub(crate) fn worktree_regular_source_file(root: &Path, relative: &Path) -> Opti
         }
     }
     None
+}
+
+/// [`worktree_regular_source_file`]'s crate-subroot suffix rule by raw path
+/// components: the stripped prefix must be at least two components and the
+/// trailing components of `root`.
+fn raw_suffix_below_root(root: &Path, relative: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => parts.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let root_parts = root
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (2..parts.len()).find_map(|split| {
+        let (prefix, suffix) = parts.split_at(split);
+        if !root_parts.ends_with(prefix) {
+            return None;
+        }
+        let suffix = suffix.iter().collect::<PathBuf>();
+        is_regular_source_below_root(root, &suffix).then(|| root.join(suffix))
+    })
 }
 
 pub(crate) fn is_regular_source_below_root(root: &Path, relative: &Path) -> bool {
