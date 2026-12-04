@@ -1311,7 +1311,10 @@ fn following() -> Result<(), &'static str> {{ Err("other widget is missing") }}
 #[test]
 fn scan_keeps_a_literal_that_closes_exactly_at_the_fallback_cut() {
     // The literal spans exactly the 2,000 fallback bytes after the open paren.
-    let body = format!("widget is missing {}", "x".repeat(1_998 - "widget is missing ".len()));
+    let body = format!(
+        "widget is missing {}",
+        "x".repeat(1_998 - "widget is missing ".len())
+    );
     let source = format!(r#"fn incomplete() {{ let _ = Err("{body}"; }} fn after() {{}}"#);
     assert_eq!(offender_messages(&source), [body]);
 }
