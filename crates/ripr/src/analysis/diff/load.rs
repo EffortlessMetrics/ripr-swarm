@@ -2434,7 +2434,8 @@ fn missing_ref_repair(
         )
     {
         // `--base HEAD` is the one base `--worktree` can still analyze (the
-        // staged first commit); any other ref needs a commit first (#16959).
+        // `git add`-ed files as they are now); any other ref needs a commit
+        // first (#16959).
         if flag == "--base" && missing_ref == "HEAD" {
             return format!(
                 "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: {}",
