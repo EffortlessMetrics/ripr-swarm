@@ -3648,6 +3648,53 @@ keys); do not take the next number.
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
   promotion independently.
+- #14817: the converse of #15393. When the edit changes only one default
+  parameter value of the owner and every call of every direct, imported, aliased
+  or barrel-followed related test omits that argument (no argument reaches its
+  position) and no argument of any such call is a spread, the new default
+  applies on each call read: infection reads `yes`
+  (`default_applied`) instead of `infection_unknown` (`default_parameter`).
+  The class stays as the ladder read it; no value is evaluated, so an exact
+  assertion is not credited as discriminating the old and new default. A
+  call that passes the position (including `undefined` or an identifier),
+  any spread argument, a mix of omitting and passing calls, or any related
+  call the reader cannot place keeps `infection_unknown`. Calls are read
+  under every local the test binds to the owner, so `f(2); g(2, 3)` with
+  `import { f, f as g }` is a mixed test, and any other import of the owner
+  that the test body mentions but that was not read as a call name (such as
+  `g (2, 3)` with a space before the paren) refuses both rules, as does a
+  mentioned import from another workspace module that resolves through a
+  relative path or the alias map (a renaming re-export or
+  `export const g = f` can reach the owner) and a string subscript
+  of the owner's name (`m [ 'f' ]` followed by a call). A namespace receiver of the
+  owner's module (static, dynamic-import, default-object or barrel) may
+  appear only as `lib.f` or `lib?.f`; any other use, such as
+  `lib.default(2, 3)` for a default-exported owner, refuses both rules.
+  Requiring every read call to omit is stricter than infection needs: one
+  observed call that omits the argument already applies the new default.
+  An imported name that the owner's own module binds to the owner (an
+  `f as multiply` specifier of any `export { ... }` clause, grouped, split
+  or across lines; `h = f`; `export default f`) and any `require(` or
+  `import(` in the test body refuse as well; another export of that module
+  (`add`) does not. Only these spellings are recognised (a typed
+  `const h: T = f`, a wrapper or `module.exports` alias is not). An owner
+  module whose code holds a unicode escape refuses any such unread import,
+  and a unicode escape in the test body's code (not in a string or
+  template text) refuses as well. This rule reads the test body
+  only, with no workspace scan, so a filling call it cannot see (an
+  unresolved package-style import that re-exports the owner, or a helper
+  outside the test body) can leave a mixed test credited; that is still a
+  true infection reading, because the omitting call it read applies the
+  new default. #15393's `default_not_applied`, which needs every caller to
+  fill, keeps its whole-workspace scan for those routes.
+  Because the text argument reader
+  can mistake a division for a regex or mispair a nested template, a related
+  call with any `/` or backtick in its arguments refuses both default rules
+  (this one and #15393) rather than risk a shifted argument position.
+  `crates/ripr/tests/typescript_default_applied.rs` pins the omitting call,
+  the bare call, the filled call, the ambiguous-argument controls, and the
+  division, non-null, nested-template, second-import-name, other-route and
+  namespace-default controls.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with
