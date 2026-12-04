@@ -348,6 +348,14 @@ pub(crate) fn evidence_for_seams(seams: &[RepoSeam], index: &RustIndex) -> Vec<T
     EvidencePass::new(index).evidence_for(seams)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Seams handed to an evidence pass on this thread (tests only): what a
+    /// scoped repair start proves it did not evaluate.
+    pub(crate) static EVIDENCE_SEAMS_EVALUATED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
 /// `producer_failure` when the pass answered with the fail-closed stand-in
 /// because its shared-table warm panicked (#11524), else empty. A caller that
@@ -879,6 +887,8 @@ impl<'index> EvidencePass<'index> {
             // An empty stage must not pay the whole-index warm below.
             return Vec::new();
         }
+        #[cfg(test)]
+        EVIDENCE_SEAMS_EVALUATED.with(|count| count.set(count.get() + seams.len()));
         let evidence_started = Instant::now();
         let cost_trace = collect_cost_trace.then(|| Arc::new(SeamCostTrace::default()));
         let memo_before = cost_trace
