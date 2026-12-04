@@ -279,12 +279,12 @@ fn a_dropped_operand_sharing_text_with_its_neighbour_is_read() -> Result<(), Str
 
 #[test]
 fn a_parameter_rebound_on_the_declaration_line_is_no_witness() -> Result<(), String> {
-    // `paid = true;` after the opening brace makes `canShip(true, false)`
-    // and `canShip(false, false)` read the same value on both versions'
-    // returned expression, so the literal arguments are not what it reads.
+    // `paid = false;` after the opening brace makes both versions return
+    // `false` for `canShip(true, false)`, so the suite passes on the edit;
+    // the literal arguments (`paid = true`) are not what the return reads.
     let found = owner_finding(
         "declaration-write",
-        "export function canShip(paid: boolean, inStock: boolean): boolean { paid = true;\n  return paid;\n}\n",
+        "export function canShip(paid: boolean, inStock: boolean): boolean { paid = false;\n  return paid;\n}\n",
         (2, "  return paid && inStock;"),
         "canShip",
         &test_file("canShip", &[("canShip(true, false)", "false")]),
