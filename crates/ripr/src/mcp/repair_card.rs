@@ -227,12 +227,13 @@ pub(crate) fn gather_seam_inventory(
         completeness = match scoped.repo_seam_limit {
             Some(limit) => {
                 // The scoped walk already lifts a default-cap cut within the
-                // repair ceiling (`repair_widens_cut`), so a cut that reaches
-                // here is the operator's explicit limit, past the ceiling, or
-                // has declined Rust files, and none of those widen. A widenable
-                // cut survives only from a scoped result stored before the walk
-                // lifted it; that rare case is judged the way `ripr repair`
-                // judges it, by one rerun at the exact total (#1887).
+                // repair ceiling when every Rust file was admitted
+                // (`repair_widens_cut`), so a cut that reaches here is the
+                // operator's explicit limit, past the ceiling, has declined
+                // Rust files, or comes from a scoped result stored before the
+                // walk lifted it. The last two still take one rerun at the
+                // exact total, judged the way `ripr repair` judges it (#1887);
+                // with declined files that rerun keeps the cut too.
                 let widen = matches!(
                     &limit,
                     Ok(Some(info)) if crate::app::task_first::repair_widened_cap(info).is_some()

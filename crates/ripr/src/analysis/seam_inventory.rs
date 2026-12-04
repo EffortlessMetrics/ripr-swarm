@@ -1644,9 +1644,9 @@ fn inventory_classified_seams_from_state_with_config(
         Some(_) => None,
         None if !evidence_limitations.is_empty() => None,
         // The compact derivation re-walks every seam's evidence (~a third of
-        // a cold repair start on a large repository). Only the badge and
-        // summary renderers read that family, and they derive it on their own
-        // miss, so a repair start leaves it unpublished.
+        // a cold repair start on a large repository). Only the
+        // `repo-exposure-summary-json` renderer reads that family, and it
+        // derives it on its own miss, so a repair start leaves it unpublished.
         None if repair_start => None,
         None => {
             let compact_started = Instant::now();
