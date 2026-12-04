@@ -5,6 +5,7 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
 mod section_heading;
@@ -1104,17 +1105,35 @@ fn classify_git_root_probe(spawn: Result<bool, &str>) -> GitRootProbe {
     }
 }
 
+/// The command-line remedy for a root outside a Git work tree. `ripr lsp`
+/// has no `--root`; [`editor_root_remedies`] swaps it for the editor one.
+const CLI_NOT_A_WORK_TREE_REMEDY: &str =
+    "Run from inside a repository or pass `--root <path>` to one";
+const EDITOR_NOT_A_WORK_TREE_REMEDY: &str =
+    "Open a folder inside a Git repository as the editor workspace";
+/// The command-line remedy for a bare repository root.
+const CLI_BARE_WORK_TREE_REMEDY: &str = "then pass `--root <path>` to that work tree";
+const EDITOR_BARE_WORK_TREE_REMEDY: &str = "then open that work tree as the editor workspace";
+
 pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
     // The remedy leads and the root path trails: clients that bound this text
     // (the LSP `window/showMessage` warning keeps 240 characters) then shorten
     // the cause, never the remedy.
     format!(
-        "This root is not inside a Git work tree (the analysis did not run). Run from inside a \
-         repository or pass `--root <path>` to one; `{}` works without Git history. \
-         Root: `{}`",
+        "This root is not inside a Git work tree (the analysis did not run). \
+         {CLI_NOT_A_WORK_TREE_REMEDY}; `{}` works without Git history. Root: `{}`",
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
         root.display(),
     )
+}
+
+/// The language server takes its root from `initialize`, not `--root`
+/// (#16964): rewrite this module's root remedies for an editor reader.
+/// Other text, including the terminal pilot command, is unchanged.
+pub(crate) fn editor_root_remedies(message: &str) -> String {
+    message
+        .replace(CLI_NOT_A_WORK_TREE_REMEDY, EDITOR_NOT_A_WORK_TREE_REMEDY)
+        .replace(CLI_BARE_WORK_TREE_REMEDY, EDITOR_BARE_WORK_TREE_REMEDY)
 }
 
 /// The refusal for a bare repository: it is a repository, but it has no
@@ -1124,7 +1143,7 @@ pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         {}, then pass `--root <path>` to that work tree. Root: `{}`",
+         {}, {CLI_BARE_WORK_TREE_REMEDY}. Root: `{}`",
         crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
         root.display(),
     )
@@ -3151,6 +3170,63 @@ fn run_git_diff_bytes(
     git_timeout: Option<Duration>,
     max_stdout_bytes: Option<usize>,
 ) -> Result<Vec<u8>, CoreError> {
+    let patch = run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        None,
+    )?;
+    // A source file git printed as binary is read again as text (#14230):
+    // the attribute behind it can live outside the repository.
+    let binary_sources = binary_rendering::binary_source_sections(&patch);
+    if binary_sources.is_empty() {
+        return Ok(patch);
+    }
+    let pathspecs =
+        binary_rendering::text_pathspecs(&binary_sources, extra_args.contains(&"--relative"));
+    match run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        Some(&pathspecs),
+    ) {
+        Ok(text_patch) => Ok(binary_rendering::take_text_sections(
+            patch,
+            &binary_sources,
+            &text_patch,
+        )),
+        Err(err)
+            if err.is_git_invocation_timeout()
+                || crate::git::is_git_not_found_on_path(&err.to_string())
+                || err.is_analysis_cancelled() =>
+        {
+            Err(err)
+        }
+        // Any other failure of the second read (the text exceeds the stdout
+        // limit, say) leaves the first patch, where the file is disclosed as
+        // binary.
+        Err(_) => Ok(patch),
+    }
+}
+
+/// One `git diff` under the pinned presentation. `text_pathspecs`, when
+/// given, makes it the second read of [`run_git_diff_bytes`]: `--text`,
+/// limited to those paths (to every path when the list is empty).
+fn run_git_diff_once(
+    root: &Path,
+    range: &str,
+    extra_args: &[&str],
+    unified: &str,
+    git_timeout: Option<Duration>,
+    max_stdout_bytes: Option<usize>,
+    text_pathspecs: Option<&[String]>,
+) -> Result<Vec<u8>, CoreError> {
     // Delegate the spawn to the shared git authority (#1921, #2303), which
     // spawns with `current_dir(root)`. A missing root never reaches the
     // spawn: `load_diff_with_effective_base` rejects non-directories up
@@ -3174,13 +3250,8 @@ fn run_git_diff_bytes(
             format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
-    // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
-    // a dangling user orderfile otherwise aborts the diff before any
-    // analysis runs, and a live one only reorders output the parser does
-    // not need ordered. An empty value is NOT an off switch — git fails
-    // reading orderfile `''` — while /dev/null holds no patterns on any
-    // platform git runs (verified on git-for-Windows 2.47.1, which maps it
-    // to NUL; the hostile-config test pins the behavior everywhere it runs).
+    // The shared runner neutralizes ambient diff.orderFile with the
+    // platform's null device (#5325, #9375).
     // `diff.renames=true` pins git's own default (#14193). With an ambient
     // `diff.renames=false` a renamed and edited file arrives as a deletion
     // plus a whole new file, so every line of it is read as added and probed
@@ -3198,8 +3269,6 @@ fn run_git_diff_bytes(
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
-        "-c",
-        "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
         "-c",
@@ -3251,7 +3320,16 @@ fn run_git_diff_bytes(
         unified_arg.as_str(),
         "--inter-hunk-context=0",
     ]);
+    // `--text` outranks a `-diff` or `binary` attribute and a driver's
+    // `binary` setting; it comes last so it also outranks `--binary`.
+    if text_pathspecs.is_some() {
+        args.push("--text");
+    }
     args.push(range);
+    if let Some(pathspecs) = text_pathspecs.filter(|pathspecs| !pathspecs.is_empty()) {
+        args.push("--");
+        args.extend(pathspecs.iter().map(String::as_str));
+    }
     let output = match max_stdout_bytes {
         Some(limit) => crate::git::run_git_output_with_optional_deadline_and_limit(
             root,
