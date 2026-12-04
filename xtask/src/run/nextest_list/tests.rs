@@ -1078,8 +1078,6 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                     let owner = wait_file(&marker_root.join("owner"))?
                         .parse::<i32>()
                         .map_err(|error| error.to_string())?;
-                    wait_file(&marker_root.join("children-live"))?;
-                    live_children(&wait_file(&marker_root.join("children"))?)?;
                     let pid = rustix::process::Pid::from_raw(owner).ok_or("invalid owner PID")?;
                     // ESRCH means the owner already exited before the signal
                     // arrived (#17047). That is not this thread's verdict: the
@@ -1093,6 +1091,8 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                             Err(error.to_string())
                         }
                     };
+                    // Pin the owner's identity before waiting, so a reused PID
+                    // can never receive the signal.
                     let handle = match rustix::process::pidfd_open(
                         pid,
                         rustix::process::PidfdFlags::empty(),
@@ -1100,6 +1100,8 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                         Ok(handle) => handle,
                         Err(error) => return settled(error),
                     };
+                    wait_file(&marker_root.join("children-live"))?;
+                    live_children(&wait_file(&marker_root.join("children"))?)?;
                     let signal = if role == "int" {
                         rustix::process::Signal::INT
                     } else {
