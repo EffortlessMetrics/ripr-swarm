@@ -2,10 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
-  "crates/ripr/src/analysis/language/typescript/tests/issue16244_masker_tests.rs::quoted_method_key_after_a_modifier_word_masks_only_the_key",
-  "crates/ripr/src/analysis/language/typescript/tests/issue16244_masker_tests.rs::regex_after_a_control_head_paren_masks_the_regex_body",
-  "crates/ripr/src/analysis/language/typescript/tests/issue16244_masker_tests.rs::division_after_a_non_control_paren_stays_division",
-  "crates/ripr/src/analysis/language/typescript/tests/issue16244_masker_tests.rs::comments_and_whitespace_between_a_control_head_and_its_regex_keep_the_regex",
+  "crates/ripr/src/analysis/language/typescript/issue16244_masker_tests.rs::quoted_method_key_after_a_modifier_word_masks_only_the_key",
+  "crates/ripr/src/analysis/language/typescript/issue16244_masker_tests.rs::regex_after_a_control_head_paren_masks_the_regex_body",
+  "crates/ripr/src/analysis/language/typescript/issue16244_masker_tests.rs::division_after_a_non_control_paren_stays_division",
+  "crates/ripr/src/analysis/language/typescript/issue16244_masker_tests.rs::comments_and_whitespace_between_a_control_head_and_its_regex_keep_the_regex",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
