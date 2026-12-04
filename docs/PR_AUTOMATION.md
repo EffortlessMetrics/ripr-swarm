@@ -1438,6 +1438,34 @@ pre-existing hook is already ripr-managed, the command updates it idempotently.
 If a pre-existing hook is not ripr-managed, the command refuses to overwrite it
 so local user hooks are not clobbered.
 
+## Compare a declared release retention obligation
+
+From the swarm checkout, capture one PR observation and compare it with the
+0.11.0 cut checklist. For example, #16434 accepted an explicit amendment of the
+W7 row for #3529. Its squash commit is the receipt for that amendment.
+
+```bash
+gh pr view 3529 --repo EffortlessMetrics/ripr-swarm --json number,state,url > pr-state.json &&
+cargo xtask check-release-targets --retention-pr pr-state.json --accepted-amendment d6beee1f578fbad331fbc28b3bd4c13431feabae
+```
+
+For an outstanding obligation, omit `--accepted-amendment`. A closed or
+merged PR with its “Retain PR #…” row unchecked produces a nonzero mismatch.
+An open PR passes the closure comparison. Missing, ambiguous or unreadable
+inputs produce an error. The result describes the supplied observation.
+
+For a checked row, supply the full commit named by the release owner's
+accepted consumption or supersession decision. The checker verifies local
+`origin/main` ancestry, the unchecked-to-checked change, a changed record
+explicitly consuming or superseding the linked PR, and agreement with the
+row in the checkout. The compact form is a single affirmative sentence such
+as `[PR #3529](https://github.com/EffortlessMetrics/ripr-swarm/pull/3529) is explicitly superseded by [successor](https://github.com/EffortlessMetrics/ripr/issues/1768).`
+The checker also recognizes the recorded 0.11.0 transaction form in #16434.
+Other wording remains unverified. Choosing the accepted decision requires
+reading the owner's record. The checker does not establish live successor
+or artifact availability or grant approval. It reads one
+declared checklist form and prints its finding without contacting GitHub.
+
 ## Release milestone fixture comparison
 
 Run `cargo xtask check-release-targets --fixture <path>` to compare a local JSON
