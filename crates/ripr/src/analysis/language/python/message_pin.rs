@@ -310,10 +310,12 @@ fn writer_call_names(text: &str, exception: &str) -> bool {
                     }
                 }
                 Tok::String { value, .. } if names_exception(value) => return true,
-                Tok::Name { name } if name == exception => {
-                    if depth == 1 && matches!(tokens.get(index + 2 + offset), Some(Tok::Equal)) {
-                        return true;
-                    }
+                Tok::Name { name }
+                    if name == exception
+                        && depth == 1
+                        && matches!(tokens.get(index + 2 + offset), Some(Tok::Equal)) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
