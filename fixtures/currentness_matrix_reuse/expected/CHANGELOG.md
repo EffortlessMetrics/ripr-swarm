@@ -461,3 +461,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_reuse (36)
+
+Reason:
+RIPR-SPEC-0122: one blank line, not two, separates the More block from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_reuse --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — currentness_matrix_reuse (37)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless currentness_matrix_reuse --reason "..."`
+
+Updated:
+- `expected/human.txt`

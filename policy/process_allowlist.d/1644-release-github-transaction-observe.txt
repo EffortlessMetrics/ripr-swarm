@@ -1,0 +1,2 @@
+xtask/src/release_github_transaction/observe.rs|Command::new|1|release-github-transaction|ripr#1644: `gh attestation verify` checks a downloaded subject's source provenance without a shell. Repository and asset GETs use the shared owned bounded byte-capture helper in http.rs.
+xtask/src/release_github_transaction/observe.rs|use std::process::Command|1|release-github-transaction|ripr#1644: import for the existing read-only attestation verifier invocation.

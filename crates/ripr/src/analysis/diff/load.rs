@@ -4,8 +4,10 @@ use std::time::Duration;
 use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
+mod base_advice;
 #[cfg(test)]
 mod contract_tests;
+mod section_heading;
 
 /// A loaded diff together with the base ref that produced it (#3940).
 ///
@@ -52,6 +54,9 @@ pub struct LoadedDiff {
 /// file-header line that is not UTF-8 therefore fails closed, naming the
 /// regeneration command.
 fn decode_diff_text(source: &str, bytes: Vec<u8>) -> Result<String, String> {
+    if let Some(decoded) = decode_utf16_diff_text(source, &bytes) {
+        return decoded;
+    }
     let error = match String::from_utf8(bytes) {
         Ok(text) => return Ok(text),
         Err(error) => error,
@@ -79,6 +84,41 @@ fn decode_diff_text(source: &str, bytes: Vec<u8>) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Decode a diff that opens with a UTF-16 byte-order mark; `None` when it does
+/// not. Windows PowerShell 5.1 writes `git diff > change.diff` as UTF-16LE with
+/// a BOM, and read as UTF-8 that file holds no diff line at all, so the
+/// redirect most Windows users type first was refused as "not a valid unified
+/// diff" (#15907).
+///
+/// The BOM declares the encoding, so the decode is exact or it fails: an odd
+/// byte count or an unpaired surrogate is refused rather than replaced, which
+/// keeps the path-identity rule above (no lossy decode may merge two names).
+fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, String>> {
+    let (payload, little_endian) = match bytes {
+        [0xFF, 0xFE, payload @ ..] => (payload, true),
+        [0xFE, 0xFF, payload @ ..] => (payload, false),
+        _ => return None,
+    };
+    let (pairs, trailing) = payload.as_chunks::<2>();
+    let units = pairs.iter().map(|pair| {
+        if little_endian {
+            u16::from_le_bytes(*pair)
+        } else {
+            u16::from_be_bytes(*pair)
+        }
+    });
+    let decoded = char::decode_utf16(units).collect::<Result<String, _>>();
+    Some(match decoded {
+        Ok(text) if trailing.is_empty() => Ok(text),
+        _ => Err(format!(
+            "failed to read {source}: the input starts with a UTF-16 byte-order mark but is \
+             not complete UTF-16 text (a truncated final unit or an unpaired surrogate), so \
+             it cannot be decoded exactly; write the diff as UTF-8 with \
+             `git diff --output=<file> ...`"
+        )),
+    })
 }
 
 /// Git file-header lines that carry a path. None can be a hunk line, which
@@ -142,7 +182,7 @@ pub(crate) fn load_diff_with_effective_base_core(
             // #4480: stdin is bounded by the shared CLI input cap, so a
             // producer that never closes the pipe cannot grow memory forever.
             let buffer = crate::bounded_input::read_reader(std::io::stdin().lock())
-                .map_err(|err| format!("failed to read diff from stdin: {err}"))?;
+                .map_err(|err| format!("failed to read diff from stdin: {err}; check that the command feeding stdin writes a complete unified diff under the input limit, then rerun"))?;
             return Ok(LoadedDiff {
                 text: decode_diff_text("diff from stdin", buffer)?,
                 effective_base: None,
@@ -293,7 +333,15 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
     warn_if_git_operation_in_progress(root, git_timeout);
 
     let (base, resolved_base_commit) =
-        resolve_effective_base_core_with_commit(root, base, git_timeout)?;
+        match resolve_effective_base_core_with_commit(root, base, git_timeout) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return match unborn_head_worktree_diff(root, base_arg, git_timeout) {
+                    Some(loaded) => loaded,
+                    None => Err(error),
+                };
+            }
+        };
 
     // Bind the origin to the probed identity pair BEFORE deriving it, so the
     // cached tuple is a pure function of `(head_sha, base_sha)`: the hit
@@ -347,6 +395,57 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
         // base than the one this diff used (#7716).
         merge_base_origin: Some(origin),
     })
+}
+
+/// The empty tree is the only "before" a first commit has. `git hash-object`
+/// derives it for the repository's object format (SHA-1 or SHA-256) instead of
+/// hardcoding either id. It hashes the spawn's empty (null) stdin rather than
+/// `/dev/null`, so no platform-specific path is involved.
+fn empty_tree_id(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+    let output = crate::git::run_git_output_with_deadline(
+        root,
+        &["hash-object", "-t", "tree", "--stdin"],
+        git_timeout,
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let id = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+}
+
+/// `--worktree --base HEAD` while `HEAD` is unborn (the first commit, e.g. the
+/// `pre-commit` hook): the staged and worktree content IS the change being
+/// committed, so it is diffed against the empty tree instead of refusing with
+/// "base HEAD does not resolve" and blocking a new project's first commit.
+/// Narrow on purpose: only the literal base `HEAD` (the one revision whose
+/// "before" is exactly the empty tree) and only when Git establishes the
+/// branch is unborn. Any other base, an unreadable HEAD or a probe that cannot
+/// answer keeps the original refusal. No base or merge-base commit is
+/// reported, because none exists.
+fn unborn_head_worktree_diff(
+    root: &Path,
+    base_arg: Option<&str>,
+    git_timeout: Option<Duration>,
+) -> Option<Result<LoadedDiff, CoreError>> {
+    if base_arg != Some("HEAD")
+        || !matches!(
+            probe_head_ref_state(root, git_timeout),
+            HeadRefState::Unborn
+        )
+    {
+        return None;
+    }
+    let empty_tree = empty_tree_id(root, git_timeout)?;
+    Some(
+        run_git_diff(root, &empty_tree, &["--submodule=short"], git_timeout, None).map(|text| {
+            LoadedDiff {
+                text,
+                effective_base: Some("HEAD".to_string()),
+                resolved_base_commit: None,
+                merge_base_origin: None,
+            }
+        }),
+    )
 }
 
 /// One resolved worktree-diff origin, cached under the repository identity it
@@ -871,9 +970,12 @@ pub(crate) fn resolve_effective_base_core_with_commit(
     git_timeout: Option<Duration>,
 ) -> Result<(String, Option<String>), CoreError> {
     let Some(explicit) = base else {
-        return resolve_default_base(root, git_timeout)
+        return resolve_default_base_typed(root, git_timeout)
             .map(|resolved| (resolved, None))
             .map_err(|err| {
+                if err.is_git_invocation_timeout() {
+                    return err;
+                }
                 let probe = probe_git_root(root, git_timeout);
                 // An unreadable ref store answers the root probe "inside a
                 // work tree", so only the HEAD probe sees the damage; type it
@@ -884,7 +986,7 @@ pub(crate) fn resolve_effective_base_core_with_commit(
                 {
                     return CoreError::repository_root_unusable(message);
                 }
-                core_error_for_git_root_probe(probe, root, err)
+                core_error_for_git_root_probe(probe, root, err.to_string())
             });
     };
 
@@ -894,7 +996,7 @@ pub(crate) fn resolve_effective_base_core_with_commit(
     if explicit.starts_with('-') {
         return Err(CoreError::base_unresolvable(format!(
             "the base `{explicit}` starts with `-`, which no Git revision does (the analysis \
-             did not run). Pass `--base <ref>` for a ref this repository has."
+             did not run). Choose a ref this repository has (`git branch --all` lists its branches)."
         )));
     }
     if explicit.trim().is_empty() {
@@ -916,7 +1018,8 @@ pub(crate) fn resolve_effective_base_core_with_commit(
             let fetch = missing_ref_repair(root, explicit, "--base", git_timeout);
             Err(CoreError::base_unresolvable(format!(
                 "the base `{explicit}` does not resolve to a commit (the analysis did not \
-                 run). {fetch}, or pass `--base <ref>` for a ref this repository has."
+                 run). {fetch}, or choose another ref this repository has (`git branch --all` \
+                 lists its branches)."
             )))
         }
         Some(output) => {
@@ -969,10 +1072,9 @@ fn core_error_for_git_root_probe(
 
 /// What `rev-parse --is-inside-work-tree` established on a failed base path.
 ///
-/// Default-base probes treat any git spawn failure as "ref absent". This
-/// classification is the single place that puts missing git, a non-repository
-/// root, Git's dubious-ownership refusal, and an unanswered probe back into
-/// distinct messages.
+/// Default-base probes preserve timeouts but treat other invocation failures
+/// as "ref absent". This classification distinguishes missing Git, a
+/// non-repository root, dubious ownership, and an unanswered root probe.
 #[derive(Debug, PartialEq, Eq)]
 enum GitRootProbe {
     GitNotFoundOnPath,
@@ -1002,27 +1104,46 @@ fn classify_git_root_probe(spawn: Result<bool, &str>) -> GitRootProbe {
     }
 }
 
+/// The command-line remedy for a root outside a Git work tree. `ripr lsp`
+/// has no `--root`; [`editor_root_remedies`] swaps it for the editor one.
+const CLI_NOT_A_WORK_TREE_REMEDY: &str =
+    "Run from inside a repository or pass `--root <path>` to one";
+const EDITOR_NOT_A_WORK_TREE_REMEDY: &str =
+    "Open a folder inside a Git repository as the editor workspace";
+/// The command-line remedy for a bare repository root.
+const CLI_BARE_WORK_TREE_REMEDY: &str = "then pass `--root <path>` to that work tree";
+const EDITOR_BARE_WORK_TREE_REMEDY: &str = "then open that work tree as the editor workspace";
+
 pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
     // The remedy leads and the root path trails: clients that bound this text
     // (the LSP `window/showMessage` warning keeps 240 characters) then shorten
     // the cause, never the remedy.
     format!(
-        "This root is not inside a Git work tree (the analysis did not run). Run from inside a \
-         repository or pass `--root <path>` to one; `{}` works without Git history. \
-         Root: `{}`",
+        "This root is not inside a Git work tree (the analysis did not run). \
+         {CLI_NOT_A_WORK_TREE_REMEDY}; `{}` works without Git history. Root: `{}`",
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
         root.display(),
     )
 }
 
+/// The language server takes its root from `initialize`, not `--root`
+/// (#16964): rewrite this module's root remedies for an editor reader.
+/// Other text, including the terminal pilot command, is unchanged.
+pub(crate) fn editor_root_remedies(message: &str) -> String {
+    message
+        .replace(CLI_NOT_A_WORK_TREE_REMEDY, EDITOR_NOT_A_WORK_TREE_REMEDY)
+        .replace(CLI_BARE_WORK_TREE_REMEDY, EDITOR_BARE_WORK_TREE_REMEDY)
+}
+
 /// The refusal for a bare repository: it is a repository, but it has no
 /// checked-out source for the analysis to read, so the next action is a
-/// work tree, not "run inside a repository" (#14104).
+/// work tree, not "run inside a repository" (#14104). The work-tree route
+/// has one owner: bound to the repository, and aware of an empty repository.
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         Check out a work tree from it (`git worktree add <path>` or `git clone`), then pass \
-         `--root <path>` to that work tree. Root: `{}`",
+         {}, {CLI_BARE_WORK_TREE_REMEDY}. Root: `{}`",
+        crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
         root.display(),
     )
 }
@@ -1353,22 +1474,31 @@ fn not_a_work_tree(root: &Path, git_timeout: Option<Duration>) -> Option<String>
 /// branches). The message does NOT claim an empty analysis result — it
 /// explicitly says "could not resolve a base (the analysis did not run)".
 fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<String, String> {
-    // Step 1: ask the remote itself what its default branch is.
-    if let Some(remote_head) = git_symbolic_ref_quiet(root, "refs/remotes/origin/HEAD", git_timeout)
-    {
-        // symbolic-ref returns e.g. "refs/remotes/origin/master"; convert to
-        // the tracking ref form "origin/master".
-        if let Some(stripped) = remote_head.strip_prefix("refs/remotes/") {
-            let candidate = stripped.to_string();
-            if git_ref_exists(root, &candidate, git_timeout) {
-                return Ok(candidate);
-            }
+    resolve_default_base_typed(root, git_timeout).map_err(|err| err.to_string())
+}
+
+fn resolve_default_base_typed(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<String, CoreError> {
+    // Only advance past a higher-priority ref after its probe answers. A
+    // deadline cannot establish that a different comparison base is correct.
+    if let Some(output) = default_base_probe(
+        root,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        git_timeout,
+    )? {
+        let head = String::from_utf8_lossy(&output.stdout);
+        if let Some(candidate) = head.trim().strip_prefix("refs/remotes/")
+            && default_base_ref_exists(root, candidate, git_timeout)?
+        {
+            return Ok(candidate.to_string());
         }
     }
 
     // Steps 2-5: explicit fallbacks verified with rev-parse.
     for candidate in &["origin/main", "origin/master", "main", "master"] {
-        if git_ref_exists(root, candidate, git_timeout) {
+        if default_base_ref_exists(root, candidate, git_timeout)? {
             return Ok((*candidate).to_string());
         }
     }
@@ -1376,13 +1506,13 @@ fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<St
     // Fail closed: nothing resolves — emit a named, actionable message.
     // This is distinct from "analyzed and found nothing": the analysis did
     // not run because there was no base to diff against.
-    Err(format!(
+    Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
          found).{} Pass `--base <ref>` to diff against a specific ref, or run \
          `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
-    ))
+    )))
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a
@@ -1392,14 +1522,40 @@ fn resolve_default_base(root: &Path, git_timeout: Option<Duration>) -> Result<St
 /// The message is the one `ripr check` prints, from the same candidate
 /// search, so doctor can never name a different base than the loader uses.
 ///
-/// Callers establish first that `HEAD` resolves: a probe Git never answered
-/// reads here as "no candidate", which is only evidence once Git is known to
-/// answer for this root.
+/// Callers establish first that `HEAD` resolves. An unanswered candidate
+/// probe still names its timeout; it cannot certify a different base.
 pub(crate) fn default_base_unresolved_message(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Option<String> {
     resolve_default_base(root, git_timeout).err()
+}
+
+/// Check only fetched history and preserve the loader's repair for Git's
+/// quiet exit 1. Other failures do not establish unrelated histories.
+pub(crate) fn doctor_base_history(
+    root: &Path,
+    base: &str,
+    timeout: Option<Duration>,
+) -> Result<(), CoreError> {
+    let output = crate::git::local_merge_base(root, base, timeout)?;
+    if output.status.success() && !output.stdout.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    if output.status.code() == Some(1)
+        && output.stdout.trim_ascii().is_empty()
+        && output.stderr.trim_ascii().is_empty()
+    {
+        let (diagnosis, _) = no_merge_base_diagnosis(root, base, "HEAD", timeout);
+        return Err(CoreError::message(format!(
+            "Default base `{base}` has no merge base with HEAD. {diagnosis}"
+        )));
+    }
+    let reason =
+        git_reason_line(&output.stderr).unwrap_or_else(|| "Git did not return a merge base".into());
+    Err(CoreError::message(format!(
+        "Could not verify history between `{base}` and HEAD: {reason}"
+    )))
 }
 
 /// A quiet failed HEAD lookup is not enough to establish an unborn branch:
@@ -1489,8 +1645,8 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
     match probe_head_ref_state(root, git_timeout) {
         HeadRefState::Unreadable(message) => return format!(" {message}"),
         HeadRefState::Unborn => {
-            return " This repository has no commits yet; commit once, then analyze \
-                uncommitted edits with `--base HEAD --worktree`."
+            return " This repository has no commits yet; analyze the staged first \
+                commit with `--base HEAD --worktree`, or commit once to get a default base."
                 .to_string();
         }
         HeadRefState::Unknown => return String::new(),
@@ -1620,7 +1776,41 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
         }
         (None, false, _) | (None, true, None) => String::new(),
     };
-    format!("{single_branch_note}{branch_context}")
+    let set_head_note = if origin_lacks_head_pointer(root, git_timeout) {
+        " `git fetch origin` followed by `git remote set-head origin --auto` records the \
+         remote's default branch as `origin/HEAD`, which a bare check then uses."
+    } else {
+        ""
+    };
+    format!("{single_branch_note}{branch_context}{set_head_note}")
+}
+
+/// True when an `origin` remote exists but `refs/remotes/origin/HEAD` does
+/// not: a repository set up with `git remote add` + `git fetch` never gets the
+/// pointer `git clone` writes, so a default branch like `trunk` stays
+/// unresolved for a hook that cannot pass `--base`. `git remote set-head
+/// origin --auto` creates it once the default branch's tracking ref exists,
+/// hence the `git fetch origin` before it. False when there is no `origin` or
+/// Git cannot answer, so the advice is only given where it can apply.
+pub(crate) fn origin_lacks_head_pointer(root: &Path, git_timeout: Option<Duration>) -> bool {
+    let succeeds = |args: &[&str]| {
+        crate::git::run_git_output_with_deadline(root, args, git_timeout)
+            .ok()
+            .map(|output| output.status.success())
+    };
+    succeeds(&["remote", "get-url", "origin"]) == Some(true)
+        && (succeeds(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) == Some(false)
+            || crate::git::run_git_output_with_deadline(
+                root,
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    "refs/remotes/origin/HEAD",
+                ],
+                git_timeout,
+            )
+            .is_ok_and(|output| output.status.code() == Some(1)))
 }
 
 /// Widens a single-branch clone so a fetch brings every branch of `origin`.
@@ -1677,32 +1867,32 @@ pub fn resolve_default_base_commit(
     Ok((base, commit))
 }
 
-/// Run `git symbolic-ref --quiet <refname>` and return the target on success.
-/// Returns `None` when the ref does not exist or is not symbolic (exit ≠ 0),
-/// and — fail-closed (#2303) — when the invocation cannot complete within
-/// `git_timeout` (a timed-out probe is never mistaken for a resolved ref).
-fn git_symbolic_ref_quiet(
+/// Propagate the original deadline evidence. Genuine absent refs still
+/// fall through, and non-timeout launch errors retain the root diagnostics
+/// produced by the caller (e.g. Git missing from PATH).
+fn default_base_probe(
     root: &Path,
-    refname: &str,
+    args: &[&str],
     git_timeout: Option<Duration>,
-) -> Option<String> {
-    let output = crate::git::run_git_output_with_deadline(
-        root,
-        &["symbolic-ref", "--quiet", refname],
-        git_timeout,
-    )
-    .ok()?;
-    if output.status.success() {
-        Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        None
+) -> Result<Option<std::process::Output>, CoreError> {
+    match crate::git::run_git_output_with_deadline(root, args, git_timeout) {
+        Ok(output) if output.status.success() => Ok(Some(output)),
+        Err(err) if err.is_git_invocation_timeout() => Err(err),
+        _ => Ok(None),
     }
 }
 
-/// Return `true` when `git rev-parse --verify --quiet <refname>` succeeds,
-/// meaning the ref genuinely exists in the repository.
-fn git_ref_exists(root: &Path, refname: &str, git_timeout: Option<Duration>) -> bool {
-    git_ref_output(root, refname, git_timeout).is_some_and(|out| out.status.success())
+fn default_base_ref_exists(
+    root: &Path,
+    refname: &str,
+    git_timeout: Option<Duration>,
+) -> Result<bool, CoreError> {
+    Ok(default_base_probe(
+        root,
+        &["rev-parse", "--verify", "--quiet", refname],
+        git_timeout,
+    )?
+    .is_some())
 }
 
 fn git_ref_output(
@@ -1753,6 +1943,27 @@ pub fn base_is_checked_out_head_with_parent(
     base: &str,
     git_timeout: Option<Duration>,
 ) -> bool {
+    base_names_checked_out_head(root, base, git_timeout, true)
+}
+
+/// The same rule as [`base_is_checked_out_head_with_parent`] without the
+/// `HEAD~1` requirement: whether the empty range is the checked-out base
+/// branch compared with itself, so the human Start-here line can say "you are
+/// on the comparison base" for a root commit too (#15326).
+pub(crate) fn base_is_checked_out_head(
+    root: &Path,
+    base: &str,
+    git_timeout: Option<Duration>,
+) -> bool {
+    base_names_checked_out_head(root, base, git_timeout, false)
+}
+
+fn base_names_checked_out_head(
+    root: &Path,
+    base: &str,
+    git_timeout: Option<Duration>,
+    require_parent: bool,
+) -> bool {
     let git = |args: &[&str]| {
         crate::git::run_git_output_with_deadline(
             root,
@@ -1780,7 +1991,7 @@ pub fn base_is_checked_out_head_with_parent(
     // Both spellings below require the base to name HEAD's own commit: an
     // empty range by construction, not a branch that is merely behind.
     let same_commit = commit(base).is_some_and(|base_commit| commit("HEAD") == Some(base_commit));
-    if !same_commit || commit("HEAD~1").is_none() {
+    if !same_commit || (require_parent && commit("HEAD~1").is_none()) {
         return false;
     }
     if base == branch {
@@ -1941,7 +2152,7 @@ fn another_base_candidate_with_limits(
                 "core.quotePath=true",
                 "diff",
                 "--relative",
-                "--ignore-submodules=none",
+                crate::git::SUBMODULE_POINTERS_ONLY,
                 "--numstat",
                 &format!("{name}...HEAD"),
                 "--",
@@ -2207,6 +2418,11 @@ fn missing_ref_repair(
          then re-run"
             .to_string();
     }
+    // #15484: a commit id or a version tag is never brought in by a branch
+    // fetch, so it gets its own fetch before the shallow and branch arms.
+    if let Some(advice) = base_advice::non_branch_ref_repair(root, missing_ref, flag, git_timeout) {
+        return advice;
+    }
     if is_shallow_repository(root, git_timeout) {
         // An ancestor offset of a present commit (`HEAD~5`) needs depth
         // only. A branch, or an offset of one that is absent
@@ -2401,13 +2617,19 @@ fn remote_tracking_advice(
         .collect();
     match found.as_slice() {
         [] => None,
-        [only] => Some(format!(
-            "the fetched branch is `{only}`, not a local `{missing_ref}`: pass `{flag} {only}`"
-        )),
+        [only] => {
+            // #15484: quote the short `origin/topic` when it resolves to
+            // exactly this ref; a shadowing tag or branch keeps the full ref.
+            let only = base_advice::tracking_ref_spelling(root, only, git_timeout);
+            Some(format!(
+                "The fetched branch is `{only}`, not a local `{missing_ref}`: pass `{flag} {only}`"
+            ))
+        }
         _ => Some(format!(
-            "the fetched branch exists as {}, not a local `{missing_ref}`: pass `{flag}` with one of those refs",
+            "The fetched branch exists as {}, not a local `{missing_ref}`: pass `{flag}` with one of those refs",
             found
                 .iter()
+                .map(|tracking| base_advice::tracking_ref_spelling(root, tracking, git_timeout))
                 .map(|tracking| format!("`{tracking}`"))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -2454,7 +2676,8 @@ const PR_EVIDENCE_DIFF_DEADLINE: Duration = Duration::from_mins(5);
 /// `PR_DIFF` presentation was Git's three-line default). No
 /// `--submodule=short`: submodule rendering stays exactly as the
 /// PR-evidence path produced it, so ordinary repositories see
-/// byte-identical `PR_DIFF`. The packet artifact records evidence, so the
+/// byte-identical `PR_DIFF`, except that hunk headers end at the closing
+/// `@@` since #14230. The packet artifact records evidence, so the
 /// decode stays strict like the pre-#3930 helper: non-UTF-8 stdout is a
 /// named error, never silently recorded with replacement characters. The
 /// diff runs under `PR_EVIDENCE_DIFF_DEADLINE` (#4363), so a hung git ends
@@ -2480,6 +2703,24 @@ fn load_pr_evidence_diff_range_within(
         None,
     )?;
     String::from_utf8(bytes).map_err(|err| format!("packet diff is not valid UTF-8: {err}"))
+}
+
+/// The `ci-packet` capture of `target/ripr/reports/pr.diff` (#9365): the
+/// shared pinned assembly with the PR-evidence presentation (`--binary`,
+/// three context lines), so the packet no longer restates the argv and gets
+/// every ambient pin this file owns (#15954 rename limit, algorithm, indent
+/// heuristic, big-file threshold, full index). The bytes are recorded and
+/// hashed as they are, so no UTF-8 decode, and there is no deadline, as
+/// before.
+pub(crate) fn load_ci_packet_diff_bytes(root: &Path, range: &str) -> Result<Vec<u8>, String> {
+    Ok(run_git_diff_bytes(
+        root,
+        range,
+        &["--binary"],
+        "3",
+        None,
+        None,
+    )?)
 }
 
 /// Return `true` when the working tree at `root` has uncommitted changes to
@@ -2555,7 +2796,7 @@ fn uncommitted_changes_probe(
             "--porcelain",
             "-z",
             "--untracked-files=no",
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             "--",
             ".",
         ],
@@ -2738,7 +2979,7 @@ fn working_tree_probe_within(root: &Path, deadline: Option<Duration>) -> Working
         &[
             "status",
             "--porcelain",
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             "--",
             ".",
         ],
@@ -2825,6 +3066,30 @@ enum GitOperation {
     RebaseApply,
     Merge,
     CherryPick,
+}
+
+/// Doctor's advisory for an interrupted Git operation, or `None` when none is
+/// in progress (or Git did not answer). It shares the marker probe with the
+/// check-time warning so the two surfaces cannot disagree, and states the next
+/// step once: finish or abort the operation, then rerun.
+pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = match operation {
+        GitOperation::RebaseMerge | GitOperation::RebaseApply => {
+            ("rebase", "git rebase --continue", "git rebase --abort")
+        }
+        GitOperation::Merge => ("merge", "git merge --continue", "git merge --abort"),
+        GitOperation::CherryPick => (
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+    };
+    Some(format!(
+        "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
+         their regions as changes and exits 2 (analysis incomplete); \
+         finish it (`{finish}`) or abort it (`{abort}`), then rerun `ripr check`"
+    ))
 }
 
 fn git_operation_warning(operation: GitOperation) -> String {
@@ -2924,7 +3189,7 @@ fn run_git_diff_bytes(
     // would be parsed as a diff option, so refuse it at the sink.
     if range.starts_with('-') {
         return Err(
-            format!("refusing to diff `{range}`: a revision range cannot start with `-`").into(),
+            format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
     // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
@@ -2941,6 +3206,13 @@ fn run_git_diff_bytes(
     // as a copy section that carries only its difference from another file.
     // It is a config pin, not a flag, so a caller extra such as
     // `--no-renames` still decides for its own invocation.
+    // The next three pins restore git's own defaults so the analyzed patch
+    // and its identities do not depend on the machine (#15954):
+    // `diff.indentHeuristic` (off, a sliding insertion is reported one line
+    // later),
+    // `diff.renameLimit` (below the rename count, each rename becomes a
+    // deletion plus a whole new file) and `core.bigFileThreshold` (below a
+    // source file's size, the file arrives as `Binary files differ`).
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
@@ -2948,6 +3220,12 @@ fn run_git_diff_bytes(
         "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
+        "-c",
+        "diff.indentHeuristic=true",
+        "-c",
+        "diff.renameLimit=1000",
+        "-c",
+        "core.bigFileThreshold=512m",
         "diff",
     ];
     args.extend_from_slice(extra_args);
@@ -2968,12 +3246,24 @@ fn run_git_diff_bytes(
     // Ambient submodule ignore settings can hide a changed gitlink before
     // the parser's skipped-content disclosure sees it (#8209). Keep those
     // sections visible without analyzing the child repository's contents.
+    // `--full-index` writes whole blob ids on the `index` line (#15954).
+    // The abbreviated form follows `core.abbrev` and, unset, an automatic
+    // length that grows with the object count, so a shallow CI clone and a
+    // full local clone produced different patch bytes for one range.
+    // `--diff-algorithm=myers` restores git's default hunk algorithm
+    // (#15954): histogram or patience give different hunks, so different
+    // changed lines, for an ambiguous edit. It is a flag, not a
+    // `diff.algorithm` config pin, because a path's diff driver
+    // (`*.rs diff=rust` with `diff.rust.algorithm` set) outranks the config
+    // key and only the flag outranks the driver.
     let unified_arg = format!("--unified={unified}");
     args.extend_from_slice(&[
         "--no-ext-diff",
+        "--full-index",
+        "--diff-algorithm=myers",
         "--no-textconv",
         "--no-color",
-        "--ignore-submodules=none",
+        crate::git::SUBMODULE_POINTERS_ONLY,
         "--src-prefix=a/",
         "--dst-prefix=b/",
         unified_arg.as_str(),
@@ -3040,7 +3330,11 @@ fn run_git_diff_bytes(
         return Err(format!("git diff failed: {stderr}{hint}").into());
     }
 
-    Ok(output.stdout)
+    // The text after a hunk header's closing `@@` follows the path's diff
+    // driver, which no flag above can pin (#14230).
+    let mut patch = output.stdout;
+    section_heading::strip_hunk_section_headings(&mut patch);
+    Ok(patch)
 }
 
 /// Name the cause and the repair when `<base>...HEAD` has no merge base.
@@ -3069,9 +3363,7 @@ pub(crate) fn no_merge_base_diagnosis(
 ) -> (String, bool) {
     if is_shallow_repository(root, git_timeout) {
         let text = format!(
-            "This is a shallow clone, so `{base}` and `{head}` share no fetched history \
-             (the analysis did not run). Fetch the full history with `git fetch --unshallow` \
-             (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then re-run."
+            "This is a shallow clone, so `{base}` and `{head}` {SHALLOW_NO_MERGE_BASE_REPAIR}"
         );
         (text, true)
     } else {
@@ -3081,6 +3373,25 @@ pub(crate) fn no_merge_base_diagnosis(
         );
         (text, false)
     }
+}
+
+/// The fixed tail of the shallow-clone verdict of [`no_merge_base_diagnosis`].
+/// Every producer of that verdict ends its error with the diagnosis, so the
+/// tail is the verdict's own terminal marker.
+const SHALLOW_NO_MERGE_BASE_REPAIR: &str = "share no fetched history (the analysis did not run). \
+     Fetch the full history with `git fetch --unshallow` (in GitHub Actions, set `fetch-depth: 0` \
+     on actions/checkout), then re-run.";
+
+/// Whether an error's innermost text carries the shallow-clone verdict of
+/// [`no_merge_base_diagnosis`] (#15321). This reads the verdict the owner
+/// already reached when the failure was produced rather than re-probing the
+/// repository later. It is still a text contract, not a typed kind: it holds
+/// because every producer ends its error with the diagnosis. The match is
+/// anchored to the end, so a root path or ref name embedded earlier in the
+/// text (for example in the unclassified `git -C <root> diff` hint, which
+/// ends differently) cannot trigger it.
+pub(crate) fn names_shallow_no_merge_base(error_text: &str) -> bool {
+    error_text.ends_with(SHALLOW_NO_MERGE_BASE_REPAIR)
 }
 
 /// Whether `root` is a shallow clone. `false` when Git cannot answer, so a
@@ -3101,3785 +3412,4 @@ pub(crate) fn is_shallow_repository(root: &Path, git_timeout: Option<Duration>) 
     clippy::expect_used,
     reason = "Test asserts an expected error variant via `.expect_err(\"why\")`; the closure-style helper makes the expected failure mode part of the assertion message."
 )]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::process::Command;
-
-    #[test]
-    fn lossy_owned_utf8_moves_valid_git_diff_bytes() -> Result<(), String> {
-        // Valid UTF-8 Git diff bytes use `String::from_utf8` (move) rather than
-        // borrowing the full buffer for `from_utf8_lossy` (#5000).
-        let bytes = b"diff --git a/x b/x\n".to_vec();
-        let expected = String::from_utf8(bytes.clone()).map_err(|err| err.to_string())?;
-        assert_eq!(lossy_owned_utf8(bytes), expected);
-        Ok(())
-    }
-
-    #[test]
-    fn lossy_owned_utf8_replaces_invalid_utf8_once() {
-        assert_eq!(lossy_owned_utf8(vec![0xff, b'a']), "\u{FFFD}a");
-    }
-
-    #[test]
-    fn pr_evidence_diff_range_forwards_its_deadline_to_git() -> Result<(), String> {
-        // #4363: a zero deadline is refused before spawn with the named
-        // timeout error. Dropping the deadline would instead report the
-        // missing root as a spawn failure, which this rejects.
-        let missing = std::env::temp_dir().join(format!(
-            "ripr-pr-evidence-diff-deadline-missing-{}",
-            std::process::id()
-        ));
-        match load_pr_evidence_diff_range_within(&missing, "HEAD~1", "HEAD", Duration::from_mins(5))
-        {
-            Err(err) if !err.starts_with("git_invocation_timeout:") => {}
-            other => return Err(format!("control: expected a spawn failure, got {other:?}")),
-        }
-        match load_pr_evidence_diff_range_within(&missing, "HEAD~1", "HEAD", Duration::ZERO) {
-            Err(err) if err.starts_with("git_invocation_timeout:") => Ok(()),
-            other => Err(format!("zero deadline must be refused, got {other:?}")),
-        }
-    }
-
-    /// Best-effort temp-dir teardown. The `io::Result` is matched with `if let`
-    /// so a `#[must_use]` cleanup failure is an explicit ignore.
-    fn ignore_remove_dir_all(path: &Path) {
-        if let Ok(()) = fs::remove_dir_all(path) {}
-    }
-
-    #[test]
-    fn git_root_probe_prefers_missing_git_over_unresolved_base() {
-        let probe = classify_git_root_probe(Err(crate::git::GIT_NOT_FOUND_ON_PATH_MESSAGE));
-        assert_eq!(probe, GitRootProbe::GitNotFoundOnPath);
-        assert_eq!(
-            message_for_git_root_probe(probe, Path::new("/repo")).as_deref(),
-            Some(crate::git::GIT_NOT_FOUND_ON_PATH_MESSAGE)
-        );
-        assert!(
-            !crate::git::GIT_NOT_FOUND_ON_PATH_MESSAGE.contains("could not resolve a default base"),
-            "PATH diagnosis must not fall through to the default-base text"
-        );
-        assert!(
-            !crate::git::GIT_NOT_FOUND_ON_PATH_MESSAGE.contains("Pass `--base"),
-            "PATH diagnosis must not send the user to `--base`"
-        );
-    }
-
-    #[test]
-    fn git_root_probe_names_a_non_repo_after_git_ran() {
-        assert_eq!(
-            classify_git_root_probe(Ok(false)),
-            GitRootProbe::NotAWorkTree
-        );
-        let message =
-            message_for_git_root_probe(GitRootProbe::NotAWorkTree, Path::new("/tmp/not-a-repo"));
-        assert!(
-            message
-                .as_deref()
-                .is_some_and(|text| text.contains("is not inside a Git work tree")),
-            "expected the work-tree diagnosis, got: {message:?}"
-        );
-        assert!(
-            message
-                .as_deref()
-                .is_some_and(|text| !text.contains("git was not found on PATH")),
-            "a git that ran must not steal the PATH diagnosis: {message:?}"
-        );
-    }
-
-    #[test]
-    fn git_root_probe_does_not_invent_a_cause_when_git_ran_inside_a_work_tree() {
-        assert_eq!(classify_git_root_probe(Ok(true)), GitRootProbe::Unanswered);
-        assert!(
-            message_for_git_root_probe(GitRootProbe::Unanswered, Path::new("/repo")).is_none(),
-            "an answered work tree must keep the original default-base error"
-        );
-    }
-
-    #[test]
-    fn git_root_probe_does_not_invent_a_cause_on_timeout() {
-        let probe = classify_git_root_probe(Err(
-            "git_invocation_timeout: git -C /repo [\"rev-parse\"] exceeded 100ms",
-        ));
-        assert_eq!(probe, GitRootProbe::Unanswered);
-        assert!(
-            message_for_git_root_probe(probe, Path::new("/repo")).is_none(),
-            "a timeout must not be remapped to missing git or a non-repo"
-        );
-    }
-
-    #[test]
-    fn load_diff_from_file_returns_content() -> std::io::Result<()> {
-        let dir = unique_fixture_root("load-diff-test")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let diff_file = dir.join("test.diff");
-        fs::write(&diff_file, "test content")?;
-
-        let result = load_diff(&dir, None, Some(&diff_file), None);
-        assert_eq!(result.as_deref(), Ok("test content"));
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn directory_diff_path_names_the_directory_cause_not_the_os_error() -> std::io::Result<()> {
-        // #4376(c): a directory passed as the diff file must be named as a
-        // directory, not surfaced as the OS read error ("Access is denied"
-        // on Windows, "Is a directory" on Unix).
-        let dir = unique_fixture_root("load-diff-directory")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("crates"))?;
-        let as_diff = dir.join("crates");
-
-        let result = load_diff(&dir, None, Some(&as_diff), None);
-        ignore_remove_dir_all(&dir);
-        let Err(message) = result else {
-            return Err(std::io::Error::other(
-                "a directory --diff path must fail to load",
-            ));
-        };
-        assert!(
-            message.contains("is a directory, not a unified diff file"),
-            "directory cause must be named: {message}"
-        );
-        assert!(
-            message.contains(&as_diff.display().to_string()),
-            "the offending path must be named: {message}"
-        );
-        assert!(
-            !message.contains("os error"),
-            "the OS error text must not stand in for the cause: {message}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn diff_file_with_non_utf8_content_loads_like_the_git_route() -> std::io::Result<()> {
-        // A Latin-1 line in an unrelated changed file used to refuse the
-        // whole `--diff` input ("stream did not contain valid UTF-8") that
-        // the git-run route decodes lossily.
-        let dir = unique_fixture_root("load-diff-non-utf8")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let diff_path = dir.join("change.diff");
-        fs::write(
-            &diff_path,
-            b"diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-caf\xe9\n+caf\xe9s\ndiff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn a() -> bool { 1 > 0 }\n+fn a() -> bool { 1 >= 0 }\n",
-        )?;
-
-        let result = load_diff(&dir, None, Some(&diff_path), None);
-        ignore_remove_dir_all(&dir);
-        let text = result.map_err(std::io::Error::other)?;
-        assert!(text.contains("-caf\u{fffd}\n+caf\u{fffd}s\n"), "{text}");
-        let files = crate::analysis::diff::parse_unified_diff(&text);
-        let rust = files
-            .iter()
-            .find(|file| file.path == std::path::Path::new("src/lib.rs"))
-            .ok_or_else(|| std::io::Error::other("rust file missing from parsed diff"))?;
-        assert_eq!(rust.added_lines[0].text, "fn a() -> bool { 1 >= 0 }");
-        Ok(())
-    }
-
-    #[test]
-    fn diff_file_with_raw_non_utf8_path_fails_closed() -> std::io::Result<()> {
-        // `quotePath=false` emits raw path bytes; a lossy decode would merge
-        // `p_\xff.rs` and `p_\xfe.rs` onto one U+FFFD path (#3601).
-        let git_diff = b"diff --git a/src/p_\xff.rs b/src/p_\xff.rs\n--- a/src/p_\xff.rs\n+++ b/src/p_\xff.rs\n@@ -1 +1 @@\n-a\n+b\n".to_vec();
-        let plain_diff = b"--- src/p_\xfe.rs\n+++ src/p_\xfe.rs\n@@ -1 +1 @@\n-a\n+b\n".to_vec();
-        for bytes in [git_diff, plain_diff] {
-            let Err(message) = decode_diff_text("diff from stdin", bytes) else {
-                return Err(std::io::Error::other(
-                    "a raw non-UTF-8 path must fail closed",
-                ));
-            };
-            assert!(message.contains("core.quotePath=true"), "{message}");
-        }
-        // C-quoted paths are ASCII, so only the hunk payload decodes lossily.
-        let quoted =
-            b"diff --git \"a/src/p_\\377.rs\" \"b/src/p_\\377.rs\"\n@@ -1 +1 @@\n-caf\xe9\n+b\n"
-                .to_vec();
-        let text = decode_diff_text("diff from stdin", quoted).map_err(std::io::Error::other)?;
-        assert!(text.contains("-caf\u{fffd}"), "{text}");
-        Ok(())
-    }
-
-    #[test]
-    fn missing_diff_file_keeps_the_os_read_error() -> std::io::Result<()> {
-        // #4376(c) negative control: a path that is not a directory keeps the
-        // OS error, so genuine read failures (missing file, ACL denial) are
-        // still reported as read failures rather than as the directory cause.
-        let dir = unique_fixture_root("load-diff-missing")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let missing = dir.join("absent.diff");
-
-        let result = load_diff(&dir, None, Some(&missing), None);
-        ignore_remove_dir_all(&dir);
-        let Err(message) = result else {
-            return Err(std::io::Error::other("a missing diff file must fail"));
-        };
-        assert!(
-            message.starts_with("failed to read diff file "),
-            "{message}"
-        );
-        assert!(
-            message.contains("or `-` to read the diff from stdin"),
-            "{message}"
-        );
-        assert!(message.contains("os error"), "{message}");
-        assert!(!message.contains("is a directory"), "{message}");
-        Ok(())
-    }
-
-    // The ambient side-prefix and caller-extras controls for the loader's
-    // `--src-prefix=a/`/`--dst-prefix=b/` identity pins live in
-    // `super::contract_tests`, the owner for the Git source-patch contract
-    // (#3850, #4086): they need the shared `Repo` fixture, its hostile-config
-    // helper and the Windows readonly-bit teardown, none of which this
-    // module's local fixture helpers provide.
-
-    #[test]
-    #[cfg(unix)]
-    fn given_quote_path_disabled_repo_when_diff_loaded_then_non_ascii_paths_keep_identity()
-    -> std::io::Result<()> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        // #3601: with the repo's `core.quotePath=false`, two distinct
-        // non-UTF-8 file names reached the loader's lossy UTF-8 decode as
-        // one U+FFFD-collapsed string and their changes merged. The
-        // loader pins `core.quotePath=true`, so git's own C-quoting
-        // carries all non-ASCII names through the decode: valid UTF-8
-        // names reconstruct their on-disk identity, and distinct
-        // invalid-byte names stay distinct.
-        let dir = unique_fixture_root("diff-quote-path-distinct")?;
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["config", "core.quotePath", "false"])?;
-        fs::write(dir.join("base.rs"), "pub fn base() -> u32 { 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "base", "--quiet"])?;
-        let base = {
-            let output =
-                crate::git::run_git_output_with_deadline(&dir, &["rev-parse", "HEAD"], None)
-                    .map_err(std::io::Error::other)?;
-            if !output.status.success() {
-                return Err(std::io::Error::other("git rev-parse HEAD failed"));
-            }
-            String::from_utf8(output.stdout)
-                .map_err(|err| std::io::Error::other(err.to_string()))?
-                .trim()
-                .to_string()
-        };
-
-        let first = dir.join(OsStr::from_bytes(b"pricing_\xff.rs"));
-        let second = dir.join(OsStr::from_bytes(b"pricing_\xfe.rs"));
-        fs::write(&first, "pub fn first() -> u32 { 1 }\n")?;
-        fs::write(&second, "pub fn second() -> u32 { 2 }\n")?;
-        fs::write(dir.join("café.rs"), "pub fn third() -> u32 { 3 }\n")?;
-        run_git_checked(&dir, &["add", "-A"])?;
-        run_git_checked(&dir, &["commit", "-m", "non-ascii filenames", "--quiet"])?;
-
-        let diff = load_diff_range(&dir, &base, "HEAD").map_err(std::io::Error::other)?;
-        let files = super::super::parse::parse_unified_diff(&diff);
-        let mut paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-        paths.sort();
-
-        assert_eq!(
-            paths.len(),
-            3,
-            "distinct non-ASCII names must not collapse at decode: {paths:?} from:\n{diff}"
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|path| path.as_os_str().as_bytes() == "café.rs".as_bytes()),
-            "valid UTF-8 names must decode to their on-disk identity: {paths:?}"
-        );
-        let invalid: Vec<&PathBuf> = paths
-            .iter()
-            .filter(|path| {
-                path.as_os_str().as_bytes().starts_with(b"pricing_")
-                    && path.as_os_str().as_bytes().ends_with(b".rs")
-            })
-            .collect();
-        assert_eq!(
-            invalid.len(),
-            2,
-            "distinct invalid-byte names must stay distinct: {paths:?}"
-        );
-        assert!(
-            invalid
-                .iter()
-                .any(|path| path.as_os_str().as_bytes() == b"pricing_\xff.rs")
-                && invalid
-                    .iter()
-                    .any(|path| path.as_os_str().as_bytes() == b"pricing_\xfe.rs"),
-            "raw invalid bytes must remain distinct in parsed paths: {paths:?}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn given_quote_path_disabled_repo_when_diff_loaded_then_raw_byte_and_mimic_names_stay_distinct()
-    -> std::io::Result<()> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        // #3609: an invalid-byte file name and a valid-UTF-8 name that
-        // literally spells the octal escape text (`pricing_\377.rs`) are two
-        // distinct files. A string-contract decoder renders both as the same
-        // octal residue, so their changes merge in the parser's path-keyed
-        // map. Decoding through the path type keeps the raw byte native on
-        // Unix, so both identities stay byte-distinct end to end, and valid
-        // UTF-8 names keep their on-disk identity.
-        let dir = unique_fixture_root("diff-raw-byte-vs-mimic-distinct")?;
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["config", "core.quotePath", "false"])?;
-        fs::write(dir.join("base.rs"), "pub fn base() -> u32 { 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "base", "--quiet"])?;
-        let base = {
-            let output =
-                crate::git::run_git_output_with_deadline(&dir, &["rev-parse", "HEAD"], None)
-                    .map_err(std::io::Error::other)?;
-            if !output.status.success() {
-                return Err(std::io::Error::other("git rev-parse HEAD failed"));
-            }
-            String::from_utf8(output.stdout)
-                .map_err(|err| std::io::Error::other(err.to_string()))?
-                .trim()
-                .to_string()
-        };
-
-        let raw_byte = dir.join(OsStr::from_bytes(b"pricing_\xff.rs"));
-        // The mimic's name carries the literal backslash characters, not the
-        // escaped byte: `pricing_\377.rs` spelled with ordinary ASCII.
-        let mimic = dir.join(OsStr::from_bytes(b"pricing_\\377.rs"));
-        fs::write(&raw_byte, "pub fn raw_byte() -> u32 { 1 }\n")?;
-        fs::write(&mimic, "pub fn mimic() -> u32 { 2 }\n")?;
-        fs::write(dir.join("café.rs"), "pub fn third() -> u32 { 3 }\n")?;
-        run_git_checked(&dir, &["add", "-A"])?;
-        run_git_checked(
-            &dir,
-            &[
-                "commit",
-                "-m",
-                "raw byte and residue-mimic filenames",
-                "--quiet",
-            ],
-        )?;
-
-        let diff = load_diff_range(&dir, &base, "HEAD").map_err(std::io::Error::other)?;
-        let files = super::super::parse::parse_unified_diff(&diff);
-        let mut paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-        paths.sort();
-
-        assert_eq!(
-            paths.len(),
-            3,
-            "the raw-byte name and its residue mimic must stay distinct: {paths:?} from:\n{diff}"
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|path| path.as_os_str().as_bytes() == b"pricing_\xff.rs"),
-            "the raw-byte name must keep byte 0xFF in its decoded identity: {paths:?}"
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|path| path.as_os_str().as_bytes() == b"pricing_\\377.rs"),
-            "the literal mimic name must keep its own text identity: {paths:?}"
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|path| path.as_os_str().as_bytes() == "café.rs".as_bytes()),
-            "valid UTF-8 names must keep their on-disk identity: {paths:?}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn load_diff_with_missing_file_returns_error() -> std::io::Result<()> {
-        let result = load_diff(
-            &std::env::current_dir()?,
-            None,
-            Some(&PathBuf::from("/nonexistent/path/to/file")),
-            None,
-        );
-        result.expect_err("expected diff load to fail for missing file");
-        Ok(())
-    }
-
-    // RIPR-SPEC-0084: resolution tests using real temp git repos.
-
-    /// Helper: initialise a git repo, create an initial commit, and return the
-    /// repo root. Uses `--initial-branch` if available; falls back to renaming
-    /// the default branch via `git symbolic-ref`.
-    /// A unique fixture root, so two concurrent or overlapping suite runs cannot
-    /// share a git repo.
-    ///
-    /// Fixed names are unsafe here beyond the obvious collision: the cleanup
-    /// ignores a failed `fs::remove_dir_all`, and on Windows that cannot delete
-    /// a git object store whose files are read-only, so a half-deleted repo
-    /// would be silently reused by the next run.
-    fn unique_fixture_root(name: &str) -> std::io::Result<PathBuf> {
-        let dir = unique_fixture_path(name);
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
-
-    /// A unique fixture path that is **not** created, for fixtures that need the
-    /// path to be something other than a directory.
-    fn unique_fixture_path(name: &str) -> PathBuf {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
-        let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "ripr-{name}-{}-{stamp}-{counter}",
-            std::process::id()
-        ))
-    }
-
-    /// Run one git command and fail with its stderr if it does not succeed.
-    ///
-    /// `Command::output()?` only propagates a *spawn* failure. A git command
-    /// that runs and exits nonzero must not be ignored: the fixture would return
-    /// `Ok(())` having produced a repo with no commit and no refs, and every
-    /// assertion downstream would then fail for a reason unrelated to what it
-    /// tests.
-    fn run_git_checked(dir: &Path, args: &[&str]) -> std::io::Result<String> {
-        // A hook-launched test inherits `GIT_DIR`/`GIT_WORK_TREE`, which
-        // would point these fixture commands at the caller's repository.
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()?;
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
-        }
-        Err(std::io::Error::other(format!(
-            "git {args:?} in {} failed with {:?}: {}{}",
-            dir.display(),
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).trim(),
-            String::from_utf8_lossy(&output.stdout).trim()
-        )))
-    }
-
-    fn init_git_repo(dir: &Path, branch: &str) -> std::io::Result<()> {
-        fs::create_dir_all(dir)?;
-        // Try --initial-branch first (git >= 2.28); fall back to symbolic-ref.
-        if run_git_checked(dir, &["init", "--initial-branch", branch]).is_err() {
-            run_git_checked(dir, &["init"])?;
-            run_git_checked(
-                dir,
-                &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
-            )?;
-        }
-        run_git_checked(dir, &["config", "user.email", "test@example.com"])?;
-        run_git_checked(dir, &["config", "user.name", "Test"])?;
-        // Signing would make the fixture depend on host gpg configuration.
-        run_git_checked(dir, &["config", "commit.gpgsign", "false"])?;
-        // Create an initial commit so rev-parse works.
-        fs::write(dir.join("README"), "init")?;
-        run_git_checked(dir, &["add", "."])?;
-        run_git_checked(dir, &["commit", "-m", "init"])?;
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_base_resolves_to_exact_commit_and_unknown_refs_fail_closed() -> std::io::Result<()>
-    {
-        let dir = unique_fixture_root("resolve-exact-base")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let expected = String::from_utf8(
-            git_ref_output(&dir, "HEAD", None)
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "git HEAD was not resolved")
-                })?
-                .stdout,
-        )
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?
-        .trim()
-        .to_string();
-
-        assert_eq!(
-            resolve_base_commit(&dir, Some("HEAD"), None).as_deref(),
-            Some(expected.as_str())
-        );
-        assert_eq!(resolve_base_commit(&dir, Some("missing-base"), None), None);
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_needs_a_history_sharing_other_branch() -> std::io::Result<()> {
-        // #7644: the `--base` hedge may only fire when its advice is
-        // actionable. A single-branch repository has no candidate; an
-        // ancestor branch sharing history is one.
-        let dir = unique_fixture_root("another-base-candidate")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        assert!(
-            another_base_candidate(&dir, None).is_none(),
-            "a lone branch must not count as its own --base candidate"
-        );
-        assert_eq!(another_base_candidate(&dir, None), None);
-        run_git_checked(&dir, &["branch", "base-candidate"])?;
-        assert!(
-            another_base_candidate(&dir, None).is_none(),
-            "an alias at HEAD's own commit must not count as a --base candidate"
-        );
-        fs::write(dir.join("README"), "second")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-        assert!(
-            another_base_candidate(&dir, None).is_some(),
-            "an ancestor branch sharing history must count as a --base candidate"
-        );
-        assert_eq!(
-            another_base_candidate(&dir, None).as_deref(),
-            Some("base-candidate"),
-            "the probe must name the actual candidate a --base repair would use"
-        );
-        // A descendant branch has HEAD as its merge base: not a candidate.
-        run_git_checked(&dir, &["checkout", "-b", "descendant"])?;
-        fs::write(dir.join("README"), "third")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "third"])?;
-        run_git_checked(&dir, &["checkout", "master"])?;
-        run_git_checked(&dir, &["branch", "-D", "base-candidate"])?;
-        assert!(
-            another_base_candidate(&dir, None).is_none(),
-            "a descendant of HEAD must not count as a --base candidate"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_rejects_a_range_that_restores_the_tree() -> std::io::Result<()> {
-        // Distinct commits whose net tree change is empty still reproduce
-        // the empty result the hedge advises against (#7644).
-        let dir = unique_fixture_root("another-base-restored-tree")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "base-candidate"])?;
-        fs::write(dir.join("README"), "second")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-        fs::write(dir.join("README"), "init")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "restore"])?;
-        assert!(
-            another_base_candidate(&dir, None).is_none(),
-            "a range restoring the merge-base tree must not count as a --base candidate"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_ignores_changes_outside_the_analysis_root() -> std::io::Result<()> {
-        // The analysis loader scopes its diff to `root` (`--relative`);
-        // the probe must agree, or a branch differing only in a sibling
-        // package advises a `--base` that reproduces the empty result
-        // for a subdirectory root (#7644).
-        let dir = unique_fixture_root("another-base-candidate-subdir")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        let sub = dir.join("sub");
-        fs::create_dir_all(&sub)?;
-        fs::write(sub.join("lib.txt"), "init")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "seed sub"])?;
-        run_git_checked(&dir, &["branch", "base-candidate"])?;
-        // The ancestor branch now differs from HEAD only outside `sub`.
-        fs::write(dir.join("README"), "outside")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "outside sub"])?;
-        assert!(
-            another_base_candidate(&sub, None).is_none(),
-            "a branch differing only outside the analysis root must not count"
-        );
-        // A later change inside `sub` makes the same branch a candidate.
-        fs::write(sub.join("lib.txt"), "inside")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "inside sub"])?;
-        assert!(
-            another_base_candidate(&sub, None).is_some(),
-            "a branch differing inside the analysis root must count"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_rejects_a_diff_over_the_changed_line_guard() -> std::io::Result<()> {
-        // #9013: ripr must not advise `--base <branch>` when following that
-        // advice would refuse with `diff_scope_oversized`. The only other
-        // branch here differs by more Rust lines than the guard admits.
-        let dir = unique_fixture_root("another-base-candidate-oversized")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        let big = (0..2_100)
-            .map(|n| format!("fn f{n}() {{}}\n"))
-            .collect::<String>();
-        fs::write(dir.join("big.rs"), big)?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "big rust change"])?;
-        assert_eq!(
-            another_base_candidate(&dir, None),
-            None,
-            "a branch whose diff exceeds the changed-Rust-line guard must not be advised"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_prefers_the_smallest_analyzable_diff() -> std::io::Result<()> {
-        // #9013: with several qualifying branches, ref order must not pick
-        // an ancient branch over the near branch whose diff ripr can
-        // actually analyze and that plausibly parents the current work.
-        let dir = unique_fixture_root("another-base-candidate-nearest")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "aaa-ancient"])?;
-        let big = (0..300)
-            .map(|n| format!("fn g{n}() {{}}\n"))
-            .collect::<String>();
-        fs::write(dir.join("big.rs"), big)?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "larger change"])?;
-        run_git_checked(&dir, &["branch", "zzz-near"])?;
-        fs::write(dir.join("small.rs"), "fn only() {}\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "small change"])?;
-        assert_eq!(
-            another_base_candidate(&dir, None).as_deref(),
-            Some("zzz-near"),
-            "the smallest analyzable diff must win over first-in-ref-order"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn numstat_new_path_unwraps_rename_and_quote_forms() {
-        assert_eq!(numstat_new_path("src/lib.rs"), "src/lib.rs");
-        assert_eq!(numstat_new_path("old.rs => new.rs"), "new.rs");
-        assert_eq!(
-            numstat_new_path("src/{old.rs => new.rs}"),
-            "src/new.rs",
-            "the brace rename form must not leave a trailing brace"
-        );
-        assert_eq!(
-            numstat_new_path("\"src/{old.rs => new.rs}\""),
-            "src/new.rs",
-            "quoted rename paths must still classify by destination"
-        );
-        assert_eq!(
-            native_numstat_dest("\"venv/caf\\303\\251.py\""),
-            PathBuf::from("venv/café.py"),
-            "C-quoted non-ASCII numstat paths must decode before admission"
-        );
-        assert_eq!(
-            native_numstat_dest("src/old.py => \"src/caf\\303\\251.py\""),
-            PathBuf::from("src/café.py"),
-            "quotePath=true rename destinations quote only the new path"
-        );
-    }
-
-    #[test]
-    fn another_base_candidate_rejects_a_diff_over_the_changed_file_guard() -> std::io::Result<()> {
-        // #9013: the parser refuses a diff naming more changed files than
-        // RIPR_MAX_DIFF_INDEX_FILES, so such a branch is not advice either.
-        let dir = unique_fixture_root("another-base-candidate-file-guard")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        for n in 0..3 {
-            fs::write(dir.join(format!("f{n}.rs")), "fn x() {}\n")?;
-        }
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "three files"])?;
-        assert_eq!(
-            another_base_candidate_with_rust_limits(&dir, None, 2_000, 2),
-            None,
-            "a branch whose diff exceeds the changed-file guard must not be advised"
-        );
-        assert_eq!(
-            another_base_candidate_with_rust_limits(&dir, None, 2_000, 3).as_deref(),
-            Some("ancient"),
-            "the same branch is a candidate when its diff fits the guard"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_counts_renamed_rust_lines() -> std::io::Result<()> {
-        // #9013: a rename-plus-edit numstat entry names both paths; the
-        // changed lines belong to the Rust destination, not to no file.
-        let dir = unique_fixture_root("another-base-candidate-rename")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        fs::create_dir_all(dir.join("src"))?;
-        let original = (0..100)
-            .map(|n| format!("fn f{n}() {{}}\n"))
-            .collect::<String>();
-        fs::write(dir.join("src/old.rs"), original)?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "seed"])?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        run_git_checked(&dir, &["mv", "src/old.rs", "src/new.rs"])?;
-        let edited = (0..100)
-            .map(|n| {
-                if n < 30 {
-                    format!("fn f{n}() {{ /* edited */ }}\n")
-                } else {
-                    format!("fn f{n}() {{}}\n")
-                }
-            })
-            .collect::<String>();
-        fs::write(dir.join("src/new.rs"), edited)?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "rename and edit"])?;
-        assert_eq!(
-            another_base_candidate_with_rust_limits(&dir, None, 10, 10_000),
-            None,
-            "renamed Rust lines must count toward the changed-line guard"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    fn another_base_candidate_with_rust_limits(
-        root: &Path,
-        git_timeout: Option<Duration>,
-        rust_line_limit: usize,
-        file_limit: usize,
-    ) -> Option<String> {
-        let language_config = crate::config::LanguagesConfig::default();
-        another_base_candidate_with_limits(
-            root,
-            git_timeout,
-            AnotherBaseCandidateLimits {
-                rust_line_limit,
-                python_line_limit: 2_000,
-                typescript_line_limit: 2_000,
-                file_limit,
-                language_config: &language_config,
-            },
-        )
-    }
-
-    fn languages_enabling(enabled: &[LanguageId]) -> crate::config::LanguagesConfig {
-        crate::config::LanguagesConfig {
-            enabled: enabled.to_vec(),
-            ..crate::config::LanguagesConfig::default()
-        }
-    }
-
-    fn numbered_source_lines(prefix: &str, count: usize) -> String {
-        (0..count)
-            .map(|n| format!("{prefix}{n}\n"))
-            .collect::<String>()
-    }
-
-    fn probe_with_preview_limits(
-        root: &Path,
-        language_config: &crate::config::LanguagesConfig,
-        rust_line_limit: usize,
-        python_line_limit: usize,
-        typescript_line_limit: usize,
-        file_limit: usize,
-    ) -> Option<String> {
-        another_base_candidate_with_limits(
-            root,
-            None,
-            AnotherBaseCandidateLimits {
-                rust_line_limit,
-                python_line_limit,
-                typescript_line_limit,
-                file_limit,
-                language_config,
-            },
-        )
-    }
-
-    #[test]
-    fn another_base_candidate_rejects_python_over_its_preview_budget() -> std::io::Result<()> {
-        // #10821: few Rust lines must not hide an admitted Python diff that
-        // the preview budget would refuse. The same ref becomes advice when
-        // the explicit Python budget is raised.
-        let dir = unique_fixture_root("another-base-candidate-python-budget")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        fs::write(dir.join("tiny.rs"), "fn only() {}\n")?;
-        fs::write(dir.join("app.py"), numbered_source_lines("value_", 20))?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "small rust, large python"])?;
-        let python_on = languages_enabling(&[LanguageId::Rust, LanguageId::Python]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &python_on, 2_000, 5, 2_000, 10_000),
-            None,
-            "admitted Python lines over a small explicit budget must not be advised"
-        );
-        assert_eq!(
-            probe_with_preview_limits(&dir, &python_on, 2_000, 10_000, 2_000, 10_000).as_deref(),
-            Some("ancient"),
-            "the same Python diff is a candidate when the budget is raised"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_counts_javascript_against_the_typescript_budget()
-    -> std::io::Result<()> {
-        // #10821: the TypeScript adapter reads the whole TS/JS family, so a
-        // `.js` file consumes the TypeScript budget even when `.ts` lines
-        // alone would fit.
-        let dir = unique_fixture_root("another-base-candidate-js-budget")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        fs::write(dir.join("tiny.rs"), "fn only() {}\n")?;
-        fs::write(dir.join("small.ts"), "export const n = 1;\n")?;
-        fs::write(dir.join("legacy.js"), numbered_source_lines("const v", 20))?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "small rust, js over ts budget"])?;
-        let typescript_on = languages_enabling(&[LanguageId::Rust, LanguageId::TypeScript]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &typescript_on, 2_000, 2_000, 10, 10_000),
-            None,
-            "admitted JavaScript lines must count against the TypeScript budget"
-        );
-        assert_eq!(
-            probe_with_preview_limits(&dir, &typescript_on, 2_000, 2_000, 10_000, 10_000)
-                .as_deref(),
-            Some("ancient"),
-            "the same TS/JS diff is a candidate when the TypeScript budget is raised"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_ignores_disabled_or_excluded_preview_python() -> std::io::Result<()> {
-        // #10821: disabled languages and paths the preview adapter excludes
-        // are not counted, so they cannot reject a ref the guards would run.
-        let dir = unique_fixture_root("another-base-candidate-python-ignored")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        fs::write(dir.join("tiny.rs"), "fn only() {}\n")?;
-        fs::write(dir.join("app.py"), numbered_source_lines("value_", 20))?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "python over budget, rust only"])?;
-        let rust_only = languages_enabling(&[LanguageId::Rust]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &rust_only, 2_000, 5, 2_000, 10_000).as_deref(),
-            Some("ancient"),
-            "Python lines over budget must not reject a ref when Python is disabled"
-        );
-
-        run_git_checked(&dir, &["rm", "-f", "app.py"])?;
-        fs::create_dir_all(dir.join("venv"))?;
-        fs::write(dir.join("venv/pkg.py"), numbered_source_lines("value_", 20))?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "excluded python path"])?;
-        let python_on = languages_enabling(&[LanguageId::Rust, LanguageId::Python]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &python_on, 2_000, 5, 2_000, 10_000).as_deref(),
-            Some("ancient"),
-            "Python lines under an excluded preview path must not reject the ref"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_counts_renamed_python_lines() -> std::io::Result<()> {
-        // #10821: rename-plus-edit numstat lines belong to the new path, so
-        // a renamed `.py` file consumes the Python budget.
-        let dir = unique_fixture_root("another-base-candidate-python-rename")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        fs::create_dir_all(dir.join("pkg"))?;
-        fs::write(dir.join("pkg/old.py"), numbered_source_lines("value_", 100))?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "seed python"])?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        run_git_checked(&dir, &["mv", "pkg/old.py", "pkg/new.py"])?;
-        let edited = (0..100)
-            .map(|n| {
-                if n < 30 {
-                    format!("value_{n} = {n}\n")
-                } else {
-                    format!("value_{n}\n")
-                }
-            })
-            .collect::<String>();
-        fs::write(dir.join("pkg/new.py"), edited)?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "rename and edit python"])?;
-        let python_on = languages_enabling(&[LanguageId::Rust, LanguageId::Python]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &python_on, 2_000, 10, 2_000, 10_000),
-            None,
-            "renamed Python lines must count toward the preview budget"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn another_base_candidate_counts_quoted_handwritten_preview_python() -> std::io::Result<()> {
-        // #10821 Devin review: a non-ASCII handwritten_files path under an
-        // excluded directory is admitted by the guards after C-quote decode.
-        // The probe must use that same native identity, or it would advise
-        // `--base` for a diff `ripr check` refuses as oversized.
-        let dir = unique_fixture_root("another-base-candidate-quoted-handwritten")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        fs::write(dir.join("tiny.rs"), "fn only() {}\n")?;
-        fs::create_dir_all(dir.join("venv"))?;
-        fs::write(
-            dir.join("venv").join("café.py"),
-            numbered_source_lines("value_", 20),
-        )?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "quoted handwritten python"])?;
-        let mut declared = languages_enabling(&[LanguageId::Rust, LanguageId::Python]);
-        declared.python.handwritten_files = vec!["venv/café.py".to_string()];
-        assert_eq!(
-            probe_with_preview_limits(&dir, &declared, 2_000, 5, 2_000, 10_000),
-            None,
-            "a C-quoted handwritten Python path over budget must not be advised"
-        );
-        let undeclared = languages_enabling(&[LanguageId::Rust, LanguageId::Python]);
-        assert_eq!(
-            probe_with_preview_limits(&dir, &undeclared, 2_000, 5, 2_000, 10_000).as_deref(),
-            Some("ancient"),
-            "the same excluded path without a handwritten declaration must not count"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "lang-python")]
-    fn another_base_candidate_yields_no_advice_for_an_invalid_preview_budget() -> std::io::Result<()>
-    {
-        // #10821: the same fail-closed rule as the Rust limit (#9013): an
-        // unreadable preview budget must not become advice. Forced through
-        // the shared lookup so the test does not mutate process env.
-        // Requires `lang-python`: `load_for_root` refuses
-        // `enabled = ["python"]` in a rust-only binary, so the public
-        // entry cannot enable the preview budget that this case invalidates.
-        let dir = unique_fixture_root("another-base-candidate-invalid-python-budget")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["branch", "ancient"])?;
-        fs::write(
-            dir.join("ripr.toml"),
-            "[languages]\nenabled = [\"rust\", \"python\"]\n",
-        )?;
-        fs::write(dir.join("tiny.rs"), "fn only() {}\n")?;
-        fs::write(dir.join("app.py"), "value = 1\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "python enabled, small diff"])?;
-        let invalid = crate::analysis::language::with_forced_diff_limit_env(
-            &[(
-                crate::analysis::DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
-                "not-a-number",
-            )],
-            || another_base_candidate(&dir, None),
-        );
-        assert_eq!(
-            invalid, None,
-            "an invalid enabled Python budget must yield no --base advice"
-        );
-        assert_eq!(
-            another_base_candidate(&dir, None).as_deref(),
-            Some("ancient"),
-            "the same ref is a candidate when the preview budget is readable"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_loader_carries_the_revisions_it_already_resolved() -> std::io::Result<()> {
-        let dir = unique_fixture_root("worktree-loaded-revisions")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        // A second commit makes `HEAD~1` a resolvable explicit base.
-        fs::write(dir.join("README"), "second")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-
-        let loaded = load_worktree_diff_with_effective_base_core(&dir, Some("HEAD~1"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-
-        assert_eq!(loaded.effective_base.as_deref(), Some("HEAD~1"));
-        let expected_base = run_git_checked(
-            &dir,
-            &["rev-parse", "--verify", "--quiet", "HEAD~1^{commit}"],
-        )?;
-        assert_eq!(
-            loaded.resolved_base_commit.as_deref(),
-            Some(expected_base.as_str()),
-            "the loader must keep the commit id its own base verification produced; dropping              it would silently fall back to a second identical probe (#7716)"
-        );
-        // Linear history: the diff origin IS the base tip, and it must be
-        // the carried value, not a fresh derivation.
-        assert_eq!(
-            loaded.merge_base_origin.as_deref(),
-            Some(expected_base.as_str()),
-            "the worktree origin (the merge base the diff actually starts from) must be              carried for the analyzed-revisions naming (#7716)"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_origin_cache_serves_the_second_save_after_one_probe() -> std::io::Result<()> {
-        let _cache_test_guard = worktree_origin_cache_test_lock();
-        let dir = unique_fixture_root("worktree-origin-cache-hit")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["branch", "base"])?;
-        fs::write(dir.join("README"), "edited in the worktree\n")?;
-
-        let first = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(first.effective_base.as_deref(), Some("base"));
-        assert!(!first.text.is_empty(), "the worktree edit must appear");
-
-        let hits_before = worktree_origin_cache_hits();
-        let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            second.text, first.text,
-            "a cache hit must serve the same diff input"
-        );
-        assert_eq!(
-            second.effective_base.as_deref(),
-            Some("base"),
-            "a cache hit must carry the same effective base"
-        );
-        assert_eq!(
-            second.merge_base_origin, first.merge_base_origin,
-            "a cache hit must carry the same diff origin"
-        );
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before + 1,
-            "the second save must be served from the validated origin cache"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_origin_cache_misses_when_head_advances() -> std::io::Result<()> {
-        let _cache_test_guard = worktree_origin_cache_test_lock();
-        let dir = unique_fixture_root("worktree-origin-cache-head-move")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["branch", "base"])?;
-        fs::write(dir.join("README"), "uncommitted edit\n")?;
-
-        let first = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert!(!first.text.is_empty(), "the worktree edit must appear");
-
-        // HEAD advances (the previous worktree change commits); the cached
-        // origin was validated against the old HEAD and must not serve.
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-
-        let hits_before = worktree_origin_cache_hits();
-        let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert!(
-            second.text.contains("uncommitted edit"),
-            "the committed change still diffs against the unchanged origin; got: {}",
-            second.text
-        );
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before,
-            "a HEAD move must miss the cache and re-resolve"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_origin_cache_misses_when_the_base_ref_moves() -> std::io::Result<()> {
-        let _cache_test_guard = worktree_origin_cache_test_lock();
-        let dir = unique_fixture_root("worktree-origin-cache-base-move")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["branch", "base"])?;
-        // A second commit advances HEAD past the base tip, so the base ref
-        // has somewhere to move.
-        fs::write(dir.join("README"), "second")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-
-        let first = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        let first_origin = first.merge_base_origin.clone();
-
-        // Move the base ref forward: the identity probe must see the new
-        // base commit and refuse the stale entry.
-        run_git_checked(&dir, &["branch", "-f", "base", "HEAD"])?;
-
-        let hits_before = worktree_origin_cache_hits();
-        let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before,
-            "a base-ref move must miss the cache and re-resolve"
-        );
-        assert_ne!(
-            second.merge_base_origin, first_origin,
-            "moving the base ref to HEAD moves the merge-base origin"
-        );
-        let expected_origin = run_git_checked(&dir, &["merge-base", "base", "HEAD"])?;
-        assert_eq!(
-            second.merge_base_origin.as_deref(),
-            Some(expected_origin.as_str()),
-            "the re-resolved origin must match a fresh merge-base"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes()
-    -> std::io::Result<()> {
-        let _cache_test_guard = worktree_origin_cache_test_lock();
-        let dir = unique_fixture_root("worktree-origin-cache-default-base")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["branch", "base"])?;
-        fs::write(dir.join("README"), "edited in the worktree\n")?;
-
-        // No explicit base: `main` is the resolved default base in this repo
-        // (no origin/* refs exist here).
-        let first = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(first.effective_base.as_deref(), Some("main"));
-        assert!(!first.text.is_empty(), "the worktree edit must appear");
-
-        // The selection is unchanged: the second save is served from the
-        // re-validated selection (name + commit + HEAD), one for-each-ref and
-        // one rev-parse instead of the five-spawn full resolution (#10095).
-        let hits_before = worktree_origin_cache_hits();
-        let second = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(second.text, first.text);
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before + 1,
-            "an unchanged default-base selection must be served from the cache"
-        );
-
-        // A higher-priority candidate APPEARS mid-session pointing at another
-        // commit. The identity-pair form could not see this (the cached ref
-        // kept its sha); the selection re-derivation must miss and re-resolve.
-        let base_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "base"])?;
-        run_git_checked(
-            &dir,
-            &["update-ref", "refs/remotes/origin/main", base_tip.as_str()],
-        )?;
-        let hits_before = worktree_origin_cache_hits();
-        let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before,
-            "a new higher-priority candidate ref must miss the cache even though no cached \
-             ref moved (#10095)"
-        );
-        assert_eq!(
-            third.effective_base.as_deref(),
-            Some("origin/main"),
-            "the re-resolution must follow the new selection"
-        );
-        let expected_origin = run_git_checked(&dir, &["merge-base", "origin/main", "HEAD"])?;
-        assert_eq!(
-            third.merge_base_origin.as_deref(),
-            Some(expected_origin.as_str()),
-            "the re-resolved origin must match a fresh merge-base of the new selection"
-        );
-
-        // The selection is stable again under the new name: the next save
-        // hits, proving the re-stored entry validates on the selection.
-        let hits_before = worktree_origin_cache_hits();
-        let fourth = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(fourth.effective_base.as_deref(), Some("origin/main"));
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before + 1,
-            "a stable selection under the new name must be served from the cache"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io::Result<()> {
-        let _cache_test_guard = worktree_origin_cache_test_lock();
-        let dir = unique_fixture_root("worktree-origin-cache-origin-head")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(&dir, &["branch", "base"])?;
-        // Advance HEAD past `base` so the selected commits are distinct.
-        fs::write(dir.join("SECOND"), "second\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-        // A remote-tracking master at `base` plus an `origin/HEAD` symref
-        // pointing at it: step 1 of `resolve_default_base` selects
-        // `origin/master` even though `main` exists locally.
-        run_git_checked(
-            &dir,
-            &[
-                "update-ref",
-                "refs/remotes/origin/master",
-                run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "base"])?.as_str(),
-            ],
-        )?;
-        run_git_checked(
-            &dir,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/master",
-            ],
-        )?;
-        fs::write(dir.join("README"), "edited in the worktree\n")?;
-
-        let first = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            first.effective_base.as_deref(),
-            Some("origin/master"),
-            "the origin/HEAD symref target wins over local main"
-        );
-
-        // Same selection: served from cache.
-        let hits_before = worktree_origin_cache_hits();
-        load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before + 1,
-            "an unchanged symref selection must be served from the cache"
-        );
-
-        // Retarget the symref at a new branch that appears at the HEAD
-        // commit: the selection name changes, so the cache must miss.
-        run_git_checked(
-            &dir,
-            &[
-                "update-ref",
-                "refs/remotes/origin/other",
-                run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?.as_str(),
-            ],
-        )?;
-        run_git_checked(
-            &dir,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/other",
-            ],
-        )?;
-        let hits_before = worktree_origin_cache_hits();
-        let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            worktree_origin_cache_hits(),
-            hits_before,
-            "retargeting origin/HEAD moves the selection; the cache must miss"
-        );
-        assert_eq!(third.effective_base.as_deref(), Some("origin/other"));
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_analyzed_revisions_prefers_the_loader_ids_over_fresh_probes() -> std::io::Result<()>
-    {
-        let dir = unique_fixture_root("revisions-prefer-loaded")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        let real_head = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-
-        // Fabricated loaded ids must win over what a fresh probe of this
-        // repository would return: the naming names the diff's own inputs,
-        // not a re-derivation that could diverge from them (#7716).
-        let fabricated_base = "000000000000000000000000000000000000000a";
-        let fabricated_merge_base = "000000000000000000000000000000000000000b";
-        let revisions = resolve_analyzed_revisions(
-            &dir,
-            "HEAD~1",
-            true,
-            None,
-            Some(fabricated_base),
-            Some(fabricated_merge_base),
-        );
-        assert_eq!(revisions.base_commit.as_deref(), Some(fabricated_base));
-        assert_eq!(
-            revisions.merge_base_commit.as_deref(),
-            Some(fabricated_merge_base)
-        );
-        // `HEAD` is never carried by the loader, so it always resolves fresh.
-        assert_eq!(revisions.head_commit.as_deref(), Some(real_head.as_str()));
-
-        // An empty loaded value is unusable and falls back to the probe.
-        let fallback = resolve_analyzed_revisions(&dir, "HEAD", true, None, Some(""), None);
-        assert_eq!(fallback.base_commit.as_deref(), Some(real_head.as_str()));
-        // And the naming contract survives the fallback path too: on linear
-        // history the merge base equals the base tip, so the field stays
-        // absent rather than repeating the base commit.
-        assert_eq!(fallback.merge_base_commit, None);
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_effective_base_core_types_an_unresolvable_base_structurally() -> std::io::Result<()>
-    {
-        use crate::core_error::CheckFailureKind;
-        let dir = unique_fixture_root("resolve-base-typed")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let typed = resolve_effective_base_core(&dir, Some("definitely-not-a-real-ref"), None);
-        let Err(typed) = typed else {
-            ignore_remove_dir_all(&dir);
-            return Err(std::io::Error::other("a missing base must fail"));
-        };
-        assert_eq!(
-            typed.check_failure_kind(),
-            Some(CheckFailureKind::BaseUnresolvable),
-            "{typed}"
-        );
-        assert!(
-            typed.to_string().contains("does not resolve to a commit"),
-            "{typed}"
-        );
-        // The String wrapper is a pure Display projection of the same error.
-        let legacy = resolve_effective_base(&dir, Some("definitely-not-a-real-ref"), None);
-        let Err(legacy) = legacy else {
-            ignore_remove_dir_all(&dir);
-            return Err(std::io::Error::other("a missing base must fail"));
-        };
-        assert_eq!(legacy, typed.to_string());
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_effective_base_core_types_a_non_repository_root_structurally() -> std::io::Result<()>
-    {
-        use crate::core_error::CheckFailureKind;
-        // A bare repository: `--is-inside-work-tree` prints `false` no
-        // matter where the temp directory lives (a plain temp dir sits
-        // inside this checkout, hence inside a work tree).
-        let dir = unique_fixture_root("resolve-base-typed-non-repo")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        run_git_checked(&dir, &["init", "--bare", "--quiet", "."])?;
-
-        // Explicit base outside a work tree: the root verdict, not the ref.
-        let Err(explicit) =
-            resolve_effective_base_core(&dir, Some("definitely-not-a-real-ref"), None)
-        else {
-            ignore_remove_dir_all(&dir);
-            return Err(std::io::Error::other(
-                "a base outside a repository must fail",
-            ));
-        };
-        assert_eq!(
-            explicit.check_failure_kind(),
-            Some(CheckFailureKind::RepositoryRootUnusable),
-            "{explicit}"
-        );
-        // Omitted base outside a work tree: same root verdict.
-        let Err(default) = resolve_effective_base_core(&dir, None, None) else {
-            ignore_remove_dir_all(&dir);
-            return Err(std::io::Error::other(
-                "a default base outside a work tree must fail",
-            ));
-        };
-        assert_eq!(
-            default.check_failure_kind(),
-            Some(CheckFailureKind::RepositoryRootUnusable),
-            "{default}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn core_error_for_git_root_probe_matches_the_legacy_messages() {
-        use crate::core_error::CheckFailureKind;
-        let root = Path::new("/repo");
-        let default_error = "could not resolve a default base".to_string();
-        let probes = [
-            GitRootProbe::NotAWorkTree,
-            GitRootProbe::GitNotFoundOnPath,
-            GitRootProbe::DubiousOwnership("dubious ownership repair".to_string()),
-            GitRootProbe::Unreadable("unreadable repair".to_string()),
-            GitRootProbe::TimedOut {
-                operation: "git rev-parse".to_string(),
-                timeout_ms: 1_000,
-                spawned: true,
-            },
-            GitRootProbe::Unanswered,
-        ];
-        for probe in probes {
-            let label = format!("{probe:?}");
-            let (for_legacy, for_typed, expected_kind, expected_timeout) = match probe {
-                GitRootProbe::NotAWorkTree => (
-                    GitRootProbe::NotAWorkTree,
-                    GitRootProbe::NotAWorkTree,
-                    Some(CheckFailureKind::RepositoryRootUnusable),
-                    false,
-                ),
-                GitRootProbe::GitNotFoundOnPath => (
-                    GitRootProbe::GitNotFoundOnPath,
-                    GitRootProbe::GitNotFoundOnPath,
-                    None,
-                    false,
-                ),
-                GitRootProbe::DubiousOwnership(message) => (
-                    GitRootProbe::DubiousOwnership(message.clone()),
-                    GitRootProbe::DubiousOwnership(message),
-                    Some(CheckFailureKind::RepositoryRootUnusable),
-                    false,
-                ),
-                GitRootProbe::Unreadable(message) => (
-                    GitRootProbe::Unreadable(message.clone()),
-                    GitRootProbe::Unreadable(message),
-                    Some(CheckFailureKind::RepositoryRootUnusable),
-                    false,
-                ),
-                GitRootProbe::TimedOut {
-                    operation,
-                    timeout_ms,
-                    spawned,
-                } => (
-                    GitRootProbe::TimedOut {
-                        operation: operation.clone(),
-                        timeout_ms,
-                        spawned,
-                    },
-                    GitRootProbe::TimedOut {
-                        operation,
-                        timeout_ms,
-                        spawned,
-                    },
-                    None,
-                    true,
-                ),
-                GitRootProbe::Unanswered => (
-                    GitRootProbe::Unanswered,
-                    GitRootProbe::Unanswered,
-                    Some(CheckFailureKind::BaseUnresolvable),
-                    false,
-                ),
-            };
-            let legacy = message_for_git_root_probe(for_legacy, root)
-                .unwrap_or_else(|| default_error.clone());
-            let typed = core_error_for_git_root_probe(for_typed, root, default_error.clone());
-            assert_eq!(typed.to_string(), legacy, "{label}");
-            assert_eq!(typed.check_failure_kind(), expected_kind, "{label}");
-            assert_eq!(
-                typed.is_git_invocation_timeout(),
-                expected_timeout,
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn resolve_default_base_uses_origin_master_when_symbolic_ref_points_there()
-    -> std::io::Result<()> {
-        // Simulates a repo whose remote default branch is "master" (not "main").
-        // We create a local repo, then set refs/remotes/origin/HEAD to point at
-        // refs/remotes/origin/master, and create that ref.
-        let dir = unique_fixture_root("resolve-base-origin-master")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        // Create the remote-tracking ref manually (simulates a fetched remote).
-        Command::new("git")
-            .args(["update-ref", "refs/remotes/origin/master", "HEAD"])
-            .current_dir(&dir)
-            .output()?;
-        Command::new("git")
-            .args([
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/master",
-            ])
-            .current_dir(&dir)
-            .output()?;
-
-        let result = resolve_default_base(&dir, None);
-        assert_eq!(
-            result.as_deref(),
-            Ok("origin/master"),
-            "expected origin/master resolution via symbolic-ref"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn load_diff_with_effective_base_reports_the_base_the_loader_used() -> std::io::Result<()> {
-        // #3940: the loader is the single authority for which base produced
-        // the diff — explicit, resolved default, or none for diff files.
-        let dir = unique_fixture_root("effective-base-reporting")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "master")?;
-        run_git_checked(&dir, &["update-ref", "refs/remotes/origin/master", "HEAD"])?;
-        run_git_checked(
-            &dir,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/master",
-            ],
-        )?;
-
-        let resolved =
-            load_diff_with_effective_base(&dir, None, None, None).map_err(std::io::Error::other)?;
-        assert_eq!(
-            resolved.effective_base.as_deref(),
-            Some("origin/master"),
-            "a scope-less load must report the resolved default base"
-        );
-        let explicit = load_diff_with_effective_base(&dir, Some("master"), None, None)
-            .map_err(std::io::Error::other)?;
-        assert_eq!(
-            explicit.effective_base.as_deref(),
-            Some("master"),
-            "an explicit base must be reported as-is"
-        );
-
-        let diff_file = dir.join("change.diff");
-        fs::write(&diff_file, "diff --git a/x b/x\n")?;
-        let from_file = load_diff_with_effective_base(&dir, Some("master"), Some(&diff_file), None)
-            .map_err(std::io::Error::other)?;
-        assert_eq!(
-            from_file.effective_base, None,
-            "a diff file ignores base, so none is reported"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_default_base_uses_local_main_when_no_remote() -> std::io::Result<()> {
-        // Simulates a fresh git init with no remote; local branch is "main".
-        let dir = unique_fixture_root("resolve-base-local-main")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        // Confirm no remote refs exist.
-        let refs_remote = dir.join(".git").join("refs").join("remotes");
-        ignore_remove_dir_all(&refs_remote);
-        let result = resolve_default_base(&dir, None);
-        assert_eq!(
-            result.as_deref(),
-            Ok("main"),
-            "expected local main fallback when no remote"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn option_shaped_base_never_reaches_git_diff() -> std::io::Result<()> {
-        let dir = unique_fixture_root("option-shaped-base")?;
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("lib.rs"), "fn a() {}\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-q", "-m", "init"])?;
-        let planted = dir.join("planted");
-        let base = format!("--output={}", planted.display());
-        // The sink: `git diff --output=<path>...HEAD` would create the file.
-        let sink = run_git_diff_bytes(&dir, &format!("{base}...HEAD"), &[], "0", None, None);
-        // The LSP settings path and the CLI path both refuse it before git.
-        let resolved = resolve_effective_base(&dir, Some(&base), None);
-        let identity = resolve_base_commit(&dir, Some(&base), None);
-        let planted_exists = planted.exists() || dir.join("planted...HEAD").exists();
-        ignore_remove_dir_all(&dir);
-        assert!(sink.is_err(), "an option-shaped range must be refused");
-        assert!(!planted_exists, "git diff must not write an --output file");
-        let err = resolved.expect_err("an option-shaped base must be refused");
-        assert!(err.contains("starts with `-`"), "{err}");
-        assert!(identity.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_default_base_returns_named_error_when_nothing_resolves() -> std::io::Result<()> {
-        // Simulates a bare repo with no commits and no remote refs. We create
-        // a temp dir, run git init, but do NOT create any commits or refs.
-        let dir = unique_fixture_root("resolve-base-no-base")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        Command::new("git").arg("init").current_dir(&dir).output()?;
-        Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(&dir)
-            .output()?;
-        Command::new("git")
-            .args(["config", "user.name", "Test"])
-            .current_dir(&dir)
-            .output()?;
-        // No commit, no remote refs, no branches — nothing resolves.
-
-        let result = resolve_default_base(&dir, None);
-        let err = result.expect_err("expected a named error when no base resolves");
-        assert!(
-            err.contains("could not resolve a default base"),
-            "expected named actionable message, got: {err}"
-        );
-        assert!(
-            err.contains("--base <ref>"),
-            "expected --base guidance in message, got: {err}"
-        );
-        assert!(
-            err.contains("ripr pilot --root ."),
-            "expected pilot guidance in message, got: {err}"
-        );
-        assert!(
-            err.contains("no commits yet"),
-            "an unborn HEAD must be named as the cause, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<()> {
-        // A `trunk`-default repository with no remote matches none of the
-        // fixed candidates. The failure must name the branch to pass, and a
-        // lone branch must say there is nothing separate to compare.
-        let dir = unique_fixture_root("resolve-base-trunk")?;
-        init_git_repo(&dir, "trunk")?;
-        let err = resolve_default_base(&dir, None).expect_err("trunk is not a default candidate");
-        assert!(
-            err.contains("`trunk` is the only branch"),
-            "a single-branch repository must say so, got: {err}"
-        );
-        assert!(
-            !err.contains("--base HEAD~1"),
-            "the initial commit has no parent to diff against, got: {err}"
-        );
-        assert!(
-            err.contains("--base HEAD --worktree"),
-            "the worktree recovery must remain when HEAD~1 is unavailable, got: {err}"
-        );
-        assert!(
-            resolve_effective_base(&dir, Some("HEAD~1"), None).is_err(),
-            "pasting `--base HEAD~1` must fail on a one-commit repository"
-        );
-        assert!(
-            load_worktree_diff(&dir, Some("HEAD"), None).is_ok(),
-            "pasting `--base HEAD --worktree` must succeed on a one-commit repository"
-        );
-
-        fs::write(dir.join("README"), "second")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "second"])?;
-        let err = resolve_default_base(&dir, None).expect_err("trunk is not a default candidate");
-        assert!(
-            err.contains("`trunk` is the only branch") && err.contains("--base HEAD~1"),
-            "a second commit enables the parent-base suggestion, got: {err}"
-        );
-        assert!(
-            load_diff(&dir, Some("HEAD~1"), None, None).is_ok(),
-            "pasting `--base HEAD~1` must succeed once a parent commit exists"
-        );
-
-        run_git_checked(&dir, &["checkout", "-b", "feature/discount"])?;
-        let err = resolve_default_base(&dir, None).expect_err("still no default candidate");
-        assert!(
-            err.contains("Other branches here: `trunk`") && err.contains("`--base trunk`"),
-            "the failure must name the base that would work, got: {err}"
-        );
-        assert!(
-            !err.contains("`feature/discount`"),
-            "the current branch is never offered as its own base, got: {err}"
-        );
-
-        // Unrelated refs that sort first must not hide the related base.
-        let tree = run_git_checked(&dir, &["rev-parse", "HEAD^{tree}"])?;
-        let island_names = (0..9).map(|n| format!("a-island-{n}")).collect::<Vec<_>>();
-        for name in &island_names {
-            let sha = run_git_checked(&dir, &["commit-tree", &tree, "-m", name])?;
-            run_git_checked(&dir, &["branch", "-q", name, &sha])?;
-        }
-        let err = resolve_default_base(&dir, None).expect_err("still no default candidate");
-        assert!(
-            err.contains("`--base trunk`") && !err.contains("a-island-0`;"),
-            "a related branch past many unrelated refs must still be offered, got: {err}"
-        );
-        for name in &island_names {
-            run_git_checked(&dir, &["branch", "-q", "-D", name])?;
-        }
-
-        // An orphan branch shares no history with HEAD: `--base orphan`
-        // would fail on the missing merge base, so it is never offered.
-        run_git_checked(&dir, &["checkout", "-q", "--orphan", "orphan"])?;
-        run_git_checked(&dir, &["commit", "-q", "-m", "orphan root"])?;
-        run_git_checked(&dir, &["branch", "-q", "-D", "trunk", "feature/discount"])?;
-        let err = resolve_default_base(&dir, None).expect_err("no default candidate");
-        assert!(
-            err.contains("`orphan` is the only branch") && !err.contains("--base HEAD~1"),
-            "the lone orphan branch must say so without an unresolvable parent hint, got: {err}"
-        );
-        run_git_checked(&dir, &["checkout", "-q", "--orphan", "island"])?;
-        run_git_checked(&dir, &["commit", "-q", "-m", "island root"])?;
-        let err = resolve_default_base(&dir, None).expect_err("no default candidate");
-        assert!(
-            err.contains("No other branch here shares history with HEAD (`orphan`)")
-                && !err.contains("--base orphan"),
-            "an unrelated branch must not be offered as a base, got: {err}"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// `git clone --depth 1` is single-branch: `--unshallow` alone deepens
-    /// the tracked branch and never creates `origin/main`. The advice must
-    /// name the widening step, and following it must make the default base
-    /// resolve. A wildcard clone at the same depth is the control.
-    #[test]
-    fn single_branch_shallow_clone_advice_widens_before_unshallow() -> std::io::Result<()> {
-        let origin = unique_fixture_root("single-branch-origin")?;
-        init_git_repo(&origin, "main")?;
-        run_git_checked(&origin, &["checkout", "-b", "feat"])?;
-        fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&origin, &["add", "."])?;
-        run_git_checked(&origin, &["commit", "-m", "feat"])?;
-        // The remote's default branch stays `main`, as on a hosted remote.
-        run_git_checked(&origin, &["checkout", "main"])?;
-        let origin_url = format!("file://{}", origin.display());
-        let clone = |label: &str, extra: &[&str]| -> std::io::Result<PathBuf> {
-            let dir = unique_fixture_path(label);
-            let dir_arg = dir.to_string_lossy().to_string();
-            let mut args = vec!["clone", "-q", "--depth", "1", "--branch", "feat"];
-            args.extend_from_slice(extra);
-            args.push(&origin_url);
-            args.push(&dir_arg);
-            run_git_checked(dir.parent().unwrap_or(Path::new(".")), &args)?;
-            Ok(dir)
-        };
-
-        let single = clone("single-branch-shallow", &[])?;
-        assert!(origin_tracks_a_single_branch(&single, None));
-        let err = resolve_default_base(&single, None).expect_err("the base was never fetched");
-        assert!(
-            err.contains("tracks a single branch")
-                && err.contains(WIDEN_ORIGIN_COMMAND)
-                && err.contains("git fetch --unshallow origin"),
-            "a single-branch shallow clone must name the widening step, got: {err}"
-        );
-        for base in ["origin/main", "origin/main~1"] {
-            let err = load_diff(&single, Some(base), None, None)
-                .expect_err("origin/main was never fetched");
-            assert!(
-                err.contains(WIDEN_ORIGIN_COMMAND) && err.contains("git fetch --unshallow origin"),
-                "an explicit base on an absent branch must name the widening step, got: {err}"
-            );
-        }
-        // An ancestor offset needs depth only, not another branch.
-        let err = load_diff(&single, Some("HEAD~1"), None, None)
-            .expect_err("a depth-1 clone has no parent commit");
-        assert!(
-            err.contains("git fetch --unshallow") && !err.contains(WIDEN_ORIGIN_COMMAND),
-            "an ancestor base needs only the unshallow repair, got: {err}"
-        );
-
-        // The old advice alone does not repair it, and the full clone it
-        // leaves still names the widening step.
-        run_git_checked(&single, &["fetch", "-q", "--unshallow", "origin"])?;
-        let err = resolve_default_base(&single, None).expect_err("unshallow fetched no base");
-        assert!(
-            err.contains("tracks a single branch") && err.contains(WIDEN_ORIGIN_COMMAND),
-            "a full single-branch clone must still name the widening step, got: {err}"
-        );
-        // Following the advice does.
-        run_git_checked(&single, &["remote", "set-branches", "origin", "*"])?;
-        run_git_checked(&single, &["fetch", "-q", "origin"])?;
-        assert_eq!(
-            resolve_default_base(&single, None).as_deref(),
-            Ok("origin/main")
-        );
-
-        // Control: Git only honours `--no-single-branch` for a shallow
-        // clone, and that clone keeps the wildcard refspec.
-        let wide = clone("wide-shallow", &["--no-single-branch"])?;
-        assert!(!origin_tracks_a_single_branch(&wide, None));
-        assert!(!origin_tracks_a_single_branch(&origin, None), "no origin");
-
-        for dir in [&origin, &single, &wide] {
-            ignore_remove_dir_all(dir);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn missing_merge_base_names_shallow_clone_or_unrelated_history() -> std::io::Result<()> {
-        // `actions/checkout` clones one commit deep by default. Fetching the
-        // base tip alone leaves `origin/main...HEAD` with no merge base, and
-        // raw `fatal: ... no merge base` names neither the cause nor the fix.
-        let origin = unique_fixture_root("no-merge-base-origin")?;
-        init_git_repo(&origin, "main")?;
-        run_git_checked(&origin, &["checkout", "-b", "feat"])?;
-        fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&origin, &["add", "."])?;
-        run_git_checked(&origin, &["commit", "-m", "feat"])?;
-        run_git_checked(&origin, &["checkout", "main"])?;
-        fs::write(origin.join("README"), "moved on")?;
-        run_git_checked(&origin, &["commit", "-am", "main moves"])?;
-
-        let shallow = unique_fixture_path("no-merge-base-shallow");
-        let origin_url = format!("file://{}", origin.display());
-        let parent = shallow.parent().unwrap_or(Path::new("."));
-        let shallow_arg = shallow.to_string_lossy().to_string();
-        run_git_checked(
-            parent,
-            &[
-                "clone",
-                "-q",
-                "--depth",
-                "1",
-                "--branch",
-                "feat",
-                &origin_url,
-                &shallow_arg,
-            ],
-        )?;
-        run_git_checked(
-            &shallow,
-            &[
-                "fetch",
-                "-q",
-                "--depth",
-                "1",
-                "origin",
-                "main:refs/remotes/origin/main",
-            ],
-        )?;
-        let err = load_diff(&shallow, Some("HEAD~1"), None, None)
-            .expect_err("a depth-1 clone has no parent commit");
-        assert!(
-            err.contains("does not resolve to a commit") && err.contains("git fetch --unshallow"),
-            "an ancestor base in a shallow clone must name the unshallow repair, got: {err}"
-        );
-        let err = load_diff(&shallow, Some("origin/main"), None, None)
-            .expect_err("a shallow clone has no merge base");
-        assert!(
-            err.starts_with("git diff failed:") && err.contains("no merge base"),
-            "the git failure text stays intact, got: {err}"
-        );
-        assert!(
-            err.contains("shallow clone") && err.contains("fetch-depth: 0"),
-            "a shallow clone must be named with its repair, got: {err}"
-        );
-
-        // A full clone with truly unrelated histories gets the other cause.
-        run_git_checked(&origin, &["checkout", "-q", "--orphan", "island"])?;
-        run_git_checked(&origin, &["commit", "-q", "-m", "island"])?;
-        let err = load_diff(&origin, Some("main"), None, None)
-            .expect_err("unrelated histories have no merge base");
-        assert!(
-            err.contains("unrelated histories") && !err.contains("shallow clone"),
-            "a full clone must not be diagnosed as shallow, got: {err}"
-        );
-        ignore_remove_dir_all(&shallow);
-        ignore_remove_dir_all(&origin);
-        Ok(())
-    }
-
-    #[test]
-    fn member_root_diff_is_scoped_and_relative_to_the_member() -> std::io::Result<()> {
-        // `ripr check --root crates/core` inside a workspace: paths must be
-        // relative to the member so they resolve under `--root`, and
-        // changes outside the member are not in its scope.
-        let dir = unique_fixture_root("member-root-relative")?;
-        init_git_repo(&dir, "main")?;
-        fs::create_dir_all(dir.join("crates/core/src"))?;
-        fs::write(
-            dir.join("crates/core/src/lib.rs"),
-            "pub fn f() -> bool { 1 > 0 }\n",
-        )?;
-        fs::write(dir.join("other.rs"), "pub fn g() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "base"])?;
-        fs::write(
-            dir.join("crates/core/src/lib.rs"),
-            "pub fn f() -> bool { 1 >= 0 }\n",
-        )?;
-        fs::write(dir.join("other.rs"), "pub fn g() -> bool { 1 >= 0 }\n")?;
-        run_git_checked(&dir, &["commit", "-am", "change"])?;
-
-        let member = dir.join("crates/core");
-        for text in [
-            load_diff(&member, Some("HEAD~1"), None, None).map_err(std::io::Error::other)?,
-            load_worktree_diff(&member, Some("HEAD~1"), None).map_err(std::io::Error::other)?,
-            load_diff_range(&member, "HEAD~1", "HEAD").map_err(std::io::Error::other)?,
-        ] {
-            assert!(
-                text.contains("+++ b/src/lib.rs"),
-                "member paths must be relative to the member root: {text}"
-            );
-            assert!(
-                !text.contains("crates/core/") && !text.contains("other.rs"),
-                "nothing outside the member root may enter its diff: {text}"
-            );
-        }
-        let top = load_diff(&dir, Some("HEAD~1"), None, None).map_err(std::io::Error::other)?;
-        assert!(
-            top.contains("+++ b/crates/core/src/lib.rs") && top.contains("+++ b/other.rs"),
-            "the repository top level keeps every path: {top}"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn unclassified_git_diff_failure_names_the_manual_probe() -> std::io::Result<()> {
-        // `diff.renames` is validated only when git runs diff, so the failure
-        // classifies no hint branch; the message must stay prefixed and name
-        // the manual probe instead of leaving raw stderr as the only text
-        // (#9604 batch E).
-        let dir = unique_fixture_root("unclassified-diff-tail")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("src.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "base"])?;
-        fs::write(dir.join("src.rs"), "pub fn f() -> bool { 1 >= 0 }\n")?;
-        run_git_checked(&dir, &["commit", "-am", "change"])?;
-        run_git_checked(&dir, &["config", "diff.renames", "not-a-boolean"])?;
-
-        let err = load_diff(&dir, Some("HEAD~1"), None, None)
-            .expect_err("a diff-time config failure must surface");
-        assert!(
-            err.starts_with("git diff failed:"),
-            "the consumer-facing prefix must stay intact, got: {err}"
-        );
-        assert!(
-            err.contains("Re-run `git -C ") && err.contains("to see Git's full error"),
-            "an unclassified failure must name the manual probe, got: {err}"
-        );
-        assert!(
-            !err.contains("not-a-boolean") || err.chars().count() < 1200,
-            "the displayed stderr must stay bounded, got {len} chars",
-            len = err.chars().count()
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_base_is_used_as_is_without_resolution() -> std::io::Result<()> {
-        // When an explicit base is given, load_diff does not attempt resolution.
-        // A nonexistent explicit base must fail naming the ref the user chose,
-        // never the auto-resolve message (that would mean we silently
-        // substituted it).
-        let dir = unique_fixture_root("explicit-base-no-subst")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let result = load_diff(&dir, Some("nonexistent-branch-xyz"), None, None);
-        let err = result.expect_err("expected error for nonexistent explicit base");
-        assert!(
-            !err.contains("could not resolve a default base"),
-            "explicit base must not trigger auto-resolve fallback; got: {err}"
-        );
-        assert!(
-            err.contains("nonexistent-branch-xyz") || err.contains("git diff failed"),
-            "expected error naming the chosen ref, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn unresolvable_explicit_base_reports_the_ref_instead_of_git_usage_advice()
-    -> std::io::Result<()> {
-        // The user-facing defect: `ripr check --base origin/main` in a repo with
-        // no `origin` used to print git's raw `ambiguous argument` text, whose
-        // remedy ("use `--` to separate paths from revisions") addresses a
-        // mistake the user did not make. The failure now names the ref, says the
-        // analysis did not run, and gives the two real next actions.
-        let dir = unique_fixture_root("explicit-base-named-failure")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let err = load_diff(&dir, Some("origin/main"), None, None)
-            .expect_err("expected error for a base with no origin remote");
-
-        assert!(
-            err.contains("`origin/main`"),
-            "expected the chosen ref to be named, got: {err}"
-        );
-        assert!(
-            err.contains("does not resolve to a commit"),
-            "expected the named non-resolution state, got: {err}"
-        );
-        assert!(
-            err.contains("the analysis did not run"),
-            "expected an explicit did-not-run boundary so an unresolvable base \
-             is never read as an empty result, got: {err}"
-        );
-        // #9277: the repair sentence and the alternative join with a comma, not
-        // a bare "or" that fuses onto the previous clause.
-        assert!(
-            err.contains(", or pass `--base <ref>` for a ref this repository has."),
-            "expected the repair and the alternative to be separate clauses, got: {err}"
-        );
-        assert!(
-            err.contains("--base <ref>"),
-            "expected the next action, got: {err}"
-        );
-        // Discriminator: git's usage advice for a different mistake must be gone.
-        assert!(
-            !err.contains("ambiguous argument") && !err.contains("separate paths from revisions"),
-            "raw git usage advice must not reach the user, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn ancestor_anchor_extracts_the_revision_a_suffix_is_relative_to() {
-        for (relative, anchor) in [
-            ("HEAD~1", "HEAD"),
-            ("main^", "main"),
-            ("main~2", "main"),
-            ("origin/main~3", "origin/main"),
-            ("feature/x^2", "feature/x"),
-        ] {
-            assert_eq!(ancestor_anchor(relative), Some(anchor), "{relative}");
-        }
-        // Plain refs, hashes, reflog/upstream forms and anchorless suffixes
-        // keep the existing advice.
-        for other in [
-            "main",
-            "origin/main",
-            "abc1234",
-            "HEAD@{1}",
-            "@{u}",
-            "~2",
-            "^HEAD",
-        ] {
-            assert_eq!(ancestor_anchor(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn remote_name_is_plain_allows_plain_names_and_denies_hostile_ones() {
-        for plain in ["origin", "fork", "upstream-1", "my.remote_name"] {
-            assert!(remote_name_is_plain(plain), "{plain}");
-        }
-        // Negative cases: anything that could become a flag, a second
-        // command, or a substitution falls back to plain `git fetch`.
-        for hostile in [
-            "",
-            "-x",
-            "--upload-pack=x",
-            "a b",
-            "a;b",
-            "a|b",
-            "a&b",
-            "$(x)",
-            "`x`",
-            "a/b",
-            "a\\b",
-            "..",
-            "é",
-        ] {
-            assert!(!remote_name_is_plain(hostile), "{hostile}");
-        }
-    }
-
-    #[test]
-    fn revision_range_repair_names_the_end_the_flag_wants() {
-        // #14238: `--base` wants the range's start, `--head` its end, for
-        // both range spellings.
-        for (range, start, end) in [
-            ("main..HEAD", "main", "HEAD"),
-            (
-                "origin/main...feature/topic",
-                "origin/main",
-                "feature/topic",
-            ),
-            ("v1.2.0..HEAD~1", "v1.2.0", "HEAD~1"),
-        ] {
-            let base = revision_range_repair(range, "--base");
-            assert_eq!(
-                base.as_deref(),
-                Some(
-                    format!(
-                        "`{range}` is a revision range, and `--base` takes one revision: ripr \
-                         builds the range itself, from that revision's merge base to the head it \
-                         analyzes. Pass the range's start: `--base {start}`"
-                    )
-                    .as_str()
-                ),
-                "{range}"
-            );
-            let head = revision_range_repair(range, "--head");
-            assert_eq!(
-                head.as_deref(),
-                Some(
-                    format!(
-                        "`{range}` is a revision range, and `--head` takes one revision: ripr \
-                         builds the range itself, from `--base` to that revision. Pass the \
-                         range's end: `--head {end}`"
-                    )
-                    .as_str()
-                ),
-                "{range}"
-            );
-        }
-    }
-
-    #[test]
-    fn revision_range_repair_quotes_no_missing_or_unsafe_end() {
-        // An open range has no end to quote for the flag that wants it, and
-        // an end that could read as a flag or a second command is never
-        // interpolated into a suggested command line.
-        for (range, flag) in [
-            ("main..", "--head"),
-            ("..main", "--base"),
-            ("..", "--base"),
-            ("-x..HEAD", "--base"),
-            ("main; rm -rf ~..HEAD", "--base"),
-            ("`id`..HEAD", "--base"),
-            ("main..$(id)", "--head"),
-            ("a..b..c", "--head"),
-        ] {
-            let repair = revision_range_repair(range, flag).unwrap_or_default();
-            let wanted = if flag == "--head" { "end" } else { "start" };
-            assert!(
-                repair.ends_with(&format!("Pass the range's {wanted} revision alone")),
-                "{range} {flag}: {repair}"
-            );
-            assert!(
-                !repair.contains(&format!("`{flag} ")),
-                "{range} {flag}: no command may be suggested: {repair}"
-            );
-        }
-        // The other end of an open range is still named.
-        assert!(
-            revision_range_repair("main..", "--base")
-                .is_some_and(|repair| repair.ends_with("Pass the range's start: `--base main`"))
-        );
-        assert!(
-            revision_range_repair("..topic", "--head")
-                .is_some_and(|repair| repair.ends_with("Pass the range's end: `--head topic`"))
-        );
-    }
-
-    #[test]
-    fn revision_range_repair_leaves_single_revisions_alone() {
-        for single in [
-            "main",
-            "origin/main",
-            "v1.2.0",
-            "release-1.x",
-            "HEAD~3",
-            "topic@{1}",
-            "refs/heads/main",
-            "a.b",
-            "",
-            // Free text that may hold dots is not a range.
-            ":/fix the parser..",
-            "main^{/wip..done}",
-            "main^{/wip...done}",
-            "main^{/unterminated..search",
-            ":../src/lib.rs",
-            "caf\u{e9}.bar",
-        ] {
-            assert_eq!(revision_range_repair(single, "--base"), None, "{single}");
-            assert_eq!(revision_range_repair(single, "--head"), None, "{single}");
-        }
-    }
-
-    #[test]
-    fn revision_range_separator_is_read_outside_a_commit_message_search() {
-        // A search can be one end of a real range: the separator after its
-        // closing brace still splits, and dots inside the braces never do.
-        for (range, start, end) in [
-            ("HEAD^{/fix}..HEAD", "HEAD^{/fix}", "HEAD"),
-            ("HEAD^{/fix..more}...topic", "HEAD^{/fix..more}", "topic"),
-            ("main..HEAD^{/wip..done}", "main", "HEAD^{/wip..done}"),
-            ("v1^{/a}^{/b..c}..v2", "v1^{/a}^{/b..c}", "v2"),
-            ("caf\u{e9}..HEAD", "caf\u{e9}", "HEAD"),
-        ] {
-            assert_eq!(split_revision_range(range), Some((start, end)), "{range}");
-        }
-        // The search end is named in words, never quoted as a command; the
-        // plain end still is.
-        let base = revision_range_repair("HEAD^{/fix}..HEAD", "--base").unwrap_or_default();
-        assert!(
-            base.starts_with("`HEAD^{/fix}..HEAD` is a revision range, and `--base` takes one")
-                && base.ends_with("Pass the range's start revision alone"),
-            "{base}"
-        );
-        let head = revision_range_repair("HEAD^{/fix}..HEAD", "--head").unwrap_or_default();
-        assert!(
-            head.ends_with("Pass the range's end: `--head HEAD`"),
-            "{head}"
-        );
-    }
-
-    #[test]
-    fn missing_ref_repair_answers_a_range_before_any_remote_or_spelling_advice()
-    -> std::io::Result<()> {
-        // #14238: with one remote configured, a plain missing branch is told
-        // to fetch it (the control); a range is not, in either flag.
-        let dir = unique_fixture_root("missing-ref-revision-range")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/fork.git"],
-        )?;
-
-        let control = missing_ref_repair(&dir, "no-such-branch", "--base", None);
-        assert!(
-            control.contains("git fetch origin") && control.contains("origin/no-such-branch"),
-            "fixture precondition: a plain missing branch gets the fetch advice, got: {control}"
-        );
-        for flag in ["--base", "--head"] {
-            for range in [
-                "main..HEAD",
-                "main...HEAD",
-                "main..",
-                "..main",
-                "HEAD^{/fix}..HEAD",
-            ] {
-                let repair = missing_ref_repair(&dir, range, flag, None);
-                assert!(
-                    repair.contains(&format!("`{range}` is a revision range"))
-                        && repair.contains(&format!("`{flag}` takes one revision")),
-                    "{flag} {range}: {repair}"
-                );
-                for wrong in [
-                    "git fetch",
-                    "Check the spelling",
-                    "fetched branch",
-                    "origin/",
-                ] {
-                    assert!(
-                        !repair.contains(wrong),
-                        "{flag} {range}: a range must get no `{wrong}` advice, got: {repair}"
-                    );
-                }
-            }
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_names_the_add_remote_step_when_no_remote_exists() -> std::io::Result<()> {
-        let dir = unique_fixture_root("missing-ref-no-remote")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let repair = missing_ref_repair(&dir, "no-such-ref-5252", "--base", None);
-        assert!(
-            repair.contains("No git remote is configured")
-                && repair.contains("`no-such-ref-5252`")
-                && repair.contains("git remote add")
-                && repair.contains("Check the spelling of `no-such-ref-5252`"),
-            "a remote-less repo must get the spelling check and add-remote step naming the ref, got: {repair}"
-        );
-        assert!(
-            !repair.contains("git fetch origin"),
-            "the repair must not prescribe a remote the repo lacks, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_names_the_remote_tracking_form_it_can_resolve() -> std::io::Result<()> {
-        // #8652: a fetch creates `origin/topic`, never a local `topic`.
-        // When that remote-tracking ref already resolves, the repair must
-        // name the followable `--base refs/remotes/origin/topic`, not
-        // re-prescribe the fetch that already happened.
-        let dir = unique_fixture_root("missing-ref-remote-tracking")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/fork.git"],
-        )?;
-        run_git_checked(&dir, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
-
-        let repair = missing_ref_repair(&dir, "topic", "--base", None);
-        assert!(
-            repair.contains("--base refs/remotes/origin/topic"),
-            "the repair must name the resolvable remote-tracking ref, got: {repair}"
-        );
-        let head_repair = missing_ref_repair(&dir, "topic", "--head", None);
-        assert!(
-            head_repair.contains("--head refs/remotes/origin/topic")
-                && !head_repair.contains("--base"),
-            "the head repair must name its own flag, got: {head_repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_tracking_advice_is_not_shadowed_by_a_tag() -> std::io::Result<()> {
-        // A tag named `origin/topic` wins Git's short-name resolution over
-        // `refs/remotes/origin/topic`; the advice must name the full
-        // remote-tracking ref so following it loads the fetched branch.
-        let dir = unique_fixture_root("missing-ref-tracking-tag-shadow")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/fork.git"],
-        )?;
-        run_git_checked(&dir, &["commit", "--allow-empty", "-m", "second"])?;
-        run_git_checked(&dir, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
-        run_git_checked(&dir, &["tag", "origin/topic", "HEAD~1"])?;
-
-        let repair = missing_ref_repair(&dir, "topic", "--base", None);
-        assert!(
-            repair.contains("--base refs/remotes/origin/topic"),
-            "the repair must name the unambiguous remote-tracking ref, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_probes_every_configured_remote() -> std::io::Result<()> {
-        let dir = unique_fixture_root("missing-ref-tracking-multi-remote")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        for remote in ["origin", "upstream"] {
-            run_git_checked(
-                &dir,
-                &["remote", "add", remote, "https://example.test/fork.git"],
-            )?;
-        }
-        run_git_checked(&dir, &["update-ref", "refs/remotes/upstream/topic", "HEAD"])?;
-
-        let repair = missing_ref_repair(&dir, "topic", "--base", None);
-        assert!(
-            repair.contains("--base refs/remotes/upstream/topic"),
-            "the repair must name the one existing tracking ref, got: {repair}"
-        );
-
-        run_git_checked(&dir, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
-        let repair = missing_ref_repair(&dir, "topic", "--base", None);
-        assert!(
-            repair.contains("refs/remotes/origin/topic")
-                && repair.contains("refs/remotes/upstream/topic")
-                && !repair.contains("pass `--base refs/remotes/origin/topic`"),
-            "several tracking refs must all be named, none picked, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_probes_nested_branch_names() -> std::io::Result<()> {
-        let dir = unique_fixture_root("missing-ref-tracking-nested")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/fork.git"],
-        )?;
-        run_git_checked(
-            &dir,
-            &["update-ref", "refs/remotes/origin/feature/topic", "HEAD"],
-        )?;
-
-        let repair = missing_ref_repair(&dir, "feature/topic", "--base", None);
-        assert!(
-            repair.contains("--base refs/remotes/origin/feature/topic"),
-            "a slashed branch must probe remote-tracking forms, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_no_remote_arm_names_remote_tracking_refs() -> std::io::Result<()> {
-        // #8652: after add-remote + fetch, the branch lands as
-        // `<name>/topic`; the no-remote advice must say so, or following
-        // it literally re-fails on the unqualified name.
-        let dir = unique_fixture_root("missing-ref-no-remote-tracking")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let repair = missing_ref_repair(&dir, "topic", "--base", None);
-        assert!(
-            repair.contains("<name>/topic"),
-            "the no-remote repair must name the remote-tracking form, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_names_the_single_configured_remote() -> std::io::Result<()> {
-        let dir = unique_fixture_root("missing-ref-one-remote")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        // `remote add` touches config only: no network.
-        run_git_checked(
-            &dir,
-            &["remote", "add", "fork", "https://example.test/fork.git"],
-        )?;
-
-        let repair = missing_ref_repair(&dir, "fork/main", "--base", None);
-        assert_eq!(
-            repair, "Fetch the ref (for example `git fetch fork`)",
-            "one configured remote is read, not assumed"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_falls_back_to_plain_fetch_for_several_remotes_or_probe_failure()
-    -> std::io::Result<()> {
-        let dir = unique_fixture_root("missing-ref-two-remotes")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "fork", "https://example.test/fork.git"],
-        )?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "mirror", "https://example.test/mirror.git"],
-        )?;
-
-        // Unqualified: no qualifier names a remote, so several remotes fall
-        // back to the default-remote fetch (a `fork/main` ref would take the
-        // qualified arm instead).
-        let repair = missing_ref_repair(&dir, "no-such-ref-5252", "--base", None);
-        assert_eq!(repair, "Fetch the ref (for example `git fetch`)");
-
-        // A probe that cannot answer never invents a remote list either. A
-        // bare directory is the wrong fixture here: `.cargo/config.toml`
-        // points `TEMP` at the workspace `target/`, so git discovery walks up
-        // to the enclosing checkout and honestly reports *its* remote. A file
-        // path cannot be a work tree on any host, so the probe fails closed.
-        let file_root = unique_fixture_path("missing-ref-file-root");
-        ignore_remove_dir_all(&file_root);
-        fs::write(&file_root, "not a directory")?;
-        let repair = missing_ref_repair(&file_root, "main", "--base", None);
-        assert_eq!(repair, "Fetch the ref (for example `git fetch`)");
-
-        ignore_remove_dir_all(&dir);
-        let _ = fs::remove_file(&file_root);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_names_a_configured_remote_qualifier_despite_several_remotes()
-    -> std::io::Result<()> {
-        // #5252 item 8 (Devin): a branch tracking `fork` with a missing
-        // `origin/main` needs `git fetch origin`, not a bare fetch that
-        // follows the branch upstream to `fork`.
-        let dir = unique_fixture_root("missing-ref-qualified")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "fork", "https://example.test/fork.git"],
-        )?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/origin.git"],
-        )?;
-
-        let repair = missing_ref_repair(&dir, "origin/main", "--base", None);
-        assert_eq!(repair, "Fetch the ref (for example `git fetch origin`)");
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_names_the_add_remote_step_for_an_unconfigured_qualifier()
-    -> std::io::Result<()> {
-        // The qualifier must be configured, not merely well-formed: naming
-        // `git fetch origin` when no `origin` remote exists prescribes a
-        // remote the repo lacks.
-        let dir = unique_fixture_root("missing-ref-unconfigured-qualifier")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "fork", "https://example.test/fork.git"],
-        )?;
-
-        let repair = missing_ref_repair(&dir, "origin/main", "--base", None);
-        assert!(
-            repair.contains("No `origin` remote is configured")
-                && repair.contains("`origin/main`")
-                && repair.contains("git remote add origin <url>")
-                && repair.contains("check the local branch name"),
-            "an unconfigured qualifier must name the conditional add-remote step, got: {repair}"
-        );
-        assert!(
-            !repair.contains("git fetch origin"),
-            "the repair must not fetch an unconfigured remote, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_ignores_explicit_ref_paths_for_qualifier_detection() -> std::io::Result<()>
-    {
-        // Explicit `refs/*` paths are never remote-qualified: `refs/heads/x`
-        // has no `refs` remote, and `refs/remotes/origin/main` must not be
-        // misread as qualified by `refs`. Both fall through to the
-        // count-based arms.
-        let dir = unique_fixture_root("missing-ref-explicit-ref-path")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        run_git_checked(
-            &dir,
-            &["remote", "add", "origin", "https://example.test/origin.git"],
-        )?;
-
-        for explicit in ["refs/heads/x", "refs/remotes/origin/main"] {
-            let repair = missing_ref_repair(&dir, explicit, "--base", None);
-            assert_eq!(
-                repair, "Fetch the ref (for example `git fetch origin`)",
-                "an explicit ref path must fall through to the singleton arm, got: {repair}"
-            );
-            assert!(
-                !repair.contains("`refs`"),
-                "no `refs` remote may be named, got: {repair}"
-            );
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_keeps_a_qualified_ref_generic_when_remotes_are_unknown()
-    -> std::io::Result<()> {
-        // Probe failure (`None`) must never collapse into "no remote": with
-        // an unanswerable probe even a well-formed `origin/main` falls back
-        // to plain `git fetch` instead of reporting an unobserved absence.
-        let file_root = unique_fixture_path("missing-ref-qualified-unknown");
-        ignore_remove_dir_all(&file_root);
-        fs::write(&file_root, "not a directory")?;
-        let repair = missing_ref_repair(&file_root, "origin/main", "--base", None);
-        assert_eq!(repair, "Fetch the ref (for example `git fetch`)");
-        let _ = fs::remove_file(&file_root);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_ref_repair_never_interpolates_a_hostile_qualifier() -> std::io::Result<()> {
-        // A qualifier that is not plain falls through to the count-based arms
-        // instead of reaching a suggested command.
-        let dir = unique_fixture_root("missing-ref-hostile-qualifier")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let repair = missing_ref_repair(&dir, "--upload-pack=x/main", "--base", None);
-        assert!(
-            repair.contains("No git remote is configured"),
-            "a hostile qualifier must fall through to the generic arm, got: {repair}"
-        );
-        assert!(
-            !repair.contains("git fetch --") && !repair.contains("git remote add --"),
-            "a hostile qualifier must never reach a suggested command, got: {repair}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn resolvable_explicit_base_still_loads_its_diff() -> std::io::Result<()> {
-        // Negative control for the preflight above: a base that does resolve is
-        // analyzed exactly as before, so the new check cannot pass by rejecting
-        // every explicit base.
-        let dir = unique_fixture_root("explicit-base-resolvable")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        fs::write(dir.join("src.rs"), "pub fn added() -> i32 { 1 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "add src"])?;
-
-        let loaded = load_diff(&dir, Some("HEAD~1"), None, None);
-        assert!(
-            loaded.as_ref().is_ok_and(|diff| diff.contains("src.rs")),
-            "expected a resolvable explicit base to analyze the changed file, got: {loaded:?}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_starts_at_the_merge_base_when_the_base_moved_on() -> std::io::Result<()> {
-        // The branch forks at A and changes feature.rs; the base then gains
-        // B, which changes upstream.rs. The committed `main...HEAD` diff
-        // names only feature.rs, and the worktree diff must cover the same
-        // PR changes plus the uncommitted edit, not B reversed.
-        let dir = unique_fixture_root("worktree-merge-base")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("feature.rs"), "fn feature() -> u32 { 1 }\n")?;
-        fs::write(dir.join("upstream.rs"), "fn upstream() -> u32 { 1 }\n")?;
-        fs::write(dir.join("edit.rs"), "fn edit() -> u32 { 1 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "A"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "-b", "feature"])?;
-        fs::write(dir.join("feature.rs"), "fn feature() -> u32 { 2 }\n")?;
-        run_git_checked(&dir, &["commit", "--quiet", "-am", "feature"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "main"])?;
-        fs::write(dir.join("upstream.rs"), "fn upstream() -> u32 { 2 }\n")?;
-        run_git_checked(&dir, &["commit", "--quiet", "-am", "B"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "feature"])?;
-        fs::write(dir.join("edit.rs"), "fn edit() -> u32 { 2 }\n")?;
-
-        let tip_diff = run_git_checked(&dir, &["diff", "main"])?;
-        assert!(
-            tip_diff.contains("upstream.rs"),
-            "fixture precondition: a base-tip diff must carry the base's own change:\n{tip_diff}"
-        );
-        let committed = load_diff(&dir, Some("main"), None, None).map_err(std::io::Error::other)?;
-        assert!(
-            committed.contains("feature.rs") && !committed.contains("upstream.rs"),
-            "fixture precondition: the committed range names only the branch change:\n{committed}"
-        );
-
-        let loaded = load_worktree_diff_with_effective_base(&dir, Some("main"), None)
-            .map_err(std::io::Error::other)?;
-        assert!(
-            loaded.text.contains("feature.rs") && loaded.text.contains("edit.rs"),
-            "the worktree diff must keep the branch change and the uncommitted edit:\n{}",
-            loaded.text
-        );
-        assert!(
-            !loaded.text.contains("upstream.rs"),
-            "the worktree diff must not report the base's later commit as a branch change:\n{}",
-            loaded.text
-        );
-        assert_eq!(loaded.effective_base.as_deref(), Some("main"));
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_reports_an_unresolvable_explicit_base_by_name() -> std::io::Result<()> {
-        // `--worktree` shares the same base authority, so it shares the fix.
-        let dir = unique_fixture_root("worktree-base-named-failure")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let err = load_worktree_diff(&dir, Some("origin/main"), None)
-            .expect_err("expected error for a worktree base with no origin remote");
-        assert!(
-            err.contains("`origin/main`") && err.contains("does not resolve to a commit"),
-            "expected the named non-resolution state, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_without_merge_base_fails_closed_with_the_committed_diagnosis()
-    -> std::io::Result<()> {
-        // #7076: the working-tree loader shared the committed path's states
-        // but not its guard. With no merge base it diffed from the base tip,
-        // and `git diff <base-tip>` exits 0, reporting the base tip's content
-        // reversed as local changes. Both states must now fail closed with
-        // the committed path's cause and repair.
-        let origin = unique_fixture_root("worktree-no-merge-base-origin")?;
-        init_git_repo(&origin, "main")?;
-        run_git_checked(&origin, &["checkout", "-b", "feat"])?;
-        fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&origin, &["add", "."])?;
-        run_git_checked(&origin, &["commit", "-m", "feat"])?;
-        run_git_checked(&origin, &["checkout", "main"])?;
-        fs::write(origin.join("README"), "moved on")?;
-        run_git_checked(&origin, &["commit", "-am", "main moves"])?;
-
-        let shallow = unique_fixture_path("worktree-no-merge-base-shallow");
-        let origin_url = format!("file://{}", origin.display());
-        let parent = shallow.parent().unwrap_or(Path::new("."));
-        let shallow_arg = shallow.to_string_lossy().to_string();
-        run_git_checked(
-            parent,
-            &[
-                "clone",
-                "-q",
-                "--depth",
-                "1",
-                "--branch",
-                "feat",
-                &origin_url,
-                &shallow_arg,
-            ],
-        )?;
-        run_git_checked(
-            &shallow,
-            &[
-                "fetch",
-                "-q",
-                "--depth",
-                "1",
-                "origin",
-                "main:refs/remotes/origin/main",
-            ],
-        )?;
-        let tip_diff = run_git_checked(&shallow, &["diff", "origin/main"])?;
-        assert!(
-            tip_diff.contains("lib.rs"),
-            "fixture precondition: the base-tip form exits 0 with base content reversed:\n{tip_diff}"
-        );
-        let err = load_worktree_diff(&shallow, Some("origin/main"), None)
-            .expect_err("a shallow clone has no worktree diff origin");
-        assert!(
-            err.contains("the working-tree diff from `origin/main` has no merge base")
-                && err.contains("shallow clone")
-                && err.contains("git fetch --unshallow")
-                && err.contains("fetch-depth: 0"),
-            "a shallow clone must name the worktree subject with its repair, got: {err}"
-        );
-
-        // A full clone with truly unrelated histories gets the other cause.
-        run_git_checked(&origin, &["checkout", "-q", "--orphan", "island"])?;
-        run_git_checked(&origin, &["commit", "-q", "-m", "island"])?;
-        let err = load_worktree_diff(&origin, Some("main"), None)
-            .expect_err("unrelated histories have no worktree diff origin");
-        assert!(
-            err.contains("unrelated histories") && !err.contains("shallow clone"),
-            "a full clone must not be diagnosed as shallow, got: {err}"
-        );
-        ignore_remove_dir_all(&shallow);
-        ignore_remove_dir_all(&origin);
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_base_on_unborn_head_names_no_commits_not_spelling() -> std::io::Result<()> {
-        // The default-base failure tells the user to commit once and then pass
-        // `--base HEAD`; before any commit that same explicit base must say
-        // "no commits yet", not blame the spelling of `HEAD` or ask for a remote.
-        let dir = unique_fixture_root("explicit-base-unborn-head")?;
-        ignore_remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        run_git_checked(&dir, &["init", "-q"])?;
-        fs::write(dir.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        let err = resolve_effective_base(&dir, Some("HEAD"), None)
-            .expect_err("an unborn HEAD resolves no base");
-        assert!(
-            err.contains("`HEAD`") && err.contains("no commits yet"),
-            "an unborn HEAD must be named as the cause, got: {err}"
-        );
-        assert!(
-            !err.contains("spelling") && !err.contains("git remote add"),
-            "no spelling or remote advice for an unborn HEAD, got: {err}"
-        );
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_with_unborn_head_names_head_not_a_merge_base() -> std::io::Result<()> {
-        // #7076: an unborn HEAD has no merge base with anything, but the cause
-        // is the missing HEAD, not unrelated histories — no `--base` repair
-        // can help until the tree is committed or an existing branch is
-        // checked out.
-        let dir = unique_fixture_root("worktree-unborn-head")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "base"])?;
-        run_git_checked(&dir, &["checkout", "-q", "--orphan", "empty"])?;
-        fs::write(dir.join("lib.rs"), "pub fn f() -> bool { 1 >= 0 }\n")?;
-
-        let tip_diff = run_git_checked(&dir, &["diff", "main"])?;
-        assert!(
-            tip_diff.contains("lib.rs"),
-            "fixture precondition: the base-tip form exits 0 on an unborn HEAD:\n{tip_diff}"
-        );
-        let err = load_worktree_diff(&dir, Some("main"), None)
-            .expect_err("an unborn HEAD has no worktree diff origin");
-        assert!(
-            err.contains("HEAD does not resolve to a commit") && err.contains("unborn"),
-            "an unborn HEAD must be named as the cause, got: {err}"
-        );
-        assert!(
-            !err.contains("unrelated histories") && !err.contains("has no merge base"),
-            "an unborn HEAD must not be diagnosed as unrelated histories, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_with_damaged_store_names_damage_not_unrelated_history() -> std::io::Result<()>
-    {
-        // #7076 review: `merge-base` walks history, so a missing shared
-        // object fails it while both tips still resolve. That is damage, not
-        // unrelated histories: the `--base` repair cannot restore an object.
-        let dir = unique_fixture_root("worktree-damaged-store")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        // The missing object below must stay a loose file, never packed.
-        run_git_checked(&dir, &["config", "gc.auto", "0"])?;
-        fs::write(dir.join("a.txt"), "a\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "A"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "-b", "feature"])?;
-        fs::write(dir.join("b.txt"), "b\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "F"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "main"])?;
-        fs::write(dir.join("c.txt"), "c\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "B"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "feature"])?;
-
-        let fork = run_git_checked(&dir, &["rev-parse", "main~1"])?;
-        let fork = fork.trim();
-        let object = dir.join(".git/objects").join(&fork[..2]).join(&fork[2..]);
-        assert!(
-            object.is_file(),
-            "fixture precondition: the fork-point object must be loose at {}",
-            object.display()
-        );
-        fs::remove_file(&object)?;
-        let tip_diff = run_git_checked(&dir, &["diff", "main"])?;
-        assert!(
-            tip_diff.contains("b.txt"),
-            "fixture precondition: the base-tip form exits 0 on a damaged store:\n{tip_diff}"
-        );
-        let err = load_worktree_diff(&dir, Some("main"), None)
-            .expect_err("a damaged store has no worktree diff origin");
-        assert!(
-            err.contains("damaged object store") && err.contains("git fsck"),
-            "damage must keep the object-restoration repair, got: {err}"
-        );
-        assert!(
-            !err.contains("unrelated histories"),
-            "damage must not be diagnosed as unrelated histories, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_with_deleted_head_tip_names_damage_not_ref_repair() -> std::io::Result<()> {
-        // #7076 review: an unpeeled `rev-parse HEAD` returns the stored ID
-        // without reading the object, so a deleted tip commit still
-        // "resolves" while `merge-base` refuses with `Not a valid commit
-        // name`. That is object damage (restore the object), not an unborn
-        // branch and not a config/ref-file repair.
-        let dir = unique_fixture_root("worktree-deleted-head-tip")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        // The missing object below must stay a loose file, never packed.
-        run_git_checked(&dir, &["config", "gc.auto", "0"])?;
-        fs::write(dir.join("a.txt"), "a\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "A"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "-b", "feature"])?;
-        fs::write(dir.join("b.txt"), "b\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "F"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "main"])?;
-        fs::write(dir.join("c.txt"), "c\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "B"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "feature"])?;
-
-        let tip = run_git_checked(&dir, &["rev-parse", "feature"])?;
-        let tip = tip.trim();
-        let object = dir.join(".git/objects").join(&tip[..2]).join(&tip[2..]);
-        assert!(
-            object.is_file(),
-            "fixture precondition: the tip object must be loose at {}",
-            object.display()
-        );
-        fs::remove_file(&object)?;
-        let stale = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        assert_eq!(
-            stale.trim(),
-            tip,
-            "fixture precondition: the unpeeled ref still resolves to the stale ID"
-        );
-        run_git_checked(&dir, &["merge-base", "main", "feature"])
-            .expect_err("a deleted tip must refuse merge-base");
-        let err = load_worktree_diff(&dir, Some("main"), None)
-            .expect_err("a deleted tip has no worktree diff origin");
-        assert!(
-            err.contains("damaged object store") && err.contains("git fsck"),
-            "a deleted tip must keep the object-restoration repair, got: {err}"
-        );
-        assert!(
-            !err.contains("correct or restore")
-                && !err.contains("unrelated histories")
-                && !err.contains("does not resolve to a commit"),
-            "a deleted tip is damage, not a ref repair or an unborn branch, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn worktree_load_with_cyclic_replace_preserves_git_refusal() -> std::io::Result<()> {
-        // #7076 review: only Git's genuine no-merge-base result (exit 1
-        // without a message) takes the unrelated-histories diagnosis. A
-        // refusal such as cyclic `refs/replace` (exit 128) must preserve
-        // Git's own reason with the named-file repair: no `--base` repair
-        // can fix a replace cycle.
-        let dir = unique_fixture_root("worktree-cyclic-replace")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("a.txt"), "a\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "-m", "A"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "-b", "feature"])?;
-        fs::write(dir.join("b.txt"), "b\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "F"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "main"])?;
-        fs::write(dir.join("c.txt"), "c\n")?;
-        run_git_checked(&dir, &["add", "."])?;
-        run_git_checked(&dir, &["commit", "--quiet", "-m", "B"])?;
-        run_git_checked(&dir, &["checkout", "--quiet", "feature"])?;
-
-        let fork = run_git_checked(&dir, &["rev-parse", "main~1"])?;
-        let tip = run_git_checked(&dir, &["rev-parse", "feature"])?;
-        run_git_checked(&dir, &["replace", fork.trim(), tip.trim()])?;
-        run_git_checked(&dir, &["replace", tip.trim(), fork.trim()])?;
-        run_git_checked(&dir, &["merge-base", "main", "feature"])
-            .expect_err("cyclic replace refs must refuse merge-base");
-        let err = load_worktree_diff(&dir, Some("main"), None)
-            .expect_err("a refused merge-base has no worktree diff origin");
-        assert!(
-            err.contains("replace depth") && err.contains("correct or restore"),
-            "a refusal must preserve Git's reason with the named-file repair, got: {err}"
-        );
-        assert!(
-            !err.contains("unrelated histories"),
-            "a refusal must not be diagnosed as unrelated histories, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn git_reason_line_is_terminal_safe_bounded_and_anchored() {
-        let hostile = format!(
-            "warning: x\nfatal: bad line \u{1b}[2J\u{202e}{}\n",
-            "z".repeat(900)
-        );
-        let line = git_reason_line(hostile.as_bytes()).unwrap_or_default();
-        assert!(line.starts_with("fatal: bad line "), "{line}");
-        assert!(
-            !line.contains('\u{1b}') && !line.contains('\u{202e}'),
-            "{line}"
-        );
-        assert!(line.contains("\\u{1b}"), "{line}");
-        assert!(line.chars().count() <= GIT_REASON_MAX_CHARS + 1, "{line}");
-        assert!(line.ends_with('…'), "{line}");
-        assert_eq!(git_reason_line(b"hint: nothing fatal here\n"), None);
-    }
-
-    #[test]
-    fn environment_config_rejection_is_anchored_to_git_diagnostics() {
-        assert!(git_stderr_rejects_environment_config(
-            "error: bogus count in GIT_CONFIG_COUNT\nfatal: unable to parse command-line config\n"
-        ));
-        assert!(git_stderr_rejects_environment_config(
-            "error: missing config key GIT_CONFIG_KEY_0\n"
-        ));
-        assert!(!git_stderr_rejects_environment_config(
-            "fatal: bad config line 1 in file /tmp/GIT_CONFIG_dir/.git/config\n"
-        ));
-    }
-
-    #[test]
-    fn no_repository_reasons_cover_both_git_spellings_of_a_non_repository_gitdir() {
-        // Older Git (2.43) and newer Git (hosted Windows runners, #9661) name a
-        // gitfile whose existing target is not a repository differently; both
-        // are "no repository here", not repository damage.
-        // `check-local-context` forbids drive-letter path literals.
-        let drive = "F:";
-        for reason in [
-            "fatal: not a git repository: /work/admin".to_string(),
-            "fatal: invalid gitfile format: /work/.git".to_string(),
-            "fatal: no path in gitfile: /work/.git".to_string(),
-            format!("fatal: gitfile does not point to a valid repository: {drive}/work/admin/.git"),
-        ] {
-            assert!(git_reason_means_no_repository(&reason), "{reason}");
-        }
-        // A damaged repository whose path contains the words stays damage.
-        for reason in [
-            "fatal: bad config line 1 in file /work/not a git repository/.git/config",
-            "error: refs/heads/feat does not point to a valid object!",
-        ] {
-            assert!(!git_reason_means_no_repository(reason), "{reason}");
-        }
-    }
-
-    #[test]
-    fn offline_partial_clone_fetch_is_not_object_damage() {
-        // Git 2.43's exact text for an unreachable promisor remote. Its
-        // transport line also matches the damage marker "Could not read", so
-        // the order of the two checks is load-bearing.
-        let offline = "fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\nfatal: could not fetch 2992d22562e72cc4b0de14ee1ba01e94999add3a from promisor remote\n";
-        assert!(git_stderr_names_promisor_fetch_failure(offline));
-        assert!(git_stderr_names_object_damage(offline));
-        // A local read failure in a full clone stays object damage.
-        let damaged = "error: Could not read 0123abc\nfatal: bad object HEAD\n";
-        assert!(!git_stderr_names_promisor_fetch_failure(damaged));
-        // The phrase outside a Git diagnostic line is not a fetch failure.
-        assert!(!git_stderr_names_promisor_fetch_failure(
-            "warning: branch from promisor remote cleanup\n"
-        ));
-    }
-
-    #[test]
-    fn object_damage_hint_is_anchored_to_git_error_lines() {
-        assert!(git_stderr_names_object_damage(
-            "error: inflate: data stream error (incorrect header check)\n"
-        ));
-        assert!(git_stderr_names_object_damage("fatal: bad object HEAD\n"));
-        assert!(git_stderr_names_object_damage(
-            "error: refs/heads/feat does not point to a valid object!\nerror: Could not read 0123abc\nfatal: bad object HEAD\n"
-        ));
-        // A path or branch that contains the word is not damage.
-        assert!(!git_stderr_names_object_damage(
-            "fatal: ambiguous argument 'corrupt_input.rs': unknown revision\n"
-        ));
-        assert!(!git_stderr_names_object_damage(
-            "warning: bad-object-fix is not a branch\n"
-        ));
-    }
-
-    #[test]
-    fn outside_a_work_tree_names_the_missing_repository_not_a_missing_ref() -> std::io::Result<()> {
-        // A root that is not a usable work tree fails every base, and the ref
-        // messages send the user to `git fetch` or to a different
-        // `--base`. Neither repair applies there: `git fetch` fails for the
-        // same reason the base did. Reported against a plain directory, where
-        // `--base origin/main` printed git's whole `--no-index` usage — 129
-        // lines of it — with `ripr:` in front.
-        //
-        // The two fixtures are the two ways the probe establishes it, and
-        // neither depends on where the temp directory happens to live: a bare
-        // repository makes `--is-inside-work-tree` print `false`, and an
-        // invalid gitfile makes it exit nonzero. A plain directory outside any
-        // checkout takes the second path, so it is the second fixture's case.
-        let bare = unique_fixture_root("no-work-tree-bare")?;
-        run_git_checked(&bare, &["init", "--bare", "--quiet", "."])?;
-        let gitfile = unique_fixture_root("no-work-tree-gitfile")?;
-        fs::write(gitfile.join(".git"), "not a gitfile\n")?;
-
-        for dir in [&bare, &gitfile] {
-            // Assert the fixture before reading anything into the message: a
-            // root that is a work tree would make this pass for another reason.
-            let probe = crate::git::run_git_output_with_deadline(
-                dir,
-                &["rev-parse", "--is-inside-work-tree"],
-                None,
-            )
-            .map_err(std::io::Error::other)?;
-            assert!(
-                !(probe.status.success()
-                    && String::from_utf8_lossy(&probe.stdout).trim() == "true"),
-                "fixture {} is a work tree, so this test proves nothing",
-                dir.display()
-            );
-
-            for base in [Some("origin/main"), None] {
-                let err = load_diff(dir, base, None, None)
-                    .expect_err("expected an error outside a work tree");
-                assert!(
-                    err.contains("not inside a Git work tree"),
-                    "expected the repository state to be named for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    err.contains("the analysis did not run"),
-                    "expected the did-not-run boundary for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    err.contains("--root <path>"),
-                    "expected the next action for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                // Discriminators. The ref advice is wrong here, and so is git's
-                // own text; neither may reach the user in this state.
-                assert!(
-                    !err.contains("does not resolve to a commit") && !err.contains("git fetch"),
-                    "ref-repair advice must not be given for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    !err.contains("could not resolve a default base"),
-                    "default-base search advice must not be given for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    !err.contains("--no-index") && !err.contains("invalid gitfile"),
-                    "raw git output must not reach the user for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-            }
-        }
-
-        ignore_remove_dir_all(&bare);
-        ignore_remove_dir_all(&gitfile);
-        Ok(())
-    }
-
-    #[test]
-    fn parse_gitfile_gitdir_reads_lf_crlf_and_rejects_empty_or_invalid() {
-        assert_eq!(parse_gitfile_gitdir("gitdir: vanished\n"), Some("vanished"));
-        assert_eq!(
-            parse_gitfile_gitdir("gitdir: vanished\r\n"),
-            Some("vanished")
-        );
-        assert_eq!(
-            parse_gitfile_gitdir("gitdir: vanished\nextra\n"),
-            Some("vanished\nextra")
-        );
-        assert_eq!(
-            parse_gitfile_gitdir("gitdir: /abs/path\n"),
-            Some("/abs/path")
-        );
-        // Drive-letter spellings are assembled from parts: check-local-context
-        // forbids a contiguous Windows path literal in tracked files.
-        let drive = "C:";
-        let windows_gitdir = format!(r"{drive}\ripr-gitdir-fixture\admin");
-        let windows_gitfile = format!("gitdir: {windows_gitdir}\n");
-        assert_eq!(
-            parse_gitfile_gitdir(&windows_gitfile),
-            Some(windows_gitdir.as_str())
-        );
-        // Git keeps spaces after the required `gitdir: ` prefix.
-        assert_eq!(parse_gitfile_gitdir("gitdir:   \n"), Some("  "));
-        assert_eq!(parse_gitfile_gitdir("not a gitfile\n"), None);
-        assert_eq!(parse_gitfile_gitdir("gitdir:\n"), None);
-        assert_eq!(parse_gitfile_gitdir("gitdir:vanished\n"), None);
-        assert_eq!(parse_gitfile_gitdir("gitdir: vanished"), None);
-        assert_eq!(parse_gitfile_gitdir("gitdir: \n"), None);
-        assert_eq!(parse_gitfile_gitdir(""), None);
-    }
-
-    #[test]
-    fn missing_gitdir_target_message_is_disk_only() -> std::io::Result<()> {
-        // Detection must not depend on Git having run or on a particular
-        // stderr wording: a gitfile whose target is missing is enough.
-        let root = unique_fixture_root("missing-gitdir-disk")?;
-        fs::write(root.join(".git"), "gitdir: vanished-admin\n")?;
-        let message = missing_gitdir_target_message(&root).unwrap_or_default();
-        assert!(
-            message.contains("git worktree repair")
-                && message.contains("git submodule update --init"),
-            "expected the missing-gitdir repair from the gitfile alone, got: {message}"
-        );
-        assert!(
-            !message.contains("not inside a Git work tree"),
-            "disk detection must not fall through to the work-tree message: {message}"
-        );
-
-        let plain = unique_fixture_root("missing-gitdir-disk-plain")?;
-        assert!(
-            missing_gitdir_target_message(&plain).is_none(),
-            "a directory without a gitfile is not this case"
-        );
-
-        let no_space = unique_fixture_root("missing-gitdir-disk-no-space")?;
-        fs::write(no_space.join(".git"), "gitdir:vanished\n")?;
-        assert!(
-            missing_gitdir_target_message(&no_space).is_none(),
-            "a gitfile missing the required space after gitdir: is invalid, not missing"
-        );
-
-        let blocked = unique_fixture_root("missing-gitdir-disk-notadir")?;
-        fs::write(blocked.join("blocker"), "not a directory")?;
-        fs::write(blocked.join(".git"), "gitdir: blocker/nested\n")?;
-        let blocked_message = missing_gitdir_target_message(&blocked).unwrap_or_default();
-        assert!(
-            blocked_message.contains("git worktree repair"),
-            "a gitdir path blocked by a non-directory component is missing, got: {blocked_message}"
-        );
-
-        #[cfg(unix)]
-        {
-            let dangling = unique_fixture_root("missing-gitdir-disk-dangling")?;
-            std::os::unix::fs::symlink("vanished-symlink-target", dangling.join("dangling-admin"))?;
-            fs::write(dangling.join(".git"), "gitdir: dangling-admin\n")?;
-            let dangling_message = missing_gitdir_target_message(&dangling).unwrap_or_default();
-            assert!(
-                dangling_message.contains("git worktree repair"),
-                "a dangling gitdir symlink is missing, got: {dangling_message}"
-            );
-            ignore_remove_dir_all(&dangling);
-        }
-
-        ignore_remove_dir_all(&root);
-        ignore_remove_dir_all(&plain);
-        ignore_remove_dir_all(&no_space);
-        ignore_remove_dir_all(&blocked);
-        Ok(())
-    }
-
-    #[test]
-    fn missing_gitfile_gitdir_names_worktree_or_submodule_repair() -> std::io::Result<()> {
-        // #6927: a checkout whose `.git` is a gitfile pointing at a vanished
-        // gitdir is still a repository checkout. "run it from inside your
-        // repository" is the wrong repair. Detection is on disk (`.git` is a
-        // file, `gitdir:` target is missing), not Git's stderr wording.
-        let relative = unique_fixture_root("missing-gitdir-rel")?;
-        fs::write(relative.join(".git"), "gitdir: vanished-admin\n")?;
-
-        let absolute = unique_fixture_root("missing-gitdir-abs")?;
-        let missing_abs = unique_fixture_path("vanished-abs-admin");
-        assert!(
-            !missing_abs.exists(),
-            "absolute gitdir fixture must not exist before the probe"
-        );
-        fs::write(
-            absolute.join(".git"),
-            format!("gitdir: {}\n", missing_abs.display()),
-        )?;
-
-        let crlf = unique_fixture_root("missing-gitdir-crlf")?;
-        fs::write(crlf.join(".git"), "gitdir: vanished-crlf-admin\r\n")?;
-
-        for dir in [&relative, &absolute, &crlf] {
-            for base in [Some("origin/main"), None] {
-                let err = load_diff(dir, base, None, None)
-                    .expect_err("expected a refusal when the gitfile gitdir target is missing");
-                assert!(
-                    err.contains("gitdir") && err.contains("missing"),
-                    "expected the missing-gitdir cause for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    err.contains("the analysis did not run"),
-                    "expected the did-not-run boundary for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    err.contains("git worktree repair")
-                        && err.contains("git submodule update --init"),
-                    "expected the worktree/submodule repair for {base:?} in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    !err.contains("not inside a Git work tree")
-                        && !err.contains("Run from inside a repository"),
-                    "generic work-tree advice must not be given for a missing gitdir in {}, got: {err}",
-                    dir.display()
-                );
-                assert!(
-                    !err.contains("does not resolve to a commit") && !err.contains("git fetch"),
-                    "ref-repair advice must not be given for a missing gitdir in {}, got: {err}",
-                    dir.display()
-                );
-            }
-        }
-
-        // Absolute spelling must appear as written on this host (Windows
-        // backslashes included), not as a POSIX rewrite.
-        let abs_err = load_diff(&absolute, Some("origin/main"), None, None)
-            .expect_err("absolute missing gitdir must refuse");
-        let abs_shown = crate::terminal_text::terminal_safe(missing_abs.display().to_string());
-        assert!(
-            abs_err.contains(&abs_shown),
-            "expected the native missing gitdir path `{abs_shown}` in: {abs_err}"
-        );
-
-        // Negative controls that do not depend on where the temp root lives:
-        // an invalid gitfile, and a gitfile whose target exists, stay on the
-        // work-tree message. A plain directory outside any checkout is the
-        // same arm and is pinned by
-        // `outside_a_work_tree_names_the_missing_repository_not_a_missing_ref`.
-        let invalid = unique_fixture_root("missing-gitdir-invalid")?;
-        fs::write(invalid.join(".git"), "not a gitfile\n")?;
-        let no_space = unique_fixture_root("missing-gitdir-no-space")?;
-        fs::write(no_space.join(".git"), "gitdir:vanished\n")?;
-        let present_target = unique_fixture_root("missing-gitdir-present-target")?;
-        let existing_admin = unique_fixture_root("existing-admin-not-git")?;
-        fs::write(
-            present_target.join(".git"),
-            format!("gitdir: {}\n", existing_admin.display()),
-        )?;
-
-        for (dir, label) in [
-            (&invalid, "invalid gitfile"),
-            (
-                &no_space,
-                "gitfile missing the required space after gitdir:",
-            ),
-            (&present_target, "gitfile whose gitdir exists"),
-        ] {
-            let err = load_diff(dir, Some("origin/main"), None, None)
-                .expect_err("expected a refusal outside a usable work tree");
-            assert!(
-                err.contains("not inside a Git work tree"),
-                "{label} must keep the work-tree message, got: {err}"
-            );
-            assert!(
-                !err.contains("git worktree repair")
-                    && !err.contains("git submodule update --init"),
-                "{label} must not take the missing-gitdir repair, got: {err}"
-            );
-        }
-
-        ignore_remove_dir_all(&relative);
-        ignore_remove_dir_all(&absolute);
-        ignore_remove_dir_all(&crlf);
-        ignore_remove_dir_all(&invalid);
-        ignore_remove_dir_all(&no_space);
-        ignore_remove_dir_all(&present_target);
-        ignore_remove_dir_all(&existing_admin);
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_default_base_commit_returns_the_ref_and_its_commit() -> std::io::Result<()> {
-        // #2261 (RIPR-SPEC-0142 amendment): the combined export reports the
-        // same base the candidate search picks and the exact commit the
-        // analysis will diff against.
-        let dir = unique_fixture_root("resolve-default-base-commit")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let expected = String::from_utf8(
-            git_ref_output(&dir, "HEAD", None)
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "git HEAD was not resolved")
-                })?
-                .stdout,
-        )
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?
-        .trim()
-        .to_string();
-
-        let (base, commit) =
-            resolve_default_base_commit(&dir, None).map_err(std::io::Error::other)?;
-        assert_eq!(base, "main", "expected the local main fallback");
-        assert_eq!(commit, expected, "expected HEAD's exact commit");
-
-        // A workspace with no resolvable default base fails closed with the
-        // named error instead of fabricating a commit identity. A repo whose
-        // only branch is neither main nor master has no candidate in the
-        // loader's default-base search order.
-        let bare = unique_fixture_root("resolve-default-base-commit-empty")?;
-        ignore_remove_dir_all(&bare);
-        init_git_repo(&bare, "trunk")?;
-        let err = resolve_default_base_commit(&bare, None)
-            .expect_err("expected a named error when no default base resolves");
-        assert!(
-            err.contains("could not resolve a default base"),
-            "expected the candidate-search error, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        ignore_remove_dir_all(&bare);
-        Ok(())
-    }
-
-    #[test]
-    fn working_tree_probe_error_warning_names_both_failure_arms() {
-        // #2074 review: the contracted phrasings are unit-testable without
-        // capturing stderr.
-        let spawn_err = working_tree_probe_error_warning("git could not be run: not a directory");
-        assert!(spawn_err.contains("git could not be run"));
-        assert!(spawn_err.contains("disclosure may be incomplete"));
-        let exit_err =
-            working_tree_probe_error_warning("git status exited with exit code: 128: fatal");
-        assert!(exit_err.contains("git status exited with"));
-    }
-
-    #[test]
-    fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io::Result<()> {
-        let dir = unique_fixture_root("git-operation-markers")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        for (marker, expected) in [
-            ("rebase-merge", GitOperation::RebaseMerge),
-            ("rebase-apply", GitOperation::RebaseApply),
-            ("MERGE_HEAD", GitOperation::Merge),
-            ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
-        ] {
-            let marker_path = git_marker_path(&dir, marker)?;
-            if marker.ends_with("-merge") || marker.ends_with("-apply") {
-                fs::create_dir_all(&marker_path)?;
-            } else {
-                fs::write(&marker_path, "marker\n")?;
-            }
-
-            assert_eq!(
-                git_operation_in_progress(&dir, None),
-                Some(expected),
-                "expected Git marker {marker} to be detected at {}",
-                marker_path.display()
-            );
-
-            if marker_path.is_dir() {
-                fs::remove_dir_all(&marker_path)?;
-            } else {
-                fs::remove_file(&marker_path)?;
-            }
-            assert_eq!(git_operation_in_progress(&dir, None), None);
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn git_operation_warning_qualifies_head_and_conflict_markers() {
-        let rebase_warning = git_operation_warning(GitOperation::RebaseMerge);
-        assert!(rebase_warning.contains("mid-rebase"));
-        assert!(rebase_warning.contains("HEAD may identify an ephemeral replay commit"));
-        assert!(rebase_warning.contains("working tree may contain conflict markers"));
-        assert!(rebase_warning.contains("Results may be distorted"));
-
-        let merge_warning = git_operation_warning(GitOperation::Merge);
-        assert!(merge_warning.contains("mid-merge"));
-        assert!(!merge_warning.contains("ephemeral replay commit"));
-
-        let cherry_pick_warning = git_operation_warning(GitOperation::CherryPick);
-        assert!(cherry_pick_warning.contains("mid-cherry-pick"));
-        assert!(!cherry_pick_warning.contains("ephemeral replay commit"));
-    }
-
-    fn git_marker_path(dir: &Path, marker: &str) -> std::io::Result<PathBuf> {
-        let output = crate::git::run_git_output_with_deadline(
-            dir,
-            &["rev-parse", "--git-path", marker],
-            None,
-        )
-        .map_err(std::io::Error::other)?;
-        if !output.status.success() {
-            return Err(std::io::Error::other(format!(
-                "git rev-parse --git-path {marker} failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(dir.join(path))
-    }
-
-    #[test]
-    fn working_tree_probe_distinguishes_error_from_clean() -> std::io::Result<()> {
-        // A file (not a directory) as the probe root fails deterministically
-        // on every host: spawn errors with "not a directory" (#2074). A plain
-        // non-repo temp dir is NOT a portable error case — git walks up to a
-        // parent repo when one exists.
-        let file = unique_fixture_path("wt-probe-notdir");
-        fs::write(&file, "not a directory\n")?;
-
-        match working_tree_probe(&file) {
-            WorkingTreeProbe::Error(reason) => {
-                // The spawn-failure arm carries the contracted phrasing.
-                assert!(
-                    reason.contains("git could not be run"),
-                    "unexpected probe error: {reason}"
-                );
-            }
-            other => {
-                return Err(std::io::Error::other(format!(
-                    "expected probe error for a file-as-root, got {other:?}"
-                )));
-            }
-        }
-        // The public fn still fails closed to false on a probe error.
-        if working_tree_has_tracked_changes(&file) {
-            return Err(std::io::Error::other(
-                "a failed probe must not report tracked changes",
-            ));
-        }
-        // The Result form keeps the failure, so pilot can say the change is
-        // unavailable instead of reading the tree as clean.
-        if probe_working_tree_tracked_changes_within(&file, Some(WORKING_TREE_PROBE_DEADLINE))
-            .is_ok()
-        {
-            return Err(std::io::Error::other(
-                "a failed probe must surface as an error, not clean or dirty",
-            ));
-        }
-
-        if let Ok(()) = fs::remove_file(&file) {}
-        Ok(())
-    }
-
-    #[test]
-    fn tracked_change_detector_ignores_untracked_only_files() -> std::io::Result<()> {
-        let dir = unique_fixture_root("tracked-change-untracked-only")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
-
-        if working_tree_has_tracked_changes(&dir) {
-            return Err(std::io::Error::other(
-                "untracked-only files must not trigger tracked worktree disclosure",
-            ));
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
-        let dir = unique_fixture_root("tracked-change-edit")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        fs::write(dir.join("README"), "changed\n")?;
-
-        if !working_tree_has_tracked_changes(&dir) {
-            return Err(std::io::Error::other(
-                "tracked edits must trigger tracked worktree disclosure",
-            ));
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// RIPR-SPEC-0116 amendment: the dirty-tree default counts a staged or
-    /// unstaged edit of any tracked file, and no untracked file, routed or
-    /// not: the working-tree diff cannot contain an untracked file.
-    #[test]
-    fn uncommitted_change_detector_counts_tracked_edits_not_untracked_files() -> std::io::Result<()>
-    {
-        let dir = unique_fixture_root("uncommitted-change-detector")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        let dirty = |label: &str, expected: bool| -> std::io::Result<()> {
-            if working_tree_has_uncommitted_changes(&dir, None) == expected {
-                Ok(())
-            } else {
-                Err(std::io::Error::other(format!(
-                    "{label}: expected dirty={expected}"
-                )))
-            }
-        };
-        dirty("clean tree", false)?;
-        fs::write(dir.join("notes.txt"), "scratch\n")?;
-        dirty("untracked file no adapter reads", false)?;
-        fs::create_dir_all(dir.join("tests/nested"))?;
-        fs::write(dir.join("tests/nested/new.rs"), "#[test]\nfn t() {}\n")?;
-        dirty("untracked routed file in an untracked directory", false)?;
-        fs::write(dir.join("README"), "changed\n")?;
-        dirty("tracked edit beside an untracked routed file", true)?;
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn porcelain_z_records_decide_dirtiness_without_misreading_rename_sources() {
-        assert!(!porcelain_z_has_uncommitted_source_work(b""));
-        assert!(!porcelain_z_has_uncommitted_source_work(b"?? notes.txt\0"));
-        assert!(!porcelain_z_has_uncommitted_source_work(b"?? src/new.rs\0"));
-        assert!(porcelain_z_has_uncommitted_source_work(b"A  src/new.rs\0"));
-        assert!(porcelain_z_has_uncommitted_source_work(b" M README\0"));
-        // A rename record is a tracked change; its second NUL field (the
-        // old path) is never parsed as a record of its own.
-        assert!(porcelain_z_has_uncommitted_source_work(
-            b"R  new.txt\0?? old.txt\0"
-        ));
-    }
-
-    #[test]
-    fn tracked_change_detector_ignores_parent_repo_changes_outside_root() -> std::io::Result<()> {
-        let dir = unique_fixture_root("tracked-change-parent-dirty")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-        let nested = dir.join("nested-workspace");
-        fs::create_dir_all(&nested)?;
-        fs::write(dir.join("README"), "changed outside nested root\n")?;
-
-        if working_tree_has_tracked_changes(&nested) {
-            return Err(std::io::Error::other(
-                "tracked edits outside the requested root must not trigger tracked worktree disclosure",
-            ));
-        }
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn zero_deadline_diff_load_fails_with_the_named_timeout_error() -> std::io::Result<()> {
-        // #2303: a deadline that cannot be met fails before spawning with the
-        // named, matchable typed `git_invocation_timeout` error — the kind the
-        // LSP refresh path converts into a committed limited snapshot.
-        let dir = unique_fixture_root("load-diff-zero-deadline")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let public = load_diff(&dir, Some("HEAD"), None, Some(Duration::ZERO))
-            .expect_err("a zero deadline must fail the diff load");
-        let err = load_diff_core(&dir, Some("HEAD"), None, Some(Duration::ZERO))
-            .expect_err("a zero deadline must fail the typed diff load");
-        assert_eq!(
-            err.to_string(),
-            public,
-            "public Display must stay byte-identical"
-        );
-        assert!(
-            err.is_git_invocation_timeout(),
-            "expected the typed git_invocation_timeout error, got: {err}"
-        );
-        let lookalike = CoreError::message(err.to_string());
-        assert!(
-            !lookalike.is_git_invocation_timeout(),
-            "re-wrapping the Display as Message must not recover the typed kind"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn zero_deadline_default_base_diff_load_fails_closed() -> std::io::Result<()> {
-        // #2613: the CLI's default-base path must pass its deadline through
-        // candidate resolution instead of silently falling back to an
-        // unbounded Git probe or fabricating a base.
-        let dir = unique_fixture_root("load-diff-default-base-zero-deadline")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        let result = load_diff(&dir, None, None, Some(Duration::ZERO));
-        let err = result.expect_err("a zero deadline must fail default-base resolution");
-        // #6956: the stalled probe reports its timeout; only a genuinely
-        // unanswered probe keeps the default-base error.
-        assert!(
-            err.contains("git_invocation_timeout"),
-            "a zero deadline is a timeout, not a missing ref, got: {err}"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result<()> {
-        // #2303: probe-path timeouts degrade to the same fail-closed states
-        // as an unresolvable ref — never to a fabricated base or commit.
-        let dir = unique_fixture_root("probe-zero-deadline")?;
-        ignore_remove_dir_all(&dir);
-        init_git_repo(&dir, "main")?;
-
-        assert_eq!(
-            resolve_base_commit(&dir, Some("HEAD"), Some(Duration::ZERO)),
-            None
-        );
-        let err = resolve_default_base_commit(&dir, Some(Duration::ZERO))
-            .expect_err("a zero-deadline default-base search must fail closed");
-        assert!(
-            err.contains("could not resolve a default base"),
-            "expected the candidate-search error, got: {err}"
-        );
-
-        // The same workspace resolves normally without a deadline, proving
-        // the failure above is the deadline, not the fixture.
-        assert!(
-            resolve_base_commit(&dir, Some("HEAD"), None).is_some(),
-            "unbounded probe must resolve HEAD in the same repo"
-        );
-
-        ignore_remove_dir_all(&dir);
-        Ok(())
-    }
-}
+mod tests;

@@ -142,6 +142,7 @@ fn owner<'a>(index: &'a RustIndex, name: &str) -> &'a FunctionSummary {
 
 fn effect_probe(owner: &FunctionSummary, expression: &str) -> Probe {
     Probe {
+        before_condition: None,
         id: ProbeId("probe".to_string()),
         location: SourceLocation::new(owner.file.clone(), owner.start_line + 3, 1),
         owner: Some(SymbolId(owner.id.0.clone())),
@@ -747,6 +748,57 @@ fn whole_object_admits_tokenizes_each_test_body_once() {
     TEST_BODY_TOKENIZE_COUNT.with(|count| assert_eq!(count.get(), 2));
 }
 
+#[test]
+fn whole_object_admits_indexes_let_bindings_once_per_test_body() {
+    let index = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let test = the_test(&index);
+    let carrier = establish(&index, "self.refresh_low_stock(sku);");
+    assert!(carrier.is_some());
+    let Some(carrier) = carrier else { return };
+    let mut test = test.clone();
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2;");
+    INITIALIZER_INDEX_COUNT.with(|count| count.set(0));
+    assert!(!carrier.admits(
+        &test,
+        &whole_object("assert_eq!(inv.history(), Vec::new());")
+    ));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 0));
+    for text in ["assert_eq!(alias, other);", "assert_eq!(other, alias);"] {
+        assert!(!carrier.admits(&test, &whole_object(text)));
+    }
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(absent, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 1));
+
+    // Same file and line, different body. A later shadow makes the name unknown.
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2; { let n = 3; }");
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(alias, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 2));
+}
+
+#[test]
+fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
+    let body = TestBody::new(tokenize(
+        "let keep; let keep: Vec<(u8, u8)> = vec![(0, 1)]; \
+         let both = 1; { let both = 2; } let mut veto; let veto = 3; \
+         let plain = { let inner = [1, 2]; inner[0] }; \
+         let (unsupported,) = (4,); let pending: u8; let empty = ;",
+    ));
+    for name in ["both", "veto", "missing", "unsupported", "pending"] {
+        assert!(body.single_let_initializer(name).is_none(), "{name}");
+    }
+    for (name, annotation, value) in [
+        ("keep", ": Vec<(u8, u8)>", "vec![(0, 1)]"),
+        ("plain", "", "{ let inner = [1, 2]; inner[0] }"),
+        ("inner", "", "[1, 2]"),
+        ("empty", "", ""),
+    ] {
+        let actual = body.single_let_initializer(name);
+        let ann = tokenize(annotation);
+        let rhs = tokenize(value);
+        assert_eq!(actual, Some((ann.as_slice(), rhs.as_slice())), "{name}");
+    }
+}
+
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
 /// carrier as `self.refresh_low_stock(sku)`.
 const LEDGER_FREE_HELPER: &str = r#"use std::collections::{BTreeMap, BTreeSet};
@@ -880,23 +932,16 @@ fn free_helper_callee_resolves_from_probe_expression() {
     let Some(self_ty) = super::container_self_type(&owner.item.container) else {
         return;
     };
-    let methods = super::SelfTypeMethods::collect(&self_ty, &index);
+    let context = EffectMethods::new(&index);
+    let methods = context.for_type(self_ty);
     assert!(
-        super::resolve_effect_callee(
-            "refresh_low_stock_fn(self, sku)",
-            &self_ty,
-            &index,
-            &methods,
-        )
-        .is_some(),
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods,)
+            .is_some(),
         "free helper callee"
     );
-    let Some((_callee, name)) = super::resolve_effect_callee(
-        "refresh_low_stock_fn(self, sku)",
-        &self_ty,
-        &index,
-        &methods,
-    ) else {
+    let Some((_callee, name)) =
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods)
+    else {
         return;
     };
     assert_eq!(name, "refresh_low_stock_fn");
@@ -1078,13 +1123,16 @@ mod tests {
 #[test]
 fn shared_method_names_scan_once_for_successive_carriers() {
     let idx = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
-    let names = EffectMethodNames::new(&idx);
-    let owner = owner(&idx, "receive");
-    let probe = effect_probe(owner, "self.refresh_low_stock(sku)");
-    assert!(EffectStateCarrier::establish_with_names(&probe, owner, &idx, false, &names).is_none());
+    let names = EffectMethods::new(&idx);
+    let receiver = owner(&idx, "receive");
+    let probe = effect_probe(receiver, "self.refresh_low_stock(sku)");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, false, &names).is_none()
+    );
     assert_eq!(names.visits.load(std::sync::atomic::Ordering::Relaxed), 0);
-    let first = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
-    let second = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
+    assert!(names.census.get().is_none());
+    let first = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
+    let second = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
     assert!(
         first.is_some() && second.is_some(),
         "both carriers must establish"
@@ -1114,11 +1162,20 @@ fn shared_method_names_scan_once_for_successive_carriers() {
     assert!(!first.admits(test, &assertion));
     assert!(!second.admits(test, &assertion));
 
-    let other = index(&[(LIB, "struct Other; impl Other { fn other(&self) {} }")]);
-    let other_names = names.names(&other);
-    assert!(other_names.contains("other"));
-    assert!(!other_names.contains("history"));
-    assert!(names.names(&idx).contains("history"));
+    let rival = format!(
+        "{LEDGER}\nstruct Other; impl Other {{ fn refresh_low_stock(&mut self) {{}} fn other_only(&self) {{}} }}"
+    );
+    let other = index(&[(LIB, &rival), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let other_owner = owner(&other, "receive");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, other_owner, &other, true, &names)
+            .is_none()
+    );
+    let rival_context = EffectMethods::new(&other);
+    let original =
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &rival_context);
+    assert!(original.is_some_and(|carrier| !carrier.any_method.contains("other_only")));
+    assert!(rival_context.census.get().is_none());
 }
 
 #[test]
@@ -1139,16 +1196,79 @@ fn classifier_reuses_effect_method_names_across_probes() {
             None,
         )
     };
+    methods::COLLECTIONS.with(|count| count.set(0));
     let first = serde_json::to_value(classify());
     let second = serde_json::to_value(classify());
     assert!(first.is_ok() && second.is_ok());
     assert_eq!(first.ok(), second.ok());
+    assert_eq!(methods::COLLECTIONS.with(|count| count.get()), 1);
     assert_eq!(
         reach
-            .effect_method_names
+            .effect_methods
             .visits
             .load(std::sync::atomic::Ordering::Relaxed),
         idx.functions().len(),
         "classification must use the run-local names for both probes"
     );
+}
+
+#[test]
+fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
+    let mut idx = index(&[
+        (
+            "src/left.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn left(&self) {} }",
+        ),
+        (
+            "src/right.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn right(&self) {} }",
+        ),
+        (
+            LIB,
+            r#"
+            type Alias = left::Dial;
+            impl Alias { fn via_alias(&self) {} fn alias_only(&self) {} }
+            trait Tick { fn tick(&self) {} fn factory() {} }
+            impl Tick for Alias { fn tick(&self) {} }
+            struct Clock;
+            impl Clock { fn via_alias(&self) {} }
+            fn free() {}
+        "#,
+        ),
+    ]);
+    // Old cached facts and lexical fallback can carry an unknown container.
+    let mut unknown = owner(&idx, "free").clone();
+    unknown.name = "unknown".into();
+    unknown.item.container = FunctionContainer::Unknown;
+    idx.extend_functions([unknown]);
+    let context = EffectMethods::new(&idx);
+    for _ in 0..2 {
+        let dial = context.for_type("Dial");
+        assert_eq!(
+            dial.resolve("left").map(|f| f.file.as_path()),
+            Some(Path::new("src/left.rs"))
+        );
+        assert_eq!(
+            dial.resolve("right").map(|f| f.file.as_path()),
+            Some(Path::new("src/right.rs"))
+        );
+        assert_eq!(dial.by_name["bump"].len(), 2);
+        assert!(!dial.is_contested("bump"));
+        assert!(dial.resolve("bump").is_none());
+        let alias = context.for_type("Alias");
+        assert!(!alias.by_name.contains_key("left"));
+        assert!(alias.resolve("alias_only").is_some_and(|f| matches!(&f.item.container, FunctionContainer::Inherent { self_ty } if self_ty == "Alias")));
+        assert!(dial.resolve("alias_only").is_none());
+        assert!(alias.is_contested("unknown"));
+        assert_eq!(alias.by_name["tick"].len(), 1);
+        assert!(
+            matches!(&alias.by_name["tick"][0].item.container, FunctionContainer::TraitImpl { trait_path, .. } if trait_path == "Tick")
+        );
+        assert!(alias.is_contested("tick"));
+        assert!(alias.resolve("tick").is_none());
+        assert!(alias.is_contested("factory"));
+        assert!(alias.is_contested("via_alias"));
+        assert!(alias.resolve("via_alias").is_none());
+        assert!(!alias.is_contested("free"));
+    }
 }

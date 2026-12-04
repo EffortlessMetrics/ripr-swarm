@@ -41,6 +41,9 @@ inputs:
     default: ''
 
 outputs:
+  native_admission_generation:
+    description: 'Protected-base capability for native H admission; absent on pre-cutover trusted bundles'
+    value: ${{ steps.admit.outputs.native_admission_generation }}
   status:
     description: 'admitted, not_applicable, self_test_pass, or refused'
     value: ${{ steps.admit.outputs.status }}
@@ -179,6 +182,8 @@ runs:
             and (.status as $status | ($allowed | split(",") | index($status)) != null)
             and (.history_sync == null or (.history_sync | type == "object" and (.status | type == "string")))
             and ((.reason == "history_sync_admitted") == (.status == "admitted" and .history_sync.status == "validated"))
+            and (.relocation == null or (.relocation | type == "object" and (.status | type == "string")))
+            and (.reason != "mechanical_relocation_admitted" or (.status == "admitted" and .relocation.status == "validated" and .history_sync.status != "validated"))
           ' "$file" >/dev/null; then
             refuse_early "candidate_result_invalid" "candidate admission produced no valid result; refresh the exact PR/head evidence and retry"
           fi
@@ -409,6 +414,10 @@ runs:
           echo "history_sync_detail=$sync_detail"
           echo "history_sync_source=$sync_source"
           echo "history_sync_destination_base=$sync_base"
+          # #14500: only the hash-verified bundle from P's first parent (or
+          # G's base) advertises this generation. The enabling PR therefore
+          # retains full H qualification until this bundle lands on main.
+          echo "native_admission_generation=native-h-admission-v1"
         } >> "$GITHUB_OUTPUT"
         {
           echo "### PR candidate admission"

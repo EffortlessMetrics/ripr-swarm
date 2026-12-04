@@ -10,14 +10,21 @@
 //! name in the test passes an argument whose type is written in the test
 //! (a suffixed literal, a string literal, an annotated or literal-initialised
 //! `let`, a struct, tuple-struct or variant literal) and that type is a
-//! sibling's trait argument, not the owner's. An argument whose type would
-//! need inference keeps the relation the caller already had, so an unreadable
-//! call never turns into a new gap.
+//! sibling's trait argument, not the owner's. A literal whose type is left to
+//! inference still has a kind: an unsuffixed integer is some integer type and
+//! `2.0` some float, never `&str`, so it refuses an owner whose argument is a
+//! primitive outside that kind when a sibling's argument is inside it. An
+//! owner argument that is not a primitive may be an alias of one and is left
+//! alone. The same holds for a `let` binding initialised by such a literal
+//! (#14074).
+//! Anything else whose type would need inference keeps the relation the caller
+//! already had, so an unreadable call never turns into a new gap.
 
 use super::{
     FunctionContainer, FunctionSummary, RustIndex, TestSummary, compact_impl_type_name,
     first_argument_has_type, first_argument_span, ident_boundary, is_ident_byte,
-    mask_comments_and_strings, skip_ws_if_paren,
+    live_let_statement_before, mask_comments_and_strings, receiver_binding_shadowed_at,
+    skip_ws_if_paren, suffixed_numeric_literal_type,
 };
 use crate::analysis::classify::transitive_reach::IMPLICIT_DISPATCH_METHODS;
 use crate::analysis::syntax::fn_signature::{OwnerContainer, owner_signature_at_line};
@@ -56,11 +63,20 @@ pub(super) fn every_call_selects_generic_sibling(
         return false;
     }
     let masked = mask_comments_and_strings(&test.body);
+    // An unqualified primitive name is the primitive unless the owner's file
+    // declares or imports an item of that name (`use aliases::u8;`).
+    let owner_is_primitive = PRIMITIVE_TYPES.contains(&owner_head.as_str())
+        && !owner_argument.contains("::")
+        && index.files().get(&owner.file).is_some_and(|file| {
+            !file_rebinds_name(file.data().source.as_ref(), &owner_head, owner.start_line)
+        });
     if has_unnamed_route(owner.name.as_str(), &masked)
         || !every_site_passes_sibling_type(
             test,
             owner,
             &masked,
+            &owner_head,
+            owner_is_primitive,
             &sibling_heads,
             owner_argument.starts_with('&'),
         )
@@ -162,18 +178,44 @@ fn sibling_argument_heads(
 /// Whether the test may run the owner without naming it. A method the
 /// language or the standard library calls through syntax is left to the
 /// readings that own that syntax; `from` and `try_from` are also reached by
-/// `into`/`try_into`, and `from` by `?`.
+/// `into`/`try_into`, and `from` by `?`. A binary operator method (and its
+/// `_assign` form) is reached only through its operator token, or `sum` /
+/// `product` for `add` / `mul`, so a test with none of those runs it only by
+/// name. Any occurrence of the token counts, even a negative literal or a
+/// reference, so the reading stays conservative.
 fn has_unnamed_route(name: &str, masked: &str) -> bool {
     let names_word = |word: &str| {
         masked
             .match_indices(word)
             .any(|(at, matched)| ident_boundary(masked, at, at + matched.len()))
     };
+    let operator = name.strip_suffix("_assign").unwrap_or(name);
+    if let Some((token, words)) = binary_operator_route(operator) {
+        return masked.contains(token) || words.iter().any(|word| names_word(word));
+    }
     match name {
         "from" => names_word("into") || masked.contains('?'),
         "try_from" => names_word("try_into"),
         _ => IMPLICIT_DISPATCH_METHODS.contains(&name),
     }
+}
+
+/// The operator token of a binary operator trait method, and the standard
+/// library methods that reach it by name-free dispatch.
+fn binary_operator_route(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match name {
+        "add" => ("+", &["sum"]),
+        "sub" => ("-", &[]),
+        "mul" => ("*", &["product"]),
+        "div" => ("/", &[]),
+        "rem" => ("%", &[]),
+        "bitand" => ("&", &[]),
+        "bitor" => ("|", &[]),
+        "bitxor" => ("^", &[]),
+        "shl" => ("<<", &[]),
+        "shr" => (">>", &[]),
+        _ => return None,
+    })
 }
 
 /// Whether the test names the owner's method at least once and every mention
@@ -191,6 +233,8 @@ fn every_site_passes_sibling_type(
     test: &TestSummary,
     owner: &FunctionSummary,
     masked: &str,
+    owner_head: &str,
+    owner_is_primitive: bool,
     sibling_heads: &[String],
     owner_takes_reference: bool,
 ) -> bool {
@@ -225,13 +269,332 @@ fn every_site_passes_sibling_type(
         let passes_sibling = sibling_heads.iter().any(|head| {
             first_argument_has_type(masked, after, head, lets_before, masked, &test.body, at)
         }) || (sibling_heads.iter().any(|head| head == "str")
-            && first_argument_is_string_literal(masked, &test.body, after));
+            && first_argument_is_string_literal(masked, &test.body, after))
+            || literal_kind_rules_out_owner(
+                test,
+                masked,
+                after,
+                at,
+                lets_before,
+                Selectors {
+                    owner_head,
+                    owner_is_primitive,
+                    sibling_heads,
+                },
+            );
         if !passes_sibling {
             return false;
         }
         sites += 1;
     }
     sites > 0
+}
+
+/// The owner's and its siblings' selecting argument heads.
+#[derive(Clone, Copy)]
+struct Selectors<'a> {
+    owner_head: &'a str,
+    /// The owner's head is an unqualified primitive name that its file does
+    /// not rebind.
+    owner_is_primitive: bool,
+    sibling_heads: &'a [String],
+}
+
+/// The kind of value a literal expression has before inference picks its
+/// exact type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiteralKind<'a> {
+    /// A suffixed numeric literal names its type (`2u32`, `1.5f32`).
+    Exact(&'a str),
+    /// An unsuffixed integer literal is one of the integer primitives.
+    Integer,
+    /// An unsuffixed float literal (`2.0`, `1e3`) is `f32` or `f64`.
+    Float,
+    /// A plain string literal is `&'static str`.
+    Str,
+}
+
+const INTEGER_TYPES: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+const FLOAT_TYPES: [&str; 2] = ["f32", "f64"];
+/// Primitive names, which no alias can stand behind.
+const PRIMITIVE_TYPES: [&str; 17] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32",
+    "f64", "str", "bool", "char",
+];
+
+impl LiteralKind<'_> {
+    fn admits(self, head: &str) -> bool {
+        match self {
+            LiteralKind::Exact(ty) => ty == head,
+            LiteralKind::Integer => INTEGER_TYPES.contains(&head),
+            LiteralKind::Float => FLOAT_TYPES.contains(&head),
+            LiteralKind::Str => head == "str",
+        }
+    }
+}
+
+/// The kind of an expression when it is one numeric or plain string literal,
+/// optionally negated. `masked` and `raw` are the same span of the masked and
+/// the original test body. `None` for anything else, including a literal
+/// that is only the start of a larger expression.
+fn literal_kind<'a>(masked: &'a str, raw: &str) -> Option<LiteralKind<'a>> {
+    // Masking keeps byte offsets, so one trim of the original text places
+    // the same span in both.
+    let trimmed = raw.trim_start();
+    let lead = raw.len() - trimmed.len();
+    let trimmed = trimmed.trim_end();
+    let trimmed = trimmed.strip_suffix(';').map_or(trimmed, str::trim_end);
+    let expr = masked.get(lead..lead + trimmed.len())?;
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        // Masking blanks a literal's contents, so anything left inside the
+        // span other than whitespace means the text is a larger expression.
+        return expr
+            .get(1..expr.len() - 1)?
+            .chars()
+            .all(char::is_whitespace)
+            .then_some(LiteralKind::Str);
+    }
+    let number = expr.strip_prefix('-').map_or(expr, str::trim_start);
+    if let Some(ty) = suffixed_numeric_literal_type(number) {
+        return Some(LiteralKind::Exact(ty));
+    }
+    let bytes = number.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    if let Some(digits) = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0o"))
+        .or_else(|| number.strip_prefix("0b"))
+    {
+        // Radix digits are checked loosely: `0x1f` and `0b10` are integers,
+        // and anything that is not a digit or `_` is not a literal.
+        return (!digits.is_empty() && digits.bytes().all(|b| b == b'_' || b.is_ascii_hexdigit()))
+            .then_some(LiteralKind::Integer);
+    }
+    if bytes.iter().all(|&b| b == b'_' || b.is_ascii_digit()) {
+        return Some(LiteralKind::Integer);
+    }
+    // `2.0`, `2.`, `1e3`, `1.5e-3`: digits, at most one `.`, an optional
+    // exponent, and nothing that would make it a method call (`2.max(1)`).
+    let (mantissa, exponent) = match number.find(['e', 'E']) {
+        Some(e) => (&number[..e], Some(&number[e + 1..])),
+        None => (number, None),
+    };
+    let mantissa_ok = mantissa.bytes().filter(|&b| b == b'.').count() <= 1
+        && mantissa
+            .bytes()
+            .all(|b| b == b'.' || b == b'_' || b.is_ascii_digit());
+    let exponent_ok = exponent.is_none_or(|exp| {
+        let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        !exp.is_empty() && exp.bytes().all(|b| b == b'_' || b.is_ascii_digit())
+    });
+    let is_float = mantissa.contains('.') || exponent.is_some();
+    (mantissa_ok && exponent_ok && is_float).then_some(LiteralKind::Float)
+}
+
+/// Whether the first argument of the call whose name ends at `after` is a
+/// literal, or a `let` binding initialised by one with no annotation, whose
+/// kind cannot be the owner's trait argument but can be a sibling's. An
+/// annotated binding is read by `first_argument_has_type`; a shadowed or
+/// unreadable binding is not read at all.
+fn literal_kind_rules_out_owner(
+    test: &TestSummary,
+    masked: &str,
+    after: usize,
+    call_at: usize,
+    lets_before: &str,
+    selectors: Selectors<'_>,
+) -> bool {
+    let Selectors {
+        owner_head,
+        owner_is_primitive,
+        sibling_heads,
+    } = selectors;
+    let Some((start, end)) = first_argument_span(masked, after) else {
+        return false;
+    };
+    let (Some(masked_argument), Some(raw_argument)) =
+        (masked.get(start..end), test.body.get(start..end))
+    else {
+        return false;
+    };
+    let argument = masked_argument.trim();
+    // A digit is an identifier byte, so a bare number must not be read as a
+    // binding name.
+    let is_binding = argument.bytes().next().is_some_and(|b| !b.is_ascii_digit())
+        && argument.bytes().all(is_ident_byte);
+    let kind = if is_binding {
+        if receiver_binding_shadowed_at(&test.body, argument, call_at.saturating_sub(1)) {
+            return false;
+        }
+        let Some(statement) =
+            live_let_statement_before(lets_before, masked, &test.body, argument, call_at)
+        else {
+            return false;
+        };
+        let Some(eq) = statement.find('=') else {
+            return false;
+        };
+        if statement[..eq].contains(':') {
+            return false;
+        }
+        // The statement is a slice of `masked`; the same bytes of the
+        // original body still hold the literal's quotes.
+        let offset = (statement.as_ptr() as usize).wrapping_sub(masked.as_ptr() as usize);
+        // The lookup reads plain `let name` declarations only, so a later
+        // destructuring `let` that binds the name hides from it.
+        if masked
+            .get(offset + statement.len()..call_at)
+            .is_none_or(|between| let_pattern_binds(between, argument))
+        {
+            return false;
+        }
+        let initializer = offset + eq + 1..offset + statement.len();
+        let (Some(masked_init), Some(raw_init)) =
+            (masked.get(initializer.clone()), test.body.get(initializer))
+        else {
+            return false;
+        };
+        literal_kind(masked_init, raw_init)
+    } else {
+        literal_kind(masked_argument, raw_argument)
+    };
+    kind.is_some_and(|kind| {
+        // Only a suffixed literal names one type. Any other kind could be the
+        // owner's argument through an alias (`type Count = i32;` makes
+        // `From<Count>` take an unsuffixed `2`), so it rules the owner out
+        // only when the owner's argument is itself a primitive.
+        // A qualified spelling (`aliases::u8`) is a path, not the primitive.
+        let owner_is_named = matches!(kind, LiteralKind::Exact(_)) || owner_is_primitive;
+        owner_is_named
+            && !kind.admits(owner_head)
+            && sibling_heads.iter().any(|head| kind.admits(head))
+    })
+}
+
+/// Whether `source` declares an item named `name` or names it in a `use`
+/// statement, so an unqualified `name` may not be the primitive. A glob
+/// import whose module encloses the owner (which starts on `owner_line`,
+/// 1-based) may bring in an alias of that name, so it counts too.
+fn file_rebinds_name(source: &str, name: &str, owner_line: usize) -> bool {
+    const DECLARING: [&str; 5] = ["type", "struct", "enum", "union", "trait"];
+    let masked = mask_comments_and_strings(source);
+    // The owner's whole start line: a module opened on the same line as the
+    // owner (`mod m { use x::*; impl .. { fn f(..) } }`) may enclose it.
+    let line_start = masked
+        .split_inclusive('\n')
+        .take(owner_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let line_end = masked[line_start..]
+        .find('\n')
+        .map_or(masked.len(), |end| line_start + end);
+    if has_glob_import_enclosing(&masked, line_start..line_end) {
+        return true;
+    }
+    masked.match_indices(name).any(|(at, found)| {
+        if !ident_boundary(&masked, at, at + found.len()) {
+            return false;
+        }
+        let before = masked[..at].trim_end();
+        let previous_word_start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |i| i + 1);
+        if DECLARING.contains(&&before[previous_word_start..]) {
+            return true;
+        }
+        // Inside a `use` statement: a `use` keyword after the last `;` or
+        // closing brace before this mention.
+        let statement_start = before.rfind([';', '}']).map_or(0, |i| i + 1);
+        let statement = &before[statement_start..];
+        statement
+            .match_indices("use")
+            .any(|(start, matched)| ident_boundary(statement, start, start + matched.len()))
+    })
+}
+
+/// Whether masked source has a glob import in a block that may hold the
+/// owner, whose start line spans `owner_line`: a `*` written as a path
+/// segment (after `::`, `{` or `,`) in a statement with a `use` keyword after
+/// the previous `;`, where the block around that `use` (or the file, at the
+/// top level) overlaps the owner's line. Any overlap counts, so a module on
+/// the owner's line is read as enclosing it, which keeps the direct call. A
+/// glob in a sibling or nested module (a test module's `use super::*;`)
+/// cannot rebind a name the owner's signature resolves. A dereference after
+/// `{` or `,` that happens to share a statement with a `use` only keeps the
+/// direct call, which is the conservative answer.
+fn has_glob_import_enclosing(masked: &str, owner_line: std::ops::Range<usize>) -> bool {
+    masked.match_indices('*').any(|(at, _)| {
+        let before = masked[..at].trim_end();
+        if !before.ends_with(['{', ',']) && !before.ends_with("::") {
+            return false;
+        }
+        let statement_start = before.rfind(';').map_or(0, |i| i + 1);
+        let statement = &before[statement_start..];
+        statement
+            .match_indices("use")
+            .filter(|(start, matched)| ident_boundary(statement, *start, start + matched.len()))
+            .any(|(start, _)| {
+                enclosing_block(masked, statement_start + start).is_none_or(|block| {
+                    block.start < owner_line.end && owner_line.start < block.end
+                })
+            })
+    })
+}
+
+/// The byte range of the innermost `{ .. }` block around byte `at` in
+/// masked source, or `None` at the top level. An unclosed block runs to the
+/// end of the source.
+fn enclosing_block(masked: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let bytes = masked.as_bytes();
+    let mut depth = 0usize;
+    let open = (0..at).rev().find(|&i| match bytes[i] {
+        b'}' => {
+            depth += 1;
+            false
+        }
+        b'{' if depth == 0 => true,
+        b'{' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    })?;
+    let mut depth = 0usize;
+    let close = (open + 1..bytes.len())
+        .find(|&i| match bytes[i] {
+            b'{' => {
+                depth += 1;
+                false
+            }
+            b'}' if depth == 0 => true,
+            b'}' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+        .unwrap_or(bytes.len());
+    Some(open..close)
+}
+
+/// Whether any `let` in `text` binds `name` in its pattern (`let (n,) = ..`,
+/// `let Pair { n, .. } = ..`, `let n = ..`).
+fn let_pattern_binds(text: &str, name: &str) -> bool {
+    text.match_indices("let").any(|(at, matched)| {
+        let after = at + matched.len();
+        if !ident_boundary(text, at, after) {
+            return false;
+        }
+        let rest = &text[after..];
+        let pattern = &rest[..rest.find(['=', ';']).unwrap_or(rest.len())];
+        pattern
+            .match_indices(name)
+            .any(|(start, found)| ident_boundary(pattern, start, start + found.len()))
+    })
 }
 
 /// Whether the first argument of the call whose name ends at `after_name` is
@@ -274,361 +637,4 @@ fn owner_first_parameter_head(owner: &FunctionSummary, index: &RustIndex) -> Opt
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    use std::path::{Path, PathBuf};
-
-    const CENTS: &str = "#[derive(Debug, PartialEq)]\npub struct Cents(pub u64);\npub struct Foo(pub u64);\n\
-        impl From<u32> for Cents {\n    fn from(v: u32) -> Self { Cents(v as u64 * 100) }\n}\n\
-        impl From<&str> for Cents {\n    fn from(v: &str) -> Self { Cents(v.len() as u64 + 3) }\n}\n";
-
-    const SCALE: &str = "pub trait Scale<T> { fn scale(&self, by: T) -> u32; }\npub struct Bar(pub u32);\n\
-        impl Scale<u8> for Bar {\n    fn scale(&self, by: u8) -> u32 { self.0 * by as u32 + 1 }\n}\n\
-        impl Scale<f32> for Bar {\n    fn scale(&self, by: f32) -> u32 { (self.0 as f32 * by) as u32 + 2 }\n}\n";
-
-    /// A parser-backed index of `production` followed by one test whose body
-    /// is `test_body`, so the owner's container, signature and symbol id are
-    /// the ones the real pipeline produces.
-    fn parsed_index(production: &str, test_body: &str) -> Result<RustIndex, String> {
-        let source = format!(
-            "{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{ {test_body} }}\n}}\n"
-        );
-        let path = Path::new("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(path, &source)?;
-        let mut index = RustIndex::default();
-        index.extend_tests(facts.tests.iter().cloned());
-        index.extend_functions(facts.functions.iter().cloned());
-        index.insert_file_only(PathBuf::from(path), facts);
-        Ok(index)
-    }
-
-    /// Whether the full owner-call relation `ripr check` applies credits the
-    /// fixture's one test as a direct call of the owner whose symbol id ends
-    /// in `owner_suffix`.
-    fn direct(production: &str, owner_suffix: &str, test_body: &str) -> Result<bool, String> {
-        let index = parsed_index(production, test_body)?;
-        let functions = index.functions();
-        let mut owners = functions
-            .iter()
-            .filter(|function| function.id.0.ends_with(owner_suffix));
-        let (Some(owner), None) = (owners.next(), owners.next()) else {
-            return Err(format!("exactly one owner ends in `{owner_suffix}`"));
-        };
-        if !matches!(owner.item.container, FunctionContainer::TraitImpl { .. }) {
-            return Err(format!("`{owner_suffix}` is a parsed trait-impl method"));
-        }
-        let tests = index.tests();
-        let (Some(test), None) = (tests.iter().next(), tests.iter().nth(1)) else {
-            return Err("exactly one test is indexed".to_string());
-        };
-        if !test.body.contains(owner.name.as_str()) {
-            return Err(format!("the test body names `{}`", owner.name));
-        }
-        Ok(super::super::owner_call_is_direct(test, owner, &index))
-    }
-
-    /// #14074, the issue's repro in both directions: the only call passes a
-    /// value written as the sibling impl's trait argument.
-    #[test]
-    fn a_call_typed_as_the_sibling_argument_is_not_a_direct_call_of_the_owner() -> Result<(), String>
-    {
-        for (owner, body) in [
-            (
-                "impl From<&str> for Cents::from",
-                "assert_eq!(Cents::from(2u32), Cents(200));",
-            ),
-            (
-                "impl From<&str> for Cents::from",
-                "let n: u32 = 2; assert_eq!(Cents::from(n), Cents(200));",
-            ),
-            (
-                "impl From<&str> for Cents::from",
-                "assert_eq!(Cents::from(2u32), Cents(200)); assert_eq!(Cents::from(1u32), Cents(100));",
-            ),
-            (
-                "impl From<u32> for Cents::from",
-                r#"assert_eq!(Cents::from("abc"), Cents(6));"#,
-            ),
-        ] {
-            assert!(!direct(CENTS, owner, body)?, "{owner} <- {body}");
-        }
-        for (owner, body) in [
-            (
-                "impl Scale<u8> for Bar::scale",
-                "let b = Bar(2); assert_eq!(b.scale(2.0f32), 6);",
-            ),
-            (
-                "impl Scale<f32> for Bar::scale",
-                "let b = Bar(2); assert_eq!(b.scale(2u8), 5);",
-            ),
-        ] {
-            assert!(!direct(SCALE, owner, body)?, "{owner} <- {body}");
-        }
-        Ok(())
-    }
-
-    /// The same fixtures keep the direct call when a call passes the owner's
-    /// own argument type, alone or beside a sibling call.
-    #[test]
-    fn a_call_typed_as_the_owner_argument_stays_a_direct_call() -> Result<(), String> {
-        for (owner, body) in [
-            (
-                "impl From<u32> for Cents::from",
-                "assert_eq!(Cents::from(2u32), Cents(200));",
-            ),
-            (
-                "impl From<&str> for Cents::from",
-                r#"assert_eq!(Cents::from("abc"), Cents(6));"#,
-            ),
-            (
-                "impl From<u32> for Cents::from",
-                r#"assert_eq!(Cents::from("abc"), Cents(6)); assert_eq!(Cents::from(2u32), Cents(200));"#,
-            ),
-            (
-                "impl From<&str> for Cents::from",
-                r#"assert_eq!(Cents::from(2u32), Cents(200)); assert_eq!(Cents::from("abc"), Cents(6));"#,
-            ),
-        ] {
-            assert!(direct(CENTS, owner, body)?, "{owner} <- {body}");
-        }
-        for (owner, body) in [
-            (
-                "impl Scale<u8> for Bar::scale",
-                "let b = Bar(2); assert_eq!(b.scale(2u8), 5);",
-            ),
-            (
-                "impl Scale<f32> for Bar::scale",
-                "let b = Bar(2); assert_eq!(b.scale(2.0f32), 6);",
-            ),
-        ] {
-            assert!(direct(SCALE, owner, body)?, "{owner} <- {body}");
-        }
-        Ok(())
-    }
-
-    /// Whether this reading alone refuses the fixture's one test for the
-    /// owner whose symbol id ends in `owner_suffix`.
-    fn refused(production: &str, owner_suffix: &str, test_body: &str) -> Result<bool, String> {
-        let index = parsed_index(production, test_body)?;
-        let functions = index.functions();
-        let owner = functions
-            .iter()
-            .find(|function| function.id.0.ends_with(owner_suffix))
-            .ok_or_else(|| format!("owner `{owner_suffix}` indexed"))?;
-        let tests = index.tests();
-        let test = tests.iter().next().ok_or("test indexed")?;
-        Ok(every_call_selects_generic_sibling(test, owner, &index))
-    }
-
-    /// An argument whose type the test does not write and an unnamed route
-    /// keep the relation the caller already had: nothing here turns an
-    /// unreadable call into a gap.
-    #[test]
-    fn an_unreadable_call_keeps_the_direct_call() -> Result<(), String> {
-        for body in [
-            // Inferred: an unsuffixed literal and an untyped binding.
-            "assert_eq!(Cents::from(2), Cents(200));",
-            "let n = 2; assert_eq!(Cents::from(n), Cents(200));",
-            // A larger expression that only starts or ends with a literal.
-            r#"assert_eq!(Cents::from("abc".len() as u32), Cents(300));"#,
-            r#"assert_eq!(Cents::from(if true { "a" } else { "b" }), Cents(4));"#,
-            // `into` and `?` run `from` without naming it.
-            r#"let c: Cents = 2u32.into(); assert_eq!(c, Cents(200)); assert_eq!(Cents::from("abc"), Cents(6));"#,
-            r#"let r: Result<u32, ()> = (|| { let v = Ok::<u32, ()>(2)?; Ok(v) })(); assert_eq!(Cents::from("abc"), Cents(6)); assert!(r.is_ok());"#,
-        ] {
-            assert!(
-                direct(CENTS, "impl From<u32> for Cents::from", body)?,
-                "{body}"
-            );
-        }
-        // `Trait::name(value, arg)` puts the receiver first, and an untyped
-        // binding needs inference.
-        for body in [
-            "let b = Bar(2); assert_eq!(Scale::scale(&b, 2.0f32), 6);",
-            "let b = Bar(2); let by = 2.0; assert_eq!(b.scale(by), 6);",
-        ] {
-            assert!(
-                !refused(SCALE, "impl Scale<u8> for Bar::scale", body)?,
-                "{body}"
-            );
-        }
-        Ok(())
-    }
-
-    /// A mention that is not a call in the read spelling leaves the answer to
-    /// the caller: a function reference, a method spelling of an associated
-    /// function, a turbofish, a nested `fn` of the name, and no mention at
-    /// all. The control is the same owner with a readable sibling call.
-    #[test]
-    fn a_mention_that_is_not_a_readable_call_is_not_refused() -> Result<(), String> {
-        let owner = "impl From<u32> for Cents::from";
-        for body in [
-            r#"let all: Vec<Cents> = ["a"].into_iter().map(Cents::from).collect(); assert_eq!(all.len(), 1);"#,
-            r#"let all: Vec<Cents> = ["a"].into_iter().map(Cents::from).collect(); assert_eq!(Cents::from("abc"), all[0]);"#,
-            r#"assert_eq!(Cents(6), "abc".from("abc"));"#,
-            r#"assert_eq!(<Cents as From<&str>>::from::<>("abc"), Cents(6));"#,
-            r#"fn from(v: &str) -> Cents { Cents(v.len() as u64) } assert_eq!(from("abc"), Cents(3));"#,
-            "assert_eq!(Cents(6), Cents(6));",
-        ] {
-            assert!(!refused(CENTS, owner, body)?, "{body}");
-        }
-        assert!(refused(
-            CENTS,
-            owner,
-            r#"assert_eq!(Cents::from("abc"), Cents(6));"#
-        )?);
-        Ok(())
-    }
-
-    /// The reading needs the trait argument to be the first parameter's type
-    /// in a non-generic impl and function, a sibling whose head differs from
-    /// the owner's, and a method syntax does not run unnamed.
-    #[test]
-    fn a_shape_whose_argument_is_not_the_selector_keeps_the_direct_call() -> Result<(), String> {
-        // The trait argument is the return type; the first parameter is `u32`
-        // in both impls, so the argument selects nothing.
-        let returns = "pub trait Convert<T> { fn convert(&self, scale: u32) -> T; }\npub struct Bar(pub u32);\n\
-            impl Convert<u32> for Bar {\n    fn convert(&self, scale: u32) -> u32 { self.0 * scale }\n}\n\
-            impl Convert<f64> for Bar {\n    fn convert(&self, scale: u32) -> f64 { (self.0 * scale) as f64 }\n}\n";
-        assert!(direct(
-            returns,
-            "impl Convert<f64> for Bar::convert",
-            "let b = Bar(2); let f: f64 = b.convert(2u32); assert_eq!(f, 4.0);",
-        )?);
-        // `From<Foo>` beside `From<&Foo>`: the dropped reference is the only
-        // difference.
-        let by_ref = "pub struct Foo(pub u64);\npub struct Cents(pub u64);\n\
-            impl From<Foo> for Cents {\n    fn from(v: Foo) -> Self { Cents(v.0) }\n}\n\
-            impl From<&Foo> for Cents {\n    fn from(v: &Foo) -> Self { Cents(v.0 + 1) }\n}\n";
-        assert!(direct(
-            by_ref,
-            "impl From<&Foo> for Cents::from",
-            "assert_eq!(Cents::from(Foo(1)).0, 1);",
-        )?);
-        // A generic owner impl: `T` is not a type a call-site value names.
-        let generic = "pub trait Scale<T> { fn scale(&self, by: T) -> u32; }\npub struct Bar<K>(pub K);\n\
-            impl<T: Copy> Scale<T> for Bar<u8> {\n    fn scale(&self, _by: T) -> u32 { 1 }\n}\n\
-            impl Scale<f32> for Bar<u16> {\n    fn scale(&self, _by: f32) -> u32 { 2 }\n}\n";
-        assert!(direct(
-            generic,
-            "impl Scale<T> for Bar<u8>::scale",
-            "let b = Bar(2u8); assert_eq!(b.scale(2.0f32), 1);",
-        )?);
-        // A borrowed argument can reach a reference parameter by deref
-        // coercion, so it does not name the sibling.
-        let coerced = "pub struct Name(pub u64);\n\
-            impl From<&str> for Name {\n    fn from(v: &str) -> Self { Name(v.len() as u64) }\n}\n\
-            impl From<String> for Name {\n    fn from(v: String) -> Self { Name(v.len() as u64 + 1) }\n}\n";
-        assert!(direct(
-            coerced,
-            "impl From<&str> for Name::from",
-            "let s: String = String::new(); assert_eq!(Name::from(&s).0, 0);",
-        )?);
-        // An operator method is left to the operator reading.
-        let add = "use std::ops::Add;\n#[derive(Debug, PartialEq, Clone, Copy)]\npub struct Meters(pub u32);\n\
-            impl Add<u32> for Meters {\n    type Output = Meters;\n    fn add(self, rhs: u32) -> Meters { Meters(self.0 + rhs) }\n}\n\
-            impl Add<Meters> for Meters {\n    type Output = Meters;\n    fn add(self, rhs: Meters) -> Meters { Meters(self.0 + rhs.0) }\n}\n";
-        assert!(direct(
-            add,
-            "impl Add<u32> for Meters::add",
-            "let m = Meters(1); assert_eq!(m.add(Meters(2)), Meters(3));",
-        )?);
-        Ok(())
-    }
-
-    /// A same-named impl on another type is not a sibling: this reading has
-    /// nothing to say about it.
-    #[test]
-    fn an_impl_of_the_trait_on_another_type_is_not_a_sibling() -> Result<(), String> {
-        let production = "pub struct Cents(pub u64);\npub struct Dollars(pub u64);\n\
-            impl From<&str> for Cents {\n    fn from(v: &str) -> Self { Cents(v.len() as u64) }\n}\n\
-            impl From<u32> for Dollars {\n    fn from(v: u32) -> Self { Dollars(v as u64) }\n}\n";
-        let mut index = parsed_index(production, "assert_eq!(Dollars::from(2u32).0, 2);")?;
-        // A second file's `Cents` is another type of the same name: its
-        // `From<u32>` is not a sibling of this file's `From<&str>` either.
-        let other = "pub struct Cents(pub u64);\n\
-            impl From<u32> for Cents {\n    fn from(v: u32) -> Self { Cents(v as u64) }\n}\n";
-        let other_path = Path::new("src/other.rs");
-        let other_facts = RaRustSyntaxAdapter.summarize_file(other_path, other)?;
-        index.extend_functions(other_facts.functions.iter().cloned());
-        index.insert_file_only(PathBuf::from(other_path), other_facts);
-        let functions = index.functions();
-        let owner = functions
-            .iter()
-            .find(|function| function.id.0.ends_with("impl From<&str> for Cents::from"))
-            .ok_or("owner indexed")?;
-        let indexed = functions
-            .iter()
-            .filter(|function| function.name == "from")
-            .count();
-        assert_eq!(indexed, 3, "all three `from` impls are indexed");
-        let tests = index.tests();
-        let test = tests.iter().next().ok_or("test indexed")?;
-        assert!(!every_call_selects_generic_sibling(test, owner, &index));
-        Ok(())
-    }
-
-    #[test]
-    fn sole_trait_argument_reads_exactly_one_type_argument() {
-        for (path, expected) in [
-            ("From<u32>", Some("u32")),
-            ("From< &'a str >", Some("&'a str")),
-            ("convert::From<Vec<u8>>", Some("Vec<u8>")),
-            ("Scale<(u8, u8)>", Some("(u8, u8)")),
-            ("Render", None),
-            ("Pair<u8, u16>", None),
-            ("Iterator<Item = u8>", None),
-            ("From<u32", None),
-        ] {
-            assert_eq!(sole_trait_argument(path), expected, "{path}");
-        }
-    }
-
-    #[test]
-    fn selecting_type_head_reads_only_a_plain_path_behind_one_reference() {
-        for (ty, expected) in [
-            ("u32", Some("u32")),
-            ("&str", Some("str")),
-            ("&'static str", Some("str")),
-            ("&'a mut Meters", Some("Meters")),
-            ("& mut Meters", Some("Meters")),
-            ("units::Meters", Some("Meters")),
-            ("Vec<u8>", None),
-            ("&&str", None),
-            ("(u8, u8)", None),
-            ("[u8]", None),
-            ("&[u8]", None),
-            ("*const u8", None),
-            ("dyn Shape", None),
-            ("&dyn Shape", None),
-            ("impl Shape", None),
-            ("", None),
-        ] {
-            assert_eq!(selecting_type_head(ty).as_deref(), expected, "{ty}");
-        }
-    }
-
-    #[test]
-    fn unnamed_routes_are_read_per_method_name() {
-        assert!(has_unnamed_route("from", "let c: Cents = 2u32.into();"));
-        assert!(has_unnamed_route("from", "let c = parse(x)?;"));
-        assert!(!has_unnamed_route("from", "let c = Cents::from(2u32);"));
-        // `into` inside a longer identifier is not the conversion.
-        assert!(!has_unnamed_route(
-            "from",
-            "let c = Cents::from(into_cents);"
-        ));
-        assert!(has_unnamed_route(
-            "try_from",
-            "let c: Cents = 2u32.try_into().unwrap();"
-        ));
-        assert!(!has_unnamed_route(
-            "try_from",
-            "let c = Cents::try_from(2u32);"
-        ));
-        // A method syntax runs unnamed is never read here.
-        assert!(has_unnamed_route("add", "let m = a.add(b);"));
-        assert!(!has_unnamed_route("scale", "let m = a.scale(2u8);"));
-    }
-}
+mod tests;

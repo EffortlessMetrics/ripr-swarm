@@ -37,13 +37,21 @@ fn size_fixture_total() -> Result<u64, String> {
 }
 
 fn run_python_control(script: &str, argument: &str, expected: &str) -> Result<(), String> {
+    run_python_args(script, &[std::ffi::OsStr::new(argument)], expected)
+}
+
+fn run_python_args(
+    script: &str,
+    arguments: &[&std::ffi::OsStr],
+    expected: &str,
+) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let path = root
         .join(".github/actions/pr-candidate-admission")
         .join(script);
     let output = Command::new("python3")
         .arg(&path)
-        .arg(argument)
+        .args(arguments)
         .output()
         .map_err(|error| format!("python3 must be available for {script}: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -66,13 +74,48 @@ fn run_self_test(script: &str, expected: &str) -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn history_sync_scope_real_bash_controls_pass() -> Result<(), String> {
-    run_python_control("test_history_sync_scope.py", "-q", "Ran 22 tests in")
+    // Includes the native H/G phase and allocation controls from the same
+    // checked-in workflow shell; history-sync keeps its full proof route.
+    run_python_control("test_history_sync_scope.py", "-q", "Ran 50 tests in")
 }
 
 #[cfg(unix)]
 #[test]
 fn history_sync_live_authorization_controls_pass() -> Result<(), String> {
     run_python_control("test_history_sync_live.py", "-q", "Ran 26 tests in")
+}
+
+#[cfg(unix)]
+#[test]
+fn mechanical_relocation_result_controls_pass() -> Result<(), String> {
+    // #15217: the verified-relocation evidence rules of the Result block.
+    run_python_control("test_relocation_scope.py", "-q", "Ran 7 tests in")
+}
+
+#[test]
+fn mechanical_relocation_verifier_self_test_passes() -> Result<(), String> {
+    run_python_control(
+        "mechanical_relocation.py",
+        "self-test",
+        "mechanical relocation self-test: pass",
+    )
+}
+
+/// #15217: the verifier refuses owners another file loads through `#[path]`
+/// or `include!`; the checked-in list must match a fresh scan of the tree.
+#[test]
+fn mechanical_relocation_indirect_owner_list_is_current() -> Result<(), String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    run_python_args(
+        "mechanical_relocation.py",
+        &[
+            "indirect-owners".as_ref(),
+            "--check".as_ref(),
+            "--repo".as_ref(),
+            root.as_os_str(),
+        ],
+        "policy/relocation-indirect-owners.txt: current",
+    )
 }
 
 #[test]
@@ -510,9 +553,15 @@ fn wrapper_sanitizes_newline_bearing_head_in_outputs() -> Result<(), String> {
             "newline-bearing head must not forge an extra GITHUB_OUTPUT line, got: {outputs}"
         ));
     }
-    // 11 candidate/cut lines, four history-sync lines (#12437), and the
-    // observational concurrent-claims line (#11736), each sanitized.
-    if outputs.lines().count() != 16
+    // 11 candidate/cut lines, four history-sync lines (#12437), the
+    // observational concurrent-claims line (#11736), and one fixed native
+    // admission generation from the protected base (#14500), each on its own line.
+    let generations = outputs
+        .lines()
+        .filter(|line| *line == "native_admission_generation=native-h-admission-v1")
+        .count();
+    if outputs.lines().count() != 17
+        || generations != 1
         || !outputs
             .lines()
             .any(|line| line.starts_with("detail=") && line.contains("status=admitted"))

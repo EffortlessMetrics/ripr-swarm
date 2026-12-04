@@ -55,8 +55,19 @@ fn closed_values(path: &str, flag: &str) -> Vec<String> {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        ("outcome", "--format") => super::commands::OUTCOME_FORMAT_NAMES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
         // Mirrors `parse_pilot_format`.
         ("pilot", "--format") => vec!["human".to_string(), "json".to_string()],
+        // Mirrors `parse_init_ci`.
+        ("init", "--ci") => vec!["github".to_string(), "gitlab".to_string()],
+        // Mirrors `parse_agents`.
+        ("init", "--agents") => ["claude", "codex", "cursor", "all"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -97,6 +108,24 @@ fn is_flag_reference_list(rest: &str) -> bool {
     first.starts_with("--")
         && first.ends_with(',')
         && tokens.next().is_some_and(|next| next.starts_with("--"))
+}
+
+/// `true` for a value position that spells its closed set instead of a
+/// placeholder: two or more lowercase words joined by `|`.
+fn is_literal_alternatives(token: &str) -> bool {
+    let mut words = 0usize;
+    for word in token.split('|') {
+        if word.is_empty()
+            || !word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !word.as_bytes()[0].is_ascii_lowercase()
+        {
+            return false;
+        }
+        words += 1;
+    }
+    words >= 2
 }
 
 struct ParsedOption {
@@ -175,7 +204,14 @@ fn parse_options(body: &str) -> Vec<ParsedOption> {
         let mut takes_value = inline_value;
         let mut literal_value = None;
         if let Some(token) = tokens.peek().copied() {
-            if is_metavar(token) {
+            if is_literal_alternatives(token) {
+                // `--phase before|after|verify`: the closed set, spelled out
+                // where a placeholder would be. Checked before `is_metavar`,
+                // which accepts the same token but keeps no values.
+                takes_value = true;
+                literal_value = Some(token.to_string());
+                tokens.next();
+            } else if is_metavar(token) {
                 takes_value = true;
                 tokens.next();
             } else if name == "--format"
@@ -252,7 +288,7 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
         if values.is_empty()
             && let Some(literal) = &option.literal_value
         {
-            values.push(literal.clone());
+            values.extend(literal.split('|').map(str::to_string));
         }
         let env = FLAG_ENVS
             .iter()
@@ -272,172 +308,4 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BODY: &str = "Do a thing.\n\nUsage: ripr thing --need VALUE [--root PATH] [--path GLOB] [--json]\n\nOptions:\n  --root PATH      Workspace root. Defaults to the\n                   current directory.\n  --need VALUE     A required value.\n  --path GLOB      Analyze matching files (repeatable).\n  --format FORMAT  Output format.\n  --json           Print JSON.\n  -q, --quiet      Silence progress.\n  --help, -h       Print this help.\n  - a bullet that is not an option\n";
-
-    fn flag<'a>(flags: &'a [FlagJson], name: &str) -> Result<&'a FlagJson, String> {
-        flags
-            .iter()
-            .find(|candidate| candidate.name == name)
-            .ok_or_else(|| format!("flag {name} not parsed: {flags:?}"))
-    }
-
-    /// No shipped help body writes `--name=VALUE`, but a value-taking flag
-    /// spelled that way must not read as a boolean switch.
-    #[test]
-    fn an_equals_spelled_flag_takes_a_value() -> Result<(), String> {
-        let body = "Do a thing.\n\nUsage: ripr thing [--depth=N] [--json]\n\nOptions:\n  --depth=N        How deep.\n  --json           Print JSON.\n";
-        let flags = flags_for("thing", body);
-        assert!(flag(&flags, "--depth")?.takes_value, "{flags:?}");
-        assert!(!flag(&flags, "--json")?.takes_value, "{flags:?}");
-        Ok(())
-    }
-
-    /// `--phase before|after|verify` documents a value, not a switch, so
-    /// `--phase=after` is split like `--phase after` (#14292 review).
-    #[test]
-    fn a_lowercase_choice_list_takes_a_value() -> Result<(), String> {
-        let body = "Do a thing.\n\nUsage: ripr thing [--phase before|after] [--json]\n\nOptions:\n  --phase before|after   Which phase.\n  --json                 Print JSON.\n";
-        let flags = flags_for("thing", body);
-        assert!(flag(&flags, "--phase")?.takes_value, "{flags:?}");
-        assert!(!flag(&flags, "--json")?.takes_value, "{flags:?}");
-        let production = flags_for(
-            "agent repair",
-            crate::cli::help::help_text_for("agent repair").ok_or("agent repair help")?,
-        );
-        assert!(flag(&production, "--phase")?.takes_value, "{production:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn parses_value_required_repeatable_and_env() -> Result<(), String> {
-        let flags = flags_for("thing", BODY);
-        let root = flag(&flags, "--root")?;
-        if !root.takes_value || root.required || root.repeatable {
-            return Err(format!("--root: {root:?}"));
-        }
-        let need = flag(&flags, "--need")?;
-        if !need.takes_value || !need.required {
-            return Err(format!("--need must be required with a value: {need:?}"));
-        }
-        let path = flag(&flags, "--path")?;
-        if !path.repeatable || path.required {
-            return Err(format!("--path must be repeatable and optional: {path:?}"));
-        }
-        let json = flag(&flags, "--json")?;
-        if json.takes_value || json.required {
-            return Err(format!("--json is an optional switch: {json:?}"));
-        }
-        let quiet = flag(&flags, "--quiet")?;
-        if quiet.takes_value || quiet.env != Some("RIPR_QUIET") {
-            return Err(format!("--quiet carries RIPR_QUIET: {quiet:?}"));
-        }
-        // Negative: a bullet line is not an option, and each flag appears once.
-        if flags.iter().any(|flag| !flag.name.starts_with("--")) {
-            return Err(format!("only long flags are listed: {flags:?}"));
-        }
-        if flags.len() != 7 {
-            return Err(format!("expected 7 flags, got {}: {flags:?}", flags.len()));
-        }
-        Ok(())
-    }
-
-    /// #14086: a `--a, --b, --c` line refers to flags defined elsewhere in
-    /// the body. It must neither define its first member as a valueless
-    /// switch nor shadow the real definition that follows.
-    #[test]
-    fn a_flag_reference_list_defines_nothing() -> Result<(), String> {
-        let body = "Do a thing.\n\nUsage: ripr thing [--root PATH]\n\nFirst options:\n  --mode MODE      A mode.\n  --root, --label, --out\n                   As for the other one.\n\nSecond options:\n  --root PATH      Workspace root.\n  --label LABEL    Repeatable label.\n  --help, -h       Print this help.\n";
-        let flags = flags_for("thing", body);
-        let root = flag(&flags, "--root")?;
-        if !root.takes_value {
-            return Err(format!("the list shadowed --root PATH: {root:?}"));
-        }
-        let label = flag(&flags, "--label")?;
-        if !label.takes_value || !label.repeatable {
-            return Err(format!("--label keeps its own row: {label:?}"));
-        }
-        if flag(&flags, "--mode")?.repeatable {
-            return Err("the list's description leaked into --mode".to_string());
-        }
-        // `--out` has no defining row, so it is not invented; `--help, -h`
-        // is one flag with a short form, not a list.
-        if flags.iter().any(|flag| flag.name == "--out") {
-            return Err(format!("--out was invented from the list: {flags:?}"));
-        }
-        if flag(&flags, "--help")?.takes_value {
-            return Err("--help is a switch".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn the_gate_body_reports_value_taking_flags_as_such() -> Result<(), String> {
-        let body = crate::cli::help::help_text_for("gate check").ok_or("gate check has a body")?;
-        let flags = flags_for("gate check", body);
-        for name in [
-            "--base",
-            "--mode",
-            "--root",
-            "--gap-ledger",
-            "--agent-verify",
-            "--out-md",
-        ] {
-            if !flag(&flags, name)?.takes_value {
-                return Err(format!("gate {name} takes a value: {flags:?}"));
-            }
-        }
-        if !flag(&flags, "--label")?.repeatable {
-            return Err("gate --label is repeatable".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn closed_values_come_from_typed_owners_only() -> Result<(), String> {
-        let check = flags_for("check", BODY);
-        let format = flag(&check, "--format")?;
-        let expected: Vec<String> = crate::OutputFormat::accepted_cli_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        if format.values != expected {
-            return Err(format!("check --format values: {:?}", format.values));
-        }
-        let thing = flags_for("thing", BODY);
-        if !flag(&thing, "--format")?.values.is_empty() {
-            return Err("an unknown command gets no invented value set".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn production_bodies_yield_the_documented_flags() -> Result<(), String> {
-        let body = crate::cli::help::help_text_for("check").ok_or("check has a help body")?;
-        let flags = flags_for("check", body);
-        for (name, takes_value, repeatable, env) in [
-            ("--root", true, false, None),
-            ("--base", true, false, None),
-            ("--path", true, true, None),
-            ("--exclude", true, true, None),
-            ("--worktree", false, false, None),
-            ("--quiet", false, false, Some("RIPR_QUIET")),
-            ("--timeout", true, false, Some("RIPR_CHECK_TIMEOUT")),
-        ] {
-            let parsed = flag(&flags, name)?;
-            if parsed.takes_value != takes_value
-                || parsed.repeatable != repeatable
-                || parsed.env != env
-            {
-                return Err(format!("check {name}: {parsed:?}"));
-            }
-        }
-        let mode = flag(&flags, "--mode")?;
-        if mode.values != ["instant", "draft", "fast", "deep", "ready"] {
-            return Err(format!("check --mode values: {:?}", mode.values));
-        }
-        Ok(())
-    }
-}
+mod tests;

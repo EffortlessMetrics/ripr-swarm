@@ -190,8 +190,13 @@ gap-ledger projection path (`gap_record_comment_json` in
 — `not_pr_comment_eligible`, `not_pr_local_repairable`,
 `policy_state_not_commentable`, `missing_anchor`,
 `missing_dedupe_fingerprint`, `duplicate_dedupe_fingerprint`,
-`missing_repair_route`, and `missing_verification_command` — and
-the same closure rule applies to that set.
+`missing_repair_route`, `missing_verification_command`, and
+`unavailable_typescript_package_root` — and the same closure rule
+applies to that set. The last reason means the ledger's nested TypeScript
+package directory cannot be resolved safely under the selected root.
+Withhold Verify and retain the gap identity. Tell the user to restore the
+package directory under the selected root and regenerate the gap ledger.
+First-action reports stale evidence and the gate keeps the gap suppressed.
 
 ### Scope honesty
 
@@ -412,8 +417,11 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 
 - Card-level `oracle_kind` / `oracle_strength` on every working-set card,
   projecting the representative related test's oracle (the nearest strong
-  related test, else the top-ranked related test) from the closed domain
-  vocabulary. When no related test observes the seam they degrade honestly to
+  related test, else the top-ranked eligible test) from the closed domain
+  vocabulary. A row supplies an oracle or existing test to imitate only when its
+  relation establishes reach for this owner and the seam has established reach
+  and observed or weak observation evidence. Assertion-target affinity requires
+  an indexed non-function owner. When no related test observes the seam they degrade honestly to
   `oracle_kind = "unknown"` / `oracle_strength = "none"`, never a fabricated
   observer. The review card projects the same oracle facts agent briefs and
   seam packets carry; it computes no oracle of its own. The gap-ledger artifact
@@ -424,6 +432,15 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 - Output-contract tests `spec0068_card_carries_oracle_kind_and_strength` and
   `working_set_card_reports_no_oracle_without_related_tests` pin the closed
   vocabulary and the honest no-oracle degradation.
+
+A same-file test can call a changed predicate or return-value owner while
+its unconditional assertion compares only an unrelated pure function on
+literal inputs. The compact evidence producer retains the direct call and
+withholds that assertion's observation and oracle credit. For the same closed
+comparison inside a guard, the compact producer also checks canonical assertion
+admission for the predicate or return value. An owner-dependent operand or a
+function outside the closed primitive grammar retains its existing evidence
+(#15807, RIPR-SPEC-0094).
 
 ### Canonical working-set identity (shipped)
 

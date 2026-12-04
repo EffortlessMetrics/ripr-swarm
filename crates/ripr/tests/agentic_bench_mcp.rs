@@ -45,7 +45,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
 const REAP_TIMEOUT: Duration = Duration::from_secs(15);
 const UNKNOWN_ATTEMPT_ID: &str = "repair-attempt-000000000000000000000000";
 const UNKNOWN_CANONICAL_ID: &str = "gap:does-not-exist";
-const STALE_SNAPSHOT_ID: &str = "snapshot:stale-probe";
+const STALE_SNAPSHOT_ID: &str =
+    "snapshot:sha256:0000000000000000000000000000000000000000000000000000000000000000";
 const OVERSIZE_ARGUMENT_LEN: usize = 200_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -159,6 +160,39 @@ impl Drop for McpSession {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Refuse a result document that carries an issue-tracker reference: `#`
+/// followed by three or more digits, the shape of `(#6825 review)`.
+fn require_no_issue_reference(document: &Value, context: &str) -> Result<(), String> {
+    let text = document.to_string();
+    let bytes = text.as_bytes();
+    for (index, _) in text.match_indices('#') {
+        let digits = bytes[index + 1..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if digits >= 3 {
+            let end = (index + 1 + digits).min(text.len());
+            return Err(format!(
+                "{context}: the document carries the issue reference {}",
+                &text[index..end]
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_reference_check_refuses_a_tracker_id_and_accepts_other_hashes() -> Result<(), String> {
+    match require_no_issue_reference(&json!({"note": "same config (#6825 review)"}), "control") {
+        Err(error) if error.ends_with("#6825") => {}
+        other => return Err(format!("a tracker id was not refused: {other:?}")),
+    }
+    require_no_issue_reference(
+        &json!({"code": "#[test] fn a() {}", "n": "item #12"}),
+        "control",
+    )
 }
 
 struct SessionAudit {
@@ -344,9 +378,9 @@ impl McpSession {
     }
 
     /// Write a batch in immediate succession without awaiting between
-    /// lines, then collect every reply. The transport admits one request
-    /// at a time, so this proves pipelined bytes stay coherent rather
-    /// than overlapping.
+    /// lines, then collect every reply. The transport holds a snapshot or
+    /// repair read written behind a refresh until that refresh replies, so
+    /// this proves pipelined bytes stay coherent rather than overlapping.
     fn call_batch(&mut self, batch: &[(&str, &str, Value)]) -> Result<Vec<Value>, String> {
         for (id, tool, arguments) in batch {
             self.send_call(id, tool, arguments)?;
@@ -833,6 +867,10 @@ fn snapshot_tree(root: &Path) -> Result<BTreeMap<String, String>, String> {
             let relative = path
                 .strip_prefix(root)
                 .map_err(|error| format!("relativize {}: {error}", path.display()))?;
+            // Git can remove its object maintenance lock after read_dir returns.
+            if relative == Path::new(".git/objects/maintenance.lock") {
+                continue;
+            }
             let key = relative.to_string_lossy().replace('\\', "/");
             let file_type = entry
                 .file_type()
@@ -882,6 +920,47 @@ fn require_tree_equal(
         "{context}: fixture tree drifted: {}",
         drift.join(", ")
     ))
+}
+
+#[test]
+fn snapshot_ignores_only_the_git_objects_maintenance_lock() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = install_fixture("snapshot-lock")?;
+    let root = &fixture.root;
+    let before = snapshot_tree(root)?;
+    let lock = root.join(".git/objects/maintenance.lock");
+    std::fs::write(&lock, b"held")?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock present")?;
+    std::fs::remove_file(lock)?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock gone")?;
+
+    for relative in [".git/index", "src/lib.rs"] {
+        let path = root.join(relative);
+        let original = std::fs::read(&path)?;
+        let mut changed = original.clone();
+        *changed
+            .first_mut()
+            .ok_or("expected nonempty fixture file")? ^= 1;
+        std::fs::write(&path, changed)?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "same length");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("modified {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::write(path, original)?;
+    }
+    for relative in [".git/index.lock", "maintenance.lock"] {
+        let path = root.join(relative);
+        std::fs::write(&path, b"held")?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "other lock");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("added {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::remove_file(path)?;
+    }
+    require_tree_equal(&before, &snapshot_tree(root)?, "restored fixture")?;
+    Ok(())
 }
 
 /// The status authority boundary: every capability stays `none`.
@@ -1753,12 +1832,14 @@ fn b3c_mcp_pipelined_coherence() -> Result<(), String> {
     let status = tool_success(&reply, "b3c status")?.clone();
     let bound = response_bound(&status)?;
 
-    // One immediate batch with no delay between lines. The transport
-    // admits a single request at a time (`Admission`: one typed request
-    // stays admitted until its reply frame flushes), so `analysis_in_flight`
-    // is unreachable over one stdio connection by design; the executable
-    // property is that pipelined bytes stay sequential and coherent:
-    // refresh completes and every follower binds that snapshot.
+    // One immediate batch with no delay between lines. Beside a running
+    // refresh the transport answers only status, liveness, the catalog and a
+    // repeated refresh (#15983); a snapshot or repair read is held, with
+    // nothing read behind it, until the refresh reply flushes. So for these
+    // followers `analysis_in_flight` stays unreachable over one stdio
+    // connection, and the executable property is that pipelined bytes stay
+    // sequential and coherent: refresh completes and every follower,
+    // including the status behind the held reads, binds that snapshot.
     let replies = session.call_batch(&[
         ("b3c-refresh", "ripr_refresh", json!({})),
         ("b3c-list", "ripr_list_gaps", json!({})),
@@ -1869,6 +1950,11 @@ fn mcp_repair_card_success_matches_the_cli_card() -> Result<(), String> {
         nonempty_str(&document, "/card/repair_card_id", "card get_repair_card")?.to_string();
     let seam_id =
         nonempty_str(&document, "/card/subject/seam_id", "card get_repair_card")?.to_string();
+    // #9360 item 4: an agent pays for every byte and cannot follow an issue
+    // number, so no result document on this walk carries one.
+    require_no_issue_reference(&refresh, "card refresh")?;
+    require_no_issue_reference(&list, "card list_gaps")?;
+    require_no_issue_reference(&document, "card get_repair_card")?;
 
     let audit = session.finish(bound)?;
     if audit.frames == 0 {
