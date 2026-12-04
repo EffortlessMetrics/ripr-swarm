@@ -1178,7 +1178,7 @@ fn closure_outcome_says_nothing_to_do_when_everything_was_noticed() {
 #[test]
 fn both_check_consumers_share_one_check_run() {
     let runs = std::cell::Cell::new(0usize);
-    let shared = RunOnce::new(|| {
+    let shared = std::cell::LazyCell::new(|| {
         runs.set(runs.get() + 1);
         Some(Vec::<crate::domain::Finding>::new())
     });
@@ -1188,20 +1188,20 @@ fn both_check_consumers_share_one_check_run() {
         &classified,
         |_| true,
         |_| true,
-        || shared.get().cloned(),
+        || shared.as_ref().cloned(),
     );
     // Nothing was open, so the first consumer never asked for check.
     assert_eq!(runs.get(), 0);
-    assert!(shared.get().is_some());
-    assert!(shared.get().is_some());
+    assert!(shared.as_ref().is_some());
+    assert!(shared.as_ref().is_some());
     assert_eq!(runs.get(), 1, "two reads, one run");
     // A run that cannot answer is not retried either.
     let none_runs = std::cell::Cell::new(0usize);
-    let failing = RunOnce::new(|| {
+    let failing = std::cell::LazyCell::new(|| {
         none_runs.set(none_runs.get() + 1);
         None::<u8>
     });
-    assert!(failing.get().is_none() && failing.get().is_none());
+    assert!(failing.as_ref().is_none() && failing.as_ref().is_none());
     assert_eq!(none_runs.get(), 1);
 }
 
@@ -1387,6 +1387,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         harness_projections: Vec::new(),
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
+        outside_root_changes: None,
         schema_version: "0.2".to_string(),
         tool: "ripr".to_string(),
         mode: crate::app::Mode::Fast,

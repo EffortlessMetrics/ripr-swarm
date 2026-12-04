@@ -1105,6 +1105,27 @@ fn default_tools_list_is_slim_and_full_is_the_opt_in() -> Result<(), String> {
             wire.len()
         ));
     }
+    // The quickstart quotes the whole default reply line in rounded decimal KB.
+    // Descriptor edits within that range do not change the published guidance.
+    let quickstart = std::fs::read_to_string(root.join("docs/AGENT_QUICKSTART.md"))
+        .map_err(|error| format!("read AGENT_QUICKSTART.md: {error}"))?;
+    let quickstart = quickstart.replace("\r\n", "\n");
+    let cost = quickstart
+        .split("\n\n")
+        .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|paragraph| paragraph.contains("default MCP tool list"))
+        .ok_or("AGENT_QUICKSTART.md is missing the default MCP tool list cost")?;
+    let rounded_kb = (wire.len() + 500) / 1000;
+    let numbers: Vec<_> = cost
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if numbers != [rounded_kb.to_string()] || !cost.contains(&format!("about {rounded_kb} KB")) {
+        return Err(format!(
+            "AGENT_QUICKSTART.md should quote about {rounded_kb} KB for a {}-byte default reply, without a byte-exact count: {cost}",
+            wire.len()
+        ));
+    }
     let mut session = SequentialStdio::spawn_with_env(&root, &[("RIPR_MCP_TOOLS_LIST", "full")])?;
     let timeout = Duration::from_mins(1);
     session.call("discover", "server/discover", json!({}), timeout)?;

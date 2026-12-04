@@ -9,11 +9,12 @@
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
-//! the caller keeps the existing verdict. Rule 18 only withdraws credit by
-//! showing two expressions agree; the #16969 dropped boolean operand rule
-//! keeps an `exposed` verdict only on `Some(false)` (the asserted literal
-//! inputs make the two expressions differ), so an unsupported expression
-//! fails closed there too.
+//! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
+//! credit by showing two expressions agree. Two rules grant on `Some(false)`
+//! only, when the two sides are shown to differ on the asserted literal
+//! inputs: `returned_value_witness` (#16325) credits a strict exact
+//! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
+//! verdict; an unsupported expression fails closed for both.
 //!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
@@ -145,6 +146,56 @@ pub(crate) fn return_expression_numbers(
             (Val::Num(old), Val::Num(new)) => Some((old, new)),
             _ => None,
         }
+    })
+    .ok()
+    .flatten()
+}
+
+/// `Some(true)` when, for the literal `arguments` bound to `params`, the old
+/// and new `return` expressions evaluate to different values and exactly one
+/// of them is the `expected` literal, so a strict equality assertion against
+/// `expected` passes on one version and fails on the other (#16325). Two
+/// zeros of opposite sign never count: a matcher that compares with `===`
+/// accepts both. `Some(false)` when the outcome is the same on both versions;
+/// `None` when any side is outside the supported subset.
+pub(crate) fn expected_literal_splits_versions(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let old = old_expression.to_string();
+    let new = new_expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let old = parse_expression(file, allocator, &old)?;
+        let new = parse_expression(file, allocator, &new)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+        }
+        let env: Env = params.iter().cloned().zip(values).collect();
+        let old = evaluate(&old.expression, &env, 0)?;
+        let new = evaluate(&new.expression, &env, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
     })
     .ok()
     .flatten()

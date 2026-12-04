@@ -1739,6 +1739,9 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
+    // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
+    // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
+    // checks the guide when a descriptor change moves that rounded cost.
     for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)

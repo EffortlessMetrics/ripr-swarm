@@ -1882,11 +1882,12 @@ fn refresh_output_schema() -> Value {
                         "type": "object",
                         "properties": {
                             "why": { "type": "string" },
+                            "deleted_file_count": { "type": "integer", "minimum": 1 },
                             "pass_base": { "type": "string" },
                             "pass_base_last_commit": { "type": "string" },
                             "pass_source": { "type": "string" }
                         },
-                        "required": ["why", "pass_base", "pass_source"],
+                        "required": ["why", "pass_source"],
                         "additionalProperties": false
                     },
                     "worktree_base_hint": {

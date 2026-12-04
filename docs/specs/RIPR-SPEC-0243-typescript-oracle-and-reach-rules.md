@@ -1824,6 +1824,38 @@ a field, another call) or a different operator keeps the existing verdict. The
 rule only withdraws credit: a separating input such as `add(5)` pinned to `10`
 stays `exposed`.
 
+The converse grants credit in one narrow case (#16325). A changed
+conditional that gains a comparison clause (`years >= 5 ? 20 : 0` to
+`years > 5 ? 20 : years === 5 ? 15 : 0`) names no single boundary, so the
+RIPR-SPEC-0027 witness cannot read it (#11442). For such a predicate the
+finding is witnessed when a strict exact assertion of an oracle-eligible
+related test reads the whole result of one owner call whose arguments are
+all scalar literals, the old and new `return` expressions evaluate to
+different values on those arguments, and the expected scalar literal equals
+exactly one of the two. A strict matcher (`toBe`, `toEqual`,
+`toStrictEqual`, or one that compares by identity such as `strictEqual`)
+then passes on one version and fails on the other. An expected value that
+matches neither fails on both versions and grants nothing, and neither do
+two zeros of opposite sign, which a `===` comparison accepts alike. One
+argument must also be exactly a literal compared with its parameter in the
+code of the old or new line, outside comments and strings (`5` against
+`years >= 5`): an input off every compared
+literal (`price(150)` for `amount >= 100 ? 120 : amount` to
+`amount > 100 ? 130 : amount`) separates the versions only through a changed
+arm value and says nothing about the predicate. The changed line must be a
+one-for-one replacement of the owner's complete one-line `return`, the owner
+a synchronous, non-generator function whose changed `return` is its first
+statement (nothing after the opening brace, on the declaration line or
+between it and the return) and which never reassigns a parameter.
+A negated, loose (`equal`), relational, partial or asymmetric matcher, a
+non-literal expected value or argument, a wrapped or partial read of the
+result, a promise modifier anywhere in the test (whitespace after the dot
+included), a shadowed owner name, a lookup-table change, a `return` that
+mentions `String`, `JSON` or `Math` (a module binding can rebind the global
+the evaluator folds), or an expression the evaluator cannot read on the
+asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
+versions, stay `weakly_exposed`.
+
 **Rule 19. A same-file assertion helper called with literals is its asserts
 (2026-10-22, #9636).** Extends decision 19(b) for literal-argument call-site
 rewrites of helpers that decision 19's pass leaves untouched (multi-statement
@@ -3101,9 +3133,12 @@ keys); do not take the next number.
   reads `exposed` only when a related test's owner call is read as supplying
   that input class: a `null` literal; a falsy literal for `||` (not `NaN`, a
   global a test may shadow); and, only for an operand that reads a field or
-  position, `undefined`/`void 0` or a readable literal whose target field or
-  position is absent. A bare parameter never takes `undefined` or an omitted
-  argument, which a parameter default would absorb on both versions. A
+  position, `void 0` or a readable literal whose target field or position is
+  absent. A bare `undefined` is never a witness (#16136): like `NaN` it is a
+  global a test may shadow. A fallback behind a short-circuit guard
+  (`a && (b || 'd')`) is evaluated only for some guard values, so the operand
+  alone is not read as supplied (#16136). A bare parameter never takes an
+  omitted argument, which a parameter default would absorb on both versions. A
   variable, an unreadable literal (a spread, computed key, accessor,
   `__proto__`, escape, comment, template literal or non-canonical numeric key
   such as `0x10`), an `Object.prototype` member name, a later method or
@@ -3118,7 +3153,9 @@ keys); do not take the next number.
   and owner-form variants, the unreadable-literal, numeric-key, `NaN` and
   prototype controls, the member, spaced-member, pattern, nested-pattern,
   grouped, parenthesized-target, parameter-default and callback-shadowing
-  writes, and the advice wording;
+  writes, the bare-arrow call-then-write, same-spelled nested callback,
+  field-fallback write, short-circuit guard and shadowable `undefined`
+  controls (#16136), and the advice wording;
   `fixtures/typescript_added_fallback_populated_input`,
   `fixtures/typescript_added_fallback_member_write` and
   `fixtures/typescript_added_fallback_parameter_default_write` pin the rendered withheld

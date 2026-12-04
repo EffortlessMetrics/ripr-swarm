@@ -353,6 +353,111 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
     });
 }
 
+/// Order candidates for one changed line (#15292). Inside a run of
+/// candidates that share relation and strongest-assertion rank, a test that
+/// passes a keyword argument named like an owner parameter the changed line
+/// reads (`max_age=10` for `if age > max_age:`) leads: first one that passes
+/// it on a call spelled like the owner, then one that passes it on any other
+/// call (a caller that forwards it). The incoming order is kept otherwise, so
+/// the first row and the repair placement name a test that supplies the
+/// changed input when one exists. Order only: no relation, oracle or class is
+/// read from it.
+pub(super) fn prefer_candidates_passing_changed_parameters(
+    candidates: &mut [PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) {
+    let names: Vec<&str> = owner
+        .parameters
+        .iter()
+        .filter(|parameter| !parameter.positional_only)
+        .map(|parameter| parameter.name.as_str())
+        .filter(|name| !matches!(*name, "self" | "cls"))
+        .filter(|name| {
+            reads_python_name(line_text, name)
+                || old_line_text.is_some_and(|old| reads_python_name(old, name))
+        })
+        .collect();
+    if names.is_empty() || candidates.len() < 2 {
+        return;
+    }
+    let owner_name = owner.name.rsplit('.').next().unwrap_or(&owner.name);
+    // Only adjacent candidates of equal rank are reordered, so a rank that
+    // moved after the owner-level sort does not move its row here.
+    let rank = |candidate: &PythonRelatedCandidate<'_>| {
+        (candidate.relation.rank(), strongest_rank(candidate.test))
+    };
+    for tie in candidates.chunk_by_mut(|left, right| rank(left) == rank(right)) {
+        if tie.len() > 1 {
+            tie.sort_by_cached_key(|candidate| {
+                keyword_pass_order(&candidate.test.body_text, &names, owner_name)
+            });
+        }
+    }
+}
+
+/// Whether `text` mentions `name` as a bare name. An attribute of the same
+/// spelling (`policy.max_age`) is another value, not the parameter.
+fn reads_python_name(text: &str, name: &str) -> bool {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    !name.is_empty()
+        && text.match_indices(name).any(|(start, _)| {
+            let before = &text.as_bytes()[..start];
+            let attribute = before
+                .iter()
+                .rev()
+                .find(|byte| !byte.is_ascii_whitespace())
+                .is_some_and(|byte| *byte == b'.');
+            !attribute
+                && !before.last().is_some_and(|byte| is_ident(*byte))
+                && !text
+                    .as_bytes()
+                    .get(start + name.len())
+                    .is_some_and(|byte| is_ident(*byte))
+        })
+}
+
+/// 0 when a call spelled like the owner (`unsign(...)`, `signer.unsign(...)`)
+/// passes a keyword argument named one of `names`, 1 when only another call
+/// does, 2 when none does. An unparseable body passes none.
+fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
+    use rustpython_parser::ast::Expr;
+    if !names
+        .iter()
+        .any(|name| super::mentions_python_name(body_text, name))
+    {
+        return 2;
+    }
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        super::source_facts::parse_module_result(Path::new("<related-keywords>"), body_text)
+    else {
+        return 2;
+    };
+    let mut order = 2;
+    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let passes = call.keywords.iter().any(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| names.contains(&arg.as_str()))
+        });
+        if !passes {
+            return;
+        }
+        let on_owner = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str() == owner_name,
+            Expr::Attribute(attribute) => attribute.attr.as_str() == owner_name,
+            _ => false,
+        };
+        order = order.min(if on_owner { 0 } else { 1 });
+    });
+    order
+}
+
 /// Most caller hops followed from a changed helper (#4568, #12955).
 const MAX_HELPER_CALLER_DEPTH: usize = 3;
 
