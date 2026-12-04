@@ -513,6 +513,8 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                         SHA256_DIGEST_PATTERN
                             | HEX_DIGEST_PATTERN
                             | LONG_FLAG_PATTERN
+                            | AFTER_PHASE_COMMAND_PATTERN
+                            | WORKFLOW_PACKET_PATH_PATTERN
                             | RELATIVE_WORKDIR_PATTERN
                             | GENERATED_AT_PATTERN
                             | SNAPSHOT_PREFIX_PATTERN
