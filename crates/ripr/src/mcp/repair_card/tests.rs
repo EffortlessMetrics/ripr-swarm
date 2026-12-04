@@ -645,6 +645,96 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     Ok(())
 }
 
+/// #16981: a snapshot analyzed against an explicit base (a `trunk`-only
+/// checkout has no default base) serves card CLI routes that replay that
+/// base, in the card and in `mcp_detail_routes`; a default-base snapshot
+/// keeps the short routes.
+#[test]
+fn card_cli_routes_carry_the_snapshot_explicit_base() -> Result<(), String> {
+    let entry = weakly_gripped_entry();
+    let canonical_id = repair_packet_eligibility(&entry)
+        .readiness
+        .canonical_gap_id
+        .clone()
+        .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
+    let mut finding = super::super::gaps::test_finding()?;
+    let gap = finding
+        .canonical_gap
+        .take()
+        .ok_or_else(|| "fixture finding lost its gap".to_string())?;
+    finding.canonical_gap = Some(FindingCanonicalGap {
+        id: canonical_id.clone(),
+        owner: entry.seam.owner().to_string(),
+        ..gap
+    });
+    let root = temp_root()?;
+    std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
+    let read = |base: Option<&str>| -> Result<Vec<String>, String> {
+        let mut session =
+            session_with_finding_and_binding(finding.clone(), binding_for(&entry, &canonical_id))?;
+        if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
+            snapshot.base = base.map(str::to_string);
+        }
+        let document = session
+            .repair_card_document(&canonical_id, None, Some(&root))
+            .map_err(|failure| failure.detail)?;
+        let mut routes = document
+            .pointer("/card/detail_references")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("card lost its detail references: {document}"))?
+            .iter()
+            .filter_map(|reference| reference.get("route").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        routes.extend(
+            document
+                .get("mcp_detail_routes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("CLI routes need MCP twins: {document}"))?
+                .iter()
+                .filter_map(|route| route.get("cli_route").and_then(Value::as_str))
+                .map(|route| format!("mcp:{route}")),
+        );
+        Ok(routes)
+    };
+    let named = read(Some("trunk"));
+    let default = read(None);
+    std::fs::remove_dir_all(&root).map_err(|error| format!("clean temp root: {error}"))?;
+    let (named, default) = (named?, default?);
+    for expected in [
+        "ripr explain --base trunk finding:test:1",
+        "ripr check --base trunk --json",
+        "mcp:ripr explain --base trunk finding:test:1",
+        "mcp:ripr check --base trunk --json",
+    ] {
+        if !named.iter().any(|route| route == expected) {
+            return Err(format!("explicit-base card lacks `{expected}`: {named:?}"));
+        }
+    }
+    if named
+        .iter()
+        .any(|route| route.ends_with("ripr check --json") || route.contains("ripr explain finding"))
+    {
+        return Err(format!(
+            "explicit-base card kept a base-less route: {named:?}"
+        ));
+    }
+    for expected in [
+        "ripr explain finding:test:1",
+        "ripr check --json",
+        "mcp:ripr explain finding:test:1",
+        "mcp:ripr check --json",
+    ] {
+        if !default.iter().any(|route| route == expected) {
+            return Err(format!("default-base card lacks `{expected}`: {default:?}"));
+        }
+    }
+    if default.iter().any(|route| route.contains("--base")) {
+        return Err(format!("default-base card invented a base: {default:?}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn refusal_kinds_travel_under_their_pinned_wire_spellings() -> Result<(), String> {
     let cases = [
@@ -1283,6 +1373,195 @@ fn retain_unambiguous_item_bindings_drops_shared_items() -> Result<(), String> {
     }
     if bindings[0].item_canonical_id != "gap:single" {
         return Err("the singleton claim must survive".to_string());
+    }
+    Ok(())
+}
+
+/// A snapshot whose single item carries `finding_id` and whose complete
+/// card producers bind no seam at all, so the card read reaches the shared
+/// unknown-item resolver.
+fn unbound_session_for_finding_id(finding_id: &str) -> Result<WorkspaceSession, String> {
+    let mut finding = super::super::gaps::test_finding()?;
+    finding.id = finding_id.to_string();
+    let output = output(std::slice::from_ref(&finding))?;
+    let mut snapshot =
+        Snapshot::from_output(&output, Some("root:sha256:a")).map_err(|failure| failure.detail)?;
+    snapshot.card_producers = Some(SnapshotCardProducers {
+        config: RiprConfig::default(),
+        consumed_sources: Default::default(),
+        repository_head: "abc123".to_string(),
+        bindings: Vec::new(),
+        candidate_seams: Vec::new(),
+        completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+    });
+    Ok(WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        ..WorkspaceSession::default()
+    })
+}
+
+/// A non-Rust item's `seam_not_found` is a terminal state the shared reason
+/// sentence names, so its recovery and derived remedy must not send an agent
+/// back to `ripr_list_gaps` to retry (an endless loop); they route to the
+/// same manual route `ripr_prepare_repair` gives.
+#[test]
+fn terminal_seam_not_found_never_routes_back_to_relist_and_retry() -> Result<(), String> {
+    let read = |finding_id: &str| -> Result<AttemptFailure, String> {
+        match unbound_session_for_finding_id(finding_id)?.repair_card_document(
+            "gap:test:1",
+            None,
+            Some(Path::new(".")),
+        ) {
+            Ok(value) => Err(format!("unbound item must fail closed: {value}")),
+            Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => Ok(failure),
+            Err(failure) => Err(format!("unexpected code: {}", failure.code)),
+        }
+    };
+    for terminal_id in [
+        "probe:calc.py:python_preview:a25bff80",
+        "probe:src/a.ts:typescript_preview:0123abcd",
+    ] {
+        let failure = read(terminal_id)?;
+        if !failure.detail.contains("terminal state") {
+            return Err(format!(
+                "{terminal_id}: the shared terminal reason must survive: {}",
+                failure.detail
+            ));
+        }
+        if failure.recovery.contains("ripr_list_gaps") {
+            return Err(format!(
+                "{terminal_id}: a terminal refusal must not route to re-listing: {}",
+                failure.recovery
+            ));
+        }
+        let remedy = &failure.value()["remedy"];
+        if remedy["tool"] != "ripr_get_gap" || remedy["retry_stated"] != false {
+            return Err(format!(
+                "{terminal_id}: remedy must route to ripr_get_gap without a retry: {remedy}"
+            ));
+        }
+    }
+    // The other terminal branch: a static_unknown finding id never gains a
+    // seam either, so it must not route back to re-listing.
+    let static_unknown = read("probe:src/a.rs:static_unknown:0123abcd")?;
+    let remedy = &static_unknown.value()["remedy"];
+    if static_unknown.recovery.contains("ripr_list_gaps")
+        || remedy["tool"] != "ripr_get_gap"
+        || remedy["retry_stated"] != false
+    {
+        return Err(format!(
+            "a static_unknown id must route to ripr_get_gap without a retry: {} / {remedy}",
+            static_unknown.recovery
+        ));
+    }
+    // An in-snapshot Rust id with no seam is covered by
+    // listed_rust_id_without_a_seam_never_routes_back_to_relist (#16996).
+    Ok(())
+}
+
+/// A snapshot whose single item carries `finding_id` and whose complete card
+/// producers hold no seam at all, so a card read of that listed item reaches
+/// the shared unknown-item resolver.
+fn session_listing_unbound_finding(finding_id: &str) -> Result<WorkspaceSession, String> {
+    let mut finding = super::super::gaps::test_finding()?;
+    finding.id = finding_id.to_string();
+    let output = output(std::slice::from_ref(&finding))?;
+    let mut snapshot =
+        Snapshot::from_output(&output, Some("root:sha256:a")).map_err(|failure| failure.detail)?;
+    snapshot.card_producers = Some(SnapshotCardProducers {
+        config: RiprConfig::default(),
+        consumed_sources: Default::default(),
+        repository_head: "abc123".to_string(),
+        bindings: Vec::new(),
+        candidate_seams: Vec::new(),
+        completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+    });
+    Ok(WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        ..WorkspaceSession::default()
+    })
+}
+
+/// #16996: a fresh Rust probe id the snapshot lists, which the seam
+/// inventory resolves to no seam (a compound `while` condition whose seams
+/// name only its sub-expressions), must not be called stale nor routed back
+/// to `ripr_list_gaps`: re-listing returns the same id and the agent loops.
+/// It routes to the manual `ripr_get_gap` route with no retry. A non-Rust
+/// listed item keeps the CLI's terminal cause on the same route; an id the
+/// snapshot does not hold (the genuinely stale case) still refuses with
+/// `item_not_found` and keeps the re-list-then-retry route.
+#[test]
+fn listed_rust_id_without_a_seam_never_routes_back_to_relist() -> Result<(), String> {
+    let fresh = "probe:src_ast_parse.rs:predicate:2745328f";
+    let session = session_listing_unbound_finding(fresh)?;
+    // Precondition: the id is in the current snapshot.
+    if session
+        .active_snapshot(None)
+        .map_err(|failure| failure.detail)?
+        .item(fresh)
+        .is_none()
+    {
+        return Err("fixture must list the fresh id in the snapshot".to_string());
+    }
+    let failure = match session.repair_card_document(fresh, None, Some(Path::new("."))) {
+        Ok(value) => return Err(format!("unbound listed item must fail closed: {value}")),
+        Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => failure,
+        Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
+    };
+    if failure.detail.contains("stale") || !failure.detail.contains("in the current snapshot") {
+        return Err(format!(
+            "a listed id must be called current, never stale: {}",
+            failure.detail
+        ));
+    }
+    if failure.recovery.contains("ripr_list_gaps") {
+        return Err(format!(
+            "a listed id must not route back to re-listing: {}",
+            failure.recovery
+        ));
+    }
+    let remedy = &failure.value()["remedy"];
+    if remedy["tool"] != "ripr_get_gap" || remedy["retry_stated"] != false {
+        return Err(format!(
+            "remedy must route to ripr_get_gap without a retry: {remedy}"
+        ));
+    }
+
+    // Alternate: a listed non-Rust item keeps the CLI's terminal cause and
+    // the same non-looping route.
+    let python = "probe:calc.py:python_preview:a25bff80";
+    let failure = match session_listing_unbound_finding(python)?.repair_card_document(
+        python,
+        None,
+        Some(Path::new(".")),
+    ) {
+        Ok(value) => return Err(format!("non-Rust item must fail closed: {value}")),
+        Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => failure,
+        Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
+    };
+    if !failure.detail.contains("covers Rust files only")
+        || failure.value()["remedy"]["tool"] != "ripr_get_gap"
+    {
+        return Err(format!(
+            "non-Rust item must keep the CLI cause and the gap route: {} / {}",
+            failure.detail,
+            failure.value()["remedy"]
+        ));
+    }
+
+    // Negative: an id the snapshot does not hold is the stale case and
+    // keeps the re-list-then-retry route.
+    let stale = "probe:src_ast_parse.rs:predicate:00000000";
+    let failure = match session.repair_card_document(stale, None, Some(Path::new("."))) {
+        Ok(value) => return Err(format!("unlisted id must fail closed: {value}")),
+        Err(failure) if failure.code == CODE_ITEM_NOT_FOUND => failure,
+        Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
+    };
+    let remedy = &failure.value()["remedy"];
+    if remedy["tool"] != "ripr_list_gaps" || remedy["retry_stated"] != true {
+        return Err(format!(
+            "an unlisted id must keep the re-list-then-retry route: {remedy}"
+        ));
     }
     Ok(())
 }

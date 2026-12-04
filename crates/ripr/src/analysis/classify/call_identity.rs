@@ -4867,7 +4867,7 @@ pub(super) fn doctest_calls_free_owner(
                     path.modules == module
                         && index
                             .member_crates
-                            .import_names(&test.file, &path.root)
+                            .test_import_names(&test.file, &path.root, true)
                             .contains(root)
                         && !super::owner_pin::test_crate_binds_root(test, root, index, syntax)
                 }

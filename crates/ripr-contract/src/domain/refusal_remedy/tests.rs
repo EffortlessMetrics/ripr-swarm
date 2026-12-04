@@ -261,13 +261,32 @@ fn flag_list_is_capped_at_max_listed_preserving_order() {
 }
 
 #[test]
-fn gated_flag_only_prose_respects_the_list_cap() {
+fn flags_only_remedy_signals_only_distinct_overflow() {
     let flags: Vec<String> = (1..=17).map(|n| format!("--only-{n:02}")).collect();
-    let prose = format!("pass {}", flags.join(" and "));
-    let remedy = RefusalRemedy::from_prose(&prose);
-    assert_eq!(remedy.kind, RemedyKind::Flags);
-    assert_eq!(remedy.flags.len(), MAX_LISTED);
-    assert_eq!(remedy.flags, flags[..MAX_LISTED].to_vec());
+    for (count, kind, prose_has_more) in [
+        (0, RemedyKind::None, false),
+        (16, RemedyKind::Flags, false),
+        (17, RemedyKind::Flags, true),
+    ] {
+        let mut listed = flags[..count].to_vec();
+        if count == 16 {
+            listed.push(flags[0].clone());
+        }
+        let remedy = RefusalRemedy::from_prose(&format!(
+            "pass {}. The message mentions --ignored",
+            listed.join(" and ")
+        ));
+        assert_eq!(remedy.kind, kind, "{count} distinct flags");
+        assert_eq!(
+            remedy.flags,
+            flags[..count.min(16)],
+            "{count} distinct flags"
+        );
+        assert_eq!(
+            remedy.prose_has_more, prose_has_more,
+            "{count} distinct flags"
+        );
+    }
 }
 
 #[test]

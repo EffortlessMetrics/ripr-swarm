@@ -70,6 +70,9 @@ mod diff_selection;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/discarded_matches.rs"]
 mod discarded_matches;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/doctest_selected_package.rs"]
+mod doctest_selected_package;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -132,6 +135,8 @@ mod next_action;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/offline_network.rs"]
 mod offline_network;
+#[path = "cli_smoke/outcome_heads.rs"]
+mod outcome_heads;
 #[path = "cli_smoke/output_leaf_identity.rs"]
 mod output_leaf_identity;
 #[cfg(all(
@@ -245,6 +250,9 @@ mod typescript_finally_completion;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_generator_promise.rs"]
 mod typescript_generator_promise;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_nested_owner_packet.rs"]
+mod typescript_nested_owner_packet;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_partial_star.rs"]
 mod typescript_partial_star;
@@ -3186,7 +3194,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
     let second_id = "probe:src_lib.rs:side_effect:3ceb2918";
     let gap_id = "gap:rust:src/lib.rs:add:call_deletion:call_deletion:v.push_x*1";
 
-    for command in ["explain", "context"] {
+    for (command, use_at) in [("explain", false), ("explain", true), ("context", true)] {
         for (selector, success_id) in [
             ("src/lib.rs:3", None),
             (gap_id, Some(first_id)),
@@ -3197,7 +3205,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
             let mut args = vec![
                 command, "--root", &root_arg, "--diff", &diff_arg, "--mode", "draft",
             ];
-            if command == "context" {
+            if use_at {
                 args.push("--at");
             }
             args.push(selector);
@@ -3253,6 +3261,55 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn finding_selector_flags_refuse_duplicates_and_typos() -> Result<(), Box<dyn std::error::Error>> {
+    for (args, expected) in [
+        (
+            &["explain", "first", "--at", "second"][..],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "second"],
+            "unknown explain argument \"second\"",
+        ),
+        (
+            &["context", "--at", "first", "--at", "second"],
+            "takes one finding selector",
+        ),
+        (
+            &["context", "--finding", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--att", "first"],
+            "unknown explain argument \"--att\". Did you mean `--at`?",
+        ),
+        (
+            &["explain", "--at", "first", "--fromm"],
+            "unknown explain argument \"--fromm\". Did you mean `--from`?",
+        ),
+        (
+            &["context", "--att", "first"],
+            "unknown context argument \"--att\". Did you mean `--at`?",
+        ),
+        (&["explain", "--at"], "missing value for --at"),
+        (&["explain", "--at", "--fromm"], "missing value for --at"),
+    ] {
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), None, args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{args:?}: {output:?}"
+        );
     }
     Ok(())
 }
@@ -6510,21 +6567,19 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
         "check waited: the hang ran to its end instead of being cut by the timeout"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("git_invocation_timeout") {
-        return Err(format!("stderr must keep the timeout prose: {stderr}"));
-    }
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
-        return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
-        ));
-    }
-    if !message.contains("1000ms") {
-        return Err(format!(
-            "the timeout must name the caller-supplied 1s deadline, got: {message}"
-        ));
+    // Every Git command stalls. A timeout on another object would otherwise
+    // satisfy the same refusal family, repair route, and one-second deadline.
+    let expected =
+        format!(" show {tree}:ripr.toml exceeded the 1000ms deadline (process terminated)");
+    for (surface, diagnostic) in [("stderr", stderr.as_ref()), ("envelope", message)] {
+        if !diagnostic.contains("git_invocation_timeout") || !diagnostic.contains(&expected) {
+            return Err(format!(
+                "{surface} must identify the timed-out candidate config read {expected:?}, got: {diagnostic}"
+            ));
+        }
     }
     ignore_remove_dir_all(&root);
     ignore_remove_dir_all(&shim_dir);
@@ -25083,7 +25138,7 @@ fn outcome_disclosure_follows_the_artifacts_it_was_given() -> Result<(), String>
     let without_identity = run_ripr(&["outcome", "--before", &before, "--after", &after]);
     assert_success(&without_identity);
     let stderr = String::from_utf8_lossy(&without_identity.stderr).to_string();
-    let missing_head_is_disclosed = stderr.contains("does not carry a head SHA");
+    let missing_head_is_disclosed = stderr.contains("does not carry a repository head");
 
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
     stamp_outcome_snapshot_head(&workspace.join("before.json"), head)?;
@@ -32304,16 +32359,52 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
         return Err(format!("expected a named --out refusal; got:\n{stderr}"));
     }
 
-    let default = run_ripr(&[
-        "agent",
-        "status",
-        "--root",
-        &root_str,
-        "--out",
-        "target/ripr/workflow",
-        "--json",
-    ]);
-    assert_success(&default);
+    // Run from outside the selected project so a relative --root cannot
+    // accidentally be treated as the process working directory (#16354).
+    let cwd = root.parent().ok_or("fixture needs a parent directory")?;
+    let relative_root = root.strip_prefix(cwd).map_err(|err| err.to_string())?;
+    let workflow = root.join("target/ripr/workflow");
+    let status = |root_arg: &Path, out: &Path| {
+        let root_arg = root_arg.to_string_lossy();
+        let out = out.to_string_lossy();
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(cwd),
+            &[
+                "agent", "status", "--root", &root_arg, "--out", &out, "--json",
+            ],
+        )
+        .map_err(|err| err.to_string())
+    };
+    for root_arg in [relative_root, root.as_path()] {
+        for out in [Path::new("target/ripr/workflow"), workflow.as_path()] {
+            let output = status(root_arg, out)?;
+            assert_success(&output);
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
+            assert_eq!(
+                report["root"],
+                root_arg.to_string_lossy().replace('\\', "/")
+            );
+        }
+    }
+    assert_success(&status(&relative_root.join("src/.."), &workflow)?);
+    assert_success(&status(
+        relative_root,
+        &root.join("src/../target/ripr/workflow"),
+    )?);
+    let refused = |root_arg: &Path, out: &Path| -> Result<(), String> {
+        let output = status(root_arg, out)?;
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("is not supported"));
+        Ok(())
+    };
+    refused(relative_root, &workflow.join("status.json"))?;
+    refused(relative_root, &cwd.join("target/ripr/workflow"))?;
+    refused(
+        relative_root,
+        &root.join("Cargo.toml/../target/ripr/workflow"),
+    )?;
 
     // A path-equivalent spelling names exactly the accepted directory; only
     // genuinely different directories stay refused (#10542).
@@ -32362,6 +32453,11 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
             .map_err(|err| format!("create target/ripr: {err}"))?;
         std::os::unix::fs::symlink(root.join("other"), root.join("target/ripr/alias"))
             .map_err(|err| format!("create alias symlink: {err}"))?;
+        refused(relative_root, &root.join("target/ripr/alias/../workflow"))?;
+        refused(
+            &relative_root.join("target/ripr/alias/.."),
+            &root.join("target/ripr/target/ripr/workflow"),
+        )?;
         let trick = run_ripr(&[
             "agent",
             "status",

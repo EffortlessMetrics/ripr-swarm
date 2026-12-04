@@ -153,6 +153,13 @@ pub(crate) struct SeamCardFacts<'a> {
     /// The typed inspection route (`ripr agent packet ... --json`) offered as
     /// the card's one next action when the route gate is open.
     pub(crate) next_command: Option<CommandSpec>,
+    /// The explicit diff base the bound findings were analyzed against, when
+    /// the caller named one (#16981). The `ripr explain` and `ripr check`
+    /// detail routes carry it as `--base`, so a pasted route replays that
+    /// analysis instead of resolving a default base the checkout may not
+    /// have. `None` (a default-base analysis) keeps the short routes. Routes
+    /// never enter card identity (#4666).
+    pub(crate) analysis_base: Option<&'a str>,
 }
 
 /// Gather the live authorities for one classified seam and assemble its card.
@@ -224,6 +231,8 @@ pub(crate) fn repair_card_for_entry(
         workspace_identity: &workspace_identity,
         currentness,
         next_command: Some(next_command),
+        // The witness pass above analyzes the default base.
+        analysis_base: None,
     })
 }
 
@@ -766,9 +775,17 @@ fn detail_sources_for(
     }
     match (facts.witness, facts.finding_id) {
         (Some(witness), Some(finding_id)) => {
+            // #16981: an explicit analysis base rides the routes, quoted like
+            // every printed drill-in (`navigation_args`), so the route replays
+            // the analysis the card was bound from.
+            let base_arg = facts
+                .analysis_base
+                .map(|base| format!(" --base {}", shell_arg(base)))
+                .unwrap_or_default();
             // A finding id embeds the raw file path, so a path with a space,
             // apostrophe or `;` must stay one argument when pasted.
-            let explain_route = format!("ripr explain {}", shell_arg(finding_id));
+            let explain_route = format!("ripr explain{base_arg} {}", shell_arg(finding_id));
+            let check_route = format!("ripr check{base_arg} --json");
             sources.push(RepairCardDetailSource::current(
                 RepairCardDetailFamily::FixInstruction,
                 &explain_route,
@@ -777,7 +794,7 @@ fn detail_sources_for(
             ));
             sources.push(RepairCardDetailSource::current(
                 RepairCardDetailFamily::WitnessStageEvidence,
-                "ripr check --json",
+                &check_route,
                 serde_json::to_value(&facts.entry.evidence).map_err(|error| {
                     format!("agent card stage-evidence content failed: {error}")
                 })?,
