@@ -86,8 +86,9 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
         let _ = fs::remove_dir_all(&root);
     }
 
-    // A nested workspace manifest (found below a root that has none) keeps
-    // the "via workspace root" wording of the passing check.
+    // A nested manifest (found below a root that has none) keeps the
+    // "via ... root" wording of the passing check. It does not parse, so it
+    // cannot be read as a workspace and is reported as a package root.
     let nested = temp_project("nested", "")?;
     fs::remove_file(nested.join("Cargo.toml")).map_err(|err| err.to_string())?;
     fs::create_dir_all(nested.join("rust")).map_err(|err| err.to_string())?;
