@@ -3336,9 +3336,9 @@ impl<'a> Parser<'a> {
     /// operand (a literal, whose type is inferred; a parenthesized
     /// expression, whose intermediates may overflow a narrower type than the
     /// fold checks) leaves the fold unevaluated. The chain's last target must
-    /// be the width every later result is checked against (the return type's,
-    /// or a guarded boolean fold's operand width), so arithmetic on the cast
-    /// value is held to its own type. The cast wraps
+    /// be the return width every later result is checked against, so
+    /// arithmetic on the cast value is held to its own type (see
+    /// [`admits_width_sensitive_reads`]). The cast wraps
     /// to the target's width as Rust's integer `as` does.
     fn parse_cast(&mut self) -> Option<Value> {
         // The operand is read at its own declared width before any result

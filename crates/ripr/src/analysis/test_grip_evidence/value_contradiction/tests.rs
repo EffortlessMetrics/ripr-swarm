@@ -1163,6 +1163,52 @@ fn a_record_call_that_differs_is_not_read_as_separating() -> Result<(), String> 
     Ok(())
 }
 
+/// #14840: arithmetic whose type the fold cannot check (`a + 1` in `i32`
+/// beside an `i64` cast, `p.x + 250` in a `u8` field) leaves both versions
+/// unread on the visibility path too: no agreement and no separation.
+#[test]
+fn width_sensitive_condition_arithmetic_is_unread_by_visibility() -> Result<(), String> {
+    let guarded = "pub fn owner(a: i32) -> i64 {\n    if a > 5 { a as i64 } else { 0 }\n}";
+    let guarded_base = "pub fn owner(a: i32) -> i64 {\n    if a + 1 > 5 { a as i64 } else { 0 }\n}";
+    for input in ["2147483647", "5", "6"] {
+        let test = format!("#[test]\nfn t() {{\n    assert_eq!(owner({input}), 0);\n}}");
+        assert_eq!(
+            visibility(guarded, guarded_base, &test)?,
+            RangeChangeVisibility::NotEstablished,
+            "owner({input})"
+        );
+    }
+    let field = "pub struct P {\n    pub x: u8,\n}\n\npub fn owner(p: P) -> i32 {\n    if p.x > 5 { 1 } else { 0 }\n}";
+    let field_base = "pub fn owner(p: P) -> i32 {\n    if p.x + 250 > 5 { 1 } else { 0 }\n}";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(P { x: 10 }), 1);\n}";
+    assert_eq!(
+        visibility(field, field_base, test)?,
+        RangeChangeVisibility::NotEstablished
+    );
+    Ok(())
+}
+
+/// #14840: the gate admits a cast or record field only in a plain
+/// arithmetic tail under a return width; a block with neither is untouched.
+#[test]
+fn width_sensitive_reads_need_a_plain_arithmetic_tail() -> Result<(), String> {
+    let gate = |text: &str, range| -> Result<bool, String> {
+        let tokens = tokenize(text).ok_or("tokenizes")?;
+        Ok(admits_width_sensitive_reads(&tokens, range))
+    };
+    let wide = Some((i128::from(i64::MIN), i128::from(i64::MAX)));
+    assert!(gate("{ a as i64 + b }", wide)?);
+    assert!(gate("{ x * -a as i64 }", wide)?);
+    assert!(gate("{ -ripr_record_field_0_x * 2 }", wide)?);
+    assert!(!gate("{ a as i64 }", None)?);
+    assert!(!gate("{ if a > 5 { a as i64 } else { 0 } }", wide)?);
+    assert!(!gate("{ ripr_record_field_0_x << 1 }", wide)?);
+    assert!(!gate("{ b; a as i64 }", wide)?);
+    // Neither a cast nor a record field: every shape keeps its reading.
+    assert!(gate("{ if a + 1 > 5 { 1 } else { 0 } }", None)?);
+    Ok(())
+}
+
 /// #14840: two versions that read different fields of a record parameter
 /// flatten their arguments differently, so the input grid compares neither.
 #[test]
