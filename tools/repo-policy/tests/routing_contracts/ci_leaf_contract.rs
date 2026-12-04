@@ -612,7 +612,9 @@ fn pr_owned_step_allowance_is_exact_and_job_scoped() {
     );
 }
 // #13201/#13212: the editor host must be verified before compilation and packaging.
+// #16619: corepack activates the pinned npm before `npm ci` installs anything.
 const VSCODE_PAYLOAD: &[&str] = &[
+    "corepack enable npm",
     "npm ci",
     "sudo apt-get update && sudo apt-get install -y xvfb",
     "xvfb-run -a npm run setup:verify-editor",
