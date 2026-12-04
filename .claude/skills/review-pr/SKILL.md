@@ -51,6 +51,32 @@ The same candidate may receive two deliberate passes:
 Publication adds remote evidence; it does not erase an earlier valid source and
 oracle inspection.
 
+# Source attestation and final review
+
+The installed admission consumer reads native reviews on the exact PR head, not
+advisory prose. Publish `SOURCE_REVIEW_READY` only for a source-scope pass that
+still awaits hosted or integration evidence; publish `REVIEW_READY` only for
+the final published-head pass. In either case the first nonblank review line
+must be the bare marker. Put the full inspection record and evidence in a
+Conversation comment linked from the marker review. It may go in the PR body
+only when the throttled-write description carrier is not needed: its
+`disposition:` field invalidates the fallback.
+
+Every agent session posts as the same login, and admission selects the latest
+substantive native review per login. A later substantive `COMMENT` review
+supersedes the earlier marker fail-closed, even when it is positive-intent
+narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`:
+neither is an accepted first-line carrier, and the verdict's non-`APPROVE`
+value is a negative statement rather than neutral prose. Empty or recognized
+chatter and a malformed-marker body scored neutral add no statement. Post
+follow-up evidence as a Conversation comment, or post a fresh plain marker
+after it. When readiness is withdrawn, use the machine-read negative exit
+truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
+for missing evidence. Do not invent a state such as `REVIEW_HELD`; other valid
+exits, including bare `NOT_ESTABLISHED`, do not veto a description attestation
+in the installed parser. Never preserve a positive marker over a material
+finding.
+
 # Inspection workspace
 
 Review is a read of a committed Git object. Binding an exact head must not mutate

@@ -1460,9 +1460,7 @@ impl PackageWalk {
             match edge {
                 RustModuleTreeEdge::Default { inline, name } => {
                     for base in child_bases(&file, &directory, anchor) {
-                        let base = inline.iter().fold(base, |base, segment| base.join(segment));
-                        pending.push((base.join(format!("{name}.rs")), ChildAnchor::Stem));
-                        pending.push((base.join(&name).join("mod.rs"), ChildAnchor::Directory));
+                        pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
                 RustModuleTreeEdge::Path(target) => {
@@ -1534,6 +1532,110 @@ impl PackageWalk {
         self.queue.extend(pending);
         true
     }
+}
+
+/// Positive module reach for the requested files of a manifest-side library.
+/// Only an unambiguous declaration grants a repair spot. The orphan walk
+/// also has to consider possible routes before it can rule a file out.
+pub(super) fn declared_library_modules(
+    workspace_root: &Path,
+    lib: &Path,
+    requested: Option<&BTreeSet<PathBuf>>,
+    eligible: impl Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
+    use crate::analysis::syntax::{LibraryModulePath, library_module_paths};
+    let mut reached = BTreeSet::new();
+    let Some(package) = lib.parent() else {
+        return reached;
+    };
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![(lib.to_path_buf(), ChildAnchor::Directory)];
+    while let Some((file, anchor)) = pending.pop() {
+        if visited.len() >= MAX_WALK_FILES {
+            break;
+        }
+        if !visited.insert((file.clone(), anchor)) || !eligible(&file) {
+            continue;
+        }
+        let SourceRead::Text(source) = read_source(workspace_root, &file) else {
+            continue;
+        };
+        let Some(directory) = file.parent() else {
+            continue;
+        };
+        let default_directory = if anchor == ChildAnchor::Stem {
+            file.with_extension("")
+        } else {
+            directory.to_path_buf()
+        };
+        let Some(paths) = library_module_paths(&source, directory, &default_directory) else {
+            continue;
+        };
+        if requested.is_none_or(|files| files.contains(&file)) {
+            reached.insert(file.clone());
+            if requested.is_some_and(|files| reached.len() == files.len()) {
+                break;
+            }
+        }
+        for path in paths {
+            match path {
+                LibraryModulePath::Default(stem) => {
+                    let Some(stem) = library_child_path(package, &stem) else {
+                        continue;
+                    };
+                    let flat = stem.with_extension("rs");
+                    let nested = stem.join("mod.rs");
+                    match (flat.is_file(), nested.is_file()) {
+                        (true, false) => pending.push((flat, ChildAnchor::Stem)),
+                        (false, true) => pending.push((nested, ChildAnchor::Directory)),
+                        _ => {}
+                    }
+                }
+                LibraryModulePath::Literal(file) => {
+                    if let Some(resolved) = library_child_path(package, &file)
+                        && file.is_file()
+                    {
+                        pending.push((resolved, ChildAnchor::Directory));
+                    }
+                }
+            }
+        }
+    }
+    reached
+}
+
+/// Validate the spelling before collapsing `..`. A missing directory or a
+/// symlink before it would otherwise turn a different file into positive evidence.
+pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf> {
+    let mut dir = package.to_path_buf();
+    for component in path.parent()?.strip_prefix(package).ok()?.components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                dir.push(name);
+                if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+                    return None;
+                }
+            }
+            std::path::Component::ParentDir if dir != package => {
+                dir.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(dir.join(path.file_name()?))
+}
+
+fn default_module_files(
+    base: PathBuf,
+    inline: &[String],
+    name: &str,
+) -> [(PathBuf, ChildAnchor); 2] {
+    let base = inline.iter().fold(base, |base, segment| base.join(segment));
+    [
+        (base.join(format!("{name}.rs")), ChildAnchor::Stem),
+        (base.join(name).join("mod.rs"), ChildAnchor::Directory),
+    ]
 }
 
 /// Number of leading path components two paths share.

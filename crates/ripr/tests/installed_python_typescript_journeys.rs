@@ -2857,9 +2857,19 @@ fn check_findings_refuses_consumed_perl_packet() -> Result<(), String> {
         ));
     }
     let findings = run("check-findings-json")?;
-    if findings.status.success() || !findings.stdout.is_empty() {
-        return Err("unbound packet produced a findings artifact".to_string());
-    }
+    assert_eq!(findings.status.code(), Some(2));
+    let refusal: serde_json::Value =
+        serde_json::from_slice(&findings.stdout).map_err(|error| error.to_string())?;
+    assert_eq!(refusal["status"], "refused");
+    assert_eq!(refusal["analysis_scope"]["downstream_consumable"], false);
+    assert_eq!(refusal["error"]["code"], "analysis_failed");
+    assert_eq!(refusal["findings"], serde_json::json!([]));
+    assert!(refusal.get("artifact").is_none(), "{refusal}");
+    need(
+        refusal["error"]["message"].as_str().unwrap_or_default(),
+        "cannot bind the consumed Perl facts packet",
+        "packet refusal document",
+    )?;
     need(
         &String::from_utf8_lossy(&findings.stderr),
         "cannot bind the consumed Perl facts packet",
@@ -3556,6 +3566,17 @@ fn gap_bound_after_phase_closes_the_gap_on_positive_evidence() -> Result<(), Str
     let status_doc: serde_json::Value =
         serde_json::from_str(&status).map_err(|error| format!("status json: {error}\n{status}"))?;
     let attempt_view = &status_doc["repair_attempts"][0];
+    assert_eq!(attempt_view["attempt_id"], attempt.attempt_id);
+    assert_eq!(attempt_view["head_current"], true);
+    assert_eq!(status_doc["status"], "complete");
+    assert_eq!(status_doc["test_run"]["status"], "not_recorded");
+    let (ok, human) = ripr(
+        &attempt.decoy,
+        &["agent", "status", "--root", &attempt.root_arg],
+    )?;
+    expect_exit(ok, true, "human status after a gap-bound finish")?;
+    need(&human, "Status: complete\n", "aggregate completion")?;
+    need(&human, "Test run: none recorded", "test-run disclosure")?;
     if attempt_view["receipt"]["issued_for_attempt"] != true
         || attempt_view["receipt"]["shows_gap_closed"] != true
         || attempt_view["receipt"]["status"] != "advisory"

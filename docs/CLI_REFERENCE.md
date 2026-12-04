@@ -650,7 +650,7 @@ Options:
                    corrupt_or_unavailable result, never as another attempt's
                    state.
   --json           Emit the machine-readable status report. Human Markdown is the default.
-  --out PATH       Must resolve to the default workflow directory
+  --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
 
@@ -2805,9 +2805,11 @@ Server-executed commands (workspace/executeCommand), with their arguments:
   ripr.showRelatedTest          one object: {"uri": "file:///...", "line": N, "input_identity": "..."};
                                 asks the client to open the related test via window/showDocument
 
-  Copy ids and evidence_identity from a ripr diagnostic's data. A shape the
-  server cannot read, or an id missing from the current snapshot, is a
-  -32602 InvalidParams error that names the accepted shapes; it is never null.
+  Copy ids and evidence_identity from a ripr diagnostic's data; a finding
+  diagnostic's data.diagnostic_id (its canonical gap id) is accepted as
+  gap_id without a gap ledger. A shape the server cannot read, or an id
+  missing from the current snapshot, is a -32602 InvalidParams error that
+  names the accepted shapes; it is never null.
   `ripr/listActionableItems` (custom request) lists the delivered and
   omitted diagnostics by canonical id, and under `hidden_gaps` the gaps the
   default actionable profile never publishes because they have no repair
@@ -2899,23 +2901,18 @@ unchanged, regressed, new, and removed gaps or seams. Rust `ripr check --json`
 findings carry canonical_gap_id and are compared by it. Check output whose
 findings carry no canonical_gap_id is refused rather than compared; repo
 exposure carries no Python or TypeScript seams, so preview findings without a
-canonical_gap_id have no comparable receipt. When head-identity verification
-matters, capture both snapshots with `ripr check --format repo-exposure-json`,
-because check JSON carries no repository head. The
+canonical_gap_id have no comparable receipt. The
 review receipt summarizes what changed, what RIPR flagged before, which focused
 proof signals moved, what remains weak or unknown, and what reviewers should
 inspect or avoid inferring. It does not run analysis, edit source, generate
 tests, run mutation testing, claim runtime correctness or coverage adequacy,
 approve merges, or decide CI policy.
 
-Limitation: the comparison matches seams/findings by id. Whether ripr can say
-anything about provenance depends on the artifacts. A snapshot written through
-the artifact-identity path, such as `ripr check --format repo-exposure-json`,
-carries the repository head, and ripr reports on stderr whether the two
-snapshots name the same head. A snapshot written without that identity,
-including the `repo-exposure.json` that `ripr pilot` writes, carries no head;
-ripr then says so and cannot verify the pair came from the same repository or
-adjacent commits. Matching heads still do not mean matching working trees.
+The comparison matches seams/findings by id. It reports the commit named by
+head.commit in check JSON or artifact.repository.head in repo-exposure JSON.
+A matching SHA alone cannot establish repository identity or identical working
+trees. Missing, malformed, and conflicting heads are disclosed in the receipt
+and on stderr.
 
 Examples:
   ripr outcome --before PATH --after PATH

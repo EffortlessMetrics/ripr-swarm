@@ -2979,6 +2979,19 @@ fn explicit_base_on_unborn_head_names_no_commits_not_spelling() -> std::io::Resu
         !err.contains("spelling") && !err.contains("git remote add"),
         "no spelling or remote advice for an unborn HEAD, got: {err}"
     );
+    // #16959: the refusal names the `--worktree` route, the same one the
+    // default-base failure prints, bound to the selected root.
+    let route = unborn_route(&dir);
+    assert!(
+        err.contains("--base HEAD --worktree`") && err.contains(&route),
+        "an unborn `--base HEAD` must name the shared route {route}, got: {err}"
+    );
+    let default_err = resolve_effective_base(&dir, None, None)
+        .expect_err("an unborn HEAD resolves no default base");
+    assert!(
+        default_err.contains(&route),
+        "check's default-base failure must print the same route {route}, got: {default_err}"
+    );
     ignore_remove_dir_all(&dir);
     Ok(())
 }

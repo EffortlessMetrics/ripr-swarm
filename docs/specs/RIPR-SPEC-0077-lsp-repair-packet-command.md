@@ -76,7 +76,9 @@ verification step.
    sentinel when the gap is not actionable or the packet is incomplete.
    Never emits a partial packet.
 6. When neither artifact holds a packet (#13636), emits the same sentinel
-   with a `reason` that names both artifact paths and the per-change route:
+   with a `reason` that names both artifact paths, says that `ripr check`
+   writes neither (so the route below does not make this command answer,
+   #16984), and names the per-change CLI route instead:
    `ripr check --root .` to list the gaps, then the repair start `check`
    prints for one (`ripr repair <id> --root .` for Rust). It does not point
    at the whole-repo `ripr pilot` or gap-ledger recipes.
