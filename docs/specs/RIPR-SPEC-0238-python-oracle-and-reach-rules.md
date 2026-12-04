@@ -300,21 +300,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    when no related test may rebind the class, since a rebound class can give
    `str()` other text: its file assigns that attribute anywhere (top level,
    `setUp` or the test, `subject.ValueError = Tagged`) or names a dynamic
-   namespace writer (`setattr`, `sys.modules`); the test carries a `patch`
-   decorator; or its body or a requested fixture writes the class: an
-   attribute assignment, or on a line that calls `setattr`, `patch`,
-   `__dict__`, `vars(` or `sys.modules`, the name as a whole string literal
-   or its dotted tail (`monkeypatch.setattr(subject, "ValueError", ...)`,
-   `patch("mod.ValueError")`) or a keyword argument
-   (`patch.multiple(subject, ValueError=...)`). A read such as a regex
-   literal `"ValueError"` or `alias = builtins.ValueError` is not a write.
-   An autouse or `conftest.py`
-   fixture the test does not request, a class decorator and a computed name
-   are not read. A wrapper
+   namespace writer (`setattr`, `patch`, `sys.modules`, ...); the test carries
+   a `patch` decorator; or its body or a requested fixture writes the class:
+   an attribute assignment, or on a line that names a namespace writer as a
+   whole identifier (`setattr`, `patch`, `__dict__`, `vars`, `sys.modules` and
+   the rest of the shared dynamic-writer list), the name as a whole string
+   literal or its dotted tail (`monkeypatch.setattr(subject, "ValueError",
+   ...)`, `patch("mod.ValueError")`) or a keyword argument
+   (`patch.multiple(subject, ValueError=...)`). A read such as a regex literal
+   `"ValueError"` or `alias = builtins.ValueError` is not a write. An autouse
+   or `conftest.py` fixture the test does not request, a class decorator and a
+   computed name are not read. A wrapper
    outside the owner (a calling function or a decorator that re-raises the
    message with a prefix) is not read, so a pattern on that wrapped text can
-   still read as matching neither; that residual is a missed credit, never a
-   false one. One pattern that matches exactly one of the two
+   still read as matching neither; that residual can read `weakly_exposed`
+   for a test that does discriminate (a missed credit), never `exposed` for
+   one that does not. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
    `str(exc.value)`, an f-string message, an exception class change and a
    matches-neither pattern under any other raised class fail open and keep

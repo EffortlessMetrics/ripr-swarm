@@ -4867,6 +4867,10 @@ fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -
     // plain alias of the builtin keep the sibling-pattern correction.
     let regex_literal = "\n    def test_named(self):\n        self.assertRaisesRegex(ValueError, \"ValueError\", lambda: check(10))\n";
     let alias_read = "        alias = builtins.ValueError\n";
+    // `unpatched` contains `patch` only as a substring, not as a writer.
+    let writer_substring = "\n    def test_named(self):\n        self.assertRaisesRegex(ValueError, \"ValueError\", lambda: check(10), msg=\"unpatched\")\n";
+    let by_patch_object =
+        "        with patch.object(subject, \"ValueError\", TaggedError):\n            pass\n";
     for (shape, tests, class) in [
         (
             "no rebinding",
@@ -4877,6 +4881,16 @@ fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -
             "regex literal",
             format!("{imports}{class_head}{test_head}{assertion}{regex_literal}"),
             ExposureClass::WeaklyExposed,
+        ),
+        (
+            "writer substring",
+            format!("{imports}{class_head}{test_head}{assertion}{writer_substring}"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "patch.object",
+            format!("{imports}{class_head}{test_head}{by_patch_object}{assertion}"),
+            ExposureClass::Exposed,
         ),
         (
             "alias read",

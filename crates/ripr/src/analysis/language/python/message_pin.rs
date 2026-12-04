@@ -47,7 +47,7 @@ use super::exception_variant::{
     builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
     old_class_outside, owner_scope_leaves_unbound, raised_type_name,
 };
-use super::module_constants::ModuleBindingFacts;
+use super::module_constants::{ModuleBindingFacts, writes_namespace_in_text};
 use super::related_tests::{
     PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
     module_name_identifies_owner_for,
@@ -247,8 +247,9 @@ fn related_tests_may_rebind(
 }
 
 /// Whether `text` writes `exception` as a binding: an attribute assignment
-/// (`subject.ValueError = Tagged`), or, on a line that calls a namespace
-/// writer (`setattr`, `patch`, `__dict__`, `vars(`, `sys.modules`), the name
+/// (`subject.ValueError = Tagged`), or, on a line that names a namespace
+/// writer as a whole identifier (`setattr`, `patch`, `__dict__`, `vars`,
+/// `sys.modules`, ... as [`writes_namespace_in_text`] reads them), the name
 /// as a whole string literal or its dotted tail (`"ValueError"`,
 /// `'mod.ValueError'`), an attribute (`patch.object(subject.ValueError, ..)`)
 /// or a keyword argument (`patch.multiple(subject, ValueError=Tagged)`). A
@@ -268,9 +269,9 @@ fn text_may_rebind(text: &str, exception: &str) -> bool {
             .find('\n')
             .map_or(text.len(), |index| end + index);
         let line = &text[line_start..line_end];
-        let writer_line = ["setattr", "patch", "__dict__", "vars(", "sys.modules"]
-            .iter()
-            .any(|writer| line.contains(writer));
+        // The shared writer list, matched as whole identifiers, so a callee
+        // such as `dispatch` is not read as `patch`.
+        let writer_line = writes_namespace_in_text(line);
         let rest = text[end..line_end].trim_start();
         let assigned = rest.starts_with('=') && !rest.starts_with("==");
         match before {
