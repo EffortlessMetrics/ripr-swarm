@@ -5,6 +5,7 @@
 use super::RustAdapter;
 use crate::analysis::language::LanguageAdapter;
 use crate::analysis::{AnalysisMode, AnalysisOptions, diff};
+use crate::analysis_outcome::AnalysisLimitationKind;
 use crate::config::OraclePolicy;
 use std::ffi::OsStr;
 use std::fs;
@@ -76,44 +77,36 @@ fn draft_options(root: &Path) -> AnalysisOptions {
     }
 }
 
-#[test]
-fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(), String> {
-    let fixture = Fixture::new("named")?;
-    let bad = PathBuf::from(OsStr::from_bytes(b"src/bad\xff.rs"));
-    fixture.write(
-        Path::new("Cargo.toml"),
-        "[package]\nname='shop'\nversion='0.1.0'\nedition='2021'\n",
-    )?;
-    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
-    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
-    fixture.write(&bad, DISCOUNT_SOURCE)?;
-    let diff_text = format!(
-        "{}{}",
-        predicate_change("a/src/used.rs", "b/src/used.rs"),
-        predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\"")
-    );
-    let changed = diff::parse_unified_diff(&diff_text);
-    // Fixture construction: the C-quoted header decodes to the raw bytes,
-    // not lossy text, and both files carry the predicate edit.
-    let parsed = changed
-        .iter()
-        .map(|file| file.path.as_os_str().as_bytes().to_vec())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        parsed,
-        [b"src/bad\xff.rs".to_vec(), b"src/used.rs".to_vec()]
-            .into_iter()
-            .collect()
-    );
-    assert!(changed.iter().all(|file| file.added_lines.len() == 1));
+const CARGO_TOML: &str = "[package]\nname='shop'\nversion='0.1.0'\nedition='2021'\n";
 
+fn raw(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(bytes))
+}
+
+fn analyze(
+    fixture: &Fixture,
+    diff_text: &str,
+) -> Result<
+    (
+        Vec<diff::ChangedFile>,
+        crate::analysis::language::LanguageDiffResult,
+    ),
+    String,
+> {
+    let changed = diff::parse_unified_diff(diff_text);
     let result = RustAdapter.analyze_diff(
         &draft_options(&fixture.0),
         &OraclePolicy::default(),
         &changed,
     )?;
+    Ok((changed, result))
+}
 
-    let finding_files = result
+fn finding_files(
+    fixture: &Fixture,
+    result: &crate::analysis::language::LanguageDiffResult,
+) -> Vec<Vec<u8>> {
+    result
         .findings
         .iter()
         .map(|finding| {
@@ -124,22 +117,72 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
                 .as_bytes()
                 .to_vec()
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn of_kind(
+    result: &crate::analysis::language::LanguageDiffResult,
+    kind: AnalysisLimitationKind,
+) -> Vec<&crate::analysis_outcome::AnalysisLimitation> {
+    result
+        .limitations
+        .iter()
+        .filter(|limitation| limitation.kind == kind)
+        .collect()
+}
+
+/// The raw name is refused and named in a path-less limitation; a UTF-8 file
+/// literally named `src/bad%FF.rs` keeps its own plain path, so the two never
+/// share a `path` value.
+#[test]
+fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(), String> {
+    let fixture = Fixture::new("named")?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+    fixture.write(&raw(b"src/bad\xff.rs"), DISCOUNT_SOURCE)?;
+    // The literal-percent counterpart: a UTF-8 orphan spelled like the
+    // escaped raw name.
+    fixture.write(Path::new("src/bad%FF.rs"), DISCOUNT_SOURCE)?;
+    let diff_text = format!(
+        "{}{}{}",
+        predicate_change("a/src/used.rs", "b/src/used.rs"),
+        predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\""),
+        predicate_change("a/src/bad%FF.rs", "b/src/bad%FF.rs")
+    );
+    let (changed, result) = analyze(&fixture, &diff_text)?;
+    // Fixture construction: the C-quoted header decodes to the raw bytes,
+    // not lossy text, the literal name stays literal, and every file carries
+    // the predicate edit.
+    let parsed = changed
+        .iter()
+        .map(|file| file.path.as_os_str().as_bytes().to_vec())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        parsed,
+        [
+            b"src/bad%FF.rs".to_vec(),
+            b"src/bad\xff.rs".to_vec(),
+            b"src/used.rs".to_vec()
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert!(changed.iter().all(|file| file.added_lines.len() == 1));
+
+    let files = finding_files(&fixture, &result);
     assert!(
-        finding_files.iter().any(|file| file == b"src/used.rs"),
+        files.iter().any(|file| file == b"src/used.rs"),
         "the UTF-8 control must still seed findings"
     );
     assert!(
-        finding_files.iter().all(|file| file == b"src/used.rs"),
-        "the non-UTF-8 file must seed no finding: {finding_files:?}"
+        files.iter().all(|file| file != b"src/bad\xff.rs"),
+        "the non-UTF-8 file must seed no finding: {files:?}"
     );
-    let named = result
-        .limitations
-        .iter()
-        .filter(|limitation| limitation.path.as_deref() == Some("src/bad%FF.rs"))
-        .collect::<Vec<_>>();
+    let named = of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported);
     assert_eq!(named.len(), 1, "{:?}", result.limitations);
     let limitation = named[0];
+    assert_eq!(limitation.path, None, "{limitation:?}");
     assert_eq!(limitation.affected_items, Some(1));
     assert!(
         limitation
@@ -153,7 +196,17 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
             && limitation.recovery.detail.contains("Rename the file"),
         "{limitation:?}"
     );
-    // The UTF-8 control earns no such limitation.
+    // The literal-percent file owns its plain path; no limitation for the raw
+    // file claims it, and the UTF-8 control earns none.
+    assert!(
+        result
+            .limitations
+            .iter()
+            .filter(|limitation| limitation.path.as_deref() == Some("src/bad%FF.rs"))
+            .all(|limitation| limitation.kind != AnalysisLimitationKind::LanguageScopeUnsupported),
+        "{:?}",
+        result.limitations
+    );
     assert!(
         result
             .limitations
@@ -165,60 +218,143 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
     Ok(())
 }
 
-/// A non-UTF-8 changed file that is absent from the worktree (deleted or not
-/// checked out) keeps only the absent-file limitation: its name never reached
-/// the adapter's lossy keys, and "rename the file" is wrong advice for a file
-/// that is not there. The absent set is keyed by lossy text, so the exclusion
-/// must compare through the same key.
+/// A non-UTF-8 changed file absent from the worktree (deleted or not checked
+/// out) gets one absent-file limitation by its escaped name and no "rename the
+/// file" advice.
 #[test]
 fn absent_non_utf8_changed_file_keeps_only_the_absent_limitation() -> Result<(), String> {
     let fixture = Fixture::new("absent")?;
-    fixture.write(
-        Path::new("Cargo.toml"),
-        "[package]\nname='shop'\nversion='0.1.0'\nedition='2021'\n",
-    )?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
     fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
     fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
     // Fixture construction: the non-UTF-8 file is in the diff but not on disk.
-    let bad = PathBuf::from(OsStr::from_bytes(b"src/bad\xff.rs"));
-    assert!(!fixture.0.join(&bad).exists());
+    assert!(!fixture.0.join(raw(b"src/bad\xff.rs")).exists());
     let diff_text = format!(
         "{}{}",
         predicate_change("a/src/used.rs", "b/src/used.rs"),
         predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\"")
     );
-    let changed = diff::parse_unified_diff(&diff_text);
+    let (changed, result) = analyze(&fixture, &diff_text)?;
     assert!(
         changed
             .iter()
             .any(|file| file.path.as_os_str().as_bytes() == b"src/bad\xff.rs")
     );
 
-    let result = RustAdapter.analyze_diff(
-        &draft_options(&fixture.0),
-        &OraclePolicy::default(),
-        &changed,
-    )?;
+    assert!(
+        of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported).is_empty(),
+        "{:?}",
+        result.limitations
+    );
+    let absent = of_kind(
+        &result,
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+    );
+    assert_eq!(absent.len(), 1, "{:?}", result.limitations);
+    assert_eq!(absent[0].path, None, "{:?}", absent[0]);
+    assert!(
+        absent[0].recovery.detail.contains("src/bad%FF.rs"),
+        "{:?}",
+        absent[0]
+    );
+    Ok(())
+}
 
-    let non_utf8_named = result
-        .limitations
+/// Two present raw names (bytes FF and FE) plus an absent UTF-8 name with a
+/// literal U+FFFD at the same position: all three share one lossy spelling.
+/// Each raw file is still named by its own limitation, and the absent UTF-8
+/// file keeps its own absent-file disclosure.
+#[test]
+fn colliding_lossy_spellings_keep_each_raw_file_named() -> Result<(), String> {
+    let fixture = Fixture::new("collide")?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+    fixture.write(&raw(b"src/bad\xff.rs"), DISCOUNT_SOURCE)?;
+    fixture.write(&raw(b"src/bad\xfe.rs"), DISCOUNT_SOURCE)?;
+    // Fixture construction: the U+FFFD file is in the diff but not on disk,
+    // and the two raw names are distinct present files.
+    assert!(!fixture.0.join("src/bad\u{FFFD}.rs").exists());
+    assert!(fixture.0.join(raw(b"src/bad\xff.rs")).is_file());
+    assert!(fixture.0.join(raw(b"src/bad\xfe.rs")).is_file());
+    let diff_text = format!(
+        "{}{}{}{}",
+        predicate_change("a/src/used.rs", "b/src/used.rs"),
+        predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\""),
+        predicate_change("\"a/src/bad\\376.rs\"", "\"b/src/bad\\376.rs\""),
+        predicate_change("a/src/bad\u{FFFD}.rs", "b/src/bad\u{FFFD}.rs")
+    );
+    let (changed, result) = analyze(&fixture, &diff_text)?;
+    let parsed = changed
         .iter()
-        .filter(|limitation| {
-            limitation
-                .bounded_detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("not valid UTF-8"))
-        })
-        .count();
-    assert_eq!(non_utf8_named, 0, "{:?}", result.limitations);
-    let absent = result
-        .limitations
-        .iter()
-        .filter(|limitation| {
-            limitation.kind
-                == crate::analysis_outcome::AnalysisLimitationKind::ChangedFileAbsentFromWorktree
-        })
-        .count();
-    assert_eq!(absent, 1, "{:?}", result.limitations);
+        .map(|file| file.path.as_os_str().as_bytes().to_vec())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        parsed,
+        [
+            b"src/bad\xfe.rs".to_vec(),
+            b"src/bad\xff.rs".to_vec(),
+            "src/bad\u{FFFD}.rs".as_bytes().to_vec(),
+            b"src/used.rs".to_vec()
+        ]
+        .into_iter()
+        .collect()
+    );
+
+    let named = of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported);
+    assert_eq!(named.len(), 2, "{:?}", result.limitations);
+    for escaped in ["src/bad%FF.rs", "src/bad%FE.rs"] {
+        assert_eq!(
+            named
+                .iter()
+                .filter(|limitation| limitation.recovery.detail.contains(escaped))
+                .count(),
+            1,
+            "{escaped}: {named:?}"
+        );
+    }
+    let absent = of_kind(
+        &result,
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+    );
+    assert_eq!(absent.len(), 1, "{:?}", result.limitations);
+    assert_eq!(absent[0].path.as_deref(), Some("src/bad\u{FFFD}.rs"));
+    Ok(())
+}
+
+/// The reverse collision: an absent raw name must not withhold the probes of
+/// a present UTF-8 sibling whose name carries a literal U+FFFD.
+#[test]
+fn absent_raw_name_does_not_withhold_a_present_lossy_twin() -> Result<(), String> {
+    let fixture = Fixture::new("twin")?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+    fixture.write(
+        Path::new("src/lib.rs"),
+        "#[path = \"bad\u{FFFD}.rs\"]\npub mod twin;\n",
+    )?;
+    fixture.write(Path::new("src/bad\u{FFFD}.rs"), DISCOUNT_SOURCE)?;
+    assert!(!fixture.0.join(raw(b"src/bad\xff.rs")).exists());
+    let diff_text = format!(
+        "{}{}",
+        predicate_change("a/src/bad\u{FFFD}.rs", "b/src/bad\u{FFFD}.rs"),
+        predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\"")
+    );
+    let (_changed, result) = analyze(&fixture, &diff_text)?;
+
+    let files = finding_files(&fixture, &result);
+    assert!(
+        files
+            .iter()
+            .any(|file| file.as_slice() == "src/bad\u{FFFD}.rs".as_bytes()),
+        "the present UTF-8 twin must seed findings: {files:?} {:?}",
+        result.limitations
+    );
+    let absent = of_kind(
+        &result,
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+    );
+    assert_eq!(absent.len(), 1, "{:?}", result.limitations);
+    assert_eq!(absent[0].path, None, "{:?}", absent[0]);
+    assert!(absent[0].recovery.detail.contains("src/bad%FF.rs"));
     Ok(())
 }

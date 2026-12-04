@@ -3254,6 +3254,12 @@ impl RustAdapter {
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
             })
+            // #17008: the shared absent set is keyed by lossy text, so a raw
+            // non-UTF-8 name there would collide with a UTF-8 sibling spelled
+            // with a literal U+FFFD and withhold that sibling's probes. Raw
+            // names are refused before seeding anyway; their absence is
+            // decided by raw identity below.
+            .filter(|file| file.path.to_str().is_some())
             .map(|file| file.path.as_path());
         let absent_changed_files = workspace::changed_source_files_absent_from_worktree(
             &options.root,
@@ -3949,8 +3955,14 @@ impl RustAdapter {
                     }),
                 )?)
                 .chain(non_utf8_name_limitations(
-                    non_utf8_changed_rust_paths.iter().filter(|path| {
-                        !absent_changed_set.contains(&workspace::normalize_path(path))
+                    // Presence by raw identity: the shared absent set is keyed
+                    // by lossy text, so distinct raw names (and a UTF-8 name
+                    // spelled with a literal U+FFFD) collapse there.
+                    non_utf8_changed_rust_paths.iter().map(|path| {
+                        (
+                            path,
+                            workspace::worktree_contains_regular_source_file(&options.root, path),
+                        )
                     }),
                 )?)
                 .chain(unresolved_route_limitations(
@@ -4100,41 +4112,63 @@ fn unreached_module_limitations<'a>(
 /// stable form (each invalid byte as `%XX`), never lossy text that could
 /// merge two distinct names.
 fn non_utf8_name_limitations<'a>(
-    paths: impl Iterator<Item = &'a std::path::PathBuf>,
+    paths: impl Iterator<Item = (&'a std::path::PathBuf, bool)>,
 ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
     use crate::analysis_outcome::{
         AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
         AnalysisStage,
     };
     paths
-        .map(|path| {
-            let stable = crate::analysis::stable_path_text(path);
+        .map(|(path, present)| {
             let named = bounded_display_text(&crate::analysis::stable_display_path_text(path), 160);
-            let limitation = AnalysisLimitation::new(
-                AnalysisLimitationKind::LanguageScopeUnsupported,
-                AnalysisStage::LanguageAdapter,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    format!(
-                        "The changed Rust file {named} has a name that is not valid UTF-8 \
-                         (invalid bytes shown as %XX), so no `mod`, `#[path]` or Cargo target \
-                         can compile it and its change was not analyzed. Rename the file to a \
-                         UTF-8 name, then re-run: `git mv` and commit the rename for a tracked \
-                         file, or a plain filesystem rename for an untracked one."
-                    ),
-                )?,
-            );
-            // A path the portable form rejects drops the field, never the run;
-            // the recovery text still names the file.
-            limitation
-                .clone()
-                .with_path(&stable)
-                .unwrap_or(limitation)
+            // No `path` field: every other limitation producer spells a UTF-8
+            // name as plain text, so `src/bad%FF.rs` there is an ordinary file
+            // literally named that, and the shared absent-file producer's
+            // lossy spelling `src/bad\u{FFFD}.rs` is a UTF-8 name too. Either
+            // spelling in the same field would make two files
+            // indistinguishable; the escaped name stays in the recovery prose,
+            // which says how it was escaped.
+            let escaped = "shown with each invalid byte as %XX and a literal % as %25";
+            if present {
+                AnalysisLimitation::new(
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisStage::LanguageAdapter,
+                    AnalysisRecovery::new(
+                        AnalysisRecoveryKind::InspectFailure,
+                        format!(
+                            "The changed Rust file {named} has a name that is not valid UTF-8 \
+                             ({escaped}), so no `mod`, `#[path]` or Cargo target can compile it \
+                             and its change was not analyzed. Rename the file to a UTF-8 name, \
+                             then re-run: `git mv` and commit the rename for a tracked file, or a \
+                             plain filesystem rename for an untracked one."
+                        ),
+                    )?,
+                )
                 .with_affected_items(1)?
                 .with_detail(
                     "This changed Rust file's name is not valid UTF-8, so no Cargo target \
                      can compile it and its change seeds no finding; it was not analyzed.",
                 )
+            } else {
+                AnalysisLimitation::new(
+                    AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+                    AnalysisStage::LanguageAdapter,
+                    AnalysisRecovery::new(
+                        AnalysisRecoveryKind::Retry,
+                        format!(
+                            "The changed Rust file {named} (its name is not valid UTF-8, \
+                             {escaped}) is not a regular file in the working tree. Check it out \
+                             or restore it, then re-run the analysis."
+                        ),
+                    )?,
+                )
+                .with_affected_items(1)?
+                .with_detail(
+                    "changed file is absent from the working tree or is not a discoverable \
+                     regular source file (sparse checkout, local delete, or symlink); probes \
+                     for this file were withheld",
+                )
+            }
         })
         .collect()
 }
