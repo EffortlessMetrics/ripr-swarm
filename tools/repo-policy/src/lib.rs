@@ -12,11 +12,15 @@ pub mod doc_roles;
 pub mod docs_gate;
 pub mod executable_files;
 mod identity;
+pub mod markdown_headings;
+pub mod product_gate_plan;
 pub mod python_wheel;
+pub mod qualification_scope;
 // Keep the shared matcher at its historical path for trusted-base compatibility.
 // Its bytes are included in source_identity.rs and the build-script watch set.
 #[path = "../../../xtask/src/policy/user_text.rs"]
 pub mod user_text;
+mod workflow_comments;
 pub mod workflow_lifecycle;
 pub use identity::{enter_workspace_root, preflight, verify_executable_identity, verify_preflight};
 pub const ROUTED_RUST_REQUIRED_RESULT_NAME: &str = "Ripr Rust Small Result";
@@ -1040,19 +1044,10 @@ pub fn optional_policy_text(path: &str) -> Result<Option<String>, String> {
 
 /// Routed-rust jobs that must each carry an explicit `timeout-minutes`
 /// deadline (issue #2230).
-pub const ROUTED_RUST_DEADLINE_JOBS: [&str; 8] = [
-    "route",
-    "detect-docs-only",
-    "rust-cx43",
-    "rust-cpx42",
-    "rust-cx53",
-    "rust-github",
-    "docs-gate",
-    "result",
-];
+pub const ROUTED_RUST_DEADLINE_JOBS: [&str; 4] =
+    ["detect-docs-only", "rust-github", "docs-gate", "result"];
 
-pub const ROUTED_RUST_IMPLEMENTATION_JOBS: [&str; 4] =
-    ["rust-cx43", "rust-cpx42", "rust-cx53", "rust-github"];
+pub const ROUTED_RUST_IMPLEMENTATION_JOBS: [&str; 1] = ["rust-github"];
 
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_PATH: &str = ".github/workflows/rust-gates.yml";
 
@@ -1184,7 +1179,7 @@ pub const ROUTED_RUST_NONREQUEST_RESULT_NAME: &str = "Merge-ready Nonrequest";
 /// runs and an explicit merge-ready request, a different name otherwise.
 pub const ROUTED_RUST_RESULT_NAME_EXPRESSION: &str = "name: ${{ (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready') && 'Ripr Rust Small Result' || 'Merge-ready Nonrequest' }}";
 
-/// Job-level request guard that withholds route, docs detection and admission
+/// Job-level request guard that withholds docs detection and admission
 /// (and therefore every implementation job) from nonrequest label events.
 pub const ROUTED_RUST_REQUEST_GUARD_SNIPPET: &str =
     "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'";
@@ -1303,7 +1298,7 @@ fn routed_rust_event_subscribed(workflow: &str, event: &str) -> bool {
 /// closed on every path that could let another event produce the protected
 /// required context: only `labeled` is subscribed, the result job name is an
 /// expression yielding the required name solely for a merge-ready request (or
-/// queue/manual runs), route, docs detection and admission are withheld from
+/// queue/manual runs), docs detection and admission are withheld from
 /// other labels, and the result job always runs so a nonrequest exists only
 /// under a different name.
 pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String> {
@@ -1346,8 +1341,8 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
             "pr-labels: ${{ needs.admission.outputs.labels }}",
         ),
         (
-            "apply the fork guard to queued PRs before selecting self-hosted runners",
-            "{ [ \"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\" ]; } && [ \"$HEAD_REPO\" != \"$REPOSITORY\" ]",
+            "retain same-repository head and base requirements in live eligibility",
+            ".head.repo.full_name == $repo and\n                .base.ref == \"main\" and .base.repo.full_name == $repo and",
         ),
         (
             "bind every constituent commit in a merge group to a single-parent linear chain",
@@ -1355,7 +1350,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "preserve the queue ref PR capture before the SHA format checks",
-            "[[ \"$GROUP_HEAD_REF\" =~ /pr-([0-9]+)-[0-9a-f]{40}$ ]] && ref_pr=\"${BASH_REMATCH[1]}\"",
+            "ref_pr=\"${BASH_REMATCH[1]}\" ref_sha=\"${BASH_REMATCH[2]}\"\n            [[ \"$GROUP_BASE_SHA\"",
         ),
         (
             "bind every inline constituent admission to its repository and PR number",
@@ -1525,7 +1520,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
             ".github/workflows/routed-rust.yml result job must keep the job-level `if: always()` so the required context is reported (failed) rather than skipped when a prerequisite is skipped or cancelled (#4986)".to_string(),
         );
     }
-    for job in ["route", "detect-docs-only", "admission"] {
+    for job in ["detect-docs-only", "admission"] {
         if !routed_rust_job_block_any(workflow, job, |line| {
             line.contains(ROUTED_RUST_REQUEST_GUARD_SNIPPET)
         }) {
@@ -1551,10 +1546,9 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
         .collect();
     let delegated = !delegated_jobs.is_empty();
 
-    if !delegated_jobs.is_empty() && delegated_jobs.len() != ROUTED_RUST_IMPLEMENTATION_JOBS.len() {
+    if !delegated {
         violations.push(format!(
-            ".github/workflows/routed-rust.yml must keep all four implementation jobs inline or delegate all four to `{ROUTED_RUST_REUSABLE_WORKFLOW_PATH}`; delegated {} of 4",
-            delegated_jobs.len()
+            ".github/workflows/routed-rust.yml must delegate the hosted implementation job to `{ROUTED_RUST_REUSABLE_WORKFLOW_PATH}`"
         ));
     }
 
@@ -1571,79 +1565,84 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
     } else {
         workflow
     };
-    let implementation_copies = if delegated { 1 } else { 3 };
-    let required_workflow_snippets = [
-        (
-            "org runner discovery",
-            "orgs/EffortlessMetrics/actions/runners",
-        ),
-        (
-            "runner read token fallback",
-            "secrets.EM_RUNNER_READ_TOKEN || github.token",
-        ),
-        ("slurped idle runner query", "jq -s -e --arg model"),
-        ("trusted fork fallback reason", "fork_or_untrusted_pr"),
-        ("runner API fallback reason", "runner_api_failed"),
-        ("no-idle fallback reason", "no_idle_runner"),
-        (
-            "runner capacity fallback reason",
-            "runner_capacity_unavailable",
-        ),
-        ("CX43 idle route reason", "cx43_idle"),
-        ("CPX42 idle route reason", "cpx42_idle"),
-        ("CX53 idle route reason", "cx53_idle"),
-        ("CX43 capacity label", "rust-medium"),
-        ("CPX42 capacity label", "rust-16gb"),
-        ("CX53 capacity label", "rust-large"),
+    let implementation_copies = 1;
+    for (label, snippet) in [
         ("normalized result job", "Ripr Rust Small Result"),
-        (
-            "CX43 conditional implementation job",
-            "if: needs.route.outputs.router_target == 'cx43'",
-        ),
-        (
-            "CPX42 conditional implementation job",
-            "if: needs.route.outputs.router_target == 'cpx42'",
-        ),
-        (
-            "CX53 conditional implementation job",
-            "if: needs.route.outputs.router_target == 'cx53'",
-        ),
-        (
-            "hosted fallback conditional job",
-            "needs.route.outputs.router_target == 'github'",
-        ),
-        (
-            "hosted fallback docs-detection guard",
-            "needs.detect-docs-only.result == 'success'",
-        ),
-        (
-            "CX43 tempfail fallback predicate",
-            "needs.rust-cx43.outputs.scratch_status == 'tempfail'",
-        ),
-        (
-            "CPX42 tempfail fallback predicate",
-            "needs.rust-cpx42.outputs.scratch_status == 'tempfail'",
-        ),
-        (
-            "CX53 tempfail fallback predicate",
-            "needs.rust-cx53.outputs.scratch_status == 'tempfail'",
-        ),
-        (
-            "normalized tempfail fallback result",
-            "disk-guard tempfailed; GitHub-hosted fallback succeeded",
-        ),
         (
             "normalized docs detection failure",
             "docs-surface detection result was $DOCS_DETECT_RESULT",
         ),
-    ];
-
-    for (label, snippet) in required_workflow_snippets {
+    ] {
         if !workflow.contains(snippet) {
             violations.push(format!(
                 ".github/workflows/routed-rust.yml is missing {label}: `{snippet}`"
             ));
         }
+    }
+
+    // #14200: the required route has no dependency on runner inventory or a
+    // private host. Keep this separate from rust-gates' manual scratch support.
+    let retirement_source = workflow_comments::without_comments(workflow);
+    for retired in [
+        "  route:",
+        "EM_RUNNER_READ_TOKEN",
+        "/actions/runners",
+        "needs.route",
+        "rust-cx43",
+        "rust-cpx42",
+        "rust-cx53",
+        "self-hosted",
+    ] {
+        if retirement_source.contains(retired) {
+            violations.push(format!(
+                ".github/workflows/routed-rust.yml must retire runner inventory and private-host routing: `{retired}`"
+            ));
+        }
+    }
+    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
+    for job in ["rust-github", "rust-github-tests"] {
+        let mut condition = String::new();
+        let mut in_condition = false;
+        routed_rust_job_block_any(workflow, job, |line| {
+            if let Some(value) = line.strip_prefix("    if: ") {
+                if !condition.is_empty() {
+                    condition.push_str(" duplicate condition ");
+                }
+                in_condition = value == ">-";
+                if !in_condition {
+                    condition.push_str(value);
+                }
+            } else if in_condition {
+                if let Some(value) = line.strip_prefix("      ") {
+                    if !condition.is_empty() {
+                        condition.push(' ');
+                    }
+                    condition.push_str(value.trim());
+                } else if !line.trim().is_empty() {
+                    in_condition = false;
+                }
+            }
+            false
+        });
+        if condition != hosted_guard {
+            violations.push(format!(
+                ".github/workflows/routed-rust.yml hosted job `{job}` must keep the admission, docs and cancellation guard `{hosted_guard}`"
+            ));
+        }
+        if !routed_rust_job_block_any(workflow, job, |line| {
+            line == "    needs: [admission, detect-docs-only]"
+        }) {
+            violations.push(format!(
+                ".github/workflows/routed-rust.yml hosted job `{job}` must depend directly on admission and docs detection"
+            ));
+        }
+    }
+    if !routed_rust_job_block_any(workflow, "rust-github-tests", |line| {
+        line == "    uses: ./.github/workflows/rust-test-shards.yml"
+    }) {
+        violations.push(
+            ".github/workflows/routed-rust.yml hosted tests must use the local rust-test-shards.yml producer".to_string(),
+        );
     }
 
     let scratch_tempfail_output = "scratch_status: ${{ steps.scratch.outputs.status }}";
@@ -1677,7 +1676,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
         }
         if workflow.matches("runner-config: '").count() < ROUTED_RUST_IMPLEMENTATION_JOBS.len() {
             violations.push(
-                ".github/workflows/routed-rust.yml must pass JSON-string runner-config values to all four delegated jobs".to_string(),
+                ".github/workflows/routed-rust.yml must pass JSON-string runner-config values to the hosted delegated job".to_string(),
             );
         }
         for (label, snippet) in [
@@ -1698,33 +1697,15 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
                 ));
             }
         }
-        for (job, threshold) in [("rust-cx43", 35), ("rust-cpx42", 35), ("rust-cx53", 50)] {
-            let value = format!("disk-guard-threshold: {threshold}");
-            if !routed_rust_job_block_has_with_value(workflow, job, &value) {
-                violations.push(format!(
-                    ".github/workflows/routed-rust.yml delegated job `{job}` must pass `with.{value}`"
-                ));
-            }
-        }
-        if !routed_rust_job_block_any(workflow, "rust-cpx42", |line| line.contains("rust-medium")) {
-            violations.push(
-                ".github/workflows/routed-rust.yml CPX42 implementation job must retain the rust-medium capacity label".to_string(),
-            );
-        }
-    } else {
-        for (label, snippet) in [
-            (
-                "CX43/CPX42 scratch free-space floor",
-                "ci-disk-guard /mnt/ci-scratch 35",
-            ),
-            (
-                "CX53 scratch free-space floor",
-                "ci-disk-guard /mnt/ci-scratch 50",
-            ),
+        for value in [
+            "runner-config: '\"ubuntu-latest\"'",
+            "disk-guard-threshold: 0",
+            "use-scratch: false",
+            "test-shards: 2",
         ] {
-            if !workflow.contains(snippet) {
+            if !routed_rust_job_block_has_with_value(workflow, "rust-github", value) {
                 violations.push(format!(
-                    ".github/workflows/routed-rust.yml is missing {label}: `{snippet}`"
+                    ".github/workflows/routed-rust.yml delegated job `rust-github` must pass `with.{value}`"
                 ));
             }
         }
@@ -1776,12 +1757,12 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
     // Proof-routing slice 6 (docs/PROOF_ROUTING.md): every PR-evidence path must
     // emit the proof route as an advisory dry-run artifact. The command is
     // appended with `|| true` so a route-computation failure never fails the
-    // lane, and it runs on all three self-hosted jobs and the hosted fallback so
-    // the artifact cannot silently regress. No lane is skipped or gated by it.
+    // lane. The hosted producer retains this advisory evidence; it never
+    // skips required compilation, tests or other proof.
     let proof_route_dry_runs = implementation_workflow
         .matches("cargo xtask proof route --base \"$BASE_SHA\" --head \"$HEAD_SHA\" || true")
         .count();
-    let expected_proof_route_dry_runs = if delegated { 1 } else { 4 };
+    let expected_proof_route_dry_runs = 1;
     if proof_route_dry_runs < expected_proof_route_dry_runs {
         violations.push(format!(
             "routed Rust implementation authority must emit the advisory proof-route dry-run artifact (`cargo xtask proof route --base \"$BASE_SHA\" --head \"$HEAD_SHA\" || true`); expected {expected_proof_route_dry_runs} copy/copies, found {proof_route_dry_runs}"
@@ -1817,34 +1798,6 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
         {
             violations.push(format!(
                 "{ROUTED_RUST_REUSABLE_WORKFLOW_PATH} job `{job}` must set an explicit `timeout-minutes` deadline"
-            ));
-        }
-    }
-
-    if workflow.contains("repos/${REPOSITORY}/actions/runners")
-        || workflow.contains("repos/$REPOSITORY/actions/runners")
-        || workflow.contains("repos/EffortlessMetrics/ripr-swarm/actions/runners")
-    {
-        violations.push(
-            ".github/workflows/routed-rust.yml must use organization runner discovery, not repo-local runner discovery".to_string(),
-        );
-    }
-
-    if !(workflow.contains("[ \"$EVENT_NAME\" = \"pull_request\" ]")
-        && workflow.contains("[ \"$HEAD_REPO\" != \"$REPOSITORY\" ]"))
-    {
-        violations.push(
-            ".github/workflows/routed-rust.yml must guard pull_request events from forks before selecting self-hosted runners".to_string(),
-        );
-    }
-
-    for forbidden in [
-        "github.event.pull_request.head.repo.full_name == github.repository",
-        "github.event.pull_request.head.repo.full_name != github.repository",
-    ] {
-        if workflow.contains(forbidden) {
-            violations.push(format!(
-                ".github/workflows/routed-rust.yml must keep fork routing in the route job, not on self-hosted implementation job condition `{forbidden}`"
             ));
         }
     }
@@ -2193,14 +2146,53 @@ pub fn collect_files_inner(
     path: &Path,
     files: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    walk_files(root, path, files, &|path| fs::metadata(path))
+}
+
+/// Archive-bound checks must never follow a candidate link outside the staged tree.
+pub(crate) fn collect_regular_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    match regular_metadata(root) {
+        Ok(_) => walk_files(root, root, &mut files, &regular_metadata)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", root.display())),
+    }
+    Ok(files)
+}
+
+pub(crate) fn regular_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other(
+                "expected a regular file or directory",
+            ));
+        }
+    }
+    if !(metadata.is_dir() || metadata.is_file()) {
+        return Err(std::io::Error::other(
+            "expected a regular file or directory",
+        ));
+    }
+    Ok(metadata)
+}
+
+fn walk_files(
+    root: &Path,
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    inspect: &impl Fn(&Path) -> std::io::Result<fs::Metadata>,
+) -> Result<(), String> {
     let normalized = normalize_path(path);
     let relative = path.strip_prefix(root).unwrap_or(path);
     let relative_normalized = normalize_path(relative);
     if should_skip_path(&relative_normalized) {
         return Ok(());
     }
-    let metadata =
-        fs::metadata(path).map_err(|err| format!("failed to inspect {normalized}: {err}"))?;
+    let metadata = inspect(path).map_err(|err| format!("failed to inspect {normalized}: {err}"))?;
     if metadata.is_file() {
         files.push(path.to_path_buf());
         return Ok(());
@@ -2210,7 +2202,7 @@ pub fn collect_files_inner(
             fs::read_dir(path).map_err(|err| format!("failed to read {normalized}: {err}"))?
         {
             let entry = entry.map_err(|err| format!("failed to read {normalized}: {err}"))?;
-            collect_files_inner(root, &entry.path(), files)?;
+            walk_files(root, &entry.path(), files, inspect)?;
         }
     }
     Ok(())

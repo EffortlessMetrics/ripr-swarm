@@ -2117,6 +2117,15 @@ impl TypeScriptAssertionBindings {
         }
     }
 
+    /// Runners such as tap do not supply Jest's ambient `expect`. Explicit
+    /// assertion imports retain their own independently established bindings.
+    pub(crate) fn without_ambient_expect(mut self) -> Self {
+        if self.expect_binding == ExpectBinding::Global {
+            self.expect_binding = ExpectBinding::Other;
+        }
+        self
+    }
+
     /// These bindings minus every local name `is_shadowed` reports as
     /// re-declared closer to the assertion (#4638 review): a test-body
     /// declaration, a test or describe callback parameter, or an enclosing
@@ -2864,6 +2873,7 @@ fn oracle_for_chai_terminal(
             | "below" | "least" | "most" | "lengthOf",
             true,
         ) => (OracleKind::RelationalCheck, OracleStrength::Weak),
+        ("empty", false) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         ("true" | "false" | "ok" | "null" | "undefined" | "exist", false) => {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
@@ -4366,14 +4376,4 @@ fn js_double_quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod js_literal_tests {
-    use super::js_double_quoted;
-
-    #[test]
-    fn js_double_quoted_writes_javascript_escapes() {
-        assert_eq!(js_double_quoted("a-b"), "\"a-b\"");
-        assert_eq!(js_double_quoted("say \"hi\"\\"), "\"say \\\"hi\\\"\\\\\"");
-        assert_eq!(js_double_quoted("é"), "\"é\"");
-        assert_eq!(js_double_quoted("a\u{0}b\u{2028}"), "\"a\\u0000b\\u2028\"");
-    }
-}
+mod js_literal_tests;
