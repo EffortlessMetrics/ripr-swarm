@@ -197,6 +197,36 @@ fn markdown_command_rendering_preserves_embedded_code_spans() {
 }
 
 #[test]
+fn start_here_markdown_keeps_backtick_assertion_inside_code_spans() -> Result<(), String> {
+    let repo = temp_repo("first-pr-backtick-assertion")?;
+    let ledger = repo.join(DEFAULT_GAP_LEDGER);
+    let mut ledger_value = ledger_with_repairable_gap();
+    let assertion = "Assert the owner result or effect at `years == 5` first. Optional pytest shape: assert result == 90";
+    ledger_value["records"][0]["repair_route"]["assertion_shape"] = json!(assertion);
+    write_json(&ledger, ledger_value)?;
+
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    let intent = packet["selected"]["focused_proof_intent"]
+        .as_str()
+        .ok_or("missing focused proof intent")?;
+    let safe_assertion = format!("``{assertion}``");
+    assert!(
+        intent.contains(&safe_assertion),
+        "the JSON-carried intent keeps the embedded backtick inside a wider span: {intent}"
+    );
+    let markdown = render_start_here_markdown(&packet);
+    assert!(
+        markdown.contains(&format!("- Focused proof intent: {intent}")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("- Assertion: {safe_assertion}\n")),
+        "the repair detail uses the same safe span: {markdown}"
+    );
+    cleanup(&repo)
+}
+
+#[test]
 fn selects_repairable_rust_gap_from_ledger() -> Result<(), String> {
     let repo = temp_repo("first-pr-select")?;
     let ledger = repo.join(DEFAULT_GAP_LEDGER);
