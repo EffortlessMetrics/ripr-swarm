@@ -3072,20 +3072,20 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Rehearses the ripr/ripr-contract lockstep publish (contract dry-run, multi-package packaging from the publish stage, packaged check) without publishing.",
         ),
         command_entry(
-            "publish-stage-verify",
-            "non_mutating_check",
-            "none",
-            false,
-            false,
-            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
-        ),
-        command_entry(
             "publish-precheck",
             "non_mutating_check",
             "target/publish-precheck packaging output",
             false,
             false,
             "Refuses to proceed unless a fresh registry-mode ripr package from the retained stage matches the rehearsal receipt's ripr_sha256.",
+        ),
+        command_entry(
+            "publish-stage-verify",
+            "non_mutating_check",
+            "none",
+            false,
+            false,
+            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
         ),
         command_entry(
             "issue-intake --issue <number>",
