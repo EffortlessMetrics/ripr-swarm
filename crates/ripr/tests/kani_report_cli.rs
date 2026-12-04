@@ -338,7 +338,7 @@ impl Fixture {
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(stderr.contains(reason), "expected {reason:?}, got {stderr}");
         assert!(
-            stderr.contains("see `ripr reports kani --help`"),
+            stderr.matches("see `ripr reports kani --help`").count() == 1,
             "{stderr}"
         );
         assert!(!String::from_utf8_lossy(&output.stdout).contains("Wrote "));

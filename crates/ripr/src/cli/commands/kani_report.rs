@@ -40,7 +40,14 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     )?;
     let report =
         crate::app::kani_import::import_kani_report(&options.root, &native_json, &binding_json)
-            .map_err(|err| format!("{err}; see `{}`", help_pointer()))?;
+            .map_err(|err| {
+                let suffix = format!("; see `{}`", help_pointer());
+                if err.ends_with(&suffix) {
+                    err
+                } else {
+                    err + &suffix
+                }
+            })?;
     let rendered_json = output::kani_report::render_json(&report)?;
     let rendered_markdown = output::kani_report::render_markdown(&report)?;
 
