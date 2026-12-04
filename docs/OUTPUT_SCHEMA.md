@@ -540,8 +540,10 @@ The field set is fixed; absent facts are `null` or empty, never omitted:
   `alternatives` — further distinct stated commands in message order (at most
   three).
 - `tool` — the first stated MCP tool name, verbatim.
-- `flags` — `--flag` tokens the message tells the reader to pass, add, use or
-  repeat (flags already inside `command` are not repeated).
+- `flags` — the first 16 distinct `--flag` tokens outside backticked `ripr`
+  command spans, in prose order. With a stated command or tool, every such flag
+  counts. Without a stated step, only flags in instructions such as `pass`,
+  `add`, or `use` count, including their continued lists.
 - `fill_in` — placeholders in `command` (`<ref>`, `BASE`, `{root}`) the
   consumer must fill before running it.
 - `retry_stated` — `true` only when the message itself tells the reader to
@@ -554,14 +556,13 @@ The field set is fixed; absent facts are `null` or empty, never omitted:
 - `conditional` — `true` when the only step the message gives is conditional
   (`if it persists, run ...`): the command or tool is a fallback, not a first
   move. An unconditional step always outranks a conditional one.
-- `prose_has_more` — `true` when `command` or `tool` is not self-sufficient:
-  the message names flags (`flags`, every `--flag` outside the command span)
-  or `env` prerequisites the span does not carry, for example a restart that
-  must repeat the original `--root` and trust-binding flags. A consumer must
-  not run `command` as-is when this is `true`; `command` may omit
-  prerequisites the prose states.
+- `prose_has_more` — `true` when a stated command or tool has flags or `env`
+  prerequisites elsewhere in the message, or when a flags-only remedy omits
+  distinct instructed flags beyond the 16-flag cap.
 
-A consumer branches on `remedy.kind` and `remedy.command`, never on the prose.
+A consumer branches on `remedy.kind` and `remedy.command`. When
+`prose_has_more` is `true`, consult the message for the full instructions
+before using the remedy.
 `kind` values are listed under `refusal_remedy_kind` in Enums.
 
 ## Agent card refusal envelope (`agent_card_refusal`, schema `0.1`)
@@ -890,6 +891,9 @@ The published schema for this document is
 The `schema_version`, `tool`, `ripr_version`, `ripr_build_msrv`, `root`,
 `profile`, `status`, `checks[]`, `runtime_probes[]`, `languages`, and `binary`
 fields keep their `0.3` meanings; `0.4` is additive on top of them.
+An explicit empty `--root` is echoed as `""` when doctor exits 3 with a failed
+`root_directory` check. A passing report requires a nonempty root.
+
 Schema `0.4` adds the environment facts the human `ripr doctor` screen already
 printed and `--json` did not, as typed fields. Both surfaces read one probe per
 run, so a fact cannot be printed for a user and missing from the machine
@@ -10214,12 +10218,13 @@ JSON shape:
 ```
 
 `inputs.before_repository_head` and `inputs.after_repository_head` carry the
-repository head each compared snapshot reports (`artifact.repository.head`):
-`null` when an artifact carries no head (the `ripr pilot` snapshot shape).
-`inputs.head_match` is `true` when both artifacts carry a full head SHA and
-the heads are equal, `false` when both are present and differ, and `null`
-when the pair cannot be confirmed either way — `null` means "cannot
-confirm", never "confirmed equal". A `false` cross-head pair also carries the
+full commit SHA each snapshot reports at `head.commit` (check JSON) or
+`artifact.repository.head` (repo-exposure JSON). When both fields are present
+they must agree. An absent, malformed, or conflicting head yields `null` for
+that side and for `inputs.head_match`. The receipt and stderr disclose malformed
+or conflicting fields. Two unambiguous heads yield `true` for the same commit
+SHA or `false` for different SHAs. Agreement alone cannot establish repository
+identity or identical working trees. A `false` cross-head pair also carries the
 mismatch into the markdown receipt's Inputs head line and the review
 receipt's `reviewer_may_believe` section, so a JSON-consuming driver sees
 the mismatch in-band instead of only on stderr (#6031).
@@ -11094,7 +11099,8 @@ Success payload (200-level result object, no `protocol_version`,
 - `scope_disclosure` — #12416: for an empty-scope snapshot only
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
-  not-all-clear fact and cause wording as MCP's `empty_scope_hint` plus the
+  not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
+  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
   editor set-a-base recovery route (the `baseRef` initialization option;
   in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
   has no base key); `null` for a
@@ -20109,6 +20115,14 @@ rerun analysis, edit source, generate tests, call a provider, run mutation
 testing, or parse the diagnostic message. Stale, missing, disabled, or
 unvalidated gap artifacts fail closed to refresh-only actions.
 
+A `ripr.collectContext` call that names no `gap_ledger` also accepts the
+canonical gap id a finding diagnostic publishes as `data.diagnostic_id` (and
+`data.canonical_gap_id`) when the ledger does not hold it: the id resolves
+through the current snapshot to the one finding carrying it, and the result is
+that finding's context packet, the same one `{"finding_id": ...}` returns. An
+id that two findings share, or that no finding carries, is a `-32602` error
+that names `finding_id` as the route to retry with (#16984).
+
 The `command_specs` objects in the diagnostic example are abbreviated to show
 the projection shape; real emitted objects carry the complete `CommandSpec`
 fields described above. When present, `data.command_specs.verify` and `.receipt` are producer-owned
@@ -21417,7 +21431,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.237",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.238",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22221,7 +22235,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.237",
+      "schema_version": "1.238",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

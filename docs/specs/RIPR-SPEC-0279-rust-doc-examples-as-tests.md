@@ -80,6 +80,9 @@ every condition holds; anything else registers nothing.
   test-only edge), and the manifest keeps that root (`autolib` on, no moved
   `[lib] path`), leaves `[lib] doctest` on, and builds a Rust library a
   doctest can link (`lib`, `rlib`, or no `crate-type`, and not `proc-macro`).
+  In a committed-history check, the analyzed commit supplies the manifest at
+  the exact package directory. Its target settings and default features govern
+  registration, and the selected manifests bind the example’s library import.
   Without manifest authority, nothing registers.
 - The comment documents a public production function of that file: the
   first item line after it is `pub` and function qualifiers, then `fn`

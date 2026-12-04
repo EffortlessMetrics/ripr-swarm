@@ -1625,9 +1625,27 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
     if let Some(dir) = &options.out_dir {
         let requested = resolve_agent_start_out_dir(&options.root, dir);
         let default_dir = options.root.join("target/ripr/workflow");
-        if crate::agent::loop_commands::lexically_clean(&requested)
-            != crate::agent::loop_commands::lexically_clean(&default_dir)
-        {
+        let matches_default = if dir.is_absolute() && options.root.is_relative() {
+            let cwd = std::env::current_dir()
+                .map_err(|err| format!(
+                    "read the current directory to resolve agent status --root failed: {err}; pass an absolute --root, or run from an existing directory"
+                ))?;
+            // The root exists, but the workflow directory need not. Anchor
+            // the root without collapsing a symlink followed by `..`.
+            let expected = crate::agent::loop_commands::clean_bound_path(&cwd.join(&default_dir));
+            // A mixed spelling is new acceptance. Only cancel `..` in the
+            // supplied absolute path if it actually pops a directory.
+            crate::agent::loop_commands::lexically_clean(dir) == expected
+                && dir.ancestors().filter(|p| p.ends_with("..")).all(|p| {
+                    p.parent().is_some_and(|popped| {
+                        popped.symlink_metadata().is_ok_and(|entry| entry.is_dir())
+                    })
+                })
+        } else {
+            crate::agent::loop_commands::lexically_clean(&requested)
+                == crate::agent::loop_commands::lexically_clean(&default_dir)
+        };
+        if !matches_default {
             return Err(format!(
                 "agent status --out {} is not supported: agent status reads the workflow artifacts under {}; omit --out, or pass the default workflow directory",
                 dir.display(),
@@ -5050,7 +5068,7 @@ fn untracked_output_hints(
         crate::agent::loop_commands::WORKFLOW_AGENT_PACKET_ARTIFACT
     };
     hints.push(format!(
-        "{} {} not tracked by Git when the repair started. If {} a file you redirected ripr output into (for example `> packet.json` or `2> before.err`), it counts as an edit and fails the repair: delete it, and write `agent repair` output outside the checkout or under target/ripr/ (the first step already writes the packet to {packet}).",
+        "{} {} not tracked by Git when the repair started. If {} a file you redirected ripr output into (for example `> packet.json` or `2> before.err`), it counts as an edit and fails the repair: delete it, and redirect stdout and stderr outside the checkout for both phases (the first step already writes the packet to {packet}).",
         untracked.join(", "),
         if untracked.len() == 1 { "was" } else { "were" },
         if untracked.len() == 1 {

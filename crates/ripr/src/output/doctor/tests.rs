@@ -2426,10 +2426,31 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
 #[test]
 fn unloadable_config_keeps_rust_toolchain_required() {
     let config: Result<RiprConfig, String> = Err("invalid ripr.toml".to_string());
-    assert_eq!(
-        rust_toolchain_scope(&config, &[LanguageId::TypeScript], false),
-        RustToolchainScope::Required
-    );
+    // Nothing detected, Rust detected, or a manifest found: stay required.
+    for (detected, manifest) in [
+        (vec![], false),
+        (vec![LanguageId::Rust], false),
+        (vec![LanguageId::TypeScript, LanguageId::Rust], false),
+        (vec![LanguageId::TypeScript], true),
+    ] {
+        assert_eq!(
+            rust_toolchain_scope(&config, &detected, manifest),
+            RustToolchainScope::Required
+        );
+    }
+}
+
+#[test]
+fn unloadable_config_falls_back_to_detected_non_rust_languages() {
+    // #16957: a TypeScript- or Python-only root must not demand `cargo init`
+    // just because ripr.toml could not be read.
+    let config: Result<RiprConfig, String> = Err("invalid ripr.toml".to_string());
+    for language in [LanguageId::TypeScript, LanguageId::Python] {
+        assert!(matches!(
+            rust_toolchain_scope(&config, &[language], false),
+            RustToolchainScope::NotInScope(_)
+        ));
+    }
 }
 
 #[test]
