@@ -830,6 +830,23 @@ leaves the change open (and keeps the outside counts), and one that check reads
 as noticed ends on the nothing-to-do outcome with the gripped spots named
 directly and, as in the shortcut, no spot outside the change listed.
 
+## Amendment (#17045): a scoped repair start examines only the changed files
+
+When the diff changes Rust production lines, a bare `ripr repair` classifies
+only the seams in the files the diff touches, plus seams that read a changed
+constant, so its cost follows the diff instead of the repository. Discovery
+still counts every seam, so the seam-limit refusal and the total are those of
+the whole-repository walk. Spots in other files are not classified; the
+refusal says so ("N other spots outside your changed lines, in files your change does not
+touch, were not examined (`ripr pilot` explores the whole repository)") instead of counting them as
+repairable, blocked or already noticed. Spots outside the changed lines but
+inside a changed file are still classified and counted as before. Each seam's
+evidence is independent of the others, so the verdict and start for changed
+seams are unchanged. An explicit `ripr repair <seam-id>`, the agent gate state
+and the selector keep the whole-repository inventory, and so does a diff with
+no Rust production change or a scoped discovery that fails. The headline reads
+"ripr found N spots" (the whole-repository total), not "looked at".
+
 ## Amendment (#15926): check's open gaps lead, and no-path reads as no-path
 
 Among the rows about the change, the spots `ripr check` itself leaves open
