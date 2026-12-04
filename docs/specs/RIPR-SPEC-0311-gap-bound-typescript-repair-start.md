@@ -67,8 +67,11 @@ existed with no way to begin the attempt.
    gap-bound start is the unbound flow for both languages, and the governed
    Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped.
    A finding id (`probe:...`, the id `ripr explain` and `ripr context` take) is
-   refused as a finding id, not a gap id, and the refusal says a start line
-   exists only for a finding whose packet is ready. The TypeScript not-ready
+   refused as a finding id, not a gap id, and the refusal points to the
+   start command `ripr check` prints for that finding (a gap-bound start
+   for a ready TypeScript or Python gap, or a `ripr repair <id> ...` line
+   for a Rust finding), or its manual route when none is printed. It does
+   not claim the finding has no repair start. The TypeScript not-ready
    refusal points to `ripr check`'s Next step, never to a gap, test node or
    verify command `ripr check` does not print (#16326); the Python not-ready
    refusal keeps pointing to the gap, test node and verify command, which

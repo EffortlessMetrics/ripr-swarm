@@ -70,3 +70,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_tap_skipped_assertion (7)
+
+Reason:
+RIPR-SPEC-0311: the not-ready repair refusal quotes the TypeScript packet reason in plain words (changed-behavior evidence, not probe evidence) (#16326)
+
+Command:
+`cargo xtask goldens bless javascript_tap_skipped_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

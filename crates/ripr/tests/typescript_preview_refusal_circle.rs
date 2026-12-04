@@ -97,6 +97,26 @@ fn ripr(root: &Path, args: &[&str]) -> Result<(Option<i32>, String), String> {
     Ok((output.status.code(), text))
 }
 
+fn target_has_next_step(check: &str) -> bool {
+    let mut lines = check.lines();
+    if !lines.any(|line| matches!(line, "  File: src/f.ts:1" | "  File: ./src/f.ts:1")) {
+        return false;
+    }
+    lines
+        .take_while(|line| line.starts_with("  ") && !line.starts_with("  File: "))
+        .any(|line| {
+            line.strip_prefix("  Next step: ")
+                .or_else(|| line.strip_prefix("  Next step — "))
+                .is_some_and(|step| !step.trim().is_empty())
+        })
+}
+
+#[test]
+fn another_findings_next_step_does_not_satisfy_the_target() {
+    let check = "  File: src/f.ts:1\n  Language: typescript\n  File: src/f.ts:2\n  Next step: exercise the second change\n";
+    assert!(!target_has_next_step(check));
+}
+
 #[test]
 fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Result<(), String> {
     let repo = repo()?;
@@ -115,6 +135,12 @@ fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Re
         check.contains("repair packet"),
         "check names the packet state instead:\n{check}"
     );
+    // The refusals send the reader to this finding's Next step, so check
+    // must print one on the target row, not only on another finding.
+    assert!(
+        target_has_next_step(&check),
+        "check must display a Next step for the finding at src/f.ts:1:\n{check}"
+    );
     let (_, agent) = ripr(root, &["check", "--format", "agent", "--base", "HEAD~1"])?;
     let probe_id = agent
         .split_whitespace()
@@ -132,6 +158,7 @@ fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Re
     assert!(
         refusal.contains("is a finding id, not a gap id")
             && refusal.contains("ripr explain")
+            && !refusal.contains("has no agent repair start")
             && !refusal.contains("as `ripr check` prints it"),
         "the probe-id refusal names what it is and where the id belongs:\n{refusal}"
     );

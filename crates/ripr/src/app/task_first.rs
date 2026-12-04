@@ -3540,9 +3540,12 @@ fn repair_route_lookup(
                     )
                 })
         {
+            // The reason is the classifier's internal wording ("probe
+            // evidence"); the refusal prints in default human text, so it
+            // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
-                reason,
+                reason: crate::output::human::plain_internal_wording(&reason),
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
