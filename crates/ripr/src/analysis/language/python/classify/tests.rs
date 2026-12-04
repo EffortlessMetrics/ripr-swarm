@@ -4869,6 +4869,8 @@ fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -
     let alias_read = "        alias = builtins.ValueError\n";
     // `unpatched` contains `patch` only as a substring, not as a writer.
     let writer_substring = "\n    def test_named(self):\n        self.assertRaisesRegex(ValueError, \"ValueError\", lambda: check(10), msg=\"unpatched\")\n";
+    // A writer's name inside a diagnostic string is not a writer call.
+    let writer_in_message = "\n    def test_named(self):\n        with self.assertRaisesRegex(ValueError, \"ValueError\", msg=\"failed to apply patch\"):\n            check(10)\n";
     let by_patch_object =
         "        with patch.object(subject, \"ValueError\", TaggedError):\n            pass\n";
     for (shape, tests, class) in [
@@ -4885,6 +4887,11 @@ fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -
         (
             "writer substring",
             format!("{imports}{class_head}{test_head}{assertion}{writer_substring}"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "writer word in a message",
+            format!("{imports}{class_head}{test_head}{assertion}{writer_in_message}"),
             ExposureClass::WeaklyExposed,
         ),
         (

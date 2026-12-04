@@ -301,14 +301,13 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `str()` other text: its file assigns that attribute anywhere (top level,
    `setUp` or the test, `subject.ValueError = Tagged`) or names a dynamic
    namespace writer (`setattr`, `patch`, `sys.modules`, ...); the test carries
-   a `patch` decorator; or its body or a requested fixture writes the class:
-   an attribute assignment, or on a line that names a namespace writer as a
-   whole identifier (`setattr`, `patch`, `__dict__`, `vars`, `sys.modules` and
-   the rest of the shared dynamic-writer list), the name as a whole string
-   literal or its dotted tail (`monkeypatch.setattr(subject, "ValueError",
-   ...)`, `patch("mod.ValueError")`) or a keyword argument
-   (`patch.multiple(subject, ValueError=...)`). A read such as a regex literal
-   `"ValueError"` or `alias = builtins.ValueError` is not a write. An autouse
+   a `patch` decorator; or its body or a requested fixture writes the class,
+   read by the same code-token and assignment-target owners as the file facts
+   (an attribute assignment to the class name, or a call to a dynamic
+   namespace writer such as `setattr`, `patch`, `patch.object` or
+   `patch.multiple`). A regex literal `"ValueError"`, a read such as `alias =
+   builtins.ValueError`, a callee such as `dispatch` and a writer's name
+   inside a message string are not writes. An autouse
    or `conftest.py` fixture the test does not request, a class decorator and a
    computed name are not read. A wrapper
    outside the owner (a calling function or a decorator that re-raises the

@@ -47,7 +47,9 @@ use super::exception_variant::{
     builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
     old_class_outside, owner_scope_leaves_unbound, raised_type_name,
 };
-use super::module_constants::{ModuleBindingFacts, writes_namespace_in_text};
+use super::module_constants::{
+    ModuleBindingFacts, assigned_attributes, writes_namespace_dynamically,
+};
 use super::related_tests::{
     PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
     module_name_identifies_owner_for,
@@ -246,41 +248,18 @@ fn related_tests_may_rebind(
     })
 }
 
-/// Whether `text` writes `exception` as a binding: an attribute assignment
-/// (`subject.ValueError = Tagged`), or, on a line that names a namespace
-/// writer as a whole identifier (`setattr`, `patch`, `__dict__`, `vars`,
-/// `sys.modules`, ... as [`writes_namespace_in_text`] reads them), the name
-/// as a whole string literal or its dotted tail (`"ValueError"`,
-/// `'mod.ValueError'`), an attribute (`patch.object(subject.ValueError, ..)`)
-/// or a keyword argument (`patch.multiple(subject, ValueError=Tagged)`). A
-/// plain read (`alias = builtins.ValueError`) or a regex literal
-/// (`assertRaisesRegex(ValueError, "ValueError", ...)`) is not a write.
+/// Whether `text` (a test body or a fixture body) may write `exception` as
+/// a binding, read with the shared rebinding owners rather than by words: an
+/// attribute assignment target (`subject.ValueError = Tagged`, from
+/// [`assigned_attributes`]), or a code token naming a dynamic namespace writer
+/// (`setattr(...)`, `patch(...)`, `patch.object(...)`, `sys.modules`, from
+/// [`writes_namespace_dynamically`]). A regex literal `"ValueError"`, a read
+/// `alias = builtins.ValueError`, a callee such as `dispatch` and a
+/// diagnostic string such as `msg="failed to apply patch"` are not writes.
+/// Text that does not parse fails open.
 fn text_may_rebind(text: &str, exception: &str) -> bool {
-    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
-    text.match_indices(exception).any(|(start, _)| {
-        let end = start + exception.len();
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        if after.is_some_and(is_name) || before.is_some_and(is_name) {
-            return false;
-        }
-        let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-        let line_end = text[end..]
-            .find('\n')
-            .map_or(text.len(), |index| end + index);
-        let line = &text[line_start..line_end];
-        // The shared writer list, matched as whole identifiers, so a callee
-        // such as `dispatch` is not read as `patch`.
-        let writer_line = writes_namespace_in_text(line);
-        let rest = text[end..line_end].trim_start();
-        let assigned = rest.starts_with('=') && !rest.starts_with("==");
-        match before {
-            Some('.') => assigned || writer_line,
-            Some('"' | '\'') => writer_line && matches!(after, Some('"' | '\'')),
-            Some('(' | ',' | ' ') => writer_line && assigned,
-            _ => false,
-        }
-    })
+    writes_namespace_dynamically(text)
+        || assigned_attributes(text).is_none_or(|names| names.iter().any(|name| name == exception))
 }
 
 /// Whether the owner's own body (not a nested `def` or `class`) holds at
