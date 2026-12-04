@@ -1368,11 +1368,15 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
 
     assert_eq!(evaluated, 1);
     assert_eq!(repeat_evaluated, 0);
-    assert_eq!(repeat, facts);
-    let (class, guidance) = facts.ok_or("selected seam must be found")?;
-    assert_eq!(class, target.class);
+    let entry = facts.ok_or("selected seam must be found")?;
+    let repeat_entry = repeat.ok_or("repeat lookup must find the selected seam")?;
+    // The lookup now returns the retained classified entry (#13383).
+    assert_eq!(repeat_entry.seam.id().as_str(), entry.seam.id().as_str());
+    assert_eq!(repeat_entry.class, entry.class);
+    assert_eq!(entry.seam.id().as_str(), target_id);
+    assert_eq!(entry.class, target.class);
     assert_eq!(
-        guidance,
+        super::super::task_first::weak_oracle_guidance(&entry),
         super::super::task_first::weak_oracle_guidance(target)
     );
     Ok(())

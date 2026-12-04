@@ -1,7 +1,5 @@
 # Traceability manifest for long-context work.
 #
-  "crates/ripr/tests/proposal_only_repair_start.rs::printed_kind_stub_stays_inside_the_retained_repair_cage",
-  "crates/ripr/tests/agent_stub_compiles.rs::written_integration_stub_compiles_under_cargo_test_and_stops_at_its_own_todo",
 # This file maps behavior specs to the tests, code, output contracts, and
 # metrics that prove or track them. It starts as a lightweight manifest and will
 # become mechanically checked as xtask traceability work lands.
@@ -11336,6 +11334,7 @@ tests = [
   "crates/ripr/tests/pre_commit_hook_manifest.rs::commit_hook_entry_analyzes_the_first_commit_instead_of_refusing_an_unborn_head",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::unborn_head_keeps_other_bases_refused",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::oversized_first_commit_refusal_names_the_hook_bypass_and_scoping",
+  "crates/ripr/tests/pre_commit_hook_manifest.rs::both_hooks_select_every_analyzable_language_through_one_or_list",
 ]
 fixtures = []
 code = [

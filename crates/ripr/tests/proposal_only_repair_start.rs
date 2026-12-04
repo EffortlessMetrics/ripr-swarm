@@ -287,7 +287,58 @@ fn printed_kind_stub_stays_inside_the_retained_repair_cage() -> Result<(), Strin
         format!("?? {PROPOSED_FILE}"),
         "the stub may create only the admitted test file outside ignored build records"
     );
-    let continued = run_ripr(root, &["continue", "--attempt", &attempt.id])?;
+    // A new-test proposal attempt finishes only with a recorded focused
+    // result (#13203), so the cage audit is reached through the after phase
+    // with a result bound to this attempt, HEAD and the proposed file. The
+    // event stands in for the author's run; the placeholder below stays.
+    let written = fs::read_to_string(root.join(PROPOSED_FILE)).map_err(|e| e.to_string())?;
+    let test_name = written
+        .lines()
+        .skip_while(|line| line.trim() != "#[test]")
+        .find_map(|line| {
+            let name = line.trim().strip_prefix("fn ")?;
+            Some(name.split('(').next()?.trim().to_string())
+        })
+        .ok_or_else(|| format!("stub wrote no test function:\n{written}"))?;
+    let head = fixture_git_output(root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let result = serde_json::json!({
+        "schema_version": "0.1",
+        "kind": "focused_test_result",
+        "attempt_id": attempt.id,
+        "head": head,
+        "test_file": PROPOSED_FILE,
+        "libtest_events": [{"type": "test", "event": "ok", "name": test_name}],
+    });
+    // Outside the repository so the result is not an edit.
+    let result_path = root.with_file_name(format!(
+        "{}-result.json",
+        root.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("fixture")
+    ));
+    fs::write(&result_path, result.to_string())
+        .map_err(|error| format!("write {}: {error}", result_path.display()))?;
+    let root_arg = root.display().to_string();
+    let result_arg = result_path.display().to_string();
+    let continued = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--json",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt.id,
+            "--phase",
+            "after",
+            "--test-result",
+            &result_arg,
+        ],
+    )?;
+    let _ = fs::remove_file(&result_path);
     let text = combined(&continued);
     assert!(!text.contains("edit_cage_violation"), "{text}");
     let after = manifest(root, &attempt)?;

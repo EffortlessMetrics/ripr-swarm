@@ -771,7 +771,11 @@ fn stub_written_under_the_earlier_name_is_already_written() -> Result<(), String
     let preview: serde_json::Value =
         serde_json::from_slice(&preview.stdout).map_err(|e| e.to_string())?;
     assert_eq!(preview["state"], "ready");
-    assert_eq!(preview["grip_class"], "strongly_gripped");
+    // The earlier-named stub still holds its `todo!()` placeholders, which
+    // the oracle reader does not credit as an exact check (#14868), so the
+    // seam stays weakly gripped; the placement and replay claims hold.
+    assert_eq!(preview["grip_class"], "weakly_gripped");
+    assert_eq!(preview["already_present"], true);
     assert_eq!(preview["placement"]["file"], "tests/t.rs");
     assert!(preview["next_repair"].is_null(), "{preview}");
     let second = text(&repo.ripr(&stub_args)?);
@@ -780,6 +784,55 @@ fn stub_written_under_the_earlier_name_is_already_written() -> Result<(), String
     {
         return Err(format!(
             "the earlier-named stub must read as already written:\n{second}\n{after}"
+        ));
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("src/lib.rs")).map_err(|e| e.to_string())?,
+        NEW
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_scaffold_for_a_strongly_gripped_push_uses_the_integration_file() -> Result<(), String> {
+    // #13383: an exact contents check already grips the seam, so the kinded
+    // stub is an optional scaffold. It keeps the classified integration-test
+    // placement, admits no repair, and writes nothing into production source.
+    let repo = Repo::create(
+        OLD,
+        NEW,
+        "use fx::log_line;\n\n#[test]\nfn log_line_appends() {\n    let mut buf = Vec::new();\n    log_line(&mut buf, \"hi\");\n    assert_eq!(buf, vec![\"HI\".to_string()]);\n}\n",
+    )?;
+    let stub_args = [
+        "agent",
+        "stub",
+        "--root",
+        ".",
+        "--at",
+        "src/lib.rs:2",
+        "--kind",
+        "side_effect",
+    ];
+    let mut preview_args = stub_args.to_vec();
+    preview_args.push("--json");
+    let preview = repo.ripr(&preview_args)?;
+    if !preview.status.success() {
+        return Err(format!("the scaffold must preview:\n{}", text(&preview)));
+    }
+    let preview: serde_json::Value =
+        serde_json::from_slice(&preview.stdout).map_err(|e| e.to_string())?;
+    assert_eq!(preview["state"], "ready");
+    assert_eq!(preview["grip_class"], "strongly_gripped");
+    assert_eq!(preview["placement"]["file"], "tests/t.rs");
+    assert!(preview["next_repair"].is_null(), "{preview}");
+    let mut write_args = stub_args.to_vec();
+    write_args.push("--write");
+    let written = text(&repo.ripr(&write_args)?);
+    let test_file =
+        std::fs::read_to_string(repo.0.join("tests/t.rs")).map_err(|e| e.to_string())?;
+    if !test_file.contains("fn log_line_full_contents()") {
+        return Err(format!(
+            "the scaffold must land in the test file:\n{written}\n{test_file}"
         ));
     }
     assert_eq!(

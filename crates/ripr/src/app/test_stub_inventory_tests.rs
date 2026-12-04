@@ -53,7 +53,9 @@ impl Fixture {
                 finding.probe.family.as_str() == family && finding.class != ExposureClass::Exposed
             })
             .cloned()
-            .ok_or_else(|| format!("fixture produced no non-exposed {family} finding: {findings:?}"))
+            .ok_or_else(|| {
+                format!("fixture produced no non-exposed {family} finding: {findings:?}")
+            })
     }
 
     fn output(&self) -> Result<CheckOutput, String> {
