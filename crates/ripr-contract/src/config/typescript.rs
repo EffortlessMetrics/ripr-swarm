@@ -91,6 +91,90 @@ pub fn is_typescript_docs_site_path(path: &Path) -> bool {
         .any(|component| component.as_os_str().to_str() == Some("docs"))
 }
 
+/// Tools whose `<tool>.config.<ext>` file (and suffixed variants such as
+/// `vitest.config.e2e.ts`) configures a build, lint, format or test-runner
+/// process rather than shipping product behavior.
+const TYPESCRIPT_TOOL_CONFIG_STEMS: &[&str] = &[
+    "astro",
+    "ava",
+    "babel",
+    "commitlint",
+    "cypress",
+    "eslint",
+    "jest",
+    "lint-staged",
+    "next",
+    "nuxt",
+    "playwright",
+    "postcss",
+    "prettier",
+    "rolldown",
+    "rollup",
+    "rsbuild",
+    "rspack",
+    "stylelint",
+    "svelte",
+    "tailwind",
+    "tsdown",
+    "tsup",
+    "vite",
+    "vitest",
+    "webpack",
+];
+
+/// Tool config names that do not follow `<tool>.config.<ext>`: the
+/// `<tool>.conf.<ext>` runners, Vitest workspace files and script-form rc
+/// files. Each is matched as a whole-name prefix ending at a `.`.
+const TYPESCRIPT_TOOL_CONFIG_NAME_PREFIXES: &[&str] = &[
+    ".babelrc.",
+    ".eslintrc.",
+    ".mocharc.",
+    ".prettierrc.",
+    "karma.conf.",
+    "vitest.workspace.",
+    "wdio.conf.",
+];
+
+/// Whether a UTF-8 file name is a known tool configuration script.
+///
+/// `jest.config.ts`, `vitest.config.e2e.mts`, `.eslintrc.cjs` and
+/// `karma.conf.js` match. `config.ts`, `app.config.ts`, `jest.configuration.ts`,
+/// `jest.setup.ts` and `myjest.config.ts` are near-misses and stay ordinary
+/// source: only a listed tool name, as the whole stem before `.config.`, is a
+/// tool config.
+pub fn is_typescript_tool_config_name(name: &str) -> bool {
+    TYPESCRIPT_TOOL_CONFIG_STEMS.iter().any(|stem| {
+        name.strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with(".config."))
+    }) || TYPESCRIPT_TOOL_CONFIG_NAME_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a changed TypeScript/JavaScript file is a tool configuration
+/// script (#15947).
+///
+/// A runner or bundler loads such a file; no test imports it, so a changed
+/// field of `jest.config.ts` would otherwise read as product code with no
+/// test path. Like the docs-site rule this refuses the file as a finding
+/// subject only: the workspace walk keeps reading it, because alias and
+/// runner detection consume its text. A config that carries real, tested
+/// logic opts back in with `[languages.typescript] handwritten_files`.
+pub fn is_typescript_tool_config_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_typescript_tool_config_name)
+}
+
+/// Whether a TypeScript/JavaScript file is refused as a finding subject while
+/// staying in the workspace walk: a docs-site file or a tool configuration
+/// script. The diff loop, the pipeline's admitted-diff measure and repo-mode
+/// selection share this one answer; each applies the `handwritten_files`
+/// opt-in itself.
+pub fn is_typescript_non_product_path(path: &Path) -> bool {
+    is_typescript_docs_site_path(path) || is_typescript_tool_config_path(path)
+}
+
 /// Path-shaped TypeScript compiler reference-output trees.
 fn is_typescript_reference_output_path(path: &Path) -> bool {
     TYPESCRIPT_REFERENCE_OUTPUT_DIR_PAIRS
@@ -205,7 +289,16 @@ pub fn is_detectable_generated_typescript_path(path: &Path) -> bool {
 /// so the real functions would be dead code in a rust-only build. The
 /// exclusion authorities above stay real in every lane (#10730).
 #[cfg(any(feature = "lang-typescript", test))]
-pub const TYPESCRIPT_PROJECT_MARKERS: &[&str] = &["tsconfig.json", "jsconfig.json"];
+pub const TYPESCRIPT_PROJECT_MARKERS: &[&str] = &[
+    "tsconfig.json",
+    "jsconfig.json",
+    // A Deno project runs TypeScript natively and often has no `package.json`
+    // or `tsconfig.json` (#15623).
+    "deno.json",
+    "deno.jsonc",
+];
+/// Root directories that no-config detection searches for TypeScript
+/// source.
 #[cfg(any(feature = "lang-typescript", test))]
 pub const TYPESCRIPT_SOURCE_DIR_MARKERS: &[&str] = &["src", "tests"];
 
@@ -247,6 +340,8 @@ pub fn detect_javascript_led_root(root: &Path) -> bool {
 /// identity so they cannot drift from the detector.
 #[cfg(any(feature = "lang-typescript", test))]
 pub const JAVASCRIPT_LED_MANIFESTS: &[&str] = &["package.json"];
+/// Source directories that `detect_javascript_led_root` reads below a
+/// package-led root. Beside a `Cargo.toml`, only `src` counts.
 #[cfg(any(feature = "lang-typescript", test))]
 pub const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] = &["src", "test", "tests"];
 
@@ -267,6 +362,10 @@ pub fn javascript_led_source_dir_marker_name(name: &str) -> Option<&'static str>
     canonical_marker_name(JAVASCRIPT_LED_SOURCE_DIRS, name)
 }
 
+/// Whether a file name counts as package source for package-led detection:
+/// detectable TypeScript source or a non-generated JavaScript file, and in
+/// either case not a tooling config (a dotfile or a `*.config.*` name such as
+/// `eslint.config.js` or `vite.config.ts`).
 #[cfg(any(feature = "lang-typescript", test))]
 pub fn is_detectable_package_source_name(name: &str) -> bool {
     let is_javascript = Path::new(name)
@@ -343,9 +442,11 @@ pub const TYPESCRIPT_WORKSPACE_CONTAINERS: &[&str] = &["packages", "apps", "libs
 /// workspace container (`packages/*`, `apps/*`, `libs/*`, `libraries/*`):
 /// valibot keeps its sources in `library/`, remeda in `packages/remeda`.
 /// Each candidate directory is judged by the same presence-only markers as
-/// the root. Excluded, vendored and hidden directories never count, so a
-/// `node_modules` or `dist` tree cannot enable the adapter; `package.json`
-/// stays a non-marker (#10941).
+/// the root, and a container's package also by the package-led JavaScript
+/// rule (`detect_javascript_led_root`), which is how a JavaScript-only
+/// npm/yarn/pnpm workspace selects the adapter. Excluded, vendored and
+/// hidden directories never count, so a `node_modules` or `dist` tree cannot
+/// enable the adapter; `package.json` alone stays a non-marker (#10941).
 #[cfg(any(feature = "lang-typescript", test))]
 fn detect_nested_typescript_package(root: &Path) -> bool {
     child_directories(root).into_iter().any(|child| {
@@ -363,11 +464,95 @@ fn detect_nested_typescript_package(root: &Path) -> bool {
         if !is_source_dir && detect_typescript_package_root(&child, true) {
             return true;
         }
+        // A JavaScript workspace has no `tsconfig.json` and no `.ts` file:
+        // its packages are package-led roots (#11336), so each container
+        // child also gets that test. Only containers qualify; a `website/`
+        // or tooling directory with a manifest stays a non-marker (#10941).
         TYPESCRIPT_WORKSPACE_CONTAINERS.contains(&name)
-            && child_directories(&child)
-                .iter()
-                .any(|package| detect_typescript_package_root(package, true))
+            && child_directories(&child).iter().any(|package| {
+                detect_typescript_package_root(package, true) || detect_javascript_led_root(package)
+            })
     })
+}
+
+/// Which nested detection input a path below the root is.
+#[cfg(any(feature = "lang-typescript", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NestedDetectionInput {
+    /// A package's `tsconfig.json` or `jsconfig.json`.
+    ProjectMarker,
+    /// Detectable TypeScript source below a package's `src`/`tests`.
+    TypescriptSource,
+    /// A container package's `package.json`, or its JavaScript or TypeScript
+    /// source at the package root or below `src`/`test`/`tests`.
+    PackageLedPresence,
+}
+
+/// The path form of [`detect_nested_typescript_package`]: whether a file at
+/// these root-relative components is one of the inputs that function reads,
+/// so a file watcher reloads on exactly the paths that can change its answer
+/// (#15988). Names only; nothing is read, so a deleted file classifies like
+/// a created one. Root-level inputs are not this function's: it answers
+/// `None` for a path the root rules own.
+#[cfg(any(feature = "lang-typescript", test))]
+pub fn nested_typescript_detection_input<S: AsRef<str>>(
+    relative: &[S],
+) -> Option<NestedDetectionInput> {
+    let enters =
+        |name: &str| !name.starts_with('.') && !is_typescript_excluded_dir_everywhere(name);
+    let (child, below) = relative.split_first()?;
+    let child = child.as_ref();
+    if !enters(child) {
+        return None;
+    }
+    // `src`/`tests` are the root's own source markers: the root rules cover
+    // their source, so only their project marker counts here.
+    let source_dirs = typescript_source_dir_marker_name(child).is_none();
+    if let Some(input) = package_detection_input(below, source_dirs, false) {
+        return Some(input);
+    }
+    let (package, inside) = below.split_first()?;
+    if !TYPESCRIPT_WORKSPACE_CONTAINERS.contains(&child) || !enters(package.as_ref()) {
+        return None;
+    }
+    package_detection_input(inside, true, true)
+}
+
+/// The package-root tests of [`detect_nested_typescript_package`] over the
+/// components below one package root.
+#[cfg(any(feature = "lang-typescript", test))]
+fn package_detection_input<S: AsRef<str>>(
+    below: &[S],
+    source_dirs: bool,
+    javascript_led: bool,
+) -> Option<NestedDetectionInput> {
+    let enters = |name: &S| {
+        !name.as_ref().starts_with('.') && !is_typescript_excluded_dir_everywhere(name.as_ref())
+    };
+    let (file, directories) = below.split_last()?;
+    let file = file.as_ref();
+    let Some((marker, deeper)) = directories.split_first() else {
+        if typescript_project_marker_name(file).is_some() {
+            return Some(NestedDetectionInput::ProjectMarker);
+        }
+        return (javascript_led
+            && (javascript_led_manifest_name(file).is_some()
+                || is_detectable_package_source_name(file)))
+        .then_some(NestedDetectionInput::PackageLedPresence);
+    };
+    if !deeper.iter().all(enters) {
+        return None;
+    }
+    if source_dirs
+        && typescript_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_typescript_source_name(file)
+    {
+        return Some(NestedDetectionInput::TypescriptSource);
+    }
+    (javascript_led
+        && javascript_led_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_package_source_name(file))
+    .then_some(NestedDetectionInput::PackageLedPresence)
 }
 
 /// Immediate subdirectories of `dir` that a TypeScript walk would enter:
@@ -491,388 +676,4 @@ fn dir_contains_typescript_source(dir: &Path, skip_hidden: bool) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slash_separated_handwritten_typescript_path_is_still_admitted() {
-        let declared = ["a/b.ts".to_string()];
-        assert!(is_declared_handwritten_typescript_path(
-            &declared,
-            Path::new("a/b.ts")
-        ));
-        assert!(declared_typescript_handwritten_under(
-            &["pkg/gen/x.ts".to_string()],
-            Path::new("pkg/gen")
-        ));
-        assert!(!is_declared_handwritten_typescript_path(
-            &["A/B.ts".to_string()],
-            Path::new("a/b.ts")
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_literal_backslash_typescript_path_is_not_rewritten_to_slash() {
-        let declared = ["a/b.ts".to_string()];
-        assert!(
-            !is_declared_handwritten_typescript_path(&declared, Path::new("a\\b.ts")),
-            "Unix `\\` is a filename byte, so `a\\b.ts` must not match stored `a/b.ts`"
-        );
-        assert!(
-            !declared_typescript_handwritten_under(
-                &["pkg/gen/x.ts".to_string()],
-                Path::new("pkg\\gen")
-            ),
-            "Unix `pkg\\gen` is not a prefix of stored `pkg/gen/x.ts`"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_backslash_typescript_path_matches_slash_declaration() {
-        assert!(is_declared_handwritten_typescript_path(
-            &["a/b.ts".to_string()],
-            Path::new("a\\b.ts")
-        ));
-        assert!(declared_typescript_handwritten_under(
-            &["pkg/gen/x.ts".to_string()],
-            Path::new("pkg\\gen")
-        ));
-    }
-
-    #[test]
-    fn non_utf8_typescript_path_is_never_admitted_as_handwritten() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            let name = std::ffi::OsString::from_wide(&[
-                0x0061, 0x005C, 0xD800, 0x0062, 0x002E, 0x0074, 0x0073,
-            ]);
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            let path = Path::new(&name);
-            let lossy = path.to_string_lossy().replace('\\', "/");
-            assert!(!is_declared_handwritten_typescript_path(&[lossy], path));
-            assert!(!declared_typescript_handwritten_under(
-                &["a/b.ts".to_string()],
-                path
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::OsStr::from_bytes(b"a/\xFFb.ts");
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            let path = Path::new(name);
-            let lossy = path.to_string_lossy().replace('\\', "/");
-            assert!(
-                !is_declared_handwritten_typescript_path(&[lossy], path),
-                "lossy U+FFFD spelling must not admit a non-UTF-8 candidate"
-            );
-            assert!(!declared_typescript_handwritten_under(
-                &["a/b.ts".to_string()],
-                path
-            ));
-        }
-    }
-
-    #[test]
-    fn excluded_dirs_match_components_not_substrings() {
-        for path in [
-            "node_modules/left-pad/index.js",
-            "dist/bundle.js",
-            "build/out.ts",
-            "coverage/lcov-report/index.js",
-            "vendor/lib.ts",
-            "src/__generated__/types.ts",
-            "packages/app/dist/index.js",
-        ] {
-            assert!(
-                is_detectable_excluded_typescript_path(Path::new(path)),
-                "{path} is an excluded subtree"
-            );
-        }
-        for path in [
-            "src/ok.ts",
-            "src/build.ts",
-            "src/vendor.ts",
-            "src/coverage.ts",
-            "packages/app/src/index.tsx",
-            // A bare `baselines` directory is ordinary source; only the
-            // compiler's `baselines/reference` and `baselines/local` children
-            // are reference-output trees (#11984 item 2).
-            "src/baselines/foo.ts",
-            "src/reference/foo.ts",
-            "src/local/foo.ts",
-            "src/baselines/reference.ts",
-        ] {
-            assert!(
-                !is_detectable_excluded_typescript_path(Path::new(path)),
-                "{path} is ordinary source"
-            );
-        }
-        for path in [
-            "tests/baselines/reference/case.js",
-            "tests/baselines/local/case.js",
-            "src/tests/baselines/reference/nested.ts",
-            "src/__snapshots__/lib.test.ts.snap",
-            "packages/app/src/__snapshots__/a.ts.snap",
-        ] {
-            assert!(
-                is_detectable_excluded_typescript_path(Path::new(path)),
-                "{path} is a reference-output subtree"
-            );
-        }
-    }
-
-    #[test]
-    fn generated_names_match_the_dotted_family_only() {
-        for name in [
-            "cart.generated.ts",
-            "Button.generated.tsx",
-            "client.generated.js",
-            "view.generated.jsx",
-            "types.generated.d.ts",
-            "app.min.js",
-            "vendor.min.mjs",
-            "lib.min.cjs",
-        ] {
-            assert!(
-                is_detectable_generated_typescript_name(name),
-                "{name} is generated"
-            );
-        }
-        for name in [
-            "generated.ts",
-            "regenerated.ts",
-            "notgenerated.js",
-            "cart.ts",
-            "min.js",
-            ".min.js",
-            "admin.js",
-            "app.min.ts",
-            "app.minified.js",
-        ] {
-            assert!(
-                !is_detectable_generated_typescript_name(name),
-                "{name} is a near-miss"
-            );
-        }
-    }
-
-    #[test]
-    fn docs_site_directories_are_diff_excluded_but_near_misses_are_source() {
-        for path in [
-            "packages/docs/components/ecosystem.tsx",
-            "docs/theme/index.ts",
-        ] {
-            assert!(
-                is_typescript_docs_site_path(Path::new(path)),
-                "{path} is documentation-site source"
-            );
-        }
-        for path in [
-            "src/docs.ts",
-            "src/docs_helper/index.ts",
-            "packages/docs-core/src/a.ts",
-        ] {
-            assert!(
-                !is_typescript_docs_site_path(Path::new(path)),
-                "{path} is a near-miss and stays ordinary source"
-            );
-        }
-        // The walk keeps indexing `docs/`; only diff analysis excludes it.
-        assert!(!is_typescript_dir_pruned_from_discovery("docs"));
-        assert!(!is_detectable_excluded_typescript_path(Path::new(
-            "docs/theme/index.ts"
-        )));
-    }
-
-    #[test]
-    fn discovery_prunes_the_same_directories_the_diff_refuses() {
-        for name in TYPESCRIPT_EXCLUDED_DIRS {
-            assert!(is_typescript_dir_pruned_from_discovery(name));
-            assert!(is_typescript_excluded_dir_everywhere(name));
-        }
-        assert!(!is_typescript_dir_pruned_from_discovery("src"));
-        // Path-shaped reference-output trees must not exclude a bare
-        // `baselines`, `reference`, or `local` name: a real source directory
-        // can use those names (#11984 item 2).
-        for name in ["baselines", "reference", "local"] {
-            assert!(
-                !is_typescript_dir_pruned_from_discovery(name),
-                "{name} is too broad to prune by name"
-            );
-            assert!(!is_typescript_excluded_dir_everywhere(name));
-        }
-    }
-
-    fn detection_root(label: &str) -> Result<std::path::PathBuf, String> {
-        let root =
-            std::env::temp_dir().join(format!("ripr-ts-detect-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        Ok(root)
-    }
-
-    fn write(root: &Path, relative: &str) -> Result<(), String> {
-        let path = root.join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
-        }
-        std::fs::write(&path, "export {};\n").map_err(|err| format!("write: {err}"))
-    }
-
-    #[test]
-    fn detection_requires_a_marker_or_typescript_source() -> Result<(), String> {
-        let root = detection_root("shape")?;
-        assert!(!detect_typescript_project(&root), "empty root");
-        write(&root, "package.json")?;
-        assert!(
-            !detect_typescript_project(&root),
-            "package.json alone does not select the adapter"
-        );
-        write(&root, "tsconfig.json")?;
-        assert!(detect_typescript_project(&root), "tsconfig.json marker");
-        std::fs::remove_file(root.join("tsconfig.json")).map_err(|err| err.to_string())?;
-        for extension in ["tsx", "mts", "cts"] {
-            let file = format!("src/deep/app.{extension}");
-            write(&root, &file)?;
-            assert!(
-                detect_typescript_project(&root),
-                "nested {extension} source"
-            );
-            std::fs::remove_file(root.join(&file)).map_err(|err| err.to_string())?;
-            assert!(!detect_typescript_project(&root), "removed {extension}");
-        }
-        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())
-    }
-
-    /// A Rust crate's `tests/` holds Rust integration tests and fixtures, so
-    /// JavaScript there beside a `package.json` (wasm, napi, docs tooling) is
-    /// not the project's own source; `src/` and the root still count (#11418).
-    #[test]
-    fn rust_crate_fixture_javascript_does_not_select_the_adapter() -> Result<(), String> {
-        let root = detection_root("js-fixture-in-rust")?;
-        write(&root, "package.json")?;
-        write(&root, "Cargo.toml")?;
-        write(&root, "tests/fixtures/app/foo.js")?;
-        write(&root, "test/fixtures/bar.ts")?;
-        assert!(
-            !detect_typescript_project(&root),
-            "fixture JavaScript under tests/ beside Cargo.toml"
-        );
-        write(&root, "src/pricing.js")?;
-        assert!(
-            detect_typescript_project(&root),
-            "JavaScript under src/ beside Cargo.toml still counts"
-        );
-        std::fs::remove_file(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
-        std::fs::remove_file(root.join("src/pricing.js")).map_err(|err| err.to_string())?;
-        assert!(
-            detect_typescript_project(&root),
-            "the same tests/ JavaScript counts when there is no Cargo.toml"
-        );
-        Ok(())
-    }
-
-    /// #11336: a package-led root (manifest plus JavaScript/TypeScript source,
-    /// Cargo or Python project or not) selects the adapter; a manifest alone,
-    /// tooling config files, or excluded/generated JavaScript do not (#10941).
-    #[test]
-    fn javascript_led_roots_select_the_adapter() -> Result<(), String> {
-        let root = detection_root("js-led")?;
-        write(&root, "package.json")?;
-        assert!(!detect_typescript_project(&root), "manifest only");
-        write(&root, "node_modules/dep/index.js")?;
-        write(&root, "dist/bundle.js")?;
-        write(&root, "public/app.min.js")?;
-        assert!(
-            !detect_typescript_project(&root),
-            "excluded and generated JavaScript"
-        );
-        write(&root, "eslint.config.js")?;
-        write(&root, "webpack.config.mjs")?;
-        write(&root, ".eslintrc.cjs")?;
-        assert!(
-            !detect_typescript_project(&root),
-            "tooling config files are not source"
-        );
-        write(&root, "vite.config.ts")?;
-        write(&root, "jest.config.ts")?;
-        assert!(
-            !detect_typescript_project(&root),
-            "TypeScript tooling config is not source either"
-        );
-        write(&root, "index.js")?;
-        assert!(detect_typescript_project(&root), "root-level JavaScript");
-        write(&root, "Cargo.toml")?;
-        assert!(detect_typescript_project(&root), "polyglot Rust root");
-        std::fs::remove_file(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
-        write(&root, "pyproject.toml")?;
-        assert!(detect_typescript_project(&root), "polyglot Python root");
-        std::fs::remove_file(root.join("pyproject.toml")).map_err(|err| err.to_string())?;
-        std::fs::remove_file(root.join("index.js")).map_err(|err| err.to_string())?;
-        write(&root, "src.js")?;
-        assert!(
-            detect_typescript_project(&root),
-            "`src.js` is source, not rc"
-        );
-        std::fs::remove_file(root.join("src.js")).map_err(|err| err.to_string())?;
-        write(&root, "index.ts")?;
-        assert!(detect_typescript_project(&root), "root-level TypeScript");
-        std::fs::remove_file(root.join("index.ts")).map_err(|err| err.to_string())?;
-        write(&root, "test/unit.mjs")?;
-        assert!(detect_typescript_project(&root), "JavaScript under test/");
-        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())
-    }
-
-    /// #11419: package-led source-directory markers canonicalize with the
-    /// host path rule, like the manifest and the other marker names. On a
-    /// case-insensitive host (`Test`, `Src`) canonicalizes; on a
-    /// case-sensitive host only the canonical spelling does.
-    #[test]
-    fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
-        for dir in JAVASCRIPT_LED_SOURCE_DIRS {
-            assert_eq!(javascript_led_source_dir_marker_name(dir), Some(*dir));
-        }
-        assert_eq!(javascript_led_source_dir_marker_name("lib"), None);
-        let insensitive = crate::path_identity::host_paths_case_insensitive();
-        for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
-            assert_eq!(
-                javascript_led_source_dir_marker_name(spelling),
-                insensitive.then_some(canonical),
-                "{spelling} canonicalizes only on a case-insensitive host"
-            );
-        }
-        // Explicit-rule form discriminates on any host, mirroring the Python
-        // marker test: the exact pre-fix comparison rejected these outright.
-        for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
-            assert_eq!(
-                canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, spelling, true),
-                Some(canonical)
-            );
-            assert_eq!(
-                canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, spelling, false),
-                None
-            );
-        }
-        assert_eq!(
-            canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, "src", false),
-            Some("src")
-        );
-    }
-
-    #[test]
-    fn excluded_and_generated_source_does_not_enable_detection() -> Result<(), String> {
-        let root = detection_root("excluded")?;
-        write(&root, "src/vendor/lib.ts")?;
-        write(&root, "src/node_modules/pkg/index.ts")?;
-        write(&root, "src/api.generated.ts")?;
-        write(&root, "src/types.d.ts")?;
-        assert!(!detect_typescript_project(&root));
-        write(&root, "tests/cart.test.ts")?;
-        assert!(detect_typescript_project(&root), "harness sanity");
-        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())
-    }
-}
+mod tests;

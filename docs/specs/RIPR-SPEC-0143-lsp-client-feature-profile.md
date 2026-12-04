@@ -81,21 +81,41 @@ profile fields.
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and root `.git/HEAD` watchers register as a
+  root gap ledger and `.git/HEAD` watchers, plus `.git/reftable/tables.list`
+  in a primary reftable checkout, register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition. The same
-  registration carries one change-and-delete watcher for analyzed source
-  files (#14099): an event for a file that is not open and no longer holds
+  metacharacters), and are re-registered on every root transition. If the
+  initial Git format probe is inconclusive, each ordinary analysis attempt
+  can retry it. The primary stack has its own registration ID. If the client
+  rejects that registration, the ordinary watchers stay installed and the next
+  analysis attempts the missing registration again. Root transitions release
+  the registrations the client accepted. A stack
+  event refreshes when the active HEAD name or commit or the effective analysis
+  base changes, or when that identity cannot be read. Other diagnostic inputs
+  in the same notification retain their own refresh rules. The same
+  registration carries a change watcher for analyzed source files and a
+  delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
   the bytes the committed snapshot consumed (deleted, renamed away, or
   rewritten outside the editor) schedules one diagnostics refresh. For a
   Rust source the snapshot recorded as consumed, an event for unchanged
-  bytes schedules none. Other sources have no recorded bytes to compare:
-  they are covered only while they carry committed diagnostics, and a
-  Changed event for one always refreshes. The glob matches files, so a
-  folder deletion is covered only when the client reports the files (or the
-  folder itself) anyway. Test files the snapshot did not record as consumed
-  are not covered; clients without dynamic registration must refresh
+  bytes schedules none. Python, TypeScript, JavaScript and Perl sources
+  have no recorded bytes to compare, so a Changed event for one its
+  language adapter reads always refreshes, whether or not it carries
+  committed diagnostics: a clean file rewritten outside the editor must not
+  keep its clean result. "Reads" is the analysis pipeline's own rule:
+  generated names, `[languages.<lang>] excluded_file_patterns` and the
+  built-in dependency, environment and build directories are left out, and
+  a path declared in `[languages.<lang>] handwritten_files` is admitted
+  past the directory rule. Any other path without
+  recorded bytes is covered only while it carries committed diagnostics. A
+  test file that a committed
+  finding lists as a related test, but whose bytes the snapshot never
+  recorded, has nothing to compare either: a Changed event refreshes, and a
+  deletion refreshes once the file is confirmed gone. The delete watcher
+  covers folders, so a folder removed as one entry refreshes when it held a
+  committed source, a diagnostics file or a related test. Clients without
+  dynamic registration must refresh
   manually;
 - the session-configuration transport (RIPR-SPEC-0136).
 
@@ -291,10 +311,34 @@ and never the raw capability document or the client name.
   events refresh diagnostics over the wire.
 - `crates/ripr/src/lsp/watched_source_drift.rs::tests`
   — a rewritten or deleted committed source drifts, while unchanged bytes,
-  open documents, created files and paths outside the root do not (#14099).
+  open documents, created files and paths outside the root do not; a related
+  test with no captured bytes and a deleted folder covering committed files
+  drift too (#14099). A rewritten Python, TypeScript, JavaScript or Perl
+  source drifts without carrying diagnostics, except under dependency and
+  build directories.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_clean_source_refreshes_in_every_language`
+  — the real server refreshes on the watched-file event alone for a clean
+  Rust, Python and TypeScript source and then serves the findings a fresh
+  server serves.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::declared_handwritten_and_excluded_script_paths_follow_configuration`
+  — a declared-handwritten script source in an excluded directory drifts
+  and one matched by a configured exclusion glob does not; undeclared
+  neighbors keep the built-in answer.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes`
+  — the real server refreshes a declared-handwritten TypeScript source
+  under `dist/` on the watched-file event alone and then serves the
+  findings a fresh server serves.
 - `crates/ripr/tests/lsp_lifecycle.rs::deleting_an_unopened_file_outside_the_editor_retracts_its_diagnostics`
   — the real server retracts a deleted file's diagnostics from the
   watched-file event alone.
+- `crates/ripr/src/lsp/backend.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
+  — the related-test set that routes a watched-file event comes from the
+  committed snapshot's findings: a listed test refreshes, an unlisted one does
+  not.
+- `crates/ripr/tests/lsp_lifecycle.rs::deleting_a_folder_outside_the_editor_retracts_the_diagnostics_below_it`
+  — the real server retracts the diagnostics of a file below a folder that
+  was deleted as one entry, from the folder's watched-file event alone, and
+  not before the folder is gone.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers`
   — a root switch unregisters the old-root watchers and registers the new
   root.

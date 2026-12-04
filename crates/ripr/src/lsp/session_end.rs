@@ -15,6 +15,11 @@
 //! only cancels the active and pending tokens, so the analysis exits at its
 //! next checkpoint and its result is dropped fail-closed. It is idempotent
 //! and does not replace `shutdown`'s terminal diagnostics clear.
+//!
+//! The same signal releases handlers that are waiting for the client to
+//! answer a server-to-client request (#16091, [`SessionEnded`]): the answer
+//! can no longer arrive, and waiting out the request bound kept the exited
+//! process alive for about 28 s.
 
 use std::io;
 use std::pin::Pin;
@@ -25,6 +30,34 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 /// Cancels in-flight analysis because the session is ending.
 pub(super) type SessionEndHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Lets a handler that is waiting on the client learn that the session has
+/// ended (#16091). Once `exit` arrives or input ends, a server-to-client
+/// request can never be answered, and tower-lsp-server keeps the process
+/// alive until every in-flight handler returns, so a handler that waits out
+/// the full request bound holds the exited process open for that long.
+#[derive(Clone)]
+pub(super) struct SessionEnded(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Default for SessionEnded {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(false)))
+    }
+}
+
+impl SessionEnded {
+    /// Idempotent; wakes every current and future waiter.
+    pub(super) fn mark(&self) {
+        self.0.send_replace(true);
+    }
+
+    /// Resolves once the session has ended, immediately if it already has.
+    pub(super) async fn wait(&self) {
+        let mut ended = self.0.subscribe();
+        // The sender lives in `self`, so the channel cannot close first.
+        let _still_open = ended.wait_for(|ended| *ended).await;
+    }
+}
 
 /// Fires the hook once, however many session-end signals arrive.
 #[derive(Clone)]
@@ -96,108 +129,4 @@ impl<R: AsyncRead + Unpin> AsyncRead for EndOfInput<R> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicUsize;
-    use tokio::io::AsyncReadExt;
-
-    fn counting_end() -> (SessionEnd, Arc<AtomicUsize>) {
-        let count = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::clone(&count);
-        let end = SessionEnd::new(Arc::new(move || {
-            seen.fetch_add(1, Ordering::SeqCst);
-        }));
-        (end, count)
-    }
-
-    #[test]
-    fn signal_runs_the_hook_exactly_once() {
-        let (end, count) = counting_end();
-        end.signal();
-        end.clone().signal();
-        end.signal();
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn end_of_input_signals_only_after_the_last_byte() -> Result<(), String> {
-        let (end, count) = counting_end();
-        let mut reader = EndOfInput::new(&b"abc"[..], end);
-        let mut one = [0u8; 2];
-        let n = reader.read(&mut one).await.map_err(|e| e.to_string())?;
-        assert_eq!(&one[..n], b"ab");
-        assert_eq!(count.load(Ordering::SeqCst), 0, "data is not the end");
-        let n = reader.read(&mut one).await.map_err(|e| e.to_string())?;
-        assert_eq!(&one[..n], b"c");
-        assert_eq!(
-            count.load(Ordering::SeqCst),
-            0,
-            "the last bytes are not the end"
-        );
-        let n = reader.read(&mut one).await.map_err(|e| e.to_string())?;
-        assert_eq!(n, 0);
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        Ok(())
-    }
-
-    struct FailingReader;
-
-    impl AsyncRead for FailingReader {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::other("broken pipe")))
-        }
-    }
-
-    #[tokio::test]
-    async fn a_read_error_also_ends_the_session() {
-        let (end, count) = counting_end();
-        let mut reader = EndOfInput::new(FailingReader, end);
-        let mut byte = [0u8; 1];
-        let failure = reader.read(&mut byte).await;
-        assert_eq!(failure.map_err(|e| e.kind()), Err(io::ErrorKind::Other));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-    }
-
-    /// The `exit` notification reaches the hook through the real layer, even
-    /// though no `shutdown` handler ran; any other method does not.
-    #[tokio::test]
-    async fn the_exit_notification_signals_the_session_end() -> Result<(), String> {
-        use super::super::{RecordShutdownExit, ShutdownExitOrder};
-        use tower::Service;
-        use tower_lsp_server::jsonrpc::{Request, Response};
-
-        struct Ignore;
-        impl Service<Request> for Ignore {
-            type Response = Option<Response>;
-            type Error = std::convert::Infallible;
-            type Future = std::future::Ready<Result<Option<Response>, Self::Error>>;
-            fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-                Poll::Ready(Ok(()))
-            }
-            fn call(&mut self, _request: Request) -> Self::Future {
-                std::future::ready(Ok(None))
-            }
-        }
-
-        let (end, count) = counting_end();
-        let order = ShutdownExitOrder::default().ending_session_with(end);
-        let mut layer = RecordShutdownExit::new(Ignore, order);
-        for method in ["textDocument/didOpen", "shutdown"] {
-            layer
-                .call(Request::build(method.to_owned()).finish())
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        assert_eq!(count.load(Ordering::SeqCst), 0);
-        layer
-            .call(Request::build("exit".to_owned()).finish())
-            .await
-            .map_err(|e| e.to_string())?;
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        Ok(())
-    }
-}
+mod tests;

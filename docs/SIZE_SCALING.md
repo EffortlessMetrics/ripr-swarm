@@ -86,8 +86,8 @@ cargo xtask warm-ab --baseline <bin> --candidate <bin> --tree <checkout> --diff 
 
 It copies both binaries, gives each its own `RIPR_CACHE_DIR`, runs one cold
 check each to fill the caches, then `--runs` (default 3) warm checks alternating
-baseline and candidate, so a drifting runner touches both alike. Runner class
-and load cancel because the comparison is inside one job. It fails when:
+baseline and candidate. Both binaries use the same host, with the baseline first
+in each pair. Machine state and run order can still affect elapsed time. It fails when:
 
 - the candidate's median warm time is more than `--max-ratio` (default 1.5) times
   the baseline's and the difference is over a 2 s noise floor;
@@ -95,13 +95,18 @@ and load cancel because the comparison is inside one job. It fails when:
 - a run times out (10 minutes), ends on a signal, exits with a code other than
   0 or 1, or prints a report that is not JSON or has no `findings` array;
 - either binary reports no finding in any measured check (cold or warm) for
-  the pinned diff, so that side analyzed nothing. A one-sided empty report
-  fails even when the other side still finds something.
+  the pinned diff, leaving the gate without a nonempty report from that side.
 
 The report (`warm-ab-<pin>.{json,md}`) records both binaries' sha256, cold and
-warm milliseconds, finding counts, and whether the two findings reports are
-byte-identical. A difference is reported, not failed: the two are different
-builds.
+warm milliseconds, and each warm check's finding count and whole-stdout SHA-256
+in its side's `warm_reports`, in time-sample order. The count is the length of
+the emitted `findings` array. The check report's findings-array byte budget can
+make that count smaller than the analysis total in `summary.findings`. `all_warm_reports_identical`
+compares outputs within every timed pair. The v1 `findings_identical`, `findings`
+and `findings_sha256` fields describe only the last warm check on each side.
+The gate measures latency for the pinned input even when the builds return
+different results. Identical output alone does not establish identical internal
+work or explain a latency difference.
 
 `--control-slowdown <ratio>` (above 1.0, at most 10.0) is the negative control
 (#11876, #12244): after each candidate warm check the harness waits until the candidate's
@@ -117,7 +122,7 @@ so too), and no product code is touched. Never pass it in the nightly measuremen
 The nightly `warm-ab` job in `size-scaling.yml` runs
 `cargo xtask warm-ab --baseline-ref <ref> --candidate-ref <ref> --pins <id=commit,...> --external-pins <corpus ids>`,
 which builds the candidate release binary at the run's commit and the baseline at
-the newest first-parent commit at least 24 hours older (`baseline_ref` and
+the newest first-parent commit before the job’s 24-hours-ago cutoff (`baseline_ref` and
 `candidate_ref` override both for `workflow_dispatch`), makes a worktree and diff
 for each pin, and runs the A/B on two pins, each a fixed commit of this repository whose tree and diff do not
 drift with main, and on the external pins (#11876): `--external-pins rust-analyzer,tokio,servo` names entries of the
@@ -136,8 +141,8 @@ test on the #10489 shape (about 31 s against about 64 s).
 
 Not claimed: wall time only; a regression under the ratio or the noise floor
 passes; two pinned diffs of this repository and one pinned change for each external repository do not cover other shapes of change. The external pins have no recorded negative control yet; it is the same pre-fix `candidate_ref` dispatch, run after the step first lands. The default
-baseline is the newest first-parent commit at least 24 hours older than the
-candidate, so the detection window is a single night: if one nightly run is
+baseline comes from the candidate’s first-parent history, using the job clock
+for the 24-hours-ago cutoff, so the detection window is a single night: if one nightly run is
 missed, skipped or never acted on, the next baseline can be the regression
 itself and the gate compares it against itself. Scheduled and dispatched
 runs use separate concurrency groups so a manual dispatch cannot cancel the

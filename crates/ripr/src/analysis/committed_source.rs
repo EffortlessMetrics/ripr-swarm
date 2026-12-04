@@ -215,6 +215,7 @@ impl CommittedSourceOverlay {
         root == self.root || self.canonical_root.as_deref() == Some(root)
     }
 
+    #[cfg(any(test, feature = "lang-typescript"))]
     fn snapshot_inputs_differ_in(&self, root: &Path, directory: &Path) -> bool {
         if !self.serves(root) {
             return false;
@@ -356,6 +357,7 @@ pub(crate) fn ignored_authority_file_is_absent(root: &Path, relative: &Path) -> 
 /// (RIPR-SPEC-0258) in `directory` that differs from `HEAD`, or `directory`
 /// sits in an ignored directory. Without an overlay the working tree matches
 /// `HEAD` for every such file, so this is `false`.
+#[cfg(any(test, feature = "lang-typescript"))]
 pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
     CURRENT_OVERLAY.with(|slot| {
         slot.borrow()
@@ -387,6 +389,14 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
 /// `None` means "unknown", and the caller keeps the working-tree read it
 /// always did.
 pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
+    tracked_files_matching(root, |path| path.ends_with(".snap"))
+}
+
+/// Select tracked paths under this workspace using the same repository identity checks.
+pub(crate) fn tracked_files_matching(
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Option<HashSet<String>> {
     // An inherited repository selector would make `ls-files` answer for
     // another repository, and a `.git` entry that git does not accept as this
     // directory's own (a stub, a damaged one) would make it answer for a
@@ -428,7 +438,7 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     Some(
         tracked
             .into_iter()
-            .filter(|path| path.ends_with(".snap"))
+            .filter(|path| keep(path))
             .map(str::to_string)
             .collect(),
     )
@@ -438,9 +448,18 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    crate::analysis::input_boundary::observe_module_read(root, &root.join(relative), false);
+    read_selected_bytes(root, relative, |path| std::fs::read(path))
+}
+
+fn read_selected_bytes(
+    root: &Path,
+    relative: &Path,
+    read_worktree: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root.join(relative);
+    crate::analysis::input_boundary::observe_module_read(root, &path, false);
     match lookup(root, relative) {
-        CommittedSourceRead::Worktree => std::fs::read(root.join(relative)).map(Some),
+        CommittedSourceRead::Worktree => read_worktree(&path).map(Some),
         CommittedSourceRead::Committed(bytes) => Ok(Some(bytes)),
         CommittedSourceRead::AbsentAtHead => Ok(None),
     }
@@ -466,7 +485,9 @@ pub(crate) fn read_cargo_manifest(
             _ => {}
         }
     }
-    read_source_bytes(root, relative)
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_with_limit(path, crate::bounded_input::MAX_METADATA_TOML_BYTES)
+    })
 }
 
 pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
@@ -819,6 +840,14 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
+        // A bare repository resolves a base and then has no work tree to
+        // read status from. That state has its own next action (check out a
+        // work tree), not a probe failure to print raw (#14104).
+        if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
+            return Err(CoreError::repository_root_unusable(
+                crate::analysis::bare_repository_message(root),
+            ));
+        }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the
         // index itself is damaged earns rebuild advice; a permission, config
         // or revision failure keeps Git's reason alone, since deleting a valid

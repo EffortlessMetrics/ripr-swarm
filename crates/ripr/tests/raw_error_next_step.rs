@@ -2,6 +2,10 @@
 //! `--out`, agent verify, outcome and calibrate say what failed in user words,
 //! name the flag and path, and give the next step (#14313). No bare
 //! `os error N` tail and no serde struct names; exit codes stay `2`.
+//!
+//! A directory named where a file belongs is refused by the shared bounded
+//! reader and the atomic writer in one plain sentence on every platform
+//! (#14694), so commands without their own directory check inherit it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,8 +53,22 @@ fn run(dir: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|error| format!("run ripr {args:?}: {error}"))
 }
 
+/// Mirrors the product's human path rule on Windows: one `/` separator and
+/// no verbatim `\\?\` prefix. On Unix `\` is a filename character and the
+/// text is unchanged.
 fn slash(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
+    let text = path.display().to_string();
+    if !cfg!(windows) {
+        return text;
+    }
+    let unified = text.replace('\\', "/");
+    if let Some(rest) = unified.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = unified.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        unified
+    }
 }
 
 /// Exact stderr, exit 2, and the shared floor: no errno tail, no serde type.
@@ -201,4 +219,168 @@ fn directory_inputs_name_the_flag_and_the_file_to_pass() -> Result<(), String> {
     outcome?;
     calibrate?;
     repo_exposure
+}
+
+#[test]
+fn shared_reader_and_writer_name_a_directory_without_the_host_errno() -> Result<(), String> {
+    let dir = workspace("shared-dir")?;
+    fs::write(dir.join("art/empty.diff"), "").map_err(|error| format!("write diff: {error}"))?;
+    let context = assert_refusal(
+        &dir,
+        &[
+            "context",
+            "--diff",
+            "art/empty.diff",
+            "--from",
+            "art/adir",
+            "--at",
+            "src/lib.rs:1",
+        ],
+        "check artifact at art/adir could not be read: is a directory, not a file; pass the path of a file",
+    );
+    let queue = assert_refusal(
+        &dir,
+        &["swarm", "queue", "--gap-ledger", "art/adir"],
+        "swarm queue --gap-ledger art/adir is invalid: is a directory, not a file; pass the path of a file",
+    );
+    let packet = assert_refusal(
+        &dir,
+        &[
+            "agent",
+            "packet",
+            "--gap-ledger",
+            "art/adir",
+            "--gap-id",
+            "g1",
+            "--json",
+        ],
+        "agent packet --gap-ledger art/adir is invalid: is a directory, not a file; pass the path of a file",
+    );
+    let write = assert_refusal(
+        &dir,
+        &["feedback", "export", "--out", "art/adir"],
+        "failed to finalize usefulness-feedback join art/adir: the destination is a directory, not a file; pass a file path, such as one inside that directory",
+    );
+    let _ = fs::remove_dir_all(&dir);
+    context?;
+    queue?;
+    packet?;
+    write
+}
+
+#[test]
+fn context_from_a_missing_artifact_names_the_command_that_writes_it() -> Result<(), String> {
+    let dir = workspace("context-missing")?;
+    fs::write(dir.join("art/empty.diff"), "").map_err(|error| format!("write diff: {error}"))?;
+    let result = assert_refusal(
+        &dir,
+        &[
+            "context",
+            "--diff",
+            "art/empty.diff",
+            "--from",
+            "art/none.json",
+            "--at",
+            "src/lib.rs:1",
+        ],
+        "check artifact at art/none.json could not be read: not found; write it with `ripr check --write-artifact art/none.json` using this run's root, scope (--diff or --base) and analysis options, then rerun",
+    );
+    // Following the advice with this run's scope produces an artifact the
+    // same `context --from` call accepts: the retry gets past the artifact
+    // read and identity check to the finding lookup.
+    let recovered = (|| -> Result<(), String> {
+        let written = run(
+            &dir,
+            &[
+                "check",
+                "--diff",
+                "art/empty.diff",
+                "--write-artifact",
+                "art/none.json",
+            ],
+        )?;
+        if written.status.code() != Some(0) {
+            return Err(format!("check --write-artifact: {written:?}"));
+        }
+        let retry = run(
+            &dir,
+            &[
+                "context",
+                "--diff",
+                "art/empty.diff",
+                "--from",
+                "art/none.json",
+                "--at",
+                "src/lib.rs:1",
+            ],
+        )?;
+        let stderr = String::from_utf8_lossy(&retry.stderr);
+        if stderr.contains("check artifact at") || !stderr.contains("no finding matched") {
+            return Err(format!("retry did not reuse the artifact: {stderr}"));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    result?;
+    recovered
+}
+
+#[test]
+fn cache_export_missing_root_names_the_flag() -> Result<(), String> {
+    let dir = workspace("cache-root")?;
+    let result = assert_refusal(
+        &dir,
+        &["cache", "export", "--root", "nope", "--out", "fresh"],
+        "cache export root nope not found; pass the workspace root with --root",
+    );
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+#[test]
+fn outcome_snapshot_shape_refusals_name_the_snapshot_to_pass() -> Result<(), String> {
+    let dir = workspace("outcome-shape")?;
+    let seamless = assert_refusal(
+        &dir,
+        &[
+            "outcome",
+            "--before",
+            "art/file.json",
+            "--after",
+            "art/file.json",
+        ],
+        "static snapshot JSON is missing repo-exposure `seams` array or check-output `findings` array; regenerate it with the same command as the other snapshot, either `ripr check --format repo-exposure-json` or `ripr check --json`, so both sides use one format",
+    );
+    let partial_seam = fs::write(dir.join("art/seam.json"), "{\"seams\":[{\"seam_id\":\"x\"}]}\n")
+        .map_err(|error| format!("write seam: {error}"))
+        .and_then(|()| {
+            assert_refusal(
+                &dir,
+                &[
+                    "outcome",
+                    "--before",
+                    "art/seam.json",
+                    "--after",
+                    "art/seam.json",
+                ],
+                "repo exposure seam is missing string field `kind`; regenerate the snapshot with `ripr check --format repo-exposure-json`",
+            )
+        });
+    let malformed = fs::write(dir.join("art/broken.json"), "{\n")
+        .map_err(|error| format!("write broken: {error}"))
+        .and_then(|()| {
+            assert_refusal(
+                &dir,
+                &[
+                    "outcome",
+                    "--before",
+                    "art/broken.json",
+                    "--after",
+                    "art/broken.json",
+                ],
+                "before snapshot art/broken.json is not valid JSON: EOF while parsing an object at line 2 column 0; regenerate it with the same command as the other snapshot, either `ripr check --format repo-exposure-json` or `ripr check --json`, so both sides use one format",
+            )
+        });
+    let _ = fs::remove_dir_all(&dir);
+    seamless.and(partial_seam).and(malformed)
 }

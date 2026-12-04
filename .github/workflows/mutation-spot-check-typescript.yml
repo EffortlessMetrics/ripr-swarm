@@ -10,7 +10,9 @@ name: Mutation spot check (TypeScript)
 # request. Read-only: no secrets, nothing is published or pushed.
 #
 # STATUS: first hosted run 2026-11-08 installed and scored defu and ufo
-# (scule was dropped: its vitest crashes the Stryker runner). The receipt is
+# (scule was dropped: its vitest crashes the Stryker runner); eleven more
+# unjs packages were added for #13592. The raw Stryker reports are uploaded
+# with the receipt. The receipt is
 # advisory and its
 # `synthetic_diff_verdict` figures are never merged with the Rust span-join
 # figures.
@@ -64,7 +66,7 @@ jobs:
               && [ "$(git rev-parse HEAD)" = "$sha" ] \
               && npm install --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps \
               && npm install --no-save --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "@stryker-mutator/core@$stryker" "@stryker-mutator/vitest-runner@$stryker" \
-              && npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 2; } || rc=$?
+              && npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 4; } || rc=$?
             cd "$GITHUB_WORKSPACE"
             printf '%s\t%s\n' "$name" "$rc" >> "$status"
             if [ -f "$dir/reports/mutation/mutation.json" ]; then
@@ -80,7 +82,7 @@ jobs:
           set -uo pipefail
           reports="$GITHUB_WORKSPACE/target/ripr/reports"
           score_status="$reports/typescript-stryker-score-status.tsv"
-          mkdir -p "$reports/stryker-raw"
+          mkdir -p "$reports/stryker"
           : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' benchmarks/mutation_spot_check/corpus-typescript.json); do
             report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"
@@ -88,7 +90,7 @@ jobs:
             if [ ! -f "$report" ]; then
               score_rc=1
             else
-              cp "$report" "$reports/stryker-raw/$name.json"
+              cp "$report" "$reports/stryker/$name.json"
               cargo xtask mutation-spot-check --validate-stryker-report "$report" || score_rc=$?
             fi
             printf '%s\t%s\n' "$name" "$score_rc" >> "$score_status"
@@ -116,9 +118,10 @@ jobs:
           path: |
             target/ripr/reports/mutation-spot-check.json
             target/ripr/reports/mutation-spot-check.md
+            target/ripr/reports/mutation-spot-check-records.jsonl
             target/ripr/reports/typescript-stryker-status.tsv
             target/ripr/reports/typescript-stryker-score-status.tsv
-            target/ripr/reports/stryker-raw/*.json
+            target/ripr/reports/stryker/*.json
           if-no-files-found: error
 
       - name: Fail when the receipt is missing or a package failed

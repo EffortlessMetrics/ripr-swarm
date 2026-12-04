@@ -247,6 +247,8 @@ inspect list defined by a future implementation slice.
 
 ### Numerical and approximate assertions
 
+For the row-local rule and paired controls, see [tolerance-aware numerical discrimination](RIPR-SPEC-0457-tolerance-aware-numerical-discrimination.md).
+
 Exact and approximate observations remain **distinct facts**:
 
 | Observation | Required fields |

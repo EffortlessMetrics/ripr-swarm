@@ -488,19 +488,14 @@ fn run_ripr_check(
     let diff_arg = diff_path.display().to_string();
     let root_arg = command_root_arg(repo, &options.root);
     let timeout = Duration::from_secs(pr_evidence_timeout_secs()?);
-    let ripr_args = ripr_check_command_args(root_arg, options.base.clone(), diff_arg, timeout);
+    let ripr_args = ripr_check_command_args(root_arg, options.base.clone(), diff_arg);
     // The caller's preparer owns binary resolution: a failed resolution must
     // reach the evidence packet, not a silent env rebuild.
     let binary = binary.map_err(str::to_string)?;
     run_ripr_check_binary_with_env(binary, ripr_args, options, timeout, child_env)
 }
 
-fn ripr_check_command_args(
-    root: String,
-    base: String,
-    diff: String,
-    timeout: Duration,
-) -> Vec<String> {
+fn ripr_check_command_args(root: String, base: String, diff: String) -> Vec<String> {
     vec![
         "check".to_string(),
         "--root".to_string(),
@@ -511,11 +506,9 @@ fn ripr_check_command_args(
         diff,
         "--format".to_string(),
         "json".to_string(),
-        // `ripr check` has its own 600s default (`RIPR_CHECK_TIMEOUT`). Without
-        // this, CI's 3600s producer wrapper still loses to that inner budget
-        // and reports only truncated progress lines.
-        "--timeout".to_string(),
-        timeout.as_secs().to_string(),
+        // Do not pass the wrapper's timeout to `ripr check`: an explicit CLI
+        // timeout suppresses RIPR_CHECK_TIMEOUT, whose earlier deadline must
+        // emit its typed refusal before the wrapper kills the process (#14564).
     ]
 }
 
@@ -2042,21 +2035,15 @@ mod tests {
     }
 
     #[test]
-    fn ripr_pr_forwards_the_producer_timeout_to_check() {
+    fn ripr_check_lets_inner_deadline_precede_producer_wrapper() {
         let args = ripr_check_command_args(
             ".".to_string(),
             "origin/main".to_string(),
             "target/ripr/pr/pr.diff".to_string(),
-            Duration::from_hours(1),
         );
-        let timeout = args
-            .windows(2)
-            .find(|pair| pair[0] == "--timeout")
-            .map(|pair| pair[1].as_str());
-        assert_eq!(
-            timeout,
-            Some("3600"),
-            "producer budget must reach ripr check: {args:?}"
+        assert!(
+            !args.iter().any(|arg| arg == "--timeout"),
+            "an explicit outer wall-clock timeout must not mask the workflow's earlier inner deadline: {args:?}"
         );
         assert!(args.windows(2).any(|pair| pair == ["--format", "json"]));
     }
@@ -3198,6 +3185,168 @@ mod tests {
     #[cfg(not(windows))]
     fn sh_single_quote(value: &str) -> String {
         value.replace('\'', "'\\''")
+    }
+
+    /// The repository's own `ripr.toml` is the policy ripr applies to its
+    /// own PR evidence (#16130, public #1693/#1791). Drive the production
+    /// producer over a real mixed-language change: the committed policy must
+    /// analyze Rust plus preview TypeScript and Python to a complete outcome,
+    /// and each narrower policy must leave the omitted adapters as named
+    /// `language_adapter_unavailable` limitations.
+    #[test]
+    fn repository_language_policy_admits_real_mixed_language_change() -> Result<(), String> {
+        let _cwd_guard = crate::acquire_test_cwd_read_guard();
+        let policy = fs::read_to_string(repo_root()?.join("ripr.toml"))
+            .map_err(|error| format!("read repository language policy ripr.toml: {error}"))?;
+        // Use the binary the fixture owner built, which is the private
+        // default-feature build when RIPR_FIXTURE_BINARY_ISOLATE is set; the
+        // producer anchors its default path to the workspace root.
+        let binary = crate::reports::fixtures::ripr_fixture_binary()?;
+        let repo = temp_repo("ripr-pr-repository-language-policy")?;
+        let result = (|| {
+            run_git(&repo, &["init", "-q"])?;
+            run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
+            run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
+            write_repo_file(&repo, ".gitignore", "target/\n")?;
+            write_repo_file(
+                &repo,
+                "Cargo.toml",
+                "[package]\nname = \"mixed-policy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            for (path, text) in [
+                (
+                    "src/lib.rs",
+                    "pub fn eligible(value: i32) -> bool { value > 0 }\n",
+                ),
+                (
+                    "src/eligible.ts",
+                    "export function eligible(value: number): boolean { return value > 0; }\n",
+                ),
+                (
+                    "src/eligible.py",
+                    "def eligible(value):\n    return value > 0\n",
+                ),
+                (
+                    "tests/eligible.test.ts",
+                    "import { eligible } from '../src/eligible';\ntest('positive value is eligible', () => { expect(eligible(2)).toBe(true); });\n",
+                ),
+                (
+                    "tests/test_eligible.py",
+                    "from eligible import eligible\ndef test_positive_value():\n    assert eligible(2)\n",
+                ),
+            ] {
+                write_repo_file(&repo, path, text)?;
+            }
+            run_git(&repo, &["add", "."])?;
+            run_git(&repo, &["commit", "-q", "--no-gpg-sign", "-m", "initial"])?;
+            let base = run_git_output(&repo, &["rev-parse", "HEAD"])?
+                .trim()
+                .to_string();
+            for (path, text) in [
+                (
+                    "src/lib.rs",
+                    "pub fn eligible(value: i32) -> bool { value > 1 }\n",
+                ),
+                (
+                    "src/eligible.ts",
+                    "export function eligible(value: number): boolean { return value > 1; }\n",
+                ),
+                (
+                    "src/eligible.py",
+                    "def eligible(value):\n    return value > 1\n",
+                ),
+            ] {
+                write_repo_file(&repo, path, text)?;
+            }
+            for (config, omitted) in [
+                (policy.as_str(), &[][..]),
+                (
+                    "[languages]\nenabled = [\"rust\"]\n",
+                    &["python", "typescript"][..],
+                ),
+                (
+                    "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+                    &["python"][..],
+                ),
+            ] {
+                write_repo_file(&repo, "ripr.toml", config)?;
+                run_git(&repo, &["add", "."])?;
+                run_git(
+                    &repo,
+                    &["commit", "-q", "--no-gpg-sign", "-m", "policy case"],
+                )?;
+                let options = PrEvidenceOptions {
+                    root: ".".to_string(),
+                    base: base.clone(),
+                    head: run_git_output(&repo, &["rev-parse", "HEAD"])?
+                        .trim()
+                        .to_string(),
+                    check: false,
+                };
+                write_pr_evidence_with_preparer(
+                    &repo,
+                    &options,
+                    |_| Ok(binary.clone()),
+                    run_ripr_check,
+                )?;
+                let check: Value = serde_json::from_str(
+                    &fs::read_to_string(repo.join(PR_CHECK_JSON))
+                        .map_err(|error| format!("read {PR_CHECK_JSON}: {error}"))?,
+                )
+                .map_err(|error| format!("parse {PR_CHECK_JSON}: {error}"))?;
+                let outcome = &check["analysis_outcome"];
+                let complete = omitted.is_empty();
+                let languages = check["findings"]
+                    .as_array()
+                    .ok_or("check output has no findings array")?
+                    .iter()
+                    .map(|finding| {
+                        (
+                            finding["language"].as_str().unwrap_or("").to_string(),
+                            finding["language_status"].as_str().map(str::to_string),
+                        )
+                    })
+                    .collect::<BTreeSet<_>>();
+                if !languages.iter().any(|(language, _)| language == "rust") {
+                    return Err(format!(
+                        "{config:?}: real Rust finding missing: {languages:?}"
+                    ));
+                }
+                for language in ["typescript", "python"] {
+                    let analyzed = !omitted.contains(&language);
+                    let preview_finding =
+                        languages.contains(&(language.to_string(), Some("preview".to_string())));
+                    if preview_finding != analyzed {
+                        return Err(format!(
+                            "{config:?}: {language} preview finding present={preview_finding}, expected {analyzed}: {languages:?}"
+                        ));
+                    }
+                }
+                let unavailable = outcome["outcome"]["limitations"]
+                    .as_array()
+                    .ok_or("analysis outcome has no limitations array")?
+                    .iter()
+                    .filter(|limitation| limitation["kind"] == "language_adapter_unavailable")
+                    .filter_map(|limitation| limitation["bounded_detail"].as_str())
+                    .collect::<Vec<_>>();
+                if outcome["analysis_complete"].as_bool() != Some(complete)
+                    || unavailable.len() != omitted.len()
+                    || !omitted.iter().all(|language| {
+                        unavailable
+                            .iter()
+                            .any(|detail| detail.starts_with(&format!("{language} changed")))
+                    })
+                {
+                    return Err(format!(
+                        "{config:?}: expected complete={complete} with unavailable adapters {omitted:?}, got {outcome}"
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        let cleanup = fs::remove_dir_all(&repo)
+            .map_err(|error| format!("cleanup {}: {error}", repo.display()));
+        result.and(cleanup)
     }
 
     #[test]
