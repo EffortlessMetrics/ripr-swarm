@@ -913,8 +913,20 @@ impl<'index> EvidencePass<'index> {
 
     /// Remove target-bearing repair facts when publication-boundary recapture
     /// fails (#4292).
+    ///
+    /// Withdrawal must never raise a seam's class: clearing
+    /// `missing_discriminators` alone would turn an all-`Yes` seam held at
+    /// `WeaklyGripped` by a missing discriminator into `StronglyGripped`. The
+    /// stages read from a stale pass are not current either, so every stage
+    /// is demoted the same way an unverified property provider demotes them
+    /// (reach opaque, the rest unknown) and the seam classifies `Opaque`.
     pub(crate) fn withdraw_target_bearing_evidence(evidence: &mut [TestGripEvidence]) {
         for entry in evidence {
+            demote_stages_unverified(
+                entry,
+                FILESYSTEM_CURRENTNESS_WITHDRAWN.to_owned(),
+                FILESYSTEM_CURRENTNESS_WITHDRAWN,
+            );
             entry.related_tests = entry
                 .related_tests
                 .iter()
@@ -3240,8 +3252,31 @@ fn withhold_unverified_property_provider(
     else {
         return;
     };
-    evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, summary.clone());
-    // The replaced reach names the provider failure, not an earlier witness:
+    demote_stages_unverified(
+        evidence,
+        summary.clone(),
+        "Owner execution remains unverified after offline provider verification; inspect the reach limitation for its retained diagnosis and recovery.",
+    );
+    evidence.related_tests.clear();
+    evidence.observed_values.clear();
+    evidence.missing_discriminators.clear();
+    evidence.new_test_target = None;
+}
+
+/// Stage summary for evidence withdrawn because the pass's terminal
+/// filesystem recapture no longer matched its admitted paths (#4292).
+pub(crate) const FILESYSTEM_CURRENTNESS_WITHDRAWN: &str = "Evidence withdrawn: a file this analysis read changed before the pass finished, so its stages are not current; rerun ripr on a stable tree.";
+
+/// Demote all five stages to unverified: reach opaque with `reach_summary`,
+/// the rest unknown. Any opaque stage classifies the seam `Opaque`, so a
+/// demotion never raises a seam's class or leaves actionable credit.
+fn demote_stages_unverified(
+    evidence: &mut TestGripEvidence,
+    reach_summary: String,
+    downstream_summary: &str,
+) {
+    evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, reach_summary);
+    // The replaced reach names the new limitation, not an earlier witness:
     // a typed reach limit read from the old summary must not survive (#5492).
     evidence.unresolved_reach_limit = None;
     for stage in [
@@ -3250,16 +3285,8 @@ fn withhold_unverified_property_provider(
         &mut evidence.observe,
         &mut evidence.discriminate,
     ] {
-        *stage = StageEvidence::new(
-            StageState::Unknown,
-            Confidence::Low,
-            "Owner execution remains unverified after offline provider verification; inspect the reach limitation for its retained diagnosis and recovery.",
-        );
+        *stage = StageEvidence::new(StageState::Unknown, Confidence::Low, downstream_summary);
     }
-    evidence.related_tests.clear();
-    evidence.observed_values.clear();
-    evidence.missing_discriminators.clear();
-    evidence.new_test_target = None;
 }
 
 /// Reach evidence: does a related test call the seam's owner?
