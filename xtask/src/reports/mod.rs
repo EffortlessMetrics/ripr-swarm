@@ -15,6 +15,7 @@ mod eval_sweep_check;
 mod eval_sweep_refresh;
 mod eval_sweep_report;
 mod first_pr;
+mod fixture_workspace;
 mod fixtures;
 mod fv_scoreboard;
 mod index;

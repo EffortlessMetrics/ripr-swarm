@@ -1,7 +1,8 @@
 use super::actions::{SERVER_EXECUTED_COMMANDS, code_action_response, resolve_action};
 use super::backend::{
     Backend, RefreshLogSummary, WatchedFileChanges, deadline_exceeded_log_message,
-    refresh_completed_log_message, refresh_failed_log_message, workspace_input_path_is_relevant,
+    disclosed_staleness_reason, refresh_completed_log_message, refresh_failed_log_message,
+    workspace_input_path_is_relevant,
 };
 use super::capabilities::{
     ADVERTISED_CODE_ACTION_KINDS, WorkspaceRootResolution, initialize_result,
@@ -98,6 +99,7 @@ mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
+mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -603,6 +605,29 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "kind": 4,
             }),
         ])
+        // #15988: the detection inputs of packages below the root ride the
+        // same registration, so creations reach a client that matches bare
+        // string globs against absolute paths.
+        .chain(
+            [
+                "*/src/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
+                "*/tests/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/package.json",
+                "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            ]
+            .iter()
+            .filter(|_| cfg!(feature = "lang-typescript"))
+            .map(|relative| {
+                serde_json::json!({
+                    "globPattern": {"baseUri": root_uri.as_str(), "pattern": relative}
+                })
+            }),
+        )
         .collect::<Vec<_>>();
         if diagnostics["registerOptions"]["watchers"] != serde_json::json!(expected) {
             return Err(format!(
@@ -1134,6 +1159,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -5416,11 +5442,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -5879,6 +5905,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
                     crate::domain::Confidence::High,
                     "related test calls owner",
                 ),
+                unresolved_reach_limit: None,
                 activate: crate::domain::StageEvidence::new(
                     crate::domain::StageState::Yes,
                     crate::domain::Confidence::High,
@@ -6301,7 +6328,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6330,7 +6359,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -6547,6 +6578,240 @@ fn repair_start_is_inert_with_the_commit_step_while_production_is_uncommitted() 
     assert!(
         hover.contains("- repair (start here): `ripr agent repair ")
             && !hover.contains("commit first"),
+        "{hover}"
+    );
+    Ok(())
+}
+
+/// #16408: a deleted tracked file and a dirty file carrying an inline
+/// `#[cfg(test)]` module that is not this seam's target both make the repair
+/// start refuse, so the editor's inert start names both in its commit step.
+/// Running that commit restores the enabled start on the same snapshot.
+#[test]
+fn repair_start_commit_step_names_deleted_and_inline_test_files() -> Result<(), String> {
+    let fixture = unique_lsp_test_root("repair-start-deleted-inline")?;
+    let root = fixture.path().to_path_buf();
+    fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::create_dir_all(root.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(root.join("src/pricing.rs"), "pub fn discount() {}\n")
+        .map_err(|err| format!("write production: {err}"))?;
+    fs::write(root.join("src/old.rs"), "pub fn old() {}\n")
+        .map_err(|err| format!("write old: {err}"))?;
+    let other = "pub fn other() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::other(), 1);\n    }\n}\n";
+    fs::write(root.join("src/other.rs"), other).map_err(|err| format!("write other: {err}"))?;
+    fs::write(root.join("tests/pricing.rs"), "#[test]\nfn t() {}\n")
+        .map_err(|err| format!("write test: {err}"))?;
+    run_lsp_scope_git(&root, &["init", "-q"])?;
+    run_lsp_scope_git(&root, &["add", "-A"])?;
+    let commit_all = |message: &str| {
+        run_lsp_scope_git(
+            &root,
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qam",
+                message,
+            ],
+        )
+    };
+    commit_all("base")?;
+    fs::remove_file(root.join("src/old.rs")).map_err(|err| format!("delete old: {err}"))?;
+    fs::write(root.join("src/other.rs"), format!("{other}// edited\n"))
+        .map_err(|err| format!("dirty other: {err}"))?;
+
+    let seam = sample_classified_seam();
+    assert!(repair_packet_eligibility(&seam).eligible());
+    let diagnostic = diagnostic_for_classified_seam(&root, &seam)
+        .ok_or_else(|| "expected seam diagnostic".to_string())?;
+    let uri = crate::lsp::uri::file_uri_for_path(&root.join("src/pricing.rs"))?;
+    let mut snapshot = sample_analysis_snapshot(
+        root.clone(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.classified_seams = vec![seam];
+    let params =
+        code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic.clone()])?;
+    let commands = vscode_advertised_client_commands()?;
+    let borrowed = commands.iter().map(String::as_str).collect::<Vec<_>>();
+    let disabled_client = client_features_with_disabled_support(&borrowed)?;
+    let start_title = "Start repair: copy repair command";
+    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+    let commit = crate::app::commit_prerequisite_command(
+        &bound,
+        &["src/old.rs".to_string(), "src/other.rs".to_string()],
+    )
+    .ok_or("commit step for two files")?;
+
+    super::actions::forget_recent_premise();
+    let actions = code_action_response(&params, Some(&snapshot), &disabled_client);
+    let literals = code_action_literals(&actions)?;
+    let start = literals
+        .iter()
+        .find(|action| action.title == start_title)
+        .ok_or_else(|| format!("the inert start must be listed: {literals:?}"))?;
+    let reason = start
+        .disabled
+        .as_ref()
+        .map(|disabled| disabled.reason.as_str())
+        .ok_or_else(|| format!("the start must be disabled: {start:?}"))?;
+    assert!(
+        start.command.is_none() && reason.ends_with(&format!("Commit command: {commit}")),
+        "the commit names the deleted and the inline-test file: {start:?}"
+    );
+
+    commit_all("commit the premise")?;
+    super::actions::forget_recent_premise();
+    let actions = code_action_response(&params, Some(&snapshot), &disabled_client);
+    let literals = code_action_literals(&actions)?;
+    let start = literals
+        .iter()
+        .find(|action| action.title == start_title)
+        .ok_or_else(|| format!("the start must be listed: {literals:?}"))?;
+    assert!(
+        start.disabled.is_none() && start.command.is_some(),
+        "after the commit the start is enabled again: {start:?}"
+    );
+    Ok(())
+}
+
+/// #16381: a dirty production file whose name holds a line break can be named
+/// in no printed commit, and the repair start refuses until it is committed.
+/// The editor offers no start (enabled, inert or copied) and the hover says
+/// why without echoing the name. Committing the file restores the normal
+/// start on the same snapshot. Unix only: Windows file names cannot hold a
+/// line break.
+#[cfg(unix)]
+#[test]
+fn repair_start_is_withheld_while_a_line_break_named_file_is_uncommitted() -> Result<(), String> {
+    let fixture = unique_lsp_test_root("repair-start-line-break")?;
+    let root = fixture.path().to_path_buf();
+    let odd = "src/odd\nname.rs";
+    fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::create_dir_all(root.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(root.join("src/pricing.rs"), "pub fn discount() {}\n")
+        .map_err(|err| format!("write production: {err}"))?;
+    fs::write(root.join(odd), "pub fn odd() {}\n")
+        .map_err(|err| format!("write odd production: {err}"))?;
+    fs::write(root.join("tests/pricing.rs"), "#[test]\nfn t() {}\n")
+        .map_err(|err| format!("write test: {err}"))?;
+    run_lsp_scope_git(&root, &["init", "-q"])?;
+    run_lsp_scope_git(&root, &["add", "-A"])?;
+    let commit_all = |message: &str| {
+        run_lsp_scope_git(
+            &root,
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qam",
+                message,
+            ],
+        )
+    };
+    commit_all("base")?;
+    fs::write(root.join(odd), "pub fn odd() { let _ = 1; }\n")
+        .map_err(|err| format!("dirty odd production: {err}"))?;
+    // The hover sentence below is reachable only through the line-break
+    // refusal, so it also asserts that the fixture built a dirty odd name.
+
+    let seam = sample_classified_seam();
+    assert!(repair_packet_eligibility(&seam).eligible());
+    let diagnostic = diagnostic_for_classified_seam(&root, &seam)
+        .ok_or_else(|| "expected seam diagnostic".to_string())?;
+    let uri = crate::lsp::uri::file_uri_for_path(&root.join("src/pricing.rs"))?;
+    let mut snapshot = sample_analysis_snapshot(
+        root.clone(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.classified_seams = vec![seam.clone()];
+    let params =
+        code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic.clone()])?;
+    let commands = vscode_advertised_client_commands()?;
+    let borrowed = commands.iter().map(String::as_str).collect::<Vec<_>>();
+    let disabled_client = client_features_with_disabled_support(&borrowed)?;
+    let legacy_client = vscode_client_features()?;
+    let start_title = "Start repair: copy repair command";
+    let hover_for =
+        || match classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot)).contents {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            other => Err(format!("expected markdown hover, got {other:?}")),
+        };
+
+    // Dirty line-break name: no start for either client, packet kept.
+    for (case, client) in [("disabled", &disabled_client), ("legacy", &legacy_client)] {
+        super::actions::forget_recent_premise();
+        let actions = code_action_response(&params, Some(&snapshot), client);
+        let literals = code_action_literals(&actions)?;
+        assert!(
+            literals.iter().all(|action| action.title != start_title),
+            "{case}: no start may be offered: {literals:?}"
+        );
+        let listed = code_action_commands(&actions)?;
+        assert!(
+            listed.iter().all(|(_, command, arguments)| {
+                command != COPY_AGENT_REPAIR_COMMAND
+                    && !arguments.iter().any(|argument| {
+                        argument["command"]
+                            .as_str()
+                            .is_some_and(|value| value.starts_with("ripr agent repair"))
+                    })
+            }),
+            "{case}: no repair command may be copied: {listed:?}"
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|(_, command, _)| command == COPY_AGENT_PACKET_COMMAND),
+            "{case}: the rest of the agent loop stays: {listed:?}"
+        );
+    }
+    super::actions::forget_recent_premise();
+    let hover = hover_for()?;
+    assert!(
+        hover.contains(
+            "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
+        ),
+        "the hover must say why:\n{hover}"
+    );
+    assert!(
+        !hover.contains("ripr agent repair")
+            && !hover.contains("commit first")
+            && !hover.contains("odd")
+            && !hover.contains("name.rs"),
+        "the hover must print no start, commit or raw name:\n{hover}"
+    );
+
+    // Committed: the same snapshot offers the normal enabled start again.
+    commit_all("change")?;
+    super::actions::forget_recent_premise();
+    let restored = code_action_response(&params, Some(&snapshot), &disabled_client);
+    let literals = code_action_literals(&restored)?;
+    let start = literals
+        .iter()
+        .find(|action| action.title == start_title)
+        .ok_or_else(|| format!("the start must be listed again: {literals:?}"))?;
+    assert!(
+        start.disabled.is_none() && start.command.is_some(),
+        "{start:?}"
+    );
+    super::actions::forget_recent_premise();
+    let hover = hover_for()?;
+    assert!(
+        hover.contains("- repair (start here): `ripr agent repair ")
+            && !hover.contains("no start offered"),
         "{hover}"
     );
     Ok(())
@@ -9321,11 +9586,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -9363,7 +9628,7 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
 /// keeps the omission; a full (non-deferred) snapshot and an exposed
 /// finding never get the inert start.
 #[test]
-fn deferred_seam_snapshot_lists_an_inert_start_naming_the_full_refresh() -> Result<(), String> {
+fn snapshot_without_spot_inventory_lists_an_inert_start_naming_the_blocker() -> Result<(), String> {
     let finding = sample_finding();
     assert!(finding.is_candidate_actionable());
     let finding_diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
@@ -9465,17 +9730,77 @@ fn deferred_seam_snapshot_lists_an_inert_start_naming_the_full_refresh() -> Resu
 
     // Under a configuration whose full refresh builds no spots (the default
     // actionable profile, or spot diagnostics off) the refresh would not
-    // bring a start back, so none is promised.
-    let mut no_inventory = snapshot.clone();
-    no_inventory.seam_inventory_on_full_refresh = false;
-    let no_inventory_actions = code_action_response(&params, Some(&no_inventory), &disabled_client);
-    let no_inventory_literals = code_action_literals(&no_inventory_actions)?;
-    assert!(
-        no_inventory_literals
+    // bring a start back: the start names the setting instead, deferred or
+    // not. While a refresh runs (often the one a setting change started) the
+    // retained start says to wait instead.
+    for deferred in [true, false] {
+        let mut no_inventory = snapshot.clone();
+        no_inventory.seams_deferred = deferred;
+        no_inventory.seam_inventory_on_full_refresh = false;
+        let no_inventory_actions =
+            code_action_response(&params, Some(&no_inventory), &disabled_client);
+        let no_inventory_literals = code_action_literals(&no_inventory_actions)?;
+        let blocked = no_inventory_literals
             .iter()
-            .all(|action| action.title != start_title),
-        "{no_inventory_literals:?}"
-    );
+            .find(|action| action.title == start_title)
+            .ok_or_else(|| format!("the settings-blocked start: {no_inventory_literals:?}"))?;
+        assert!(blocked.command.is_none(), "{blocked:?}");
+        let blocked_data = blocked.data.as_ref().ok_or("blocked start data")?;
+        assert_eq!(
+            blocked_data["disabled_reason"],
+            "seam_inventory_not_enabled"
+        );
+        let reason = blocked
+            .disabled
+            .as_ref()
+            .map(|disabled| disabled.reason.as_str())
+            .unwrap_or_default();
+        // The full text is pinned: the VS Code e2e mocks this exact string.
+        assert_eq!(
+            reason,
+            "Your ripr settings skip repair spots, so there is no repair start here; set ripr.diagnosticProfile to \"full\" and ripr.seamDiagnostics to true in your editor settings (diagnostic_profile and seam_diagnostics under [lsp] in ripr.toml apply only where no editor setting overrides them, and \"rust\" must be enabled under [languages]), then run \"ripr: Refresh Full Analysis\"."
+        );
+        let mut retained = no_inventory_actions.clone();
+        super::actions::disable_retained_analysis_actions(
+            &mut retained,
+            &AnalysisHealth {
+                state: AnalysisAttemptState::Running,
+                ..AnalysisHealth::default()
+            },
+        );
+        let retained_literals = code_action_literals(&retained)?;
+        let retained_start = retained_literals
+            .iter()
+            .find(|action| action.title == start_title)
+            .ok_or("retained settings-blocked start")?;
+        let retained_data = retained_start.data.as_ref().ok_or("retained data")?;
+        assert_eq!(retained_data["disabled_reason"], "analysis_not_current");
+        // A client without disabled support keeps the legacy omission.
+        let legacy = code_action_commands(&code_action_response(
+            &params,
+            Some(&no_inventory),
+            &vscode_client_features()?,
+        ))?;
+        assert!(
+            legacy.iter().all(|(title, _, _)| title != start_title),
+            "{legacy:?}"
+        );
+        // A gap record in the same request carries its own repair-packet
+        // actions, so the finding adds no inert start beside them.
+        let mut gap_record = finding_diagnostic.clone();
+        gap_record.data = Some(serde_json::json!({ "gap_id": "gap:0011223344556677" }));
+        let with_gap = code_action_params(vec![finding_diagnostic.clone(), gap_record])?;
+        let with_gap_actions =
+            code_action_response(&with_gap, Some(&no_inventory), &disabled_client);
+        let with_gap_literals = code_action_literals(&with_gap_actions)?;
+        assert!(
+            with_gap_literals.iter().all(|action| action
+                .data
+                .as_ref()
+                .is_none_or(|data| data["disabled_reason"] != "seam_inventory_not_enabled")),
+            "{with_gap_literals:?}"
+        );
+    }
     // A non-Rust finding gets no spot start from a full refresh either.
     let mut python = snapshot.clone();
     python.findings[0].language = Some(crate::domain::LanguageId::Python);
@@ -12805,6 +13130,301 @@ fn framed_lsp_rejected_pulled_settings_warn_naming_each_key_and_accepted_values(
         .await;
         server_task.abort();
         outcome
+    })
+}
+
+/// #15312, push half: a client without `workspace/configuration` pushes its
+/// settings, and the push path ignores a malformed value. The rejection must
+/// reach the log and the screen with the key, the accepted values and the
+/// value received; a second typo in the same key warns again; a verbatim
+/// re-push does not; a payload that cannot carry a ripr section is reported
+/// instead of dropped.
+#[test]
+#[serial]
+fn framed_lsp_rejected_pushed_settings_warn_naming_key_and_accepted_values_per_mistake()
+-> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+
+    runtime.block_on(async {
+        let root = unique_lsp_test_root("framed-config-push-rejected")?;
+        let root_uri = file_uri_for_path(root.path())?;
+        let (client_io, server_io) = tokio::io::duplex(1024 * 1024);
+        let (mut client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let (service, socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let server_task = tokio::spawn(async move {
+            Server::new(server_read, server_write, socket)
+                .serve(service)
+                .await;
+        });
+        let outcome = tokio::time::timeout(std::time::Duration::from_mins(2), async {
+            write_lsp_message(
+                &mut client_write,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "processId": null,
+                        "rootUri": root_uri.as_str(),
+                        "capabilities": {}
+                    }
+                }),
+            )
+            .await?;
+            read_lsp_response(&mut client_read, 1).await?;
+            write_lsp_message(
+                &mut client_write,
+                serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+            )
+            .await?;
+            // The logged and shown copies of the next pushed-settings warning.
+            async fn pushed_warning(
+                client_read: &mut (impl tokio::io::AsyncRead + Unpin),
+            ) -> Result<[String; 2], String> {
+                let mut logged = None;
+                let mut shown = None;
+                loop {
+                    if let (Some(logged), Some(shown)) = (&logged, &shown) {
+                        return Ok([String::clone(logged), String::clone(shown)]);
+                    }
+                    let message = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        read_lsp_message(client_read),
+                    )
+                    .await
+                    .map_err(|elapsed| {
+                        format!(
+                            "no pushed-settings warning arrived ({elapsed}): logged={logged:?} shown={shown:?}"
+                        )
+                    })??;
+                    let text = message["params"]["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    if !text.contains("ignored pushed ripr settings") {
+                        continue;
+                    }
+                    match message["method"].as_str() {
+                        Some("window/logMessage") => logged = Some(text),
+                        Some("window/showMessage") => shown = Some(text),
+                        _ => {}
+                    }
+                }
+            }
+            let push = |settings: serde_json::Value| {
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "workspace/didChangeConfiguration",
+                    "params": {"settings": settings}
+                })
+            };
+            let require_texts = |texts: &[String; 2], needles: &[&str]| {
+                for text in texts {
+                    for needle in needles {
+                        if !text.contains(needle) {
+                            return Err(format!("warning must contain {needle}: {text}"));
+                        }
+                    }
+                }
+                Ok::<(), String>(())
+            };
+
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "depe", "unrelatedKey": 1}})),
+            )
+            .await?;
+            let first = pushed_warning(&mut client_read).await?;
+            require_texts(
+                &first,
+                &[
+                    "`checkMode`",
+                    "\"instant\", \"draft\", \"fast\", \"deep\" or \"ready\"",
+                    "got \"depe\"",
+                    "keeps its repository or default value",
+                ],
+            )?;
+            if first.iter().any(|text| {
+                text.contains("unrelatedKey") || text.contains("initializationOption")
+            }) {
+                return Err(format!("wrong subject in the pushed warning: {first:?}"));
+            }
+
+            // A second typo in the same key is a new mistake and warns again.
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "deeep"}})),
+            )
+            .await?;
+            let second = pushed_warning(&mut client_read).await?;
+            require_texts(&second, &["`checkMode`", "got \"deeep\""])?;
+
+            // A verbatim re-push of the unrepaired mistake is not shown again:
+            // the next warning the client reads is the shape one below. A
+            // payload that cannot carry a ripr section is reported.
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "deeep"}})),
+            )
+            .await?;
+            write_lsp_message(&mut client_write, push(serde_json::json!("instant"))).await?;
+            let shape = pushed_warning(&mut client_read).await?;
+            require_texts(
+                &shape,
+                &["must be an object of ripr settings", "got \"instant\""],
+            )?;
+            if shape.iter().any(|text| text.contains("deeep")) {
+                return Err(format!("the verbatim re-push must not warn again: {shape:?}"));
+            }
+
+            // The unrepaired mistake stays in force through a push of
+            // another server's settings, so re-pushing it verbatim afterwards
+            // is still not shown: the next warning is the array shape.
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"editor": {"formatOnSave": true}})),
+            )
+            .await?;
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "deeep"}})),
+            )
+            .await?;
+            write_lsp_message(&mut client_write, push(serde_json::json!(["a"]))).await?;
+            let still_retained = pushed_warning(&mut client_read).await?;
+            require_texts(&still_retained, &["must be an object of ripr settings"])?;
+            if still_retained.iter().any(|text| text.contains("deeep")) {
+                return Err(format!(
+                    "a retained mistake must not warn again after an unrelated push: {still_retained:?}"
+                ));
+            }
+
+            // A repair clears the mistake from the retained layer, so making
+            // it again warns again.
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "fast"}})),
+            )
+            .await?;
+            write_lsp_message(
+                &mut client_write,
+                push(serde_json::json!({"ripr": {"checkMode": "deeep"}})),
+            )
+            .await?;
+            let again = pushed_warning(&mut client_read).await?;
+            require_texts(&again, &["`checkMode`", "got \"deeep\""])?;
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|elapsed| format!("pushed-settings sequence did not finish ({elapsed})"))
+        .and_then(|outcome| outcome);
+        server_task.abort();
+        outcome
+    })
+}
+
+#[test]
+#[serial]
+fn pushed_settings_commit_before_their_warning_waits_on_a_wedged_client() -> Result<(), String> {
+    // #15312 review: a push commits its settings before it awaits warning
+    // egress. If the warning went first, an older invalid push suspended on
+    // a slow client could resume after a newer repair of the same key and
+    // overwrite it. Hold the capacity-1 client channel full with the peer
+    // socket undriven, then require each blocked push to have already
+    // committed its value.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        use tower::Service as _;
+        let root = unique_lsp_test_root("pushed-settings-wedged-egress")?;
+        let (mut service, _socket) = build_service(
+            PathBuf::from("."),
+            super::transport_bounds::CLIENT_REQUEST_TIMEOUT,
+        );
+        // Initialize through the service so client deliveries are no longer
+        // suppressed and reach the real capacity-1 channel.
+        let initialized = tower::ServiceExt::ready(&mut service)
+            .await
+            .map_err(|err| format!("service never became ready: {err:?}"))?
+            .call(
+                tower_lsp_server::jsonrpc::Request::build("initialize")
+                    .params(
+                        serde_json::to_value(initialize_params(
+                            None,
+                            Some(file_uri_for_path(root.path())?),
+                        ))
+                        .map_err(|err| format!("initialize params serialize failed: {err}"))?,
+                    )
+                    .id(1)
+                    .finish(),
+            )
+            .await
+            .map_err(|err| format!("initialize failed: {err:?}"))?;
+        if initialized
+            .as_ref()
+            .and_then(|response| response.error())
+            .is_some()
+        {
+            return Err("initialize must succeed".to_string());
+        }
+        let backend = service.inner();
+        let held = |backend: &Backend| {
+            backend
+                .analysis_config()
+                .and_then(|config| config.session_options)
+                .and_then(|options| options.get("checkMode").cloned())
+        };
+        // Each invalid push warns; push distinct invalid values until one
+        // blocks on egress. Every push, blocked or not, must already hold
+        // its own value.
+        let mut blocked = false;
+        for attempt in 0..16 {
+            let value = format!("wedged-{attempt}");
+            let finished = tokio::time::timeout(
+                Duration::from_secs(5),
+                backend.apply_session_configuration_change_for_test(
+                    &serde_json::json!({"ripr": {"checkMode": value}}),
+                ),
+            )
+            .await
+            .is_ok();
+            if held(backend) != Some(serde_json::json!(value)) {
+                return Err(format!(
+                    "push {attempt} must commit `{value}` before awaiting client egress; held {:?}",
+                    held(backend)
+                ));
+            }
+            if !finished {
+                blocked = true;
+                break;
+            }
+        }
+        if !blocked {
+            return Err("the undriven client channel never filled".to_string());
+        }
+        // A newer valid push of the same key also commits while the client
+        // stays wedged.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            backend.apply_session_configuration_change_for_test(
+                &serde_json::json!({"ripr": {"checkMode": "fast"}}),
+            ),
+        )
+        .await;
+        if held(backend) != Some(serde_json::json!("fast")) {
+            return Err(format!(
+                "the repair must be committed: held {:?}",
+                held(backend)
+            ));
+        }
+        Ok(())
     })
 }
 
@@ -18053,6 +18673,7 @@ pub(super) fn sample_finding() -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -18134,6 +18755,7 @@ fn sample_classified_seam() -> crate::analysis::ClassifiedSeam {
                 Confidence::High,
                 "related test calls owner",
             ),
+            unresolved_reach_limit: None,
             activate: StageEvidence::new(StageState::Yes, Confidence::High, "test reaches branch"),
             propagate: StageEvidence::new(StageState::Yes, Confidence::Medium, "return value sink"),
             observe: StageEvidence::new(StageState::Yes, Confidence::Medium, "exact assertion"),
@@ -18190,6 +18812,7 @@ fn sample_side_effect_seam_without_related_tests() -> crate::analysis::Classifie
             seam_id,
             related_tests: Vec::new(),
             reach: StageEvidence::new(StageState::No, Confidence::Low, "no related test"),
+            unresolved_reach_limit: None,
             activate: StageEvidence::new(StageState::No, Confidence::Low, "no activation value"),
             propagate: StageEvidence::new(StageState::Unknown, Confidence::Low, "unknown sink"),
             observe: StageEvidence::new(StageState::No, Confidence::Low, "no observer"),
@@ -19761,12 +20384,19 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         {
             return Err("expected the delivered warning severity".to_string());
         }
-        if served[0].code
-            != Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE.to_string(),
-            ))
-        {
-            return Err("expected the governed scope code delivered".to_string());
+        let Some(tower_lsp_server::ls_types::NumberOrString::String(code)) = &served[0].code else {
+            return Err("expected a string code for catalog lookup".to_string());
+        };
+        if code != super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE {
+            return Err(format!("expected the governed scope code, got {code}"));
+        }
+        let catalog = super::diagnostic_catalog::metadata_for(code)
+            .ok_or_else(|| format!("missing catalog entry for {code}"))?;
+        if catalog.default_severity != super::diagnostic_catalog::CatalogDefaultSeverity::Warning {
+            return Err(format!(
+                "catalog severity for {code} must match the delivered warning, got {:?}",
+                catalog.default_severity
+            ));
         }
         if !served[0].message.contains("diff_scope_oversized") {
             return Err("expected the delivered guard message".to_string());
@@ -24241,6 +24871,112 @@ fn work_done_progress_no_traffic_when_root_or_config_unavailable_before_start() 
 }
 
 #[test]
+fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String> {
+    // #16548: `ripr.refresh` arriving while a `workspace/configuration` pull
+    // is unanswered used to start under the previous settings; the pull then
+    // invalidated that run and replaced it with a deferred-seam one. The
+    // command now reaches the scheduler only once the pull has settled.
+    work_done_progress_runtime()?.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns on
+        // scheduler acceptance (#8733) instead of running an analysis whose
+        // client requests nobody answers in this harness.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        let refresh = backend.execute_command(ExecuteCommandParams {
+            command: REFRESH_COMMAND.to_string(),
+            arguments: vec![],
+            work_done_progress_params: Default::default(),
+        });
+        tokio::pin!(refresh);
+        if tokio::time::timeout(Duration::from_millis(200), &mut refresh)
+            .await
+            .is_ok()
+        {
+            return Err("the refresh answered while the settings pull was unresolved".to_string());
+        }
+        let requested = || {
+            backend
+                .refresh_scheduler_for_test()
+                .telemetry()
+                .explicit_refresh_requests
+        };
+        if requested() != 0 {
+            return Err("the refresh reached the scheduler before the pull settled".to_string());
+        }
+
+        backend.set_config_pull_state_for_test(super::state::ConfigPullState::Applied);
+        // Shorter than the five-second bound, so the settled state and not
+        // the bound is what released the refresh.
+        tokio::time::timeout(Duration::from_secs(3), &mut refresh)
+            .await
+            .map_err(|elapsed| {
+                format!("the refresh did not answer after the pull settled: {elapsed}")
+            })?
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+        if requested() != 1 {
+            return Err(format!(
+                "the settled pull must release exactly one refresh request, saw {}",
+                requested()
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_refresh_does_not_wait_out_an_unanswered_settings_pull() -> Result<(), String> {
+    // The wait is bounded: a client that never answers the pull must not
+    // make the refresh gesture look dead (#8733). Paused time makes the
+    // bound elapse without a real delay.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns
+        // without running an analysis under the paused clock.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        backend
+            .execute_command(ExecuteCommandParams {
+                command: REFRESH_COMMAND.to_string(),
+                arguments: vec![],
+                work_done_progress_params: Default::default(),
+            })
+            .await
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+
+        let requested = backend
+            .refresh_scheduler_for_test()
+            .telemetry()
+            .explicit_refresh_requests;
+        if requested != 1 {
+            return Err(format!(
+                "an unanswered pull must still let the refresh through once, saw {requested}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn explicit_refresh_returns_once_the_scheduler_accepts_a_queued_request() -> Result<(), String> {
     // #8733: a refresh that finds work active used to park until the
     // scheduler went fully idle, so the `ripr.refresh` executeCommand
@@ -24891,6 +25627,33 @@ struct QuarantineFixture {
     uri_b: tower_lsp_server::ls_types::Uri,
 }
 
+/// Give a fixture its own repository with a local `main`, so the opening
+/// refresh resolves a base without inheriting whichever checkout encloses the
+/// temp directory. Under `TMPDIR=target` in a shallow CI checkout with no base
+/// branch, that refresh failed as `base_unresolvable` and the failure marker
+/// replaced the cause under test (#16104).
+fn init_fixture_repository(root: &Path) -> Result<(), String> {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=ripr",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ][..],
+    ] {
+        run_lsp_scope_git(root, args)?;
+    }
+    Ok(())
+}
+
 fn quarantine_fixture(name: &str) -> Result<QuarantineFixture, String> {
     let temp = unique_lsp_test_root(name)?;
     let root = temp.path().to_path_buf();
@@ -25525,6 +26288,104 @@ async fn external_rewrite_reloaded_into_a_buffer_is_analyzed_without_a_save() ->
 }
 
 #[tokio::test]
+async fn out_of_root_document_names_the_root_instead_of_save_then_refresh() -> Result<(), String> {
+    // A document from a second repository (outside the selected root) can
+    // never get an analyzed baseline: analysis covers only the selected
+    // root, so "save the file, then refresh" is a route that cannot work.
+    // The served marker must name the out-of-root cause and its route, while
+    // a never-analyzed file inside the root keeps the save-then-refresh route.
+    let fixture = quarantine_fixture("out-of-root-marker")?;
+    init_fixture_repository(&fixture.root)?;
+    let other = unique_lsp_test_root("out-of-root-marker-other")?;
+    let other_file = other.path().join("lib.rs");
+    std::fs::write(&other_file, QUARANTINE_TEXT_B)
+        .map_err(|err| format!("write other file failed: {err}"))?;
+    let (service, socket) = LspService::new(|client| Backend::new(client, fixture.root.clone()));
+    drop(socket);
+    let backend = service.inner();
+    backend
+        .initialize(initialize_params(
+            None,
+            Some(
+                file_uri_for_path(&fixture.root)
+                    .map_err(|err| format!("root URI failed: {err}"))?,
+            ),
+        ))
+        .await
+        .map_err(|err| format!("initialize failed: {err}"))?;
+    let outside = file_uri_for_path(&other_file).map_err(|err| format!("URI failed: {err}"))?;
+    let inside = file_uri_for_path(&fixture.root.join("src").join("new_file.rs"))
+        .map_err(|err| format!("new file URI failed: {err}"))?;
+    backend
+        .did_open(quarantine_open_params(&outside, QUARANTINE_TEXT_B))
+        .await;
+    backend
+        .did_open(quarantine_open_params(&inside, QUARANTINE_TEXT_A))
+        .await;
+    commit_quarantine_snapshot(backend, &fixture, QUARANTINE_TEXT_A)?;
+    match backend.document_quarantine(&outside) {
+        Some((_, DocumentStalenessReason::OutsideAnalyzedRoot)) => {}
+        other => {
+            return Err(format!(
+                "outside document must disclose out-of-root, got {other:?}"
+            ));
+        }
+    }
+    match backend.document_quarantine(&inside) {
+        Some((_, DocumentStalenessReason::NoAnalyzedSavedContent)) => {}
+        other => return Err(format!("inside new file keeps its reason, got {other:?}")),
+    }
+    let report = pull_document_json(backend, &outside, None).await?;
+    let marker = &report["items"][0];
+    let message = marker["message"].as_str().unwrap_or_default();
+    if marker["data"]["reason"] != "outside_analyzed_root"
+        || marker["data"]["recovery"] != "open_repository_in_own_session"
+        || !message.contains("outside the analyzed workspace root")
+        || !message.contains("open this file's repository in its own editor window or session")
+        || message.contains("Save the file")
+        || message.contains("no analyzed baseline")
+    {
+        return Err(format!(
+            "out-of-root marker must name the root route: {report}"
+        ));
+    }
+    if !report["resultId"]
+        .as_str()
+        .is_some_and(|id| id.ends_with(":outside_analyzed_root:quarantined"))
+    {
+        return Err(format!(
+            "out-of-root result id must carry its reason: {report}"
+        ));
+    }
+    let inside_report = pull_document_json(backend, &inside, None).await?;
+    if inside_report["items"][0]["data"]["reason"] != "no_analyzed_saved_content"
+        || inside_report["items"][0]["data"]["recovery"] != "save_then_refresh"
+    {
+        return Err(format!(
+            "inside new file keeps save-then-refresh: {inside_report}"
+        ));
+    }
+    // #15462 review: workspace status (read by agents and MCP) discloses the
+    // same reason as the pull marker, not the stored save-then-refresh one.
+    let status = workspace_status_json(backend).await?;
+    for (uri, expected) in [
+        (&outside, "outside_analyzed_root"),
+        (&inside, "no_analyzed_saved_content"),
+    ] {
+        let entry = open_document_entry(&status, uri.as_str())?;
+        if entry
+            .get("staleness_reason")
+            .and_then(serde_json::Value::as_str)
+            != Some(expected)
+        {
+            return Err(format!("status must disclose {expected}: {entry}"));
+        }
+    }
+    drop(other);
+    Ok(())
+}
+
+#[tokio::test]
 async fn hover_without_evidence_routes_an_unanalyzed_file_to_refresh() -> Result<(), String> {
     // A document with no analyzed saved content (here a new file that is
     // not on disk yet, so no refresh can record a baseline for it) is
@@ -25586,6 +26447,7 @@ async fn unanalyzed_hover_text(
     commit_snapshot: bool,
 ) -> Result<String, String> {
     let fixture = quarantine_fixture(name)?;
+    init_fixture_repository(&fixture.root)?;
     let (service, socket) = LspService::new(|client| Backend::new(client, fixture.root.clone()));
     drop(socket);
     let backend = service.inner();
@@ -25617,6 +26479,15 @@ async fn unanalyzed_hover_text(
     }
     if !settled {
         return Err("the opening refresh did not settle".to_string());
+    }
+    // The untouched-state case reads whatever the opening refresh left, so a
+    // failed opening refresh would turn it into the failed case (#16104).
+    if state.is_none() && backend.analysis_attempt_state_for_test() == AnalysisAttemptState::Failed
+    {
+        return Err(format!(
+            "the opening refresh must not fail: {:?}",
+            backend.analysis_failure_for_test()
+        ));
     }
     // `c.rs` is on disk but no analysis read it.
     let path_c = fixture.root.join("src").join("c.rs");
@@ -37106,4 +37977,35 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
         return Err(format!("off-line sink was joined:\n{hover}"));
     }
     Ok(())
+}
+
+#[test]
+fn non_file_document_keeps_save_then_refresh_outside_a_root() {
+    let root = std::env::temp_dir().join("ripr-15462-root");
+    let untitled = Path::new("untitled:Untitled-1");
+    assert_eq!(
+        disclosed_staleness_reason(
+            Some(&root),
+            untitled,
+            DocumentStalenessReason::NoAnalyzedSavedContent,
+        ),
+        DocumentStalenessReason::NoAnalyzedSavedContent,
+    );
+    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    assert_eq!(
+        disclosed_staleness_reason(
+            Some(&root),
+            &outside,
+            DocumentStalenessReason::NoAnalyzedSavedContent,
+        ),
+        DocumentStalenessReason::OutsideAnalyzedRoot,
+    );
+    assert_eq!(
+        disclosed_staleness_reason(
+            None,
+            &outside,
+            DocumentStalenessReason::NoAnalyzedSavedContent
+        ),
+        DocumentStalenessReason::NoAnalyzedSavedContent,
+    );
 }

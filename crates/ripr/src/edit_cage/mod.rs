@@ -815,58 +815,622 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    let Ok(root) = canonical_repository_root(root) else {
-        return false;
-    };
-    let Some(head) = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .ok()
-        .filter(|head| !head.is_empty())
+    inline_target_uncommitted(root, path, false).is_some()
+}
+
+/// An inline target [`inline_target_is_uncommitted`] establishes as differing
+/// from HEAD, with what a path-limited commit of it would do (#16409).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UncommittedInlineTarget {
+    /// Why `git commit -- <path>` cannot record this target as it is, or
+    /// `None` when that commit records it correctly.
+    pub(crate) commit_hazard: Option<PathCommitHazard>,
+}
+
+/// Why `git commit -- <path>` would not record `path` as the user has it
+/// (#16409). The commit records each listed path's worktree copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitHazard {
+    /// The staged copy differs from the worktree copy and from HEAD (`MM`,
+    /// `AM`, or an index-only change whose worktree copy matches HEAD): the
+    /// commit would replace the staged work with the worktree copy, or
+    /// commit nothing for the path.
+    StagedDiffers,
+    /// Neither HEAD nor the index carries the path: the commit fails
+    /// ("pathspec did not match any file(s) known to git").
+    Untracked,
+    /// The path's copies could not be read, so no commit naming it is
+    /// offered as safe.
+    Unverified,
+    /// A merge, cherry-pick, revert or rebase pick is in progress (#16440,
+    /// #16570). Git
+    /// refuses a path commit during a merge or cherry-pick ("cannot do a
+    /// partial commit during a merge"), and during a conflicted revert the
+    /// path commit succeeds but clears `REVERT_HEAD`, dropping the revert
+    /// (both checked with git 2.43). Reported for every path.
+    OperationInProgress(PathCommitOperation),
+}
+
+/// The Git operation whose state a path commit cannot run under (#16440).
+/// A plain rebase stop is not one: Git 2.43 records a path commit at an edit
+/// stop and at a conflicted pick and keeps the rebase state. A merge or a
+/// pick marker beside the rebase state still blocks, as Git's own guard does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitOperation {
+    Merge,
+    CherryPick,
+    Revert,
+    /// A rebase stopped on a pick that left `CHERRY_PICK_HEAD` equal to
+    /// `REBASE_HEAD`, which Git refuses a path commit under ("cannot do a
+    /// partial commit during a rebase", #16440).
+    RebasePick,
+}
+
+impl PathCommitOperation {
+    /// The operation's name and its own finish and abort commands.
+    pub(crate) fn name_and_steps(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Merge => ("merge", "git merge --continue", "git merge --abort"),
+            Self::CherryPick => (
+                "cherry-pick",
+                "git cherry-pick --continue",
+                "git cherry-pick --abort",
+            ),
+            Self::Revert => ("revert", "git revert --continue", "git revert --abort"),
+            Self::RebasePick => ("rebase", "git rebase --continue", "git rebase --abort"),
+        }
+    }
+}
+
+/// The in-progress operation a path commit cannot run under, `Ok(None)` for
+/// none (including a rebase stop with no `CHERRY_PICK_HEAD`), `Err` when Git's operation markers
+/// could not be resolved. Markers are resolved with `rev-parse --git-path`,
+/// so a linked worktree reads its own state. A repository whose refs live in
+/// the reftable backend (`reftable` beside the markers) is an `Err` too
+/// (#16653): there `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` are
+/// refs inside the table, not files, so their absence as files establishes
+/// nothing.
+fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, String> {
+    let markers = git_text(
+        root,
+        &[
+            "rev-parse",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+            "--git-path",
+            "MERGE_HEAD",
+            "--git-path",
+            "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
+            "--git-path",
+            "REBASE_HEAD",
+            "--git-path",
+            "reftable",
+        ],
+    )?;
+    operation_from_markers(
+        &markers,
+        |path| {
+            root.join(path)
+                .try_exists()
+                .map_err(|err| format!("check {path}: {err}"))
+        },
+        |path| {
+            std::fs::read_to_string(root.join(path)).map_err(|err| format!("read {path}: {err}"))
+        },
+    )
+}
+
+/// [`path_commit_operation`]'s decision over `rev-parse --git-path`'s answer
+/// (one path per marker, in the order asked), a fallible presence test and a
+/// fallible read of a ref file. Any other answer shape, a blank row, or a
+/// presence test or read that cannot answer is an error, so the caller
+/// withholds the commit.
+fn operation_from_markers(
+    markers: &str,
+    exists: impl Fn(&str) -> Result<bool, String>,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<PathCommitOperation>, String> {
+    let paths: Vec<&str> = markers.lines().map(str::trim).collect();
+    let present: Vec<bool> = paths
+        .iter()
+        .map(|path| {
+            if path.is_empty() {
+                return Err(format!("blank git-path row: {markers:?}"));
+            }
+            exists(path)
+        })
+        .collect::<Result<_, _>>()?;
+    let [
+        rebase_merge,
+        _rebase_apply,
+        merge,
+        cherry_pick,
+        revert,
+        rebase_head,
+        reftable,
+    ] = present.as_slice()
     else {
-        return false;
+        return Err(format!(
+            "unexpected git-path answer {markers:?}; run `git status` to check the repository state"
+        ));
     };
+    // Git's own order (`determine_whence` in the sequencer, which the
+    // partial-commit guard in `builtin/commit.c` reads): a merge first, then
+    // a pick, which is the rebase's own only under `rebase-merge` with an
+    // equal `REBASE_HEAD`. A rebase stop with neither marker allows a path
+    // commit (Git 2.43, measured on #16440). A revert has no guard there, but
+    // a path commit ends it, so it blocks under a rebase too.
+    if *merge {
+        return Ok(Some(PathCommitOperation::Merge));
+    }
+    // #16653: `MERGE_HEAD` stays a file under the reftable backend, but the
+    // pick, revert and rebase heads become refs inside the table, so past
+    // the merge check nothing below can be read as files there.
+    if *reftable {
+        return Err(
+            "the repository stores its refs in reftable, where Git's operation markers are not files; run `git status` to check the repository state"
+                .to_string(),
+        );
+    }
+    if *cherry_pick {
+        let head = |index: usize| read(paths[index]).map(|text| text.trim().to_string());
+        let rebase_pick = *rebase_merge && *rebase_head && head(3)? == head(5)?;
+        return Ok(Some(if rebase_pick {
+            PathCommitOperation::RebasePick
+        } else {
+            PathCommitOperation::CherryPick
+        }));
+    }
+    Ok(revert.then_some(PathCommitOperation::Revert))
+}
+
+/// [`inline_target_is_uncommitted`]'s answer with the
+/// [`UncommittedInlineTarget`] facts, from the same probes. `None` when the
+/// target is at HEAD or the answer is not positively established.
+///
+/// With `with_hazard` false, `commit_hazard` is `None` without being read:
+/// the extra `git config` and `git status` probes run only for a caller that
+/// prints a commit or a start from the answer.
+pub(crate) fn inline_target_uncommitted(
+    root: &Path,
+    path: &str,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    target_uncommitted(root, path, true, with_hazard)
+}
+
+/// Whether `ripr repair` would refuse `path` as a selected external test
+/// file because its tracked worktree or index copy differs from HEAD (#15265).
+/// The same predicate as [`inline_target_is_uncommitted`] for a file HEAD
+/// carries; a file HEAD does not carry stays with the attempt, which admits a
+/// new external test only when its absence is established.
+pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
+    target_uncommitted(root, path, false, false).is_some()
+}
+
+/// The HEAD, worktree and index copies of one path, as object ids.
+struct PathCopies {
+    committed: Option<String>,
+    worktree: Option<String>,
+    /// `None` for a path the index does not carry; `Err` when `ls-files`
+    /// failed.
+    index: Result<Option<String>, ()>,
+    /// The entry modes a path commit compares, or `Err` when Git could not
+    /// report them (#16409).
+    entry: Result<EntryFacts, ()>,
+}
+
+/// What Git keeps beside a path's blob ids that `git commit -- <path>` also
+/// replaces (#16409, checked with git 2.43): the entry modes, and whether
+/// the index entry is only an intent-to-add placeholder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EntryFacts {
+    /// HEAD's mode for the path (`100644`, `100755`).
+    committed_mode: Option<String>,
+    /// The index entry's mode.
+    index_mode: Option<String>,
+    /// The mode the path commit records: the worktree's executable bit when
+    /// `core.filemode` is true, else HEAD's mode (`100644` for a new path),
+    /// so a staged `--chmod` the worktree lacks is lost either way.
+    recorded_mode: Option<String>,
+    /// `git add -N`: the index carries the path with no staged content
+    /// (status `.A`), so the commit records the worktree copy and loses
+    /// nothing.
+    intent_to_add: bool,
+    /// Status printed no record for the path: Git reports it clean. A
+    /// worktree copy that still differs from the index is then hidden by an
+    /// index flag (checked with git 2.43): for a skip-worktree entry,
+    /// `git commit -- <path>` records nothing ("nothing to commit"); for an
+    /// assume-unchanged entry it records the worktree copy, but status no
+    /// longer vouches for it, so the path is withheld as unverifiable.
+    status_silent: bool,
+    /// The index entry carries `--skip-worktree` (`ls-files -v` tag `S`, or
+    /// `s` when it is also assume-unchanged).
+    /// `git commit -- <path>` skips such an entry (checked with git 2.43:
+    /// "nothing to commit"), so even a staged change whose worktree copy
+    /// matches the index is not recorded.
+    skip_worktree: bool,
+}
+
+/// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
+/// the answer is not comparable: a git failure (other than the index read),
+/// or a HEAD entry that is not a regular-file blob (a symlink, directory or
+/// submodule defers to the attempt).
+///
+/// With `read_entry` false the entry holds only the HEAD and index modes;
+/// [`PathCopies::read_entry`] must complete it before
+/// [`PathCopies::commit_hazard`] or [`PathCopies::differs_from_head`] reads it.
+fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<PathCopies> {
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
-    let Ok(listing) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-tree", &head, "--", path],
-    ) else {
-        return false;
+    let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
+    let committed = if listing.is_empty() {
+        None
+    } else {
+        let mut fields = listing.split_ascii_whitespace();
+        let (Some(mode), Some("blob"), Some(committed)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        if mode == "120000" {
+            return None;
+        }
+        Some(committed.to_string())
     };
-    if listing.is_empty() {
-        // HEAD exists but does not carry the file: the attempt refuses it too.
-        return true;
-    }
-    // Only a regular-file blob is comparable with `hash-object`; a symlink,
-    // directory or submodule entry defers to the attempt.
-    let mut fields = listing.split_ascii_whitespace();
-    let (Some(mode), Some("blob"), Some(committed)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return false;
-    };
-    if mode == "120000" {
-        return false;
-    }
-    let committed = committed.to_string();
     let worktree = match fs::symlink_metadata(root.join(path)) {
-        // Deleted from the worktree: differs from HEAD, and the attempt
-        // refuses it as well.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-        Ok(_) => match git_text(&root, &["hash-object", "--", path]) {
-            Ok(object) => object,
-            Err(_) => return false,
-        },
+        // Deleted from the worktree.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+        Ok(_) => Some(git_text(root, &["hash-object", "--", path]).ok()?),
     };
-    // Empty output means the path is not in the index (a staged deletion):
-    // that differs from HEAD. A git failure is not an answer: defer.
-    let Ok(entry) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
-    ) else {
-        return false;
+    // Empty output means the path is not in the index (a staged deletion or
+    // an untracked file).
+    // `-v` prefixes the entry with its tag (`H`, or `S` for skip-worktree)
+    // in the same read.
+    let stage = git_text(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-v",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ());
+    let index = stage
+        .clone()
+        .map(|entry| entry.split_ascii_whitespace().nth(2).map(str::to_string));
+    let index_mode = stage
+        .as_ref()
+        .ok()
+        .and_then(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+    let skip_worktree = stage
+        .as_ref()
+        .is_ok_and(|entry| matches!(entry.split_ascii_whitespace().next(), Some("S" | "s")));
+    let committed_mode = (!listing.is_empty())
+        .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
+        .flatten();
+    let entry = if read_entry {
+        entry_facts(root, path, committed_mode, index_mode, skip_worktree)
+    } else {
+        Ok(EntryFacts {
+            committed_mode,
+            index_mode,
+            skip_worktree,
+            ..EntryFacts::default()
+        })
     };
-    let staged = entry.split_ascii_whitespace().nth(1);
-    !inline_target_copies_at_head(Some(&committed), Some(&worktree), staged)
+    Some(PathCopies {
+        committed,
+        worktree,
+        index,
+        entry,
+    })
+}
+
+/// Read [`EntryFacts`] for `path` from `git status --porcelain=v2` (which
+/// reports the worktree mode under `core.filemode` and marks an
+/// intent-to-add entry `.A`) and `core.filemode`. `--no-optional-locks`
+/// keeps the read from refreshing the index.
+fn entry_facts(
+    root: &Path,
+    path: &str,
+    committed_mode: Option<String>,
+    index_mode: Option<String>,
+    skip_worktree: bool,
+) -> Result<EntryFacts, ()> {
+    let filemode = git_text(
+        root,
+        &[
+            "config",
+            "--type=bool",
+            "--default",
+            "true",
+            "--get",
+            "core.filemode",
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    let mut intent_to_add = false;
+    let mut status_worktree_mode = None;
+    let status_silent = status.split('\0').all(str::is_empty);
+    if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
+        let fields: Vec<&str> = record.splitn(9, ' ').collect();
+        match fields.first().copied() {
+            Some("1" | "2") => {
+                // `<kind> <XY> <sub> <mH> <mI> <mW> ...`
+                let (Some(xy), Some(mode)) = (fields.get(1), fields.get(5)) else {
+                    return Err(());
+                };
+                intent_to_add = *xy == ".A";
+                status_worktree_mode = Some((*mode).to_string());
+            }
+            Some("?") => {}
+            // Unmerged or unrecognised: no answer.
+            _ => return Err(()),
+        }
+    }
+    let recorded_mode = if filemode == "true" {
+        // No status line: the path is clean, so its worktree mode is the
+        // index mode.
+        status_worktree_mode.or_else(|| index_mode.clone())
+    } else {
+        Some(
+            committed_mode
+                .clone()
+                .unwrap_or_else(|| "100644".to_string()),
+        )
+    };
+    Ok(EntryFacts {
+        committed_mode,
+        index_mode,
+        recorded_mode,
+        intent_to_add,
+        status_silent,
+        skip_worktree,
+    })
+}
+
+impl PathCopies {
+    /// Complete an entry [`path_copies`] read without its status facts.
+    fn read_entry(&mut self, root: &Path, path: &str) {
+        if let Ok(entry) = &self.entry {
+            self.entry = entry_facts(
+                root,
+                path,
+                entry.committed_mode.clone(),
+                entry.index_mode.clone(),
+                entry.skip_worktree,
+            );
+        }
+    }
+
+    /// Why `git commit -- <path>` would not record these copies, if any.
+    fn commit_hazard(&self) -> Option<PathCommitHazard> {
+        let (Ok(index), Ok(entry)) = (self.index.as_ref().map(Option::as_deref), &self.entry)
+        else {
+            return Some(PathCommitHazard::Unverified);
+        };
+        let worktree = self.worktree.as_deref();
+        let committed = self.committed.as_deref();
+        if entry.intent_to_add {
+            // Nothing is staged; the commit records the worktree copy.
+            return worktree.is_none().then_some(PathCommitHazard::Unverified);
+        }
+        if index.is_none() && committed.is_none() {
+            // Untracked: the commit fails. Nowhere at all (a recorded path
+            // since removed): it fails too ("pathspec did not match").
+            return Some(match worktree {
+                Some(_) => PathCommitHazard::Untracked,
+                None => PathCommitHazard::Unverified,
+            });
+        }
+        if entry.skip_worktree && index.is_some() {
+            // The path commit skips the entry, recording none of its change.
+            return Some(PathCommitHazard::Unverified);
+        }
+        if entry.status_silent && index.is_some() && worktree != index {
+            // An index flag hides this worktree change: `--skip-worktree`
+            // makes the path commit record nothing, and `--assume-unchanged`
+            // leaves status unable to vouch for what it records.
+            return Some(PathCommitHazard::Unverified);
+        }
+        // A copy is its mode with its blob: a staged `--chmod` is staged work.
+        path_commit_unsafe(
+            entry_copy(entry.committed_mode.as_deref(), committed),
+            entry_copy(entry.recorded_mode.as_deref(), worktree),
+            entry_copy(entry.index_mode.as_deref(), index),
+        )
+        .then_some(PathCommitHazard::StagedDiffers)
+    }
+}
+
+/// One path copy as Git records it: its mode with its blob.
+fn entry_copy<'a>(
+    mode: Option<&'a str>,
+    blob: Option<&'a str>,
+) -> Option<(Option<&'a str>, &'a str)> {
+    blob.map(|blob| (mode, blob))
+}
+
+fn target_uncommitted(
+    root: &Path,
+    path: &str,
+    absent_at_head: bool,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    let mut copies = path_copies(&root, &head, path, false)?;
+    // The status facts are read only for a target that differs from HEAD
+    // and a caller that prints from its hazard. An in-progress merge,
+    // cherry-pick or revert blocks the commit before any per-file fact
+    // (#16440), and unreadable operation markers leave it unverified.
+    let hazard = |copies: &mut PathCopies| {
+        with_hazard
+            .then(|| match path_commit_operation(&root) {
+                Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+                Err(_) => Some(PathCommitHazard::Unverified),
+                Ok(None) => {
+                    copies.read_entry(&root, path);
+                    copies.commit_hazard()
+                }
+            })
+            .flatten()
+    };
+    if copies.committed.is_none() {
+        // HEAD exists but does not carry the file: the attempt refuses an
+        // inline target too, and judges a new external test file itself.
+        return absent_at_head.then(|| UncommittedInlineTarget {
+            commit_hazard: hazard(&mut copies),
+        });
+    }
+    let uncommitted = match copies.index.as_ref() {
+        // A worktree deletion differs from HEAD whatever the index says.
+        Err(()) if copies.worktree.is_none() => {
+            return Some(UncommittedInlineTarget {
+                commit_hazard: Some(PathCommitHazard::Unverified),
+            });
+        }
+        // A git failure is not an answer: defer.
+        Err(()) => return None,
+        Ok(index) => !inline_target_copies_at_head(
+            copies.committed.as_deref(),
+            copies.worktree.as_deref(),
+            index.as_deref(),
+        ),
+    };
+    uncommitted.then(|| UncommittedInlineTarget {
+        commit_hazard: hazard(&mut copies),
+    })
+}
+
+/// The `paths` entries (relative to the exact Git top-level `root`) that a
+/// path commit would record safely and that still differ from HEAD in the
+/// index or the worktree, by blob or mode, so that `git commit -- <paths>`
+/// has something to record (#16409). Each path's copies are read once and
+/// both answers come from that read, so no path can be judged safe by one
+/// read and pending by another. `None` when the root, HEAD or any path's
+/// copies cannot be read, or any path carries a [`path_commit_hazards`]
+/// hazard; an empty list means every path already equals HEAD (committed or
+/// reverted since).
+pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    // #16440: no path commit runs safely during a merge, cherry-pick or revert.
+    if !paths.is_empty() && path_commit_operation(&root).ok()?.is_some() {
+        return None;
+    }
+    let mut differing = Vec::new();
+    for path in paths {
+        let copies = path_copies(&root, &head, path, true)?;
+        if copies.commit_hazard().is_some() {
+            return None;
+        }
+        if copies.differs_from_head()? {
+            differing.push(path.clone());
+        }
+    }
+    Some(differing)
+}
+
+impl PathCopies {
+    /// Whether the index or the worktree copy differs from HEAD's, by blob
+    /// or by mode; `None` when the copies could not be read.
+    fn differs_from_head(&self) -> Option<bool> {
+        let index = self.index.as_ref().ok()?.as_deref();
+        let entry = self.entry.as_ref().ok()?;
+        let committed = entry_copy(entry.committed_mode.as_deref(), self.committed.as_deref());
+        Some(
+            entry_copy(entry.index_mode.as_deref(), index) != committed
+                || entry_copy(entry.recorded_mode.as_deref(), self.worktree.as_deref())
+                    != committed,
+        )
+    }
+}
+
+/// Every `paths` entry (relative to the exact Git top-level `root`) that
+/// `git commit -- <paths>` would not record as the user has it, with why
+/// (#16409): the same copies and law the inline-target probe reads, for a
+/// surface that prints a path commit over dirty files. A root or HEAD that
+/// cannot be read marks every path [`PathCommitHazard::Unverified`].
+pub(crate) fn path_commit_hazards(
+    root: &Path,
+    paths: &[String],
+) -> Vec<(String, PathCommitHazard)> {
+    let head = canonical_repository_root(root).ok().and_then(|root| {
+        git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .filter(|head| !head.is_empty())
+            .map(|head| (root, head))
+    });
+    // #16440: an operation that refuses or is undone by a path commit marks
+    // every path; unreadable markers mark every path unverified.
+    if let Some((root, _)) = head.as_ref()
+        && !paths.is_empty()
+    {
+        let blocked = match path_commit_operation(root) {
+            Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+            Ok(None) => None,
+            Err(_) => Some(PathCommitHazard::Unverified),
+        };
+        if let Some(hazard) = blocked {
+            return paths.iter().map(|path| (path.clone(), hazard)).collect();
+        }
+    }
+    paths
+        .iter()
+        .filter_map(|path| {
+            let hazard = match head.as_ref() {
+                Some((root, head)) => match path_copies(root, head, path, true) {
+                    Some(copies) => copies.commit_hazard()?,
+                    None => PathCommitHazard::Unverified,
+                },
+                None => PathCommitHazard::Unverified,
+            };
+            Some((path.clone(), hazard))
+        })
+        .collect()
+}
+
+/// Whether `git commit -- <path>` would lose or fail to record the staged
+/// copy (#16409): it records the worktree copy, so a staged copy that
+/// differs from the worktree is safe only when it still equals HEAD (there
+/// is no staged work to lose), and a path in neither HEAD nor the index is
+/// unknown to Git.
+fn path_commit_unsafe<T: PartialEq>(
+    committed: Option<T>,
+    worktree: Option<T>,
+    index: Option<T>,
+) -> bool {
+    index != worktree && (index != committed || index.is_none())
 }
 
 /// Observe the confined selected target: the worktree bytes go through the
@@ -1506,14 +2070,25 @@ fn is_python_tool_cache(path: &str) -> bool {
 /// Whether `path` is inside a Vitest cache directory under a `node_modules`
 /// directory: `node_modules/.vite/**` (run-order results) or
 /// `node_modules/.vitest-cache/**` (transformed-module cache), at the
-/// repository root or any package below it.
+/// repository root or any package below it. Vitest 5 also creates one ignored
+/// non-executable file under `node_modules/.vitest/` on its first run.
 ///
 /// This exemption applies only to the post-verdict currentness recompute,
 /// never to the live edit cage: a cache written before the after phase is still
 /// refused, because the transformed-module cache is executable data. A cache
 /// written after the verdict cannot change the static evidence the receipt
 /// describes, which reads committed sources and tests.
-fn is_typescript_test_runner_cache(path: &str) -> bool {
+fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bool {
+    if Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token") {
+        return change.kind == AttemptPathChangeKind::Added
+            && matches!(
+                &change.after_state,
+                Some(RepositoryPathState {
+                    index_entry: None,
+                    worktree_identity: WorktreeIdentity::IgnoredFileProbe { snapshot, .. },
+                }) if !snapshot.executable
+            );
+    }
     let components = path.split('/').collect::<Vec<_>>();
     components.windows(2).enumerate().any(|(index, pair)| {
         pair[0] == "node_modules"
@@ -2114,11 +2689,13 @@ pub(crate) fn without_later_operational_writes_protecting(
     bound_changed_paths: &[String],
     protected_paths: &[&str],
 ) -> AttemptDelta {
-    let operational_only = |path: &str| {
-        policy
+    let expects_ts_caches = policy.expects_typescript_test_runner_caches();
+    let operational_only = |path: &str, change: &AttemptPathChange| {
+        (policy
             .expected_operational_writes
             .iter()
             .any(|rule| rule.matches(path))
+            || (expects_ts_caches && is_typescript_test_runner_cache(path, change)))
             && !policy.selected_target.matches(path)
             && !policy
                 .allowed_edit_surface
@@ -2126,7 +2703,6 @@ pub(crate) fn without_later_operational_writes_protecting(
                 .any(|rule| rule.matches(path))
             && !policy.forbidden_paths.iter().any(|rule| rule.matches(path))
     };
-    let expects_ts_caches = policy.expects_typescript_test_runner_caches();
     AttemptDelta {
         comparable: delta.comparable,
         inline_test_region: delta.inline_test_region.clone(),
@@ -2137,8 +2713,7 @@ pub(crate) fn without_later_operational_writes_protecting(
             .filter(|change| {
                 let later_output = change.kind != AttemptPathChangeKind::Renamed
                     && normalize_repo_relative_path(&change.path).is_ok_and(|path| {
-                        (operational_only(&path)
-                            || (expects_ts_caches && is_typescript_test_runner_cache(&path)))
+                        operational_only(&path, change)
                             && !bound_changed_paths.contains(&path)
                             && !protected_paths.contains(&path.as_str())
                     });
@@ -2180,12 +2755,8 @@ fn not_exact_top_level_message(requested: &Path, top: &Path) -> String {
 /// so check never withholds a start the cage would accept, for example under
 /// an exported `GIT_DIR`.
 pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let top = exact_git_top_level_above(root)?;
     let requested = fs::canonicalize(root).ok()?;
-    let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
-    let top = fs::canonicalize(&top).ok()?;
-    if requested == top {
-        return None;
-    }
     // A root that is its own Cargo project nested inside another Cargo
     // project is a standalone repository for repair-start purposes, not a
     // subdirectory of the enclosing work tree (#15488). Requiring the
@@ -2206,6 +2777,17 @@ pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(top)
+}
+
+/// The Git top-level above `root` when `root` is not exactly it, asked as
+/// [`canonical_repository_root`] asks (the attempt's own refusal, with no
+/// standalone-Cargo-project exception). `None` at the top-level, or when Git
+/// cannot say.
+pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let requested = fs::canonicalize(root).ok()?;
+    let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
+    let top = fs::canonicalize(&top).ok()?;
+    (requested != top).then_some(top)
 }
 
 /// Whether the Cargo workspace rooted at `top` claims `root` as one of its
@@ -3712,3729 +4294,4 @@ fn normalize_repo_relative_path(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::fixture_git::fixture_git_ok as git_ok;
-    use serde::de::DeserializeOwned;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn persist_latency_trace_line_keeps_the_phase_spelling() {
-        assert_eq!(
-            persist_latency_trace_line("baseline_git_inventory", Duration::from_millis(7)),
-            "ripr_persist_latency phase=baseline_git_inventory status=ok duration_ms=7"
-        );
-    }
-
-    #[test]
-    fn capture_trace_labels_keep_baseline_and_reevaluate_distinct() {
-        // #6917: the after-phase recapture must never aggregate as
-        // baseline work. The CLI journey tests pin the emitted lines;
-        // this pins the label contract itself.
-        assert_eq!(CaptureTraceLabel::Baseline.as_str(), "baseline");
-        assert_eq!(CaptureTraceLabel::Reevaluation.as_str(), "reevaluate");
-    }
-
-    #[test]
-    fn eol_normalized_digest_tracks_crlf_only() -> Result<(), String> {
-        // An LF-only file: normalization would be the identity, so no
-        // normalized digest is retained and the exact digest already proves
-        // content identity.
-        if let Some(digest) = eol_normalized_file_digest(b"pub fn price() {}\n") {
-            return Err(format!(
-                "an LF-only file recorded a normalized digest: {digest}"
-            ));
-        }
-        // A CRLF file: the normalized digest is the digest of the LF bytes,
-        // which is what a flip to LF (or from LF) must compare equal to.
-        let normalized = eol_normalized_file_digest(b"pub fn price() {}\r\n")
-            .ok_or_else(|| "a CRLF file must record a normalized digest".to_string())?;
-        let lf_digest = format!("{:x}", Sha256::digest(b"pub fn price() {}\n"));
-        if normalized != lf_digest {
-            return Err("the normalized digest must equal the LF digest".to_string());
-        }
-        // A lone `\r` is content, not a line ending: it must not normalize
-        // away, or an autocrlf comparison could mask a real byte change.
-        if eol_normalized_file_digest(b"pub fn price() {}\r").is_some() {
-            return Err("a lone carriage return must not normalize away".to_string());
-        }
-        Ok(())
-    }
-
-    /// #9823: N re-evaluations of one worktree under one policy inside a
-    /// scope capture it once, and every reading still sees the same delta.
-    /// Negative controls: an edit made after the scope ends is observed by
-    /// the next scope (the memo never outlives a status call), a differing
-    /// policy recaptures, and with no scope every evaluation captures.
-    #[test]
-    fn reevaluation_scope_shares_one_capture_without_hiding_later_edits() -> Result<(), String> {
-        let fixture = git_fixture("reevaluation-memo")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        let edited = "fn boundary() {}\n\n#[test]\nfn focused() {}\n";
-        let changed_paths = |baseline: &AttemptBaseline| -> Result<Vec<String>, String> {
-            let (delta, _) = evaluate_repository_edit_cage_with_delta(baseline)?;
-            Ok(delta
-                .changes
-                .iter()
-                .map(|change| change.path.display().to_string())
-                .collect())
-        };
-        {
-            let scope = ReevaluationMemoScope::begin();
-            let first = changed_paths(&baseline)?;
-            let second = changed_paths(&baseline)?;
-            let third = changed_paths(&baseline)?;
-            if scope.captures() != 1 || first != second || second != third {
-                return Err(format!(
-                    "three same-policy readings must share one capture: {} captures",
-                    scope.captures()
-                ));
-            }
-            // A second baseline for the same root and policy shares it too.
-            let other = capture_attempt_baseline(&fixture.root, &policy()?)?;
-            changed_paths(&other)?;
-            if scope.captures() != 1 {
-                return Err("an equal-policy baseline must reuse the capture".to_string());
-            }
-            // A differing policy recaptures.
-            let mut wider = policy()?;
-            wider
-                .allowed_edit_surface
-                .push(CagePathRule::exact("tests/extra.rs")?);
-            let differing = capture_attempt_baseline(&fixture.root, &wider)?;
-            changed_paths(&differing)?;
-            if scope.captures() != 2 {
-                return Err("a differing policy must recapture".to_string());
-            }
-        }
-        // The edit lands after the scope: the next scope observes it.
-        fs::write(fixture.root.join("tests/pricing.rs"), edited)
-            .map_err(|err| format!("write focused test edit: {err}"))?;
-        {
-            let scope = ReevaluationMemoScope::begin();
-            let after_edit = changed_paths(&baseline)?;
-            if scope.captures() != 1 || !after_edit.iter().any(|path| path == "tests/pricing.rs") {
-                return Err(format!(
-                    "a new scope must observe the edit, saw {after_edit:?}"
-                ));
-            }
-        }
-        // Control: with no scope, every evaluation captures on its own.
-        let outside = changed_paths(&baseline)?;
-        if !outside.iter().any(|path| path == "tests/pricing.rs") {
-            return Err("an unscoped evaluation must observe the edit".to_string());
-        }
-        Ok(())
-    }
-
-    /// #9823: a failed capture is never kept, so a scope cannot turn a
-    /// transient capture error into a cached answer.
-    #[test]
-    fn reevaluation_scope_does_not_cache_a_failed_capture() -> Result<(), String> {
-        let fixture = git_fixture("reevaluation-memo-error")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        let scope = ReevaluationMemoScope::begin();
-        fs::remove_dir_all(&fixture.root).map_err(|err| format!("remove fixture root: {err}"))?;
-        if evaluate_repository_edit_cage_with_delta(&baseline).is_ok() {
-            return Err("a capture without a worktree must fail".to_string());
-        }
-        if scope.captures() != 0 {
-            return Err("a failed capture must not be counted or kept".to_string());
-        }
-        Ok(())
-    }
-
-    /// A `core.autocrlf` line-ending flip between the before and after
-    /// phases is git-invisible and names no author: the cage compares
-    /// CRLF-normalized digests for the changed-path decision, so flipping a
-    /// forbidden production file's endings LF->CRLF beside a real test edit
-    /// must not enter the delta or refuse the file (#7377), while a real
-    /// content change to the same file still does. The skip is only sound
-    /// because Git itself rewrites the path here (`core.autocrlf true`): the
-    /// fixture shares `autocrlf false`, so this test opts its repository in
-    /// before the baseline captures.
-    #[test]
-    fn eol_only_flip_of_a_forbidden_file_is_not_an_edit() -> Result<(), String> {
-        let fixture = git_fixture("eol-flip")?;
-        git_ok(&fixture.root, &["config", "core.autocrlf", "true"])?;
-        let policy = policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        // The focused test edit the attempt exists for.
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            "fn boundary() {}\n\n#[test]\nfn focused() {}\n",
-        )
-        .map_err(|err| format!("write focused test edit: {err}"))?;
-        // The checkout-rewrite flip: only the production file's endings move.
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn price() {}\r\n")
-            .map_err(|err| format!("rewrite CRLF production file: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err(format!(
-                "the EOL flip entered the delta as an edit: {delta:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Compliant {
-            return Err(format!(
-                "the EOL flip moved the verdict beside a real test edit: {verdict:?}"
-            ));
-        }
-        // #13833: the skip is reported beside the verdict, naming exactly the
-        // flipped file and not the real test edit.
-        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-            None,
-        )?;
-        if line_ending_only != vec!["src/pricing.rs".to_string()] {
-            return Err(format!(
-                "the EOL flip must be reported as line-ending-only: {line_ending_only:?}"
-            ));
-        }
-        // Control: a real content change to the same file still enters the
-        // delta and still refuses as a forbidden path.
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            "pub fn price() { /* real change */ }\r\n",
-        )
-        .map_err(|err| format!("rewrite production file with a real change: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if !delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err("a real edit to the flipped file must enter the delta".to_string());
-        }
-        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-            None,
-        )?;
-        if !line_ending_only.is_empty() {
-            return Err(format!(
-                "a real edit must not be reported as line-ending-only: {line_ending_only:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !verdict
-                .violations
-                .iter()
-                .any(|violation| violation.kind == EditCageViolationKind::ForbiddenPath)
-        {
-            return Err(format!(
-                "a real edit must still refuse as a forbidden path: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Control for the EOL skip gate: when Git would NOT normalize the path
-    /// (`core.autocrlf false` and no `text` attribute, the shared fixture's
-    /// spelling), a deliberate LF->CRLF flip of a forbidden file stays
-    /// visible to `git status` and must keep naming an author: it enters the
-    /// delta and refuses as a forbidden path instead of being silently
-    /// skipped (#7377 review).
-    #[test]
-    fn eol_flip_without_git_normalization_remains_an_edit() -> Result<(), String> {
-        let fixture = git_fixture("eol-flip-visible")?;
-        let policy = policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn price() {}\r\n")
-            .map_err(|err| format!("rewrite CRLF production file: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if !delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err(format!("a git-visible EOL flip left the delta: {delta:?}"));
-        }
-        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-            None,
-        )?;
-        if !line_ending_only.is_empty() {
-            return Err(format!(
-                "a git-visible EOL flip must not be reported as skipped: {line_ending_only:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !verdict
-                .violations
-                .iter()
-                .any(|violation| violation.kind == EditCageViolationKind::ForbiddenPath)
-        {
-            return Err(format!(
-                "a git-visible EOL flip must refuse as a forbidden path: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// `text=auto` opts a file into normalization even when
-    /// `core.autocrlf` is false (#7377 review): the attribute alone makes
-    /// an LF->CRLF flip of a text file git-invisible, so the skip must
-    /// fire and the verdict stays Compliant beside the real test edit.
-    #[test]
-    fn eol_flip_with_text_auto_is_skipped_even_when_autocrlf_false() -> Result<(), String> {
-        let fixture = git_fixture("eol-flip-text-auto")?;
-        fs::write(fixture.root.join(".gitattributes"), "*.rs text=auto\n")
-            .map_err(|err| format!("write attributes: {err}"))?;
-        git_ok(&fixture.root, &["add", ".gitattributes"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "attributes"])?;
-        let policy = policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        // The focused test edit the attempt exists for.
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            "fn boundary() {}\n\n#[test]\nfn focused() {}\n",
-        )
-        .map_err(|err| format!("write focused test edit: {err}"))?;
-        // The attribute-driven rewrite: only the production file's endings move.
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn price() {}\r\n")
-            .map_err(|err| format!("rewrite CRLF production file: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err(format!(
-                "the text=auto EOL flip entered the delta as an edit: {delta:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Compliant {
-            return Err(format!(
-                "the text=auto EOL flip moved the verdict beside a real test edit: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Git never rewrites content it sniffs as binary (a NUL in the first
-    /// 8000 bytes), under `text=auto` and `core.autocrlf` alike (#7377
-    /// review): a CRLF-only change in such a forbidden file stays
-    /// git-visible, so the skip must NOT fire and the cage must refuse it
-    /// as a forbidden path.
-    #[test]
-    fn eol_flip_of_git_binary_content_remains_an_edit() -> Result<(), String> {
-        let fixture = git_fixture("eol-flip-binary")?;
-        git_ok(&fixture.root, &["config", "core.autocrlf", "true"])?;
-        // Seed the worktree with binary content while the index still
-        // holds the fixture's LF blob, so the flip below is CRLF-only.
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            b"pub fn price() {}\n\x00\n",
-        )
-        .map_err(|err| format!("seed binary production file: {err}"))?;
-        let policy = policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            b"pub fn price() {}\r\n\x00\r\n",
-        )
-        .map_err(|err| format!("rewrite CRLF binary production file: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if !delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err(format!(
-                "a git-visible binary EOL flip left the delta: {delta:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !verdict
-                .violations
-                .iter()
-                .any(|violation| violation.kind == EditCageViolationKind::ForbiddenPath)
-        {
-            return Err(format!(
-                "a git-visible binary EOL flip must refuse as a forbidden path: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// A forced `text` attribute rewrites line endings regardless of
-    /// content — Git's binary sniff only gates automatic detection
-    /// (`text=auto`, `core.autocrlf`), not an explicit attribute (#7537
-    /// review). With the index already holding the NUL-bearing blob, a
-    /// CRLF-only flip of such a file stays git-invisible: the skip must
-    /// fire even though the content contains NUL.
-    #[test]
-    fn eol_flip_with_forced_text_is_skipped_even_for_binary_content() -> Result<(), String> {
-        let fixture = git_fixture("eol-flip-forced-text")?;
-        fs::write(fixture.root.join(".gitattributes"), "src/pricing.rs text\n")
-            .map_err(|err| format!("write attributes: {err}"))?;
-        git_ok(&fixture.root, &["add", ".gitattributes"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "attributes"])?;
-        // Let the index hold the NUL-bearing blob so only CRLF moves.
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            b"pub fn price() {}\n\x00\n",
-        )
-        .map_err(|err| format!("seed binary production file: {err}"))?;
-        git_ok(&fixture.root, &["add", "src/pricing.rs"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "seed binary"])?;
-        let policy = policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        // The focused test edit the attempt exists for.
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            "fn boundary() {}\n\n#[test]\nfn focused() {}\n",
-        )
-        .map_err(|err| format!("write focused test edit: {err}"))?;
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            b"pub fn price() {}\r\n\x00\r\n",
-        )
-        .map_err(|err| format!("rewrite CRLF binary production file: {err}"))?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if delta
-            .changes
-            .iter()
-            .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
-        {
-            return Err(format!(
-                "a forced-text EOL flip entered the delta as an edit: {delta:?}"
-            ));
-        }
-        if verdict.status != EditCageVerdictStatus::Compliant {
-            return Err(format!(
-                "a forced-text EOL flip moved the verdict: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    struct GitFixture {
-        root: PathBuf,
-    }
-
-    struct ExternalFixture {
-        root: PathBuf,
-    }
-
-    impl Drop for GitFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    impl Drop for ExternalFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    fn git_fixture(name: &str) -> Result<GitFixture, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("clock before UNIX_EPOCH: {err}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-edit-cage-{name}-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|err| format!("create fixture tests: {err}"))?;
-        fs::create_dir_all(root.join("src")).map_err(|err| format!("create fixture src: {err}"))?;
-        fs::write(root.join("tests/pricing.rs"), "fn boundary() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(root.join("src/pricing.rs"), "pub fn price() {}\n")
-            .map_err(|err| format!("write production file: {err}"))?;
-        fs::write(root.join("Cargo.toml"), "[workspace]\n")
-            .map_err(|err| format!("write config: {err}"))?;
-        git_ok(&root, &["-c", "init.templateDir=", "init", "-q"])?;
-        git_ok(&root, &["config", "user.email", "ripr@example.invalid"])?;
-        git_ok(&root, &["config", "user.name", "RIPR Test"])?;
-        git_ok(&root, &["config", "commit.gpgSign", "false"])?;
-        git_ok(&root, &["config", "core.fileMode", "true"])?;
-        git_ok(&root, &["config", "core.autocrlf", "false"])?;
-        git_ok(&root, &["config", "core.symlinks", "true"])?;
-        git_ok(&root, &["config", "core.hooksPath", ".no-hooks"])?;
-        git_ok(&root, &["add", "."])?;
-        git_ok(&root, &["commit", "-qm", "baseline"])?;
-        Ok(GitFixture { root })
-    }
-
-    fn external_fixture(name: &str) -> Result<ExternalFixture, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("clock before UNIX_EPOCH: {err}"))?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-edit-cage-external-{name}-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root)
-            .map_err(|err| format!("create external fixture {}: {err}", root.display()))?;
-        Ok(ExternalFixture { root })
-    }
-
-    fn policy() -> Result<EditCagePolicy, String> {
-        Ok(EditCagePolicy {
-            selected_target: CagePathRule::exact("tests/pricing.rs")?,
-            allowed_edit_surface: vec![CagePathRule::exact("tests/pricing.rs")?],
-            forbidden_paths: vec![
-                CagePathRule::subtree("src")?,
-                CagePathRule::exact("Cargo.toml")?,
-            ],
-            expected_operational_writes: vec![CagePathRule::subtree("target/ripr")?],
-            ignored_build_output: None,
-            untracked_build_lockfile: None,
-            inline_test_module_target: false,
-            external_test_file_target: true,
-            declared_cargo_test_target: false,
-            new_test_proposal: None,
-        })
-    }
-
-    const SELECTED_TEST_COMPLIANT_EDIT: &str = "fn boundary() {}\n\n#[test]\nfn added() {}\n";
-
-    fn admitted_external_test_observation() -> external_test_file_region::ExternalTestFileObservation
-    {
-        external_test_file_region::ExternalTestFileObservation {
-            path: "tests/pricing.rs".to_string(),
-            admitted: true,
-            reason: None,
-        }
-    }
-
-    fn delta_with_admitted_external_test(changes: Vec<AttemptPathChange>) -> AttemptDelta {
-        AttemptDelta {
-            comparable: true,
-            inline_test_region: None,
-            external_test_file_region: Some(admitted_external_test_observation()),
-            changes,
-        }
-    }
-
-    fn integration_proposal_policy() -> Result<EditCagePolicy, String> {
-        let mut policy = policy()?;
-        policy.selected_target = CagePathRule::exact("tests/price.rs")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("tests/price.rs")?];
-        policy.new_test_proposal = Some(FollowedNewTestProposal {
-            kind: crate::analysis::new_test_target::NewTestKind::Integration,
-            file: "tests/price.rs".to_string(),
-        });
-        Ok(policy)
-    }
-
-    /// #13203: a created file at the proposed path is credited; a file at any
-    /// other path, even another test surface, is not.
-    #[test]
-    fn integration_proposal_is_bound_only_by_the_created_proposed_file() -> Result<(), String> {
-        let fixture = git_fixture("proposal-bound")?;
-        let policy = integration_proposal_policy()?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(fixture.root.join("tests/price.rs"), "#[test]\nfn t() {}\n")
-            .map_err(|err| format!("create proposed file: {err}"))?;
-        let (_, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        if verdict.status != EditCageVerdictStatus::Compliant {
-            return Err(format!("the proposed file was not credited: {verdict:?}"));
-        }
-
-        let fixture = git_fixture("proposal-other-file")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(
-            fixture.root.join("tests/elsewhere.rs"),
-            "#[test]\nfn t() {}\n",
-        )
-        .map_err(|err| format!("create out-of-cage file: {err}"))?;
-        let (_, verdict) = evaluate_repository_edit_cage_with_delta(&baseline)?;
-        let kinds: Vec<_> = verdict.violations.iter().map(|v| v.kind).collect();
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !kinds.contains(&EditCageViolationKind::OutsideAllowedSurface)
-            || !kinds.contains(&EditCageViolationKind::SelectedTargetNotChanged)
-        {
-            return Err(format!("an out-of-cage file was credited: {verdict:?}"));
-        }
-        Ok(())
-    }
-
-    /// #13203: an integration proposal whose file already exists is stale at
-    /// the moment it is bound, and an existing file later seen as modified is
-    /// stale at the verdict.
-    #[test]
-    fn integration_proposal_for_an_existing_file_is_stale() -> Result<(), String> {
-        let fixture = git_fixture("proposal-stale")?;
-        fs::write(fixture.root.join("tests/price.rs"), "fn existing() {}\n")
-            .map_err(|err| format!("pre-create proposed file: {err}"))?;
-        git_ok(&fixture.root, &["add", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "file appeared"])?;
-        let policy = integration_proposal_policy()?;
-        match capture_attempt_baseline(&fixture.root, &policy) {
-            Err(error) if error.contains("proposal is stale") => {}
-            other => {
-                return Err(format!(
-                    "a stale proposal was bound: {:?}",
-                    other.map(|_| ())
-                ));
-            }
-        }
-        let delta = AttemptDelta {
-            comparable: true,
-            changes: vec![AttemptPathChange::modified("tests/price.rs")],
-            inline_test_region: None,
-            external_test_file_region: None,
-        };
-        let verdict = evaluate_edit_cage(&policy, &delta);
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !verdict
-                .violations
-                .iter()
-                .any(|v| v.kind == EditCageViolationKind::StaleNewTestProposal)
-        {
-            return Err(format!(
-                "a modified proposed file was credited: {verdict:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    fn inline_proposal_policy(file: &str, confined: bool) -> Result<EditCagePolicy, String> {
-        let mut policy = policy()?;
-        policy.selected_target = CagePathRule::exact(file)?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact(file)?];
-        policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
-        policy.inline_test_module_target = confined;
-        policy.external_test_file_target = false;
-        policy.new_test_proposal = Some(FollowedNewTestProposal {
-            kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
-            file: file.to_string(),
-        });
-        Ok(policy)
-    }
-
-    /// #13203: an inline proposal names an existing production file. Missing
-    /// at bind time is refused (by the region capture when the module is
-    /// confined, by the proposal's own check otherwise), and a created inline
-    /// target is stale at the verdict.
-    #[test]
-    fn inline_proposal_for_a_missing_file_is_stale() -> Result<(), String> {
-        let fixture = git_fixture("inline-proposal-missing")?;
-        let confined = inline_proposal_policy("src/absent.rs", true)?;
-        if capture_attempt_baseline(&fixture.root, &confined).is_ok() {
-            return Err("an inline proposal for a missing file was bound".to_string());
-        }
-        let unconfined = inline_proposal_policy("src/absent.rs", false)?;
-        match capture_attempt_baseline(&fixture.root, &unconfined) {
-            Err(error) if error.contains("proposal is stale") => {}
-            other => {
-                return Err(format!(
-                    "a stale inline proposal was bound: {:?}",
-                    other.map(|_| ())
-                ));
-            }
-        }
-        let policy = inline_proposal_policy("src/pricing.rs", true)?;
-        let delta = AttemptDelta {
-            comparable: true,
-            changes: vec![AttemptPathChange::added("src/pricing.rs")],
-            inline_test_region: None,
-            external_test_file_region: None,
-        };
-        let verdict = evaluate_edit_cage(&policy, &delta);
-        if verdict.status != EditCageVerdictStatus::Violated
-            || !verdict
-                .violations
-                .iter()
-                .any(|v| v.kind == EditCageViolationKind::StaleNewTestProposal)
-        {
-            return Err(format!("a created inline target was credited: {verdict:?}"));
-        }
-        Ok(())
-    }
-
-    /// #13203: a symlink at the integration path is something there, so the
-    /// proposal is stale at bind time and fails closed.
-    #[cfg(unix)]
-    #[test]
-    fn integration_proposal_over_a_symlink_is_stale() -> Result<(), String> {
-        let fixture = git_fixture("proposal-symlink")?;
-        std::os::unix::fs::symlink("pricing.rs", fixture.root.join("tests/price.rs"))
-            .map_err(|err| format!("create symlink: {err}"))?;
-        match capture_attempt_baseline(&fixture.root, &integration_proposal_policy()?) {
-            Err(error) if error.contains("proposal is stale") => Ok(()),
-            other => Err(format!(
-                "a proposal over a symlink was bound: {:?}",
-                other.map(|_| ())
-            )),
-        }
-    }
-
-    /// #13203: the followed proposal must agree with the cage's own shape; a
-    /// disagreement fails closed as an invalid policy, never a credited edit.
-    #[test]
-    fn proposal_kind_must_agree_with_the_cage_shape() -> Result<(), String> {
-        let mut inline_without_confinement = integration_proposal_policy()?;
-        if let Some(proposal) = inline_without_confinement.new_test_proposal.as_mut() {
-            proposal.kind = crate::analysis::new_test_target::NewTestKind::InlineUnit;
-        }
-        let mut other_file = integration_proposal_policy()?;
-        if let Some(proposal) = other_file.new_test_proposal.as_mut() {
-            proposal.file = "tests/other.rs".to_string();
-        }
-        let delta = AttemptDelta {
-            comparable: true,
-            changes: vec![AttemptPathChange::added("tests/price.rs")],
-            inline_test_region: None,
-            external_test_file_region: None,
-        };
-        for policy in [inline_without_confinement, other_file] {
-            let verdict = evaluate_edit_cage(&policy, &delta);
-            if verdict.status != EditCageVerdictStatus::Incomparable {
-                return Err(format!("a disagreeing proposal was credited: {verdict:?}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn owned_backup_omission_requires_exact_new_untracked_identity() -> Result<(), String> {
-        let fixture = git_fixture("owned-backup")?;
-        let path = "target/ripr/workflow/after.json.ripr-preattempt-backup";
-        let neighbor = "target/ripr/workflow/unrelated.json";
-        fs::create_dir_all(fixture.root.join("target/ripr/workflow"))
-            .map_err(|error| error.to_string())?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join(path), b"prior").map_err(|error| error.to_string())?;
-        fs::write(fixture.root.join(neighbor), b"neighbor").map_err(|error| error.to_string())?;
-        let (delta, _) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-        )?;
-        let digest = format!("{:x}", Sha256::digest(b"prior"));
-        let executable = is_executable(
-            &fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?,
-        );
-        let mut wrong = delta.clone();
-        omit_owned_workflow_backups(
-            &mut wrong,
-            &baseline,
-            &[(path.into(), "wrong".into(), executable)],
-        )?;
-        assert_eq!(wrong, delta, "a mismatched identity must stay in the delta");
-        let mut exact = delta.clone();
-        omit_owned_workflow_backups(&mut exact, &baseline, &[(path.into(), digest, executable)])?;
-        assert!(
-            !exact
-                .changes
-                .iter()
-                .any(|change| change.path == Path::new(path))
-        );
-        assert!(
-            exact
-                .changes
-                .iter()
-                .any(|change| change.path == Path::new(neighbor))
-        );
-
-        // A baseline file cannot be reclassified as an invocation-owned new
-        // backup, even if its new bytes happen to match the supplied digest.
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join(path), b"changed").map_err(|error| error.to_string())?;
-        let (mut changed, _) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-        )?;
-        let expected = changed.clone();
-        omit_owned_workflow_backups(
-            &mut changed,
-            &baseline,
-            &[(
-                path.into(),
-                format!("{:x}", Sha256::digest(b"changed")),
-                executable,
-            )],
-        )?;
-        assert_eq!(changed, expected);
-        Ok(())
-    }
-
-    /// #8991: the predicate is bound to the real producer. An unparseable
-    /// after-source observed by `observe_attempt_inline_region` and refused by
-    /// `evaluate_edit_cage` is recognized, whether the broken text is in the
-    /// new test or in production code, and a production edit is not.
-    #[test]
-    fn unparseable_predicate_agrees_with_the_real_observation_and_cage() -> Result<(), String> {
-        let baseline = inline_test_region::InlineTestRegionBaseline {
-            path: "src/pricing.rs".to_string(),
-            module_name: "tests".to_string(),
-            package_identity: String::new(),
-            source: "pub fn price() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n}\n"
-                .to_string(),
-        };
-        let mut policy = policy()?;
-        policy.selected_target = CagePathRule::exact("src/pricing.rs")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("src/pricing.rs")?];
-        policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
-        policy.inline_test_module_target = true;
-        policy.external_test_file_target = false;
-        let verdict_for = |after: &str| {
-            let observation = inline_test_region::observe_attempt_inline_region(
-                inline_test_region::InlineTargetCopies {
-                    worktree: Ok(after.to_string()),
-                    index_matches: true,
-                    head_matches: true,
-                    object_unreadable: None,
-                    baseline: &baseline,
-                },
-            );
-            evaluate_edit_cage(
-                &policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: Some(observation),
-                    external_test_file_region: None,
-                    changes: vec![AttemptPathChange::modified("src/pricing.rs")],
-                },
-            )
-        };
-        // Broken text in a new test, and broken production code with no new
-        // test: both read unparseable, both are recognized.
-        for broken in [
-            "pub fn price() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n    #[test]\n    fn b() { let = ; }\n}\n",
-            "pub fn price( {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n}\n",
-        ] {
-            let verdict = verdict_for(broken);
-            assert_eq!(verdict.violations.len(), 1, "{verdict:?}");
-            assert!(
-                refusal_is_unparseable_selected_file(&verdict.violations[0]),
-                "{verdict:?}"
-            );
-        }
-        // Control: a parseable production edit is refused for another reason
-        // and is not recognized.
-        let verdict = verdict_for(
-            "pub fn price() { let _ = 1; }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n}\n",
-        );
-        assert_eq!(verdict.violations.len(), 1, "{verdict:?}");
-        assert!(
-            !refusal_is_unparseable_selected_file(&verdict.violations[0]),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn inline_target_uncommitted_predicate_agrees_with_the_attempt_refusal() -> Result<(), String> {
-        let fixture = git_fixture("inline-uncommitted-predicate")?;
-        let committed_src =
-            "pub fn price() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n}\n";
-        fs::write(fixture.root.join("src/pricing.rs"), committed_src)
-            .map_err(|err| format!("write inline module: {err}"))?;
-        git_ok(&fixture.root, &["add", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "inline module"])?;
-        let mut policy = policy()?;
-        policy.selected_target = CagePathRule::exact("src/pricing.rs")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("src/pricing.rs")?];
-        policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
-        policy.inline_test_module_target = true;
-        policy.external_test_file_target = false;
-
-        // Clean: the predicate and the attempt both admit.
-        assert!(!inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-        capture_attempt_baseline(&fixture.root, &policy)?;
-
-        // Worktree edit: both refuse, and the refusal is the uncommitted one.
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            committed_src.replace("price() {}", "price() { let _ = 1; }"),
-        )
-        .map_err(|err| format!("dirty worktree: {err}"))?;
-        assert!(inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-        let refusal = capture_attempt_baseline(&fixture.root, &policy)
-            .err()
-            .ok_or("a dirty inline target must be refused")?;
-        assert!(refusal.contains("uncommitted changes"), "{refusal}");
-
-        // Staged-only edit (worktree restored to match the index): still dirty.
-        git_ok(&fixture.root, &["add", "src/pricing.rs"])?;
-        assert!(inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-
-        // A path HEAD does not carry is uncommitted; a repository with no
-        // HEAD fails open to the attempt's own refusal.
-        assert!(inline_target_is_uncommitted(&fixture.root, "src/new.rs"));
-        // A committed symlink is not a comparable regular-file blob: defer.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("pricing.rs", fixture.root.join("src/link.rs"))
-                .map_err(|err| format!("symlink: {err}"))?;
-            git_ok(&fixture.root, &["add", "src/link.rs"])?;
-            git_ok(&fixture.root, &["commit", "-qm", "symlink"])?;
-            assert!(!inline_target_is_uncommitted(&fixture.root, "src/link.rs"));
-        }
-        // A subdirectory of the top-level is not an attempt root: defer to the
-        // attempt (false) rather than resolving HEAD paths from the wrong base.
-        fs::create_dir_all(fixture.root.join("sub"))
-            .map_err(|err| format!("create subdirectory: {err}"))?;
-        assert!(!inline_target_is_uncommitted(
-            &fixture.root.join("sub"),
-            "src/pricing.rs"
-        ));
-        // A git failure is not an answer: a corrupt index defers to the attempt.
-        let index_path = fixture.root.join(".git/index");
-        let saved = fs::read(&index_path).map_err(|err| format!("read index: {err}"))?;
-        fs::write(&index_path, b"corrupt").map_err(|err| format!("corrupt index: {err}"))?;
-        assert!(!inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-        fs::write(&index_path, saved).map_err(|err| format!("restore index: {err}"))?;
-        // A tracked file deleted from the worktree differs from HEAD too.
-        git_ok(&fixture.root, &["reset", "-q", "--hard"])?;
-        assert!(!inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-        fs::remove_file(fixture.root.join("src/pricing.rs"))
-            .map_err(|err| format!("delete target: {err}"))?;
-        assert!(inline_target_is_uncommitted(
-            &fixture.root,
-            "src/pricing.rs"
-        ));
-        let unborn = external_fixture("inline-uncommitted-unborn")?;
-        git_ok(&unborn.root, &["-c", "init.templateDir=", "init", "-q"])?;
-        assert!(!inline_target_is_uncommitted(
-            &unborn.root,
-            "src/pricing.rs"
-        ));
-        Ok(())
-    }
-
-    fn commit_target_ignore(fixture: &GitFixture) -> Result<(), String> {
-        fs::write(fixture.root.join(".gitignore"), "target/\n")
-            .map_err(|err| format!("write target ignore: {err}"))?;
-        git_ok(&fixture.root, &["add", ".gitignore"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "ignore target"])
-    }
-
-    fn create_oversized_ignored_file(fixture: &GitFixture, relative: &str) -> Result<(), String> {
-        let path = fixture.root.join(relative);
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("ignored fixture path has no parent: {}", path.display()))?;
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("create ignored fixture parent {}: {err}", parent.display()))?;
-        let file = fs::File::create(&path)
-            .map_err(|err| format!("create ignored fixture {}: {err}", path.display()))?;
-        file.set_len(MAX_CAPTURE_FILE_BYTES + 1)
-            .map_err(|err| format!("size ignored fixture {}: {err}", path.display()))
-    }
-
-    fn mutate_oversized_file(fixture: &GitFixture, relative: &str) -> Result<(), String> {
-        use std::io::Write as _;
-
-        let path = fixture.root.join(relative);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|err| format!("open ignored fixture {}: {err}", path.display()))?;
-        // Stay between the bounded probe offsets so this helper can challenge
-        // any accidental claim that sparse samples establish content identity.
-        file.seek(SeekFrom::Start(1024 * 1024))
-            .map_err(|err| format!("seek ignored fixture {}: {err}", path.display()))?;
-        file.write_all(b"attempt-created movement")
-            .map_err(|err| format!("mutate ignored fixture {}: {err}", path.display()))
-    }
-
-    fn require_invalid_json<T: DeserializeOwned>(raw: &str) -> Result<(), String> {
-        match serde_json::from_str::<T>(raw) {
-            Ok(_) => Err(format!("expected invalid JSON input to be rejected: {raw}")),
-            Err(_) => Ok(()),
-        }
-    }
-
-    #[test]
-    fn repository_delta_attributes_only_movement_after_the_exact_baseline() -> Result<(), String> {
-        for staged in [false, true] {
-            let fixture = git_fixture(if staged { "staged" } else { "unstaged" })?;
-            fs::write(
-                fixture.root.join("src/pricing.rs"),
-                "pub fn price() { /* pre-existing user edit */ }\n",
-            )
-            .map_err(|err| format!("write pre-existing dirty source: {err}"))?;
-            fs::write(
-                fixture.root.join("tests/pricing.rs"),
-                "fn boundary() { /* pre-existing selected-test edit */ }\n",
-            )
-            .map_err(|err| format!("write pre-existing dirty selected test: {err}"))?;
-            git_ok(&fixture.root, &["add", "tests/pricing.rs"])?;
-            git_ok(&fixture.root, &["commit", "-qm", "pre-existing test edit"])?;
-            let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-            fs::write(
-                fixture.root.join("tests/pricing.rs"),
-                "fn boundary() { /* pre-existing selected-test edit */ }\n\n#[test]\nfn focused() {}\n",
-            )
-            .map_err(|err| format!("write selected test edit: {err}"))?;
-            if staged {
-                git_ok(&fixture.root, &["add", "tests/pricing.rs"])?;
-            }
-
-            let verdict = evaluate_repository_edit_cage(&baseline)?;
-            assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-            assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn repository_delta_allows_expected_ignored_output_but_not_as_target_movement()
-    -> Result<(), String> {
-        let fixture = git_fixture("ignored-output")?;
-        fs::write(fixture.root.join(".gitignore"), "target/\n")
-            .map_err(|err| format!("write gitignore: {err}"))?;
-        git_ok(&fixture.root, &["add", ".gitignore"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "ignore target"])?;
-        fs::create_dir_all(fixture.root.join("target/ripr/reports"))
-            .map_err(|err| format!("create ignored reports: {err}"))?;
-        fs::write(
-            fixture.root.join("target/ripr/reports/agent-receipt.json"),
-            "before\n",
-        )
-        .map_err(|err| format!("write baseline ignored output: {err}"))?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(
-            fixture.root.join("target/ripr/reports/agent-receipt.json"),
-            "after\n",
-        )
-        .map_err(|err| format!("write changed ignored output: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "target/ripr/reports/agent-receipt.json".to_string(),
-                "tests/pricing.rs".to_string()
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn unchanged_oversized_ignored_cache_does_not_poison_selected_test_edit() -> Result<(), String>
-    {
-        let fixture = git_fixture("ignored-oversized-unchanged")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-        assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_ignored_cache_does_not_hide_source_or_config_edits() -> Result<(), String> {
-        let fixture = git_fixture("ignored-oversized-forbidden")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn changed() {}\n")
-            .map_err(|err| format!("write forbidden source: {err}"))?;
-        fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nmembers=[]\n")
-            .map_err(|err| format!("write forbidden config: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "Cargo.toml".to_string(),
-                "src/pricing.rs".to_string(),
-                "tests/pricing.rs".to_string()
-            ]
-        );
-        assert_eq!(
-            verdict
-                .violations
-                .iter()
-                .filter(|violation| violation.kind == EditCageViolationKind::ForbiddenPath)
-                .count(),
-            2
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn changed_oversized_unknown_ignored_output_fails_closed() -> Result<(), String> {
-        let fixture = git_fixture("ignored-oversized-unknown-change")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/cache/unknown.bin")?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-
-        #[cfg(windows)]
-        {
-            let path = fixture.root.join("target/cache/unknown.bin");
-            let before_metadata = fs::metadata(&path)
-                .map_err(|err| format!("read ignored fixture timestamp: {err}"))?;
-            let before_modified = before_metadata
-                .modified()
-                .map_err(|err| format!("read ignored fixture timestamp: {err}"))?;
-            let mut before_work = MAX_CAPTURE_TOTAL_WORK_BYTES;
-            let before_probe =
-                bounded_ignored_file_identity(&path, &before_metadata, &mut before_work)?;
-            let before_full = Sha256::digest(
-                fs::read(&path).map_err(|err| format!("read ignored fixture before: {err}"))?,
-            );
-            let write = fs::OpenOptions::new().write(true).open(&path);
-            let error = write.err().ok_or_else(|| {
-                "unknown ignored file remained writable during attempt".to_string()
-            })?;
-            if error.kind() != std::io::ErrorKind::PermissionDenied
-                && error.raw_os_error() != Some(32)
-            {
-                return Err(format!(
-                    "unknown ignored write failed with unexpected error: {error}"
-                ));
-            }
-
-            drop(baseline);
-            mutate_oversized_file(&fixture, "target/cache/unknown.bin")?;
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .map_err(|err| format!("reopen ignored fixture after guard drop: {err}"))?;
-            file.set_times(fs::FileTimes::new().set_modified(before_modified))
-                .map_err(|err| format!("restore ignored fixture timestamp: {err}"))?;
-            let after_metadata =
-                fs::metadata(&path).map_err(|err| format!("reinspect ignored fixture: {err}"))?;
-            let mut after_work = MAX_CAPTURE_TOTAL_WORK_BYTES;
-            let after_probe =
-                bounded_ignored_file_identity(&path, &after_metadata, &mut after_work)?;
-            let after_full = Sha256::digest(
-                fs::read(&path).map_err(|err| format!("read ignored fixture after: {err}"))?,
-            );
-            assert_eq!(before_probe, after_probe);
-            assert_ne!(before_full, after_full);
-            Ok(())
-        }
-
-        #[cfg(not(windows))]
-        {
-            mutate_oversized_file(&fixture, "target/cache/unknown.bin")?;
-            let verdict = evaluate_repository_edit_cage(&baseline)?;
-            assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-            assert_eq!(
-                verdict.changed_paths,
-                vec![
-                    "target/cache/unknown.bin".to_string(),
-                    "tests/pricing.rs".to_string()
-                ]
-            );
-            assert!(verdict.violations.iter().any(|violation| {
-                violation.kind == EditCageViolationKind::OutsideAllowedSurface
-                    && violation.path == "target/cache/unknown.bin"
-            }));
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn ignored_inventory_path_limit_fails_closed_for_ignored_entries() -> Result<(), String> {
-        let ignored = b"target/a\0target/b\0target/c\0";
-        let (inventory, ambiguous) = inventory_paths(&[], &[], ignored, 2, |_: &str| false)?;
-        assert!(ambiguous);
-        assert_eq!(inventory.len(), 2);
-        assert!(inventory.values().all(|ignored_path| *ignored_path));
-        Ok(())
-    }
-
-    #[test]
-    fn ignored_sample_work_limit_fails_closed_before_sampling() -> Result<(), String> {
-        let fixture = git_fixture("ignored-sample-work-budget")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
-        let path = fixture.root.join("target/cache/preexisting.bin");
-        let metadata =
-            fs::symlink_metadata(&path).map_err(|err| format!("inspect ignored fixture: {err}"))?;
-        let mut remaining_work = 1;
-        let identity = bounded_ignored_file_identity(&path, &metadata, &mut remaining_work)?;
-        assert_eq!(identity, WorktreeIdentity::Other);
-        assert_eq!(remaining_work, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn ignored_sample_work_budget_is_cumulative_across_stability_passes() -> Result<(), String> {
-        let fixture = git_fixture("ignored-cumulative-sample-work-budget")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
-        let path = fixture.root.join("target/cache/preexisting.bin");
-        let metadata =
-            fs::symlink_metadata(&path).map_err(|err| format!("inspect ignored fixture: {err}"))?;
-
-        let mut measuring_budget = u64::MAX;
-        let expected = bounded_ignored_file_identity(&path, &metadata, &mut measuring_budget)?;
-        assert_ne!(expected, WorktreeIdentity::Other);
-        let one_pass_work = u64::MAX - measuring_budget;
-        assert!(one_pass_work > 0);
-
-        let mut cumulative_budget = one_pass_work * 2 - 1;
-        assert_eq!(
-            bounded_ignored_file_identity(&path, &metadata, &mut cumulative_budget)?,
-            expected
-        );
-        assert_eq!(cumulative_budget, one_pass_work - 1);
-        assert_eq!(
-            bounded_ignored_file_identity(&path, &metadata, &mut cumulative_budget)?,
-            WorktreeIdentity::Other
-        );
-        assert_eq!(cumulative_budget, one_pass_work - 1);
-        Ok(())
-    }
-
-    fn build_output_policy() -> Result<EditCagePolicy, String> {
-        let mut policy = policy()?;
-        policy.ignored_build_output = Some(CagePathRule::subtree("target")?);
-        Ok(policy)
-    }
-
-    #[test]
-    fn build_ignore_precondition_refuses_child_wildcards_with_reincluded_output()
-    -> Result<(), String> {
-        for rule in [
-            "/target/*\n!/target/keep.log\n",
-            "/target/**\n!/target/keep.log\n",
-        ] {
-            let fixture = git_fixture("build-ignore-child-wildcard")?;
-            write_fixture_file(&fixture, ".gitignore", rule)?;
-            write_fixture_file(&fixture, "target/keep.log", "visible Cargo-root output\n")?;
-            write_fixture_file(&fixture, ".git/empty-global-excludes", "")?;
-            let excludes = fixture.root.join(".git/empty-global-excludes");
-            let excludes = excludes
-                .to_str()
-                .ok_or("fixture exclude path is not UTF-8")?;
-            git_ok(&fixture.root, &["config", "core.excludesFile", excludes])?;
-            let listing = git_bytes(
-                &fixture.root,
-                &[
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "-z",
-                    "--",
-                    "target",
-                ],
-            )?;
-            let paths = nul_records(&listing).collect::<Result<Vec<_>, _>>()?;
-            if !paths.contains(&"target/keep.log") {
-                return Err(format!(
-                    "fixture did not expose reincluded build output for {rule:?}"
-                ));
-            }
-            match check_build_output_precondition(&fixture.root, &build_output_policy()?) {
-                Ok(()) => return Err(format!("child wildcard unexpectedly admitted for {rule:?}")),
-                // The hold is its own variant: callers never match wording.
-                // Each caller appends its own rerun (#14394), so the detail
-                // names no phase flag the `ripr repair` façade never takes.
-                Err(BuildOutputPreconditionError::NotIgnored(detail)) => {
-                    if detail.contains("--phase") || detail.contains("rerun") {
-                        return Err(format!("detail names a rerun: {detail}"));
-                    }
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "unexpected precondition failure for {rule:?}: {error:?}"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn write_fixture_file(
-        fixture: &GitFixture,
-        relative: &str,
-        contents: &str,
-    ) -> Result<(), String> {
-        let path = fixture.root.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("create fixture parent {}: {err}", parent.display()))?;
-        }
-        fs::write(&path, contents).map_err(|err| format!("write fixture {}: {err}", path.display()))
-    }
-
-    const CARGO_BUILD_OUTPUT: [&str; 3] = [
-        "target/debug/.fingerprint/pricing-1/invoked.timestamp",
-        "target/debug/incremental/pricing-1/s-1/0.o",
-        "target/debug/deps/pricing-1.d",
-    ];
-
-    fn write_cargo_build_output(fixture: &GitFixture, generation: &str) -> Result<(), String> {
-        for relative in CARGO_BUILD_OUTPUT {
-            write_fixture_file(fixture, relative, generation)?;
-        }
-        Ok(())
-    }
-
-    /// On Windows a baseline holds a no-write authority on every ignored path
-    /// it does not expect to change (see `unknown_ignored_write_guard`), so the
-    /// cage refuses the write itself rather than reporting it afterwards.
-    #[cfg(windows)]
-    fn assert_write_refused_by_cage(fixture: &GitFixture, relative: &str) -> Result<(), String> {
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        match fs::write(fixture.root.join(relative), "rewritten") {
-            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(()),
-            other => Err(format!(
-                "{relative}: expected the baseline's write guard to refuse the write, got {other:?}"
-            )),
-        }
-    }
-
-    fn python_fixture(name: &str, gitignore: &str) -> Result<(GitFixture, EditCagePolicy), String> {
-        let fixture = git_fixture(name)?;
-        write_fixture_file(&fixture, ".gitignore", gitignore)?;
-        write_fixture_file(&fixture, "pricing.py", "def discount(q):\n    return q\n")?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.py",
-            "def test_a():\n    pass\n",
-        )?;
-        git_ok(&fixture.root, &["add", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "python"])?;
-        let policy = EditCagePolicy {
-            selected_target: CagePathRule::exact("tests/test_pricing.py")?,
-            allowed_edit_surface: vec![CagePathRule::exact("tests/test_pricing.py")?],
-            forbidden_paths: vec![CagePathRule::exact("pricing.py")?],
-            expected_operational_writes: vec![CagePathRule::subtree("target/ripr")?],
-            ignored_build_output: None,
-            untracked_build_lockfile: None,
-            inline_test_module_target: false,
-            external_test_file_target: false,
-            declared_cargo_test_target: false,
-            new_test_proposal: None,
-        };
-        Ok((fixture, policy))
-    }
-
-    const PYTHON_CACHE_FILES: [&str; 7] = [
-        ".pytest_cache/.gitignore",
-        ".pytest_cache/v/cache/lastfailed",
-        "__pycache__/pricing.cpython-313.pyc",
-        "tests/__pycache__/test_pricing.cpython-313-pytest-8.0.pyc",
-        ".mypy_cache/3.13/meta.json",
-        ".ruff_cache/CACHEDIR.TAG",
-        ".coverage",
-    ];
-
-    /// #10699: running the printed pytest command between the test edit and
-    /// `ripr continue` writes caches that are not an attempt edit, whether or
-    /// not the repository ignores them.
-    #[test]
-    fn python_cache_exemption_test_run_caches_are_not_an_attempt_edit() -> Result<(), String> {
-        let ignores = "__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n.coverage\n";
-        for (name, gitignore) in [("ignored", ignores), ("not-ignored", "target/\n")] {
-            let (fixture, policy) = python_fixture(&format!("python-cache-{name}"), gitignore)?;
-            let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-            write_fixture_file(
-                &fixture,
-                "tests/test_pricing.py",
-                "def test_a():\n    assert 1\n",
-            )?;
-            for cache in PYTHON_CACHE_FILES {
-                write_fixture_file(&fixture, cache, "cache")?;
-            }
-            let verdict = evaluate_repository_edit_cage(&baseline)?;
-            assert_eq!(
-                verdict.status,
-                EditCageVerdictStatus::Compliant,
-                "{name}: {verdict:?}"
-            );
-            assert_eq!(
-                verdict.changed_paths,
-                vec!["tests/test_pricing.py".to_string()],
-                "{name}"
-            );
-        }
-        Ok(())
-    }
-
-    /// Vitest cache writes after the verdict are not drift for a TypeScript
-    /// repair (#11534); the live cage and every other path keep their reading.
-    #[test]
-    fn typescript_vitest_cache_is_not_later_drift_but_other_paths_are() -> Result<(), String> {
-        let (_fixture, mut policy) = python_fixture("ts-cache-later", "")?;
-        policy.selected_target = CagePathRule::exact("test/pricing.test.ts")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("test/pricing.test.ts")?];
-        assert!(policy.expects_typescript_test_runner_caches());
-        let bound = vec![AttemptPathChange::modified("test/pricing.test.ts")];
-        let project = |policy: &EditCagePolicy, extra: &[&str], bound_paths: &[String]| {
-            let mut changes = bound.clone();
-            changes.extend(extra.iter().map(|path| AttemptPathChange::added(*path)));
-            without_later_operational_writes(
-                policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes,
-                },
-                bound_paths,
-            )
-            .changes
-        };
-        let caches = [
-            "node_modules/.vitest-cache/abc",
-            "node_modules/.vite/vitest/x/results.json",
-            "packages/app/node_modules/.vitest-cache/CACHEDIR.TAG",
-        ];
-        assert_eq!(project(&policy, &caches, &[]), bound);
-        // A cache path the verdict already bound stays part of the delta.
-        let bound_cache = vec!["node_modules/.vitest-cache/abc".to_string()];
-        assert_eq!(project(&policy, &caches[..1], &bound_cache).len(), 2);
-        for other in [
-            "node_modules/pkg/index.js",
-            "node_modules/.vitest-cache",
-            "node_modules/.vite",
-            "vendor/.vitest-cache/abc",
-            "src/pricing.ts",
-        ] {
-            assert_eq!(project(&policy, &[other], &[]).len(), 2, "{other}");
-        }
-        // Only a TypeScript or JavaScript repair carries the reading.
-        policy.selected_target = CagePathRule::exact("tests/test_pricing.py")?;
-        assert!(!policy.expects_typescript_test_runner_caches());
-        assert_eq!(project(&policy, &caches[..1], &[]).len(), 2);
-        Ok(())
-    }
-
-    /// A `.pyi` selected target is a Python repair too: the same caches are
-    /// expected output.
-    #[test]
-    fn python_cache_exemption_stub_selected_target_also_expects_test_run_caches()
-    -> Result<(), String> {
-        let (fixture, mut policy) = python_fixture("python-cache-pyi", "")?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.pyi",
-            "def test_a() -> None: ...\n",
-        )?;
-        git_ok(&fixture.root, &["add", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "stub"])?;
-        policy.selected_target = CagePathRule::exact("tests/test_pricing.pyi")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("tests/test_pricing.pyi")?];
-        assert!(policy.expects_python_tool_caches());
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.pyi",
-            "def test_a() -> int: ...\n",
-        )?;
-        write_fixture_file(&fixture, "__pycache__/pricing.cpython-313.pyc", "cache")?;
-        write_fixture_file(&fixture, ".pytest_cache/v/cache/lastfailed", "{}")?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        assert_eq!(
-            verdict.changed_paths,
-            vec!["tests/test_pricing.pyi".to_string()]
-        );
-        Ok(())
-    }
-
-    /// Run the Python fixture: capture, write `files`, evaluate.
-    fn python_verdict(
-        name: &str,
-        gitignore: &str,
-        files: &[(&str, &str)],
-    ) -> Result<EditCageVerdict, String> {
-        let (fixture, policy) = python_fixture(name, gitignore)?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        for (path, text) in files {
-            write_fixture_file(&fixture, path, text)?;
-        }
-        evaluate_repository_edit_cage(&baseline)
-    }
-
-    fn assert_violates(verdict: &EditCageVerdict, paths: &[&str]) {
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        for path in paths {
-            assert!(
-                verdict.violations.iter().any(|v| v.path == *path),
-                "{path}: {verdict:?}"
-            );
-        }
-    }
-
-    /// Negative control for #10699: a production edit alongside cache output
-    /// still violates.
-    #[test]
-    fn python_cache_exemption_does_not_hide_a_production_edit() -> Result<(), String> {
-        let verdict = python_verdict(
-            "python-cache-prod",
-            "__pycache__/\n",
-            &[
-                ("__pycache__/pricing.pyc", "cache"),
-                ("pricing.py", "def discount(q):\n    return 0\n"),
-            ],
-        )?;
-        assert_violates(&verdict, &["pricing.py"]);
-        Ok(())
-    }
-
-    /// Negative control for #10699: new source files and misplaced
-    /// cache-looking names are not caches, including a sourceless root-level
-    /// `.pyc` (importable) and source inside a tool-cache directory.
-    #[test]
-    fn python_cache_exemption_does_not_hide_importable_or_misplaced_files() -> Result<(), String> {
-        let verdict = python_verdict(
-            "python-cache-source",
-            "",
-            &[
-                ("helpers/pytest_cache.py", "x = 1\n"),
-                ("subdir/.coverage", "not root data"),
-                ("foo.pyc", "sourceless bytecode"),
-                ("helpers/foo.pyo", "sourceless bytecode"),
-                (".pytest_cache/evil.py", "x = 1\n"),
-                (".mypy_cache/evil.pyi", "x: int\n"),
-                (".pytest_cache/x.pyc", "bytecode"),
-                (".ruff_cache/ext.so", "binary"),
-                (".mypy_cache/ext.pyd", "binary"),
-                (".pytest_cache/hook.pth", "import os"),
-            ],
-        )?;
-        assert_violates(
-            &verdict,
-            &[
-                "helpers/pytest_cache.py",
-                "subdir/.coverage",
-                "foo.pyc",
-                "helpers/foo.pyo",
-                ".pytest_cache/evil.py",
-                ".mypy_cache/evil.pyi",
-                ".pytest_cache/x.pyc",
-                ".ruff_cache/ext.so",
-                ".mypy_cache/ext.pyd",
-                ".pytest_cache/hook.pth",
-            ],
-        );
-        Ok(())
-    }
-
-    /// Positive controls for #10699: coverage data variants, a nested tool
-    /// cache directory and `.pyo` bytecode are test-run output.
-    #[test]
-    fn python_cache_exemption_covers_coverage_variants_nested_caches_and_pyo() -> Result<(), String>
-    {
-        let verdict = python_verdict(
-            "python-cache-positive",
-            "",
-            &[
-                ("tests/test_pricing.py", "def test_a():\n    assert 1\n"),
-                (".coverage.host.1234.abc", "data"),
-                ("a/.pytest_cache/v/cache/nodeids", "[]"),
-                ("tests/__pycache__/test_pricing.cpython-313.pyo", "cache"),
-            ],
-        )?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    fn ignored_inventory_bytes(paths: &[&str]) -> Vec<u8> {
-        paths
-            .iter()
-            .flat_map(|path| path.bytes().chain(std::iter::once(b'\0')))
-            .collect()
-    }
-
-    /// #10801: ignored Python cache paths are exempt before the capture cap, so
-    /// a large `__pycache__` tree does not make the cage incomparable.
-    #[test]
-    fn python_tool_cache_exemption_skips_ignored_paths_before_capture_cap() -> Result<(), String> {
-        let ignored = ignored_inventory_bytes(&[
-            "__pycache__/a.pyc",
-            "__pycache__/b.pyc",
-            "__pycache__/c.pyc",
-        ]);
-        const CAP: usize = 2;
-        let (_, ambiguous_without_exemption) =
-            inventory_paths(&[], &[], &ignored, CAP, |_: &str| false)?;
-        assert!(ambiguous_without_exemption);
-        let (inventory, ambiguous_with_exemption) =
-            inventory_paths(&[], &[], &ignored, CAP, is_python_tool_cache)?;
-        assert!(!ambiguous_with_exemption);
-        assert!(inventory.is_empty());
-        Ok(())
-    }
-
-    /// #10801: hypothesis, htmlcov and root coverage.xml are test-run output;
-    /// nested coverage.xml and importable source inside a cache dir stay observed.
-    #[test]
-    fn python_tool_cache_extended_directories_and_root_coverage_xml() -> Result<(), String> {
-        assert!(is_python_tool_cache(".hypothesis/examples/x"));
-        assert!(is_python_tool_cache("htmlcov/index.html"));
-        assert!(is_python_tool_cache("coverage.xml"));
-        assert!(!is_python_tool_cache("pkg/coverage.xml"));
-        assert!(!is_python_tool_cache(".hypothesis/evil.py"));
-
-        let verdict = python_verdict(
-            "python-cache-extended",
-            "",
-            &[
-                (".hypothesis/examples/x", "data"),
-                ("htmlcov/index.html", "<html></html>"),
-                ("coverage.xml", "<coverage></coverage>"),
-                ("tests/test_pricing.py", "def test_a():\n    assert 1\n"),
-            ],
-        )?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-
-        assert_violates(
-            &python_verdict(
-                "python-cache-nested-coverage-xml",
-                "",
-                &[("pkg/coverage.xml", "x")],
-            )?,
-            &["pkg/coverage.xml"],
-        );
-        assert_violates(
-            &python_verdict(
-                "python-cache-hypothesis-source",
-                "",
-                &[(".hypothesis/evil.py", "x = 1\n")],
-            )?,
-            &[".hypothesis/evil.py"],
-        );
-        Ok(())
-    }
-
-    /// #10801: a tracked hypothesis example file stays observed like other caches.
-    #[test]
-    fn python_tool_cache_exemption_keeps_tracked_hypothesis_file_observed() -> Result<(), String> {
-        let (fixture, policy) = python_fixture("python-cache-tracked-hypothesis", "")?;
-        write_fixture_file(&fixture, ".hypothesis/examples/tracked", "v1")?;
-        git_ok(&fixture.root, &["add", "-f", "."])?;
-        git_ok(
-            &fixture.root,
-            &["commit", "-qm", "track hypothesis example"],
-        )?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        write_fixture_file(&fixture, ".hypothesis/examples/tracked", "v2")?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_violates(&verdict, &[".hypothesis/examples/tracked"]);
-        Ok(())
-    }
-
-    /// Deleting an untracked cache file present at baseline is not an edit.
-    #[test]
-    fn python_cache_exemption_ignores_deleting_an_untracked_cache_file() -> Result<(), String> {
-        let (fixture, policy) = python_fixture("python-cache-delete", "")?;
-        write_fixture_file(&fixture, ".pytest_cache/v/cache/lastfailed", "{}")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::remove_file(fixture.root.join(".pytest_cache/v/cache/lastfailed"))
-            .map_err(|err| format!("remove cache file: {err}"))?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.py",
-            "def test_a():\n    assert 1\n",
-        )?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    /// Negative control for #10699: a tracked file with a cache-like name
-    /// stays observed.
-    #[test]
-    fn python_cache_exemption_keeps_tracked_cache_named_files_observed() -> Result<(), String> {
-        let (fixture, policy) = python_fixture("python-cache-tracked", "")?;
-        write_fixture_file(&fixture, "tests/__pycache__/fixture.pyc", "v1")?;
-        git_ok(&fixture.root, &["add", "-f", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "track pyc"])?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        write_fixture_file(&fixture, "tests/__pycache__/fixture.pyc", "v2")?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_violates(&verdict, &["tests/__pycache__/fixture.pyc"]);
-        Ok(())
-    }
-
-    /// A baseline saved by a binary that predates the exemption still lists
-    /// untracked cache files; the filtered after-capture omits them, which must
-    /// not read as deletions (#10699). A tracked cache-shaped file deleted
-    /// stays a violation.
-    #[test]
-    fn python_cache_exemption_normalizes_legacy_baselines() -> Result<(), String> {
-        let (fixture, policy) = python_fixture("python-cache-legacy", "")?;
-        write_fixture_file(&fixture, "tests/__pycache__/tracked.pyc", "v1")?;
-        git_ok(&fixture.root, &["add", "-f", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "track pyc"])?;
-        write_fixture_file(&fixture, ".pytest_cache/v/cache/lastfailed", "{}")?;
-        write_fixture_file(&fixture, "__pycache__/x.cpython-313.pyc", "cache")?;
-        // Old-style capture: a non-Python target keeps the cache entries.
-        let mut legacy_policy = policy.clone();
-        legacy_policy.selected_target = CagePathRule::exact("tests/pricing.rs")?;
-        let mut baseline = capture_attempt_baseline(&fixture.root, &legacy_policy)?;
-        assert!(
-            baseline
-                .paths
-                .contains_key(".pytest_cache/v/cache/lastfailed")
-        );
-        assert!(baseline.paths.contains_key("__pycache__/x.cpython-313.pyc"));
-        baseline.policy = policy;
-        let baseline: AttemptBaseline = serde_json::from_str(
-            &serde_json::to_string(&baseline).map_err(|err| format!("serialize: {err}"))?,
-        )
-        .map_err(|err| format!("deserialize: {err}"))?;
-
-        fs::remove_file(fixture.root.join(".pytest_cache/v/cache/lastfailed"))
-            .map_err(|err| format!("remove: {err}"))?;
-        fs::remove_file(fixture.root.join("__pycache__/x.cpython-313.pyc"))
-            .map_err(|err| format!("remove: {err}"))?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.py",
-            "def test_a():\n    assert 1\n",
-        )?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-
-        fs::remove_file(fixture.root.join("tests/__pycache__/tracked.pyc"))
-            .map_err(|err| format!("remove tracked: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_violates(&verdict, &["tests/__pycache__/tracked.pyc"]);
-        Ok(())
-    }
-
-    /// The delta-level skip gate (#10699) applies only to paths untracked on
-    /// both sides: a cache-shaped file untracked at baseline that the agent
-    /// then force-adds to the index is observed, and a modified legacy cache
-    /// file is not reported either.
-    #[test]
-    fn python_cache_exemption_skip_gate_observes_a_force_added_cache_file() -> Result<(), String> {
-        let (fixture, policy) = python_fixture("python-cache-force-add", "")?;
-        write_fixture_file(&fixture, ".pytest_cache/v/cache/lastfailed", "{}")?;
-        write_fixture_file(&fixture, "__pycache__/legacy.cpython-313.pyc", "v1")?;
-        let mut legacy_policy = policy.clone();
-        legacy_policy.selected_target = CagePathRule::exact("tests/pricing.rs")?;
-        let mut baseline = capture_attempt_baseline(&fixture.root, &legacy_policy)?;
-        baseline.policy = policy;
-
-        write_fixture_file(&fixture, "__pycache__/legacy.cpython-313.pyc", "v2")?;
-        write_fixture_file(
-            &fixture,
-            "tests/test_pricing.py",
-            "def test_a():\n    assert 1\n",
-        )?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-
-        git_ok(
-            &fixture.root,
-            &["add", "-f", ".pytest_cache/v/cache/lastfailed"],
-        )?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_violates(&verdict, &[".pytest_cache/v/cache/lastfailed"]);
-        Ok(())
-    }
-
-    /// Negative control for #10699: a Rust repair does not get the Python
-    /// exemption.
-    #[test]
-    fn python_cache_exemption_does_not_apply_to_a_rust_repair() -> Result<(), String> {
-        let (fixture, mut policy) = python_fixture("python-cache-rust", "")?;
-        policy.selected_target = CagePathRule::exact("tests/pricing.rs")?;
-        policy.allowed_edit_surface = vec![CagePathRule::exact("tests/pricing.rs")?];
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        write_fixture_file(&fixture, "__pycache__/pricing.pyc", "cache")?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_violates(&verdict, &["__pycache__/pricing.pyc"]);
-        Ok(())
-    }
-
-    #[test]
-    fn declared_cargo_build_output_rewrite_is_not_an_attempt_edit() -> Result<(), String> {
-        let fixture = git_fixture("build-output-rewrite")?;
-        commit_target_ignore(&fixture)?;
-        write_cargo_build_output(&fixture, "baseline build")?;
-
-        let declared = capture_attempt_baseline(&fixture.root, &build_output_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        write_cargo_build_output(&fixture, "rebuilt by cargo test")?;
-        write_fixture_file(&fixture, "target/debug/deps/pricing-2", "new test binary")?;
-        write_fixture_file(&fixture, "target/ripr/reports/agent-receipt.json", "{}")?;
-
-        let verdict = evaluate_repository_edit_cage(&declared)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        // The command-owned `target/ripr` write is still observed inside the
-        // declared build-output subtree.
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "target/ripr/reports/agent-receipt.json".to_string(),
-                "tests/pricing.rs".to_string(),
-            ]
-        );
-
-        // Alternate proof: the same rebuild under a policy that declares no
-        // build output is caged, so the declaration is what admits it. It is a
-        // separate attempt from the baseline build, because on Windows an
-        // undeclared baseline refuses the rebuild's writes while it is held.
-        drop(declared);
-        write_cargo_build_output(&fixture, "baseline build")?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn boundary() {}\n")
-            .map_err(|err| format!("reset selected test before undeclared capture: {err}"))?;
-        git_ok(&fixture.root, &["checkout", "--", "tests/pricing.rs"])?;
-        let undeclared = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        #[cfg(windows)]
-        for relative in CARGO_BUILD_OUTPUT {
-            assert_write_refused_by_cage(&fixture, relative)?;
-        }
-        #[cfg(not(windows))]
-        {
-            write_cargo_build_output(&fixture, "rebuilt by cargo test")?;
-            write_fixture_file(
-                &fixture,
-                "target/debug/deps/pricing-2",
-                "second test binary",
-            )?;
-            let caged = evaluate_repository_edit_cage(&undeclared)?;
-            assert_eq!(caged.status, EditCageVerdictStatus::Violated, "{caged:?}");
-            for relative in CARGO_BUILD_OUTPUT
-                .iter()
-                .copied()
-                .chain(["target/debug/deps/pricing-2"])
-            {
-                assert!(
-                    caged.violations.iter().any(|violation| {
-                        violation.kind == EditCageViolationKind::OutsideAllowedSurface
-                            && violation.path == relative
-                    }),
-                    "undeclared build output {relative} must be a violation: {caged:?}"
-                );
-            }
-        }
-        drop(undeclared);
-        Ok(())
-    }
-
-    #[test]
-    fn declared_build_output_does_not_hide_other_writes() -> Result<(), String> {
-        let fixture = git_fixture("build-output-boundary")?;
-        // Only `target/debug/` and `notes.log` are ignored, so `target/notes.rs`
-        // is an untracked-not-ignored path inside the build-output subtree.
-        fs::write(
-            fixture.root.join(".gitignore"),
-            "target/debug/\nnotes.log\n",
-        )
-        .map_err(|err| format!("write ignore rules: {err}"))?;
-        git_ok(&fixture.root, &["add", ".gitignore"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "ignore build output"])?;
-        write_cargo_build_output(&fixture, "baseline build")?;
-        write_fixture_file(&fixture, "target/debug/forbidden/state", "baseline")?;
-        let mut policy = build_output_policy()?;
-        policy
-            .forbidden_paths
-            .push(CagePathRule::subtree("target/debug/forbidden")?);
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        write_cargo_build_output(&fixture, "rebuilt by cargo test")?;
-        write_fixture_file(&fixture, "notes.log", "ignored but not build output")?;
-        write_fixture_file(&fixture, "target/notes.rs", "untracked, not ignored")?;
-        // A forbidden ignored file inside the declared subtree stays caged: on
-        // Windows the baseline refuses the write, elsewhere it is reported.
-        #[cfg(windows)]
-        assert_write_refused_by_cage(&fixture, "target/debug/forbidden/state")?;
-        #[cfg(not(windows))]
-        write_fixture_file(&fixture, "target/debug/forbidden/state", "rewritten")?;
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn changed() {}\n")
-            .map_err(|err| format!("write tracked source: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        let mut expected_changed = vec![
-            "notes.log",
-            "src/pricing.rs",
-            "target/debug/forbidden/state",
-            "target/notes.rs",
-            "tests/pricing.rs",
-        ];
-        let mut expected_violations = vec![
-            (EditCageViolationKind::OutsideAllowedSurface, "notes.log"),
-            (
-                EditCageViolationKind::OutsideAllowedSurface,
-                "target/notes.rs",
-            ),
-            (EditCageViolationKind::ForbiddenPath, "src/pricing.rs"),
-            (
-                EditCageViolationKind::ForbiddenPath,
-                "target/debug/forbidden/state",
-            ),
-        ];
-        if cfg!(windows) {
-            expected_changed.retain(|path| *path != "target/debug/forbidden/state");
-            expected_violations.retain(|(_, path)| *path != "target/debug/forbidden/state");
-        }
-        assert_eq!(verdict.changed_paths, expected_changed);
-        for (kind, path) in expected_violations {
-            assert!(
-                verdict
-                    .violations
-                    .iter()
-                    .any(|violation| violation.kind == kind && violation.path == path),
-                "{path} must remain a {kind:?} violation: {verdict:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn wildcard_rule_inside_build_output_disables_the_exclusion() -> Result<(), String> {
-        let fixture = git_fixture("build-output-wildcard")?;
-        commit_target_ignore(&fixture)?;
-        write_cargo_build_output(&fixture, "baseline build")?;
-        let mut policy = build_output_policy()?;
-        let exclusive = String::from_utf8(ignored_inventory(&fixture.root, &policy)?)
-            .map_err(|err| format!("ignored listing is not UTF-8: {err}"))?;
-        assert!(!exclusive.contains("target/debug/"), "{exclusive:?}");
-
-        policy
-            .forbidden_paths
-            .push(CagePathRule::subtree("target/debug/[x]")?);
-        let listing = String::from_utf8(ignored_inventory(&fixture.root, &policy)?)
-            .map_err(|err| format!("ignored listing is not UTF-8: {err}"))?;
-        for relative in CARGO_BUILD_OUTPUT {
-            assert!(
-                listing.split('\0').any(|record| record == relative),
-                "{relative} must be listed when the exclusion is disabled: {listing:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ignored_build_output_policy_shape_is_validated_and_optional() -> Result<(), String> {
-        let mut inside = build_output_policy()?;
-        inside.ignored_build_output = Some(CagePathRule::subtree("tests")?);
-        let mut exact = build_output_policy()?;
-        exact.ignored_build_output = Some(CagePathRule::exact("target")?);
-        for invalid_policy in [inside, exact] {
-            let verdict = evaluate_edit_cage(
-                &invalid_policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
-                },
-            );
-            assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-            assert!(
-                verdict
-                    .violations
-                    .iter()
-                    .any(|violation| violation.kind == EditCageViolationKind::InvalidPolicy),
-                "{verdict:?}"
-            );
-        }
-
-        // Baselines captured before the field existed keep observing every
-        // ignored path, and an undeclared policy serializes without it.
-        let mut legacy =
-            serde_json::to_value(policy()?).map_err(|err| format!("serialize policy: {err}"))?;
-        assert!(legacy.get("ignored_build_output").is_none(), "{legacy}");
-        if let Some(object) = legacy.as_object_mut() {
-            object.remove("ignored_build_output");
-        }
-        let decoded: EditCagePolicy =
-            serde_json::from_value(legacy).map_err(|err| format!("decode legacy policy: {err}"))?;
-        assert_eq!(decoded.ignored_build_output, None);
-        Ok(())
-    }
-
-    fn lockfile_policy() -> Result<EditCagePolicy, String> {
-        let mut policy = policy()?;
-        policy.forbidden_paths = vec![CagePathRule::subtree("src")?];
-        policy.untracked_build_lockfile = Some(CagePathRule::exact("Cargo.lock")?);
-        Ok(policy)
-    }
-
-    fn violation_paths(verdict: &EditCageVerdict) -> Vec<&str> {
-        verdict
-            .violations
-            .iter()
-            .map(|violation| violation.path.as_str())
-            .collect()
-    }
-
-    #[test]
-    fn untracked_build_lockfile_is_build_state_only_while_untracked() -> Result<(), String> {
-        // Cargo creates the lockfile between the phases; Git never tracks it.
-        let fixture = git_fixture("untracked-lockfile-created")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
-            .map_err(|err| format!("write generated lockfile: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        assert!(
-            !verdict
-                .changed_paths
-                .iter()
-                .any(|path| path == "Cargo.lock")
-        );
-
-        // Control: without the declaration the same lockfile is an edit.
-        let fixture = git_fixture("untracked-lockfile-undeclared")?;
-        let mut undeclared = lockfile_policy()?;
-        undeclared.untracked_build_lockfile = None;
-        let baseline = capture_attempt_baseline(&fixture.root, &undeclared)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
-            .map_err(|err| format!("write generated lockfile: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        assert_eq!(violation_paths(&verdict), vec!["Cargo.lock"]);
-
-        // Staging the generated lockfile makes it tracked: an edit again.
-        let fixture = git_fixture("untracked-lockfile-staged")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
-            .map_err(|err| format!("write generated lockfile: {err}"))?;
-        git_ok(&fixture.root, &["add", "Cargo.lock"])?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        assert_eq!(violation_paths(&verdict), vec!["Cargo.lock"]);
-
-        // A lockfile tracked at the baseline stays observed when it changes.
-        let fixture = git_fixture("tracked-lockfile-modified")?;
-        fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
-            .map_err(|err| format!("write tracked lockfile: {err}"))?;
-        git_ok(&fixture.root, &["add", "Cargo.lock"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "track lockfile"])?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        fs::write(fixture.root.join("Cargo.lock"), "version = 4\n# updated\n")
-            .map_err(|err| format!("modify tracked lockfile: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        assert_eq!(violation_paths(&verdict), vec!["Cargo.lock"]);
-        Ok(())
-    }
-
-    #[test]
-    fn later_operational_writes_leave_only_the_bound_delta() -> Result<(), String> {
-        let mut policy = policy()?;
-        policy
-            .forbidden_paths
-            .push(CagePathRule::exact("target/ripr/forbidden.json")?);
-        policy
-            .allowed_edit_surface
-            .push(CagePathRule::exact("target/ripr/authored.json")?);
-        let bound = delta_with_admitted_external_test(vec![
-            AttemptPathChange::modified("tests/pricing.rs"),
-            AttemptPathChange::added("target/ripr/workflow/agent-verify.json"),
-        ]);
-        let bound_verdict = evaluate_edit_cage(&policy, &bound);
-        assert_eq!(bound_verdict.status, EditCageVerdictStatus::Compliant);
-        assert_eq!(
-            bound_verdict.changed_paths,
-            ["target/ripr/workflow/agent-verify.json", "tests/pricing.rs"]
-        );
-        let project = |changes: Vec<AttemptPathChange>| {
-            without_later_operational_writes(
-                &policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: bound.external_test_file_region.clone(),
-                    changes,
-                },
-                &bound_verdict.changed_paths,
-            )
-        };
-
-        // Output a later command wrote (a new receipt, a rewritten cache
-        // entry) drops out, and the bound delta and verdict are recovered.
-        let later = project(
-            bound
-                .changes
-                .iter()
-                .cloned()
-                .chain([
-                    AttemptPathChange::added("target/ripr/reports/agent-receipt.json"),
-                    AttemptPathChange::modified("target/ripr/workflow/agent-status.json"),
-                ])
-                .collect(),
-        );
-        assert_eq!(later, bound);
-        assert_eq!(evaluate_edit_cage(&policy, &later), bound_verdict);
-
-        // Anything else still moves the delta: an edit outside the cage, a
-        // forbidden or authored path under the operational subtree, a renamed
-        // operational path, a changed kind for a bound path, a vanished bound
-        // change, or an incomparable recomputation.
-        for extra in [
-            AttemptPathChange::added("notes.txt"),
-            AttemptPathChange::modified("src/lib.rs"),
-            AttemptPathChange::added("target/ripr/forbidden.json"),
-            AttemptPathChange::added("target/ripr/authored.json"),
-            AttemptPathChange::renamed("target/ripr/a.json", "target/ripr/b.json"),
-        ] {
-            let mut changes = bound.changes.clone();
-            changes.push(extra.clone());
-            assert_eq!(project(changes.clone()).changes, changes, "{extra:?}");
-        }
-        let changed_kind = vec![
-            AttemptPathChange::modified("tests/pricing.rs"),
-            AttemptPathChange::deleted("target/ripr/workflow/agent-verify.json"),
-        ];
-        assert_eq!(project(changed_kind.clone()).changes, changed_kind);
-        let vanished = vec![AttemptPathChange::modified("tests/pricing.rs")];
-        assert_ne!(project(vanished.clone()), bound);
-        let incomparable = without_later_operational_writes(
-            &policy,
-            &AttemptDelta {
-                comparable: false,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: bound.changes.clone(),
-            },
-            &bound_verdict.changed_paths,
-        );
-        assert!(!incomparable.comparable);
-        Ok(())
-    }
-
-    #[test]
-    fn untracked_build_lockfile_policy_shape_is_validated_and_optional() -> Result<(), String> {
-        let mut subtree = lockfile_policy()?;
-        subtree.untracked_build_lockfile = Some(CagePathRule::subtree("Cargo.lock")?);
-        let mut selected = lockfile_policy()?;
-        selected.untracked_build_lockfile = Some(CagePathRule::exact("tests/pricing.rs")?);
-        for invalid_policy in [subtree, selected] {
-            let verdict = evaluate_edit_cage(
-                &invalid_policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
-                },
-            );
-            assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-            assert!(
-                verdict
-                    .violations
-                    .iter()
-                    .any(|violation| violation.kind == EditCageViolationKind::InvalidPolicy),
-                "{verdict:?}"
-            );
-        }
-        let legacy =
-            serde_json::to_value(policy()?).map_err(|err| format!("serialize policy: {err}"))?;
-        assert!(legacy.get("untracked_build_lockfile").is_none(), "{legacy}");
-        let decoded: EditCagePolicy =
-            serde_json::from_value(legacy).map_err(|err| format!("decode legacy policy: {err}"))?;
-        assert_eq!(decoded.untracked_build_lockfile, None);
-        Ok(())
-    }
-
-    #[test]
-    fn descendant_commits_are_evaluated_only_when_head_movement_is_admitted() -> Result<(), String>
-    {
-        // A committed focused test: incomparable under the exact-head rule,
-        // compliant (with the committed path observed) when admitted.
-        let fixture = git_fixture("committed-test")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        git_ok(&fixture.root, &["commit", "-qam", "focused test"])?;
-        let (exact, _) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::RequireBaselineHead,
-        )?;
-        assert!(!exact.comparable);
-        let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::AdmitDescendantCommits,
-        )?;
-        assert!(delta.comparable);
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Compliant,
-            "{verdict:?}"
-        );
-        assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-
-        // A production change hidden in a commit whose worktree and index
-        // were later restored to the baseline: only the commit range carries
-        // it, and the cage still refuses it.
-        let fixture = git_fixture("committed-production")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        let base_head = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        fs::write(
-            fixture.root.join("src/pricing.rs"),
-            "pub fn price() { todo() }\n",
-        )
-        .map_err(|err| format!("write production edit: {err}"))?;
-        git_ok(&fixture.root, &["commit", "-qam", "test and production"])?;
-        git_ok(
-            &fixture.root,
-            &["checkout", &base_head, "--", "src/pricing.rs"],
-        )?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::AdmitDescendantCommits,
-        )?;
-        assert!(delta.comparable);
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Violated,
-            "{verdict:?}"
-        );
-        assert_eq!(violation_paths(&verdict), vec!["src/pricing.rs"]);
-
-        // Rewritten history (an amend of the baseline commit) never
-        // descends from the baseline head.
-        let fixture = git_fixture("amended-baseline")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected edit: {err}"))?;
-        git_ok(&fixture.root, &["commit", "-qa", "--amend", "--no-edit"])?;
-        let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
-            &baseline,
-            HeadMovement::AdmitDescendantCommits,
-        )?;
-        assert!(!delta.comparable);
-        assert_eq!(
-            verdict.status,
-            EditCageVerdictStatus::Incomparable,
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn changed_expected_output_uses_exact_identity_and_remains_compliant() -> Result<(), String> {
-        let fixture = git_fixture("ignored-exact-expected-change")?;
-        commit_target_ignore(&fixture)?;
-        let path = fixture.root.join("target/ripr/cache.bin");
-        fs::create_dir_all(
-            path.parent()
-                .ok_or_else(|| "missing cache parent".to_string())?,
-        )
-        .map_err(|err| format!("create expected cache parent: {err}"))?;
-        let file =
-            fs::File::create(&path).map_err(|err| format!("create expected cache: {err}"))?;
-        // The 1 MiB mutation below sits between the five legacy sparse probe
-        // offsets for this exact 16 MiB file.
-        file.set_len(MAX_CAPTURE_FILE_BYTES)
-            .map_err(|err| format!("size expected cache: {err}"))?;
-        let original_modified = fs::metadata(&path)
-            .and_then(|metadata| metadata.modified())
-            .map_err(|err| format!("read expected cache timestamp: {err}"))?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        mutate_oversized_file(&fixture, "target/ripr/cache.bin")?;
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|err| format!("reopen expected cache: {err}"))?;
-        file.set_times(fs::FileTimes::new().set_modified(original_modified))
-            .map_err(|err| format!("restore expected cache timestamp: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "target/ripr/cache.bin".to_string(),
-                "tests/pricing.rs".to_string()
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_expected_output_is_incomparable_without_exact_identity() -> Result<(), String> {
-        let fixture = git_fixture("ignored-oversized-expected-incomparable")?;
-        commit_target_ignore(&fixture)?;
-        create_oversized_ignored_file(&fixture, "target/ripr/cache.bin")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn expected_write_hardlink_escape_is_incomparable() -> Result<(), String> {
-        let fixture = git_fixture("expected-hardlink-escape")?;
-        let external = external_fixture("expected-hardlink-escape")?;
-        commit_target_ignore(&fixture)?;
-        let external_file = external.root.join("outside.bin");
-        fs::write(&external_file, "outside-before\n")
-            .map_err(|err| format!("write external hardlink target: {err}"))?;
-        let link = fixture.root.join("target/ripr/cache.bin");
-        fs::create_dir_all(
-            link.parent()
-                .ok_or_else(|| "missing cache parent".to_string())?,
-        )
-        .map_err(|err| format!("create expected cache parent: {err}"))?;
-        fs::hard_link(&external_file, &link)
-            .map_err(|err| format!("create escaping hardlink: {err}"))?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(&link, "outside-after\n")
-            .map_err(|err| format!("write through escaping hardlink: {err}"))?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-        assert_eq!(
-            fs::read_to_string(&external_file)
-                .map_err(|err| format!("read external hardlink target: {err}"))?,
-            "outside-after\n"
-        );
-        Ok(())
-    }
-
-    /// Retained repair-attempt artifacts accumulate (about 9 MB per attempt on
-    /// a ~1000-seam repository). Their total size must not spend the exact
-    /// content budget and make every later baseline ambiguous.
-    #[test]
-    fn retained_attempt_store_larger_than_the_capture_budget_is_not_ambiguous() -> Result<(), String>
-    {
-        let fixture = git_fixture("retained-attempt-store-budget")?;
-        commit_target_ignore(&fixture)?;
-        let store = fixture
-            .root
-            .join("target/ripr/repair-attempts/repair-attempt-old/artifacts");
-        fs::create_dir_all(&store).map_err(|err| format!("create attempt store: {err}"))?;
-        let chunk = vec![b'x'; (MAX_CAPTURE_FILE_BYTES / 2) as usize];
-        let files = (MAX_CAPTURE_TOTAL_FILE_BYTES / chunk.len() as u64) + 2;
-        for index in 0..files {
-            fs::write(store.join(format!("before.{index}.json")), &chunk)
-                .map_err(|err| format!("write retained artifact: {err}"))?;
-        }
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        assert!(
-            !baseline.is_ambiguous(),
-            "retained attempt artifacts beyond the exact-capture budget must not make the baseline ambiguous"
-        );
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&baseline)?.status,
-            EditCageVerdictStatus::Compliant
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn staged_publication_pair_left_by_an_interrupted_writer_is_not_ambiguous() -> Result<(), String>
-    {
-        let fixture = git_fixture("staged-publication-pair")?;
-        commit_target_ignore(&fixture)?;
-        let dir = fixture
-            .root
-            .join("target/ripr/repair-attempts/attempt-1/artifacts");
-        fs::create_dir_all(&dir).map_err(|err| format!("create artifacts dir: {err}"))?;
-        let destination = dir.join("after.check-findings.json");
-        fs::write(&destination, "{}\n").map_err(|err| format!("write destination: {err}"))?;
-        fs::hard_link(&destination, dir.join("after.check-findings.tmp-441-3"))
-            .map_err(|err| format!("link staging name: {err}"))?;
-
-        assert!(writable_path_components_are_safe(
-            &fixture.root,
-            "target/ripr/repair-attempts/attempt-1/artifacts/after.check-findings.json"
-        )?);
-        assert!(writable_path_components_are_safe(
-            &fixture.root,
-            "target/ripr/repair-attempts/attempt-1/artifacts/after.check-findings.tmp-441-3"
-        )?);
-        Ok(())
-    }
-
-    /// The pair rule is limited to the attempt store (#12847): the same
-    /// destination-plus-staging-name shape elsewhere is an unaccounted second
-    /// name for the file and stays refused.
-    #[cfg(unix)]
-    #[test]
-    fn staged_publication_pair_outside_the_attempt_store_stays_unsafe() -> Result<(), String> {
-        let fixture = git_fixture("staged-pair-outside-store")?;
-        commit_target_ignore(&fixture)?;
-        // The sibling spellings share the store's name as a prefix without the
-        // trailing separator (#13553): they are not the store.
-        for dir_relative in [
-            "src",
-            "target/ripr/artifacts",
-            "target/ripr/workflow",
-            "target/ripr/repair-attempts-old",
-            "target/ripr/repair-attempts-old/attempt-1/artifacts",
-        ] {
-            let dir = fixture.root.join(dir_relative);
-            fs::create_dir_all(&dir).map_err(|err| format!("create {dir_relative}: {err}"))?;
-            let destination = dir.join("lib.rs");
-            fs::write(&destination, "{}\n")
-                .map_err(|err| format!("write {dir_relative}: {err}"))?;
-            fs::hard_link(&destination, dir.join("lib.tmp-1-1"))
-                .map_err(|err| format!("link staging name in {dir_relative}: {err}"))?;
-            assert!(
-                !writable_path_components_are_safe(
-                    &fixture.root,
-                    &format!("{dir_relative}/lib.rs")
-                )?,
-                "{dir_relative}: a staged pair outside the attempt store must stay unsafe"
-            );
-        }
-        // The same shape inside the attempt store is still accepted.
-        let store = fixture
-            .root
-            .join("target/ripr/repair-attempts/attempt-1/artifacts");
-        fs::create_dir_all(&store).map_err(|err| format!("create store: {err}"))?;
-        let destination = store.join("lib.rs");
-        fs::write(&destination, "{}\n").map_err(|err| format!("write store file: {err}"))?;
-        fs::hard_link(&destination, store.join("lib.tmp-1-1"))
-            .map_err(|err| format!("link store staging name: {err}"))?;
-        assert!(writable_path_components_are_safe(
-            &fixture.root,
-            "target/ripr/repair-attempts/attempt-1/artifacts/lib.rs"
-        )?);
-        Ok(())
-    }
-
-    /// A plain file spelled exactly like the store directory is not the store
-    /// (#13553): the prefix carries its trailing separator, so a staging-shaped
-    /// twin of that file stays refused.
-    #[cfg(unix)]
-    #[test]
-    fn staged_pair_on_a_file_named_like_the_attempt_store_stays_unsafe() -> Result<(), String> {
-        let fixture = git_fixture("staged-pair-store-named-file")?;
-        commit_target_ignore(&fixture)?;
-        let parent = fixture.root.join("target/ripr");
-        fs::create_dir_all(&parent).map_err(|err| format!("create target/ripr: {err}"))?;
-        let file = parent.join("repair-attempts");
-        fs::write(&file, "{}\n").map_err(|err| format!("write store-named file: {err}"))?;
-        fs::hard_link(&file, parent.join("repair-attempts.tmp-1-1"))
-            .map_err(|err| format!("link staging name: {err}"))?;
-        assert!(
-            !writable_path_components_are_safe(&fixture.root, "target/ripr/repair-attempts")?,
-            "a file named like the store must not borrow the store's pair exemption"
-        );
-        Ok(())
-    }
-
-    /// An explicit store outside `target/ripr` accepts the same interrupted
-    /// pair, bound to its own `<store>/<attempt>` subtree and nothing else
-    /// (#13553).
-    #[cfg(unix)]
-    #[test]
-    fn explicit_store_staged_pair_is_scoped_to_its_attempt_subtree() -> Result<(), String> {
-        let fixture = git_fixture("staged-pair-explicit-store")?;
-        commit_target_ignore(&fixture)?;
-        let mut policy = policy()?;
-        policy.expected_operational_writes = vec![
-            CagePathRule::subtree("target/ripr")?,
-            CagePathRule::subtree("stores/one/attempt-1")?,
-            CagePathRule::exact("notes/exact.rs")?,
-        ];
-        let scopes = explicit_store_pair_scopes(&policy);
-        assert_eq!(
-            scopes.iter().map(|rule| rule.path()).collect::<Vec<_>>(),
-            vec!["stores/one/attempt-1"],
-            "only the subtree outside target/ripr is the explicit store"
-        );
-        for (dir_relative, safe) in [
-            ("stores/one/attempt-1/artifacts", true),
-            ("stores/one/attempt-10/artifacts", false),
-            ("stores/one/attempt-1-old", false),
-            ("stores/two/attempt-1/artifacts", false),
-            ("notes", false),
-        ] {
-            let dir = fixture.root.join(dir_relative);
-            fs::create_dir_all(&dir).map_err(|err| format!("create {dir_relative}: {err}"))?;
-            let file_name = if dir_relative == "notes" {
-                "exact.rs"
-            } else {
-                "lib.rs"
-            };
-            let destination = dir.join(file_name);
-            fs::write(&destination, "{}\n")
-                .map_err(|err| format!("write {dir_relative}: {err}"))?;
-            let staging = dir.join(format!("{}.tmp-1-1", file_name.trim_end_matches(".rs")));
-            fs::hard_link(&destination, &staging)
-                .map_err(|err| format!("link staging name in {dir_relative}: {err}"))?;
-            assert_eq!(
-                writable_path_components_are_safe_in(
-                    &fixture.root,
-                    &format!("{dir_relative}/{file_name}"),
-                    &scopes
-                )?,
-                safe,
-                "{dir_relative}: staged pair acceptance"
-            );
-            // Without the explicit-store scope no spelling outside the default
-            // store is accepted.
-            assert!(
-                !writable_path_components_are_safe(
-                    &fixture.root,
-                    &format!("{dir_relative}/{file_name}")
-                )?,
-                "{dir_relative}: default policy must keep refusing"
-            );
-        }
-        Ok(())
-    }
-
-    /// The capture path carries the explicit store's scope into the pair rule
-    /// (#13553): an interrupted pair in the store leaves the baseline
-    /// comparable, while the same pair elsewhere under an operational write
-    /// still marks it ambiguous.
-    #[cfg(unix)]
-    #[test]
-    fn capture_accepts_an_explicit_store_pair_and_still_flags_other_pairs() -> Result<(), String> {
-        let mut outcomes = Vec::new();
-        for dir_relative in ["stores/one/attempt-1/artifacts", "target/ripr/artifacts"] {
-            let fixture = git_fixture("capture-explicit-store-pair")?;
-            commit_target_ignore(&fixture)?;
-            let dir = fixture.root.join(dir_relative);
-            fs::create_dir_all(&dir).map_err(|err| format!("create {dir_relative}: {err}"))?;
-            let destination = dir.join("lib.rs");
-            fs::write(&destination, "{}\n")
-                .map_err(|err| format!("write {dir_relative}: {err}"))?;
-            fs::hard_link(&destination, dir.join("lib.tmp-1-1"))
-                .map_err(|err| format!("link staging name in {dir_relative}: {err}"))?;
-            let mut policy = policy()?;
-            policy
-                .expected_operational_writes
-                .push(CagePathRule::subtree("stores/one/attempt-1")?);
-            let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-            // The after phase re-captures through the same inventory path.
-            let after = reevaluation_capture(&baseline)?;
-            outcomes.push((dir_relative, baseline.is_ambiguous(), after.is_ambiguous()));
-        }
-        assert_eq!(
-            outcomes,
-            vec![
-                ("stores/one/attempt-1/artifacts", false, false),
-                ("target/ripr/artifacts", true, true)
-            ],
-            "the explicit store's pair is comparable; a pair outside any store is ambiguous"
-        );
-        Ok(())
-    }
-
-    /// A live publisher removes its staging name between the caller's `nlink`
-    /// read and the directory listing (#12848). The stale two-link metadata
-    /// must resolve to the single remaining link, not a transient refusal; a
-    /// destination that still has a second link elsewhere stays refused.
-    #[cfg(unix)]
-    #[test]
-    fn staging_name_removed_after_the_nlink_read_is_not_ambiguous() -> Result<(), String> {
-        use std::os::unix::fs::MetadataExt as _;
-        let fixture = git_fixture("staged-pair-live-writer")?;
-        let external = external_fixture("staged-pair-live-writer")?;
-        commit_target_ignore(&fixture)?;
-        let dir = fixture
-            .root
-            .join("target/ripr/repair-attempts/attempt-1/artifacts");
-        fs::create_dir_all(&dir).map_err(|err| format!("create store: {err}"))?;
-        let destination = dir.join("after.json");
-        fs::write(&destination, "{}\n").map_err(|err| format!("write destination: {err}"))?;
-        let staging = dir.join("after.tmp-7-1");
-        fs::hard_link(&destination, &staging).map_err(|err| format!("link staging: {err}"))?;
-        let stale = fs::symlink_metadata(&destination).map_err(|err| format!("stat: {err}"))?;
-        assert_eq!(stale.nlink(), 2, "fixture must read two links first");
-
-        fs::remove_file(&staging).map_err(|err| format!("publisher unlink: {err}"))?;
-        assert!(
-            links_are_staged_publication_pair(&destination, &stale)?,
-            "a pair that completed after the nlink read is one safe link"
-        );
-
-        // A second link outside the directory is not a completed publication.
-        let outside = external.root.join("outside.json");
-        fs::hard_link(&destination, &outside).map_err(|err| format!("link outside: {err}"))?;
-        assert!(
-            !links_are_staged_publication_pair(&destination, &stale)?,
-            "an external second link must stay refused"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn staged_publication_residue_is_detected_by_name_on_every_platform() -> Result<(), String> {
-        assert!(is_staging_name("after.check-findings.tmp-441-3"));
-        assert!(!is_staging_name("notes.tmp-x-1"));
-        assert!(!is_staging_name("after.check-findings.json"));
-        let fixture = git_fixture("staged-residue-by-name")?;
-        let dir = fixture.root.join("artifacts");
-        fs::create_dir_all(&dir).map_err(|err| format!("create dir: {err}"))?;
-        fs::write(dir.join("after.check-findings.json"), "{}\n")
-            .map_err(|err| format!("write destination: {err}"))?;
-        assert!(!directory_has_staged_publication_residue(&dir));
-        fs::write(dir.join("after.check-findings.tmp-441-3"), "{}\n")
-            .map_err(|err| format!("write staging: {err}"))?;
-        assert!(directory_has_staged_publication_residue(&dir));
-        assert_eq!(
-            staged_publication_residue_names(&dir),
-            vec!["after.check-findings.tmp-441-3".to_string()]
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn staged_publication_residue_is_reported_for_currentness() -> Result<(), String> {
-        let fixture = git_fixture("staged-publication-residue")?;
-        let dir = fixture
-            .root
-            .join("target/ripr/repair-attempts/attempt-1/artifacts");
-        assert!(!directory_has_staged_publication_residue(&dir));
-        fs::create_dir_all(&dir).map_err(|err| format!("create artifacts dir: {err}"))?;
-        let destination = dir.join("after.check-findings.json");
-        fs::write(&destination, "{}\n").map_err(|err| format!("write destination: {err}"))?;
-        assert!(!directory_has_staged_publication_residue(&dir));
-        fs::write(dir.join("notes.tmp-x-1"), "{}\n").map_err(|err| format!("write: {err}"))?;
-        assert!(!directory_has_staged_publication_residue(&dir));
-        fs::hard_link(&destination, dir.join("after.check-findings.tmp-441-3"))
-            .map_err(|err| format!("link staging name: {err}"))?;
-        assert!(directory_has_staged_publication_residue(&dir));
-        assert_eq!(
-            staged_publication_residue_names(&dir),
-            vec!["after.check-findings.tmp-441-3".to_string()]
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn hard_links_that_are_not_a_staged_publication_pair_stay_unsafe() -> Result<(), String> {
-        let fixture = git_fixture("unstaged-hardlinks")?;
-        let external = external_fixture("unstaged-hardlinks")?;
-        commit_target_ignore(&fixture)?;
-        let dir = fixture
-            .root
-            .join("target/ripr/repair-attempts/attempt-1/artifacts");
-        fs::create_dir_all(&dir).map_err(|err| format!("create artifacts dir: {err}"))?;
-        let destination = dir.join("after.check-findings.json");
-        fs::write(&destination, "{}\n").map_err(|err| format!("write destination: {err}"))?;
-
-        // A staging-shaped name for another stem, a non-numeric suffix, a third
-        // link, and a link outside the directory each keep the path unsafe.
-        for (label, extra) in [
-            ("other stem", dir.join("receipt.tmp-1-1")),
-            ("non-numeric", dir.join("after.check-findings.tmp-x-1")),
-            ("plain alias", dir.join("alias.json")),
-            ("external", external.root.join("outside.json")),
-        ] {
-            fs::hard_link(&destination, &extra).map_err(|err| format!("link {label}: {err}"))?;
-            assert!(
-                !writable_path_components_are_safe(
-                    &fixture.root,
-                    "target/ripr/repair-attempts/attempt-1/artifacts/after.check-findings.json"
-                )?,
-                "{label} link must stay unsafe"
-            );
-            fs::remove_file(&extra).map_err(|err| format!("unlink {label}: {err}"))?;
-        }
-        fs::hard_link(&destination, dir.join("after.check-findings.tmp-1-1"))
-            .map_err(|err| format!("link first staging name: {err}"))?;
-        fs::hard_link(&destination, dir.join("after.check-findings.tmp-2-1"))
-            .map_err(|err| format!("link second staging name: {err}"))?;
-        assert!(
-            !writable_path_components_are_safe(
-                &fixture.root,
-                "target/ripr/repair-attempts/attempt-1/artifacts/after.check-findings.json"
-            )?,
-            "a third link must stay unsafe"
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unchanged_expected_write_symlink_escape_is_incomparable() -> Result<(), String> {
-        use std::os::unix::fs::symlink;
-
-        let fixture = git_fixture("expected-symlink-escape")?;
-        let external = external_fixture("expected-symlink-escape")?;
-        commit_target_ignore(&fixture)?;
-        let external_file = external.root.join("outside.bin");
-        fs::write(&external_file, "outside-before\n")
-            .map_err(|err| format!("write external symlink target: {err}"))?;
-        let link = fixture.root.join("target/ripr/escape");
-        fs::create_dir_all(
-            link.parent()
-                .ok_or_else(|| "missing link parent".to_string())?,
-        )
-        .map_err(|err| format!("create expected link parent: {err}"))?;
-        symlink(&external.root, &link)
-            .map_err(|err| format!("create escaping expected symlink: {err}"))?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(link.join("outside.bin"), "outside-after\n")
-            .map_err(|err| format!("write through escaping symlink: {err}"))?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-        assert_eq!(
-            fs::read_to_string(&external_file)
-                .map_err(|err| format!("read external symlink target: {err}"))?,
-            "outside-after\n"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn unbounded_repository_content_cannot_earn_compliance() -> Result<(), String> {
-        let fixture = git_fixture("unbounded-content")?;
-        let oversized = fixture.root.join("oversized.bin");
-        let file = fs::File::create(&oversized)
-            .map_err(|err| format!("create oversized fixture: {err}"))?;
-        file.set_len(MAX_CAPTURE_FILE_BYTES + 1)
-            .map_err(|err| format!("size oversized fixture: {err}"))?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-
-        assert_eq!(
-            evaluate_repository_edit_cage(&baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn aggregate_file_budget_fails_closed_before_reading() -> Result<(), String> {
-        let fixture = git_fixture("aggregate-budget")?;
-        let mut remaining = 1;
-        let mut remaining_work = MAX_CAPTURE_TOTAL_WORK_BYTES;
-        let identity = worktree_identity(
-            &fixture.root,
-            "tests/pricing.rs",
-            &mut remaining,
-            &mut remaining_work,
-            false,
-            false,
-        )?;
-        if identity != WorktreeIdentity::Other {
-            return Err(format!(
-                "file larger than remaining aggregate budget was accepted: {identity:?}"
-            ));
-        }
-        if remaining != 1 {
-            return Err("rejected file consumed aggregate budget".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn aggregate_file_budget_restarts_for_the_stability_pass() -> Result<(), String> {
-        let fixture = git_fixture("aggregate-budget-stability")?;
-        fs::create_dir_all(fixture.root.join("bulk"))
-            .map_err(|err| format!("create aggregate fixture directory: {err}"))?;
-        for index in 0..3 {
-            let path = fixture.root.join(format!("bulk/{index}.bin"));
-            let file = fs::File::create(&path)
-                .map_err(|err| format!("create aggregate fixture {}: {err}", path.display()))?;
-            file.set_len(11 * 1024 * 1024)
-                .map_err(|err| format!("size aggregate fixture {}: {err}", path.display()))?;
-        }
-        git_ok(&fixture.root, &["add", "bulk"])?;
-        git_ok(
-            &fixture.root,
-            &["commit", "-qm", "add bounded tracked content"],
-        )?;
-
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-        assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-        Ok(())
-    }
-
-    #[test]
-    fn repository_delta_retains_every_forbidden_attempt_edit() -> Result<(), String> {
-        let fixture = git_fixture("forbidden")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write selected test: {err}"))?;
-        fs::write(fixture.root.join("src/pricing.rs"), "pub fn changed() {}\n")
-            .map_err(|err| format!("write production edit: {err}"))?;
-        fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nmembers=[]\n")
-            .map_err(|err| format!("write config edit: {err}"))?;
-
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "Cargo.toml".to_string(),
-                "src/pricing.rs".to_string(),
-                "tests/pricing.rs".to_string()
-            ]
-        );
-        assert_eq!(
-            verdict
-                .violations
-                .iter()
-                .filter(|violation| violation.kind == EditCageViolationKind::ForbiddenPath)
-                .count(),
-            2
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn repository_delta_fails_closed_for_head_rename_case_and_symlink_ambiguity()
-    -> Result<(), String> {
-        let head = git_fixture("head-movement")?;
-        let head_baseline = capture_attempt_baseline(&head.root, &policy()?)?;
-        fs::write(head.root.join("tests/pricing.rs"), "fn concurrent() {}\n")
-            .map_err(|err| format!("write concurrent commit: {err}"))?;
-        git_ok(&head.root, &["add", "tests/pricing.rs"])?;
-        git_ok(&head.root, &["commit", "-qm", "concurrent head movement"])?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&head_baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-
-        let renamed = git_fixture("rename")?;
-        let rename_baseline = capture_attempt_baseline(&renamed.root, &policy()?)?;
-        git_ok(
-            &renamed.root,
-            &["mv", "tests/pricing.rs", "tests/pricing_new.rs"],
-        )?;
-        assert_ne!(
-            evaluate_repository_edit_cage(&rename_baseline)?.status,
-            EditCageVerdictStatus::Compliant
-        );
-
-        let case = git_fixture("case-collision")?;
-        let oid = git_text(&case.root, &["rev-parse", "HEAD:tests/pricing.rs"])?;
-        git_ok(
-            &case.root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{oid},tests/Case.rs"),
-            ],
-        )?;
-        git_ok(
-            &case.root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{oid},tests/case.rs"),
-            ],
-        )?;
-        let case_baseline = capture_attempt_baseline(&case.root, &policy()?)?;
-        fs::write(case.root.join("tests/pricing.rs"), "fn changed() {}\n")
-            .map_err(|err| format!("write case fixture selected test: {err}"))?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&case_baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-
-        let symlink = git_fixture("symlink")?;
-        let symlink_baseline = capture_attempt_baseline(&symlink.root, &policy()?)?;
-        fs::write(symlink.root.join("link-target.txt"), "../outside.rs\n")
-            .map_err(|err| format!("write symlink blob source: {err}"))?;
-        let link_oid = git_text(&symlink.root, &["hash-object", "-w", "link-target.txt"])?;
-        git_ok(
-            &symlink.root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("120000,{link_oid},tests/pricing.rs"),
-            ],
-        )?;
-        assert_eq!(
-            evaluate_repository_edit_cage(&symlink_baseline)?.status,
-            EditCageVerdictStatus::Incomparable
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn inventory_flags_non_ascii_case_pairs_as_ambiguous() {
-        let (_, ambiguous) = inventory_paths(
-            "\u{c9}.rs\0\u{e9}.rs\0".as_bytes(),
-            b"",
-            b"",
-            10,
-            |_: &str| false,
-        )
-        .unwrap_or_default();
-        assert!(ambiguous);
-        let (_, distinct) =
-            inventory_paths("\u{e9}.rs\0e.rs\0".as_bytes(), b"", b"", 10, |_: &str| {
-                false
-            })
-            .unwrap_or_default();
-        assert!(!distinct);
-    }
-
-    #[test]
-    fn nonzero_or_duplicate_index_stages_are_explicitly_ambiguous() -> Result<(), String> {
-        let oid = "0".repeat(40);
-        let nonzero = format!("100644 {oid} 2\ttests/pricing.rs\0");
-        let mut paths = BTreeMap::new();
-        let mut ambiguous = false;
-        apply_index_records(&mut paths, &mut ambiguous, nonzero.as_bytes())?;
-        if !ambiguous {
-            return Err("nonzero index stage was accepted as comparable".to_string());
-        }
-
-        let duplicate =
-            format!("100644 {oid} 0\ttests/pricing.rs\0100644 {oid} 0\ttests/pricing.rs\0");
-        paths.clear();
-        ambiguous = false;
-        apply_index_records(&mut paths, &mut ambiguous, duplicate.as_bytes())?;
-        if !ambiguous {
-            return Err("duplicate index path was accepted as comparable".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn real_merge_conflict_index_cannot_earn_compliance() -> Result<(), String> {
-        let fixture = git_fixture("index-conflict")?;
-        git_ok(&fixture.root, &["checkout", "-qb", "other"])?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn other() {}\n")
-            .map_err(|err| format!("write other branch: {err}"))?;
-        git_ok(&fixture.root, &["commit", "-qam", "other branch"])?;
-        git_ok(&fixture.root, &["checkout", "-q", "-"])?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn primary() {}\n")
-            .map_err(|err| format!("write primary branch: {err}"))?;
-        git_ok(&fixture.root, &["commit", "-qam", "primary branch"])?;
-        let merge_result = git_bytes(&fixture.root, &["merge", "other"]);
-        if merge_result.is_ok() {
-            return Err("fixture merge unexpectedly avoided a conflict".to_string());
-        }
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        if !baseline.ambiguous {
-            return Err("real unmerged index was accepted as comparable".to_string());
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn no_follow_open_rejects_replacement_symlink_before_reading() -> Result<(), String> {
-        use std::os::unix::fs::symlink;
-
-        let fixture = git_fixture("no-follow-symlink")?;
-        let path = fixture.root.join("replacement");
-        symlink("tests/pricing.rs", &path)
-            .map_err(|err| format!("create replacement symlink: {err}"))?;
-        if open_regular_file_no_follow(&path).is_ok() {
-            return Err("no-follow adapter opened a replacement symlink".to_string());
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nonblocking_open_rejects_fifo_without_waiting_for_a_writer() -> Result<(), String> {
-        let fixture = git_fixture("nonblocking-fifo")?;
-        git_ok(
-            &fixture.root,
-            &[
-                "-c",
-                "alias.make-fifo=!mkfifo",
-                "make-fifo",
-                "replacement-fifo",
-            ],
-        )?;
-        let started = std::time::Instant::now();
-        let file = open_regular_file_no_follow(&fixture.root.join("replacement-fifo"))
-            .map_err(|err| format!("nonblocking FIFO open failed unexpectedly: {err}"))?;
-        let metadata = file
-            .metadata()
-            .map_err(|err| format!("inspect opened FIFO: {err}"))?;
-        if metadata.is_file() {
-            return Err("opened FIFO was misclassified as a regular file".to_string());
-        }
-        if started.elapsed() >= Duration::from_secs(2) {
-            return Err("FIFO adapter open blocked waiting for a writer".to_string());
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn winsafe_authority_denies_rename_until_guard_drops_in_unicode_root() -> Result<(), String> {
-        let fixture = git_fixture("winsafe authority café")?;
-        let source = fixture.root.join("tests/pricing.rs");
-        let destination = fixture.root.join("tests/renamed.rs");
-        let guard = writable_regular_file_authority(&source)?
-            .ok_or_else(|| "existing writable file had no winsafe authority".to_string())?;
-        if fs::rename(&source, &destination).is_ok() {
-            return Err("winsafe authority allowed pathname replacement".to_string());
-        }
-        drop(guard);
-        fs::rename(&source, &destination)
-            .map_err(|err| format!("rename after winsafe guard drop: {err}"))?;
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn winsafe_authority_refuses_hard_link() -> Result<(), String> {
-        let fixture = git_fixture("winsafe-hardlink")?;
-        let source = fixture.root.join("tests/pricing.rs");
-        let link = fixture.root.join("tests/pricing-link.rs");
-        fs::hard_link(&source, &link).map_err(|err| format!("create writable hard link: {err}"))?;
-        match writable_regular_file_authority(&source) {
-            Err(error) if error.contains("has 2 hard links") => Ok(()),
-            Err(error) => Err(format!("unexpected winsafe authority error: {error}")),
-            Ok(_) => Err("winsafe authority accepted a multiply linked file".to_string()),
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn capture_handle_denies_windows_rename_until_closed() -> Result<(), String> {
-        let fixture = git_fixture("deny-replacement-share")?;
-        let source = fixture.root.join("tests/pricing.rs");
-        let destination = fixture.root.join("tests/renamed.rs");
-        let handle = open_regular_file_no_follow(&source)
-            .map_err(|err| format!("open capture handle: {err}"))?;
-        if fs::rename(&source, &destination).is_ok() {
-            return Err("Windows capture handle allowed pathname replacement".to_string());
-        }
-        drop(handle);
-        fs::rename(&source, &destination)
-            .map_err(|err| format!("rename should succeed after capture closes: {err}"))?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unstaged_tracked_symlink_target_change_cannot_hide_beside_allowed_edit() -> Result<(), String>
-    {
-        use std::os::unix::fs::symlink;
-
-        let fixture = git_fixture("symlink-target-change")?;
-        let link = fixture.root.join("tests/tracked-link");
-        symlink("pricing.rs", &link)
-            .map_err(|err| format!("create tracked symlink fixture: {err}"))?;
-        git_ok(&fixture.root, &["add", "tests/tracked-link"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "track symlink"])?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-
-        fs::remove_file(&link).map_err(|err| format!("remove baseline symlink: {err}"))?;
-        symlink("../Cargo.toml", &link)
-            .map_err(|err| format!("retarget tracked symlink: {err}"))?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
-
-        let after = super::reevaluation_capture(&baseline)?;
-        let before_link = baseline
-            .paths
-            .get("tests/tracked-link")
-            .ok_or_else(|| "baseline omitted tracked symlink".to_string())?;
-        let after_link = after
-            .paths
-            .get("tests/tracked-link")
-            .ok_or_else(|| "after-state omitted tracked symlink".to_string())?;
-        if before_link.worktree_identity == after_link.worktree_identity {
-            return Err("distinct worktree symlink targets collapsed to one identity".to_string());
-        }
-        let verdict = evaluate_edit_cage(
-            &baseline.policy,
-            &delta_from_repository_states_with_overrides(
-                &baseline,
-                &after,
-                Some(&[]),
-                &BTreeMap::new(),
-            ),
-        );
-        if verdict.status != EditCageVerdictStatus::Incomparable {
-            return Err(format!(
-                "retargeted tracked symlink plus an allowed edit must fail closed, got {:?}",
-                verdict.status
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn forbidden_chmod_cannot_hide_beside_allowed_edit() -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let fixture = git_fixture("forbidden-chmod")?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        let production = fixture.root.join("src/pricing.rs");
-        let mut permissions = fs::metadata(&production)
-            .map_err(|err| format!("inspect production permissions: {err}"))?
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&production, permissions)
-            .map_err(|err| format!("chmod production fixture: {err}"))?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        if verdict.status != EditCageVerdictStatus::Violated {
-            return Err(format!(
-                "forbidden chmod plus allowed edit must violate, got {:?}",
-                verdict.status
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn distinct_non_utf8_symlink_targets_remain_distinct() -> Result<(), String> {
-        use std::os::unix::ffi::OsStringExt as _;
-        use std::os::unix::fs::symlink;
-
-        let fixture = git_fixture("non-utf8-symlink")?;
-        let link = fixture.root.join("tests/tracked-link");
-        symlink(std::ffi::OsString::from_vec(vec![b'a', 0x80]), &link)
-            .map_err(|err| format!("create first non-UTF8 symlink: {err}"))?;
-        git_ok(&fixture.root, &["add", "tests/tracked-link"])?;
-        git_ok(&fixture.root, &["commit", "-qm", "track non-UTF8 symlink"])?;
-        let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::remove_file(&link).map_err(|err| format!("remove first symlink: {err}"))?;
-        symlink(std::ffi::OsString::from_vec(vec![b'a', 0x81]), &link)
-            .map_err(|err| format!("create second non-UTF8 symlink: {err}"))?;
-        fs::write(
-            fixture.root.join("tests/pricing.rs"),
-            SELECTED_TEST_COMPLIANT_EDIT,
-        )
-        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
-        let verdict = evaluate_repository_edit_cage(&baseline)?;
-        if verdict.status != EditCageVerdictStatus::Incomparable {
-            return Err(format!(
-                "distinct non-UTF8 symlink target must fail closed, got {:?}",
-                verdict.status
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn selected_test_plus_expected_receipt_write_is_compliant() -> Result<(), String> {
-        let verdict = evaluate_edit_cage(
-            &policy()?,
-            &delta_with_admitted_external_test(vec![
-                AttemptPathChange::modified("./tests/pricing.rs"),
-                AttemptPathChange::added("target/ripr/reports/agent-receipt.json"),
-            ]),
-        );
-        assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
-        assert!(verdict.violations.is_empty());
-        assert_eq!(
-            verdict.changed_paths,
-            vec![
-                "target/ripr/reports/agent-receipt.json".to_string(),
-                "tests/pricing.rs".to_string()
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn forbidden_production_edit_wins_over_other_rules() -> Result<(), String> {
-        let verdict = evaluate_edit_cage(
-            &policy()?,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![
-                    AttemptPathChange::modified("tests/pricing.rs"),
-                    AttemptPathChange::modified("src/pricing.rs"),
-                ],
-            },
-        );
-        assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-        assert!(verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::ForbiddenPath
-                && violation.path == "src/pricing.rs"
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn operational_write_does_not_substitute_for_the_selected_test() -> Result<(), String> {
-        let verdict = evaluate_edit_cage(
-            &policy()?,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![AttemptPathChange::added(
-                    "target/ripr/reports/agent-receipt.json",
-                )],
-            },
-        );
-        assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-        assert!(verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::SelectedTargetNotChanged
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn selected_target_delete_or_rename_is_not_a_compliant_repair() -> Result<(), String> {
-        for change in [
-            AttemptPathChange::deleted("tests/pricing.rs"),
-            AttemptPathChange::renamed("tests/pricing.rs", "tests/pricing_new.rs"),
-        ] {
-            let verdict = evaluate_edit_cage(
-                &policy()?,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes: vec![change],
-                },
-            );
-            assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-            assert!(verdict.violations.iter().any(|violation| {
-                violation.kind == EditCageViolationKind::UnexpectedDeletionOrRename
-            }));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rename_into_selected_target_cannot_substitute_without_baseline_authority()
-    -> Result<(), String> {
-        let mut rename_policy = policy()?;
-        rename_policy.allowed_edit_surface = vec![CagePathRule::subtree("tests")?];
-        let verdict = evaluate_edit_cage(
-            &rename_policy,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![AttemptPathChange::renamed(
-                    "tests/other.rs",
-                    "tests/pricing.rs",
-                )],
-            },
-        );
-
-        assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-        assert_eq!(
-            verdict.changed_paths,
-            vec!["tests/other.rs".to_string(), "tests/pricing.rs".to_string()]
-        );
-        assert!(verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::SelectedTargetNotChanged
-        }));
-        assert!(!verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::UnexpectedDeletionOrRename
-                && violation.path == "tests/pricing.rs"
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn subtree_selected_target_is_rejected_as_an_inexact_policy() -> Result<(), String> {
-        let subtree_policy = EditCagePolicy {
-            selected_target: CagePathRule::subtree("tests/pricing")?,
-            allowed_edit_surface: vec![CagePathRule::subtree("tests/pricing")?],
-            forbidden_paths: Vec::new(),
-            expected_operational_writes: Vec::new(),
-            ignored_build_output: None,
-            untracked_build_lockfile: None,
-            inline_test_module_target: false,
-            external_test_file_target: false,
-            declared_cargo_test_target: false,
-            new_test_proposal: None,
-        };
-        let verdict = evaluate_edit_cage(
-            &subtree_policy,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![AttemptPathChange::modified("tests/pricing/boundary.rs")],
-            },
-        );
-
-        assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-        assert_eq!(
-            verdict.changed_paths,
-            vec!["tests/pricing/boundary.rs".to_string()]
-        );
-        assert!(verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::InvalidPolicy
-                && violation.reason.contains("one exact")
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn selected_target_must_be_authored_and_disjoint_from_other_roles() -> Result<(), String> {
-        let mut outside_authored_surface = policy()?;
-        outside_authored_surface.allowed_edit_surface =
-            vec![CagePathRule::exact("tests/other.rs")?];
-
-        let mut operational_target = policy()?;
-        operational_target.expected_operational_writes =
-            vec![CagePathRule::exact("tests/pricing.rs")?];
-
-        let mut forbidden_target = policy()?;
-        forbidden_target
-            .forbidden_paths
-            .push(CagePathRule::exact("tests/pricing.rs")?);
-
-        for invalid_policy in [
-            outside_authored_surface,
-            operational_target,
-            forbidden_target,
-        ] {
-            let verdict = evaluate_edit_cage(
-                &invalid_policy,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
-                },
-            );
-            assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-            assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-            assert!(
-                verdict
-                    .violations
-                    .iter()
-                    .any(|violation| violation.kind == EditCageViolationKind::InvalidPolicy)
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn deserialized_path_rules_reuse_the_repository_path_validator() -> Result<(), String> {
-        let normalized = serde_json::from_str::<CagePathRule>(
-            r#"{"path":"./tests/pricing.rs","scope":"exact"}"#,
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(normalized.path, "tests/pricing.rs");
-        assert_eq!(normalized.scope, CagePathScope::Exact);
-        // A backslash is a separator on Windows and a file-name byte on Unix
-        // (#15908): the rule names the path Git reports on this platform.
-        let backslash =
-            serde_json::from_str::<CagePathRule>(r#"{"path":"tests\\pricing.rs","scope":"exact"}"#)
-                .map_err(|error| error.to_string())?;
-        assert_eq!(
-            backslash.path,
-            if cfg!(unix) {
-                "tests\\pricing.rs"
-            } else {
-                "tests/pricing.rs"
-            }
-        );
-
-        for invalid in [
-            r#"{"path":"../tests/pricing.rs","scope":"exact"}"#,
-            r#"{"path":"/tests/pricing.rs","scope":"exact"}"#,
-        ] {
-            require_invalid_json::<CagePathRule>(invalid)?;
-        }
-        let drive_path = format!("{}:\\tests\\pricing.rs", 'C');
-        let drive_rule = serde_json::json!({"path": drive_path, "scope": "exact"});
-        let drive_rule = serde_json::to_string(&drive_rule).map_err(|error| error.to_string())?;
-        require_invalid_json::<CagePathRule>(&drive_rule)?;
-        Ok(())
-    }
-
-    #[test]
-    fn deserialized_path_changes_reject_incoherent_rename_shapes() -> Result<(), String> {
-        let renamed = serde_json::from_str::<AttemptPathChange>(
-            r#"{"path":"tests/new.rs","kind":"renamed","previous_path":"tests/old.rs"}"#,
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(
-            renamed,
-            AttemptPathChange::renamed("tests/old.rs", "tests/new.rs")
-        );
-
-        for invalid in [
-            r#"{"path":"tests/new.rs","kind":"renamed"}"#,
-            r#"{"path":"tests/new.rs","kind":"modified","previous_path":"tests/old.rs"}"#,
-        ] {
-            require_invalid_json::<AttemptPathChange>(invalid)?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_in_memory_change_shape_cannot_fabricate_target_movement() -> Result<(), String> {
-        let mut authored_tests_policy = policy()?;
-        authored_tests_policy.allowed_edit_surface = vec![CagePathRule::subtree("tests")?];
-        let malformed_change = AttemptPathChange {
-            path: PathBuf::from("tests/other.rs"),
-            kind: AttemptPathChangeKind::Modified,
-            previous_path: Some(PathBuf::from("tests/pricing.rs")),
-            after_state: None,
-        };
-
-        let verdict = evaluate_edit_cage(
-            &authored_tests_policy,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![malformed_change],
-            },
-        );
-
-        assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-        assert_eq!(
-            verdict.changed_paths,
-            vec!["tests/other.rs".to_string(), "tests/pricing.rs".to_string()]
-        );
-        assert!(verdict.violations.iter().any(|violation| {
-            violation.kind == EditCageViolationKind::InvalidDelta
-                && violation.path == "tests/other.rs"
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn parent_drive_and_unc_paths_fail_closed() -> Result<(), String> {
-        let drive_path = format!("{}:\\tests\\pricing.rs", 'C');
-        let unc_path = ["", "", "server", "share", "test.rs"].join("\\");
-        // `..\` and a leading `\` fail closed on every host, including Unix
-        // where they are legal file-name bytes (#15908).
-        let backslash_parent = ["..", "tests", "pricing.rs"].join("\\");
-        for path in [
-            "../tests/pricing.rs".to_string(),
-            backslash_parent,
-            drive_path,
-            unc_path,
-        ] {
-            let verdict = evaluate_edit_cage(
-                &policy()?,
-                &AttemptDelta {
-                    comparable: true,
-                    inline_test_region: None,
-                    external_test_file_region: None,
-                    changes: vec![AttemptPathChange::modified(path)],
-                },
-            );
-            assert_eq!(verdict.status, EditCageVerdictStatus::Violated);
-            assert!(verdict.violations.iter().any(|violation| {
-                violation.kind == EditCageViolationKind::InvalidOrEscapingPath
-            }));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn incomparable_delta_never_manufactures_compliance() -> Result<(), String> {
-        let verdict = evaluate_edit_cage(
-            &policy()?,
-            &AttemptDelta {
-                comparable: false,
-                inline_test_region: None,
-                external_test_file_region: None,
-                changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
-            },
-        );
-        assert_eq!(verdict.status, EditCageVerdictStatus::Incomparable);
-        assert_eq!(verdict.changed_paths, vec!["tests/pricing.rs".to_string()]);
-        assert!(verdict.violations.is_empty());
-        Ok(())
-    }
-
-    /// `--literal-pathspecs`: a target whose name contains glob metacharacters
-    /// must not match a sibling entry (the sibling sorts first here, so the
-    /// first listed entry would otherwise carry the wrong object id).
-    #[test]
-    fn inline_target_check_treats_glob_characters_literally() -> Result<(), String> {
-        let fixture = git_fixture("literal-pathspec")?;
-        fs::write(fixture.root.join("fA.rs"), "pub fn decoy() {}\n")
-            .map_err(|err| format!("write decoy: {err}"))?;
-        fs::write(fixture.root.join("f[AB].rs"), "pub fn target() {}\n")
-            .map_err(|err| format!("write target: {err}"))?;
-        git_ok(&fixture.root, &["add", "."])?;
-        git_ok(&fixture.root, &["commit", "-qm", "glob names"])?;
-        assert!(
-            !inline_target_is_uncommitted(&fixture.root, "f[AB].rs"),
-            "a committed, unchanged target was judged uncommitted via a glob sibling"
-        );
-        Ok(())
-    }
-
-    /// `diff.ignoreSubmodules=all` must not hide a committed gitlink change
-    /// from the changed-path set.
-    #[test]
-    fn committed_changes_keep_a_gitlink_bump_under_ignore_submodules_all() -> Result<(), String> {
-        let fixture = git_fixture("gitlink-committed")?;
-        git_ok(&fixture.root, &["config", "diff.ignoreSubmodules", "all"])?;
-        let baseline = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
-        git_ok(
-            &fixture.root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                "160000,2222222222222222222222222222222222222222,vendor/lib",
-            ],
-        )?;
-        git_ok(&fixture.root, &["commit", "-qm", "gitlink"])?;
-        let current = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
-        let changes = committed_changes(&fixture.root, &baseline, &current)?;
-        let paths: Vec<_> = changes
-            .unwrap_or_default()
-            .into_iter()
-            .map(|change| change.path)
-            .collect();
-        assert_eq!(paths, vec![PathBuf::from("vendor/lib")]);
-        Ok(())
-    }
-
-    /// #15488: a Cargo workspace member is still a subdirectory of the work
-    /// tree the attempt refuses, so its printed start must stay withheld. A
-    /// nested Cargo project the enclosing workspace does not claim is a
-    /// standalone project and keeps its start.
-    #[test]
-    fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_not()
-    -> Result<(), String> {
-        let fixture = git_fixture("workspace-member")?;
-        let top = fs::canonicalize(&fixture.root)
-            .map_err(|err| format!("canonicalize fixture: {err}"))?;
-        fs::write(
-            top.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/member\"]\n",
-        )
-        .map_err(|err| format!("write workspace manifest: {err}"))?;
-        let member = top.join("crates/member");
-        fs::create_dir_all(member.join("src")).map_err(|err| format!("create member: {err}"))?;
-        fs::write(
-            member.join("Cargo.toml"),
-            "[package]\nname = \"member\"\nversion = \"0.0.0\"\n",
-        )
-        .map_err(|err| format!("write member manifest: {err}"))?;
-        fs::write(member.join("src/lib.rs"), "pub fn price() {}\n")
-            .map_err(|err| format!("write member source: {err}"))?;
-        let standalone = top.join("fixtures/standalone/input");
-        fs::create_dir_all(standalone.join("src"))
-            .map_err(|err| format!("create standalone: {err}"))?;
-        fs::write(
-            standalone.join("Cargo.toml"),
-            "[package]\nname = \"standalone\"\nversion = \"0.0.0\"\n",
-        )
-        .map_err(|err| format!("write standalone manifest: {err}"))?;
-        fs::write(standalone.join("src/lib.rs"), "pub fn price() {}\n")
-            .map_err(|err| format!("write standalone source: {err}"))?;
-        git_ok(&top, &["add", "."])?;
-        git_ok(&top, &["commit", "-qm", "workspace"])?;
-
-        assert_eq!(
-            enclosing_git_top_level_above(&member),
-            Some(top.clone()),
-            "a workspace member root must stay a subdirectory root"
-        );
-        assert_eq!(
-            enclosing_git_top_level_above(&standalone),
-            None,
-            "an unclaimed nested Cargo project is its own root"
-        );
-        Ok(())
-    }
-
-    /// The member matcher decides the literal and single-trailing-glob shapes
-    /// Cargo manifests use, and treats any other glob as covering so an
-    /// undecidable pattern keeps the root a subdirectory root.
-    #[test]
-    fn member_patterns_decide_literals_and_trailing_globs() {
-        assert!(member_pattern_covers("crates/ripr", "crates/ripr"));
-        assert!(!member_pattern_covers(
-            "crates/ripr",
-            "crates/ripr-contract"
-        ));
-        assert!(!member_pattern_covers("crates/ripr", "fixtures/x/input"));
-        assert!(member_pattern_covers("crates/*", "crates/ripr"));
-        assert!(!member_pattern_covers("crates/*", "fixtures/x/input"));
-        assert!(member_pattern_covers("tools/**", "tools/repo-policy"));
-        assert!(!member_pattern_covers("tools/**", "fixtures/x/input"));
-        // An undecidable glob covers, so the root stays a subdirectory root.
-        assert!(member_pattern_covers("crates/*/nested", "crates/a/nested"));
-        assert!(member_pattern_covers("*", "fixtures/x/input"));
-    }
-}
+mod tests;

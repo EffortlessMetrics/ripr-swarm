@@ -54,19 +54,7 @@ pub(crate) struct GhCli;
 
 impl GitHubRead for GhCli {
     fn get(&mut self, path: &str, accept: &str) -> Result<Response, String> {
-        let accept = format!("Accept: {accept}");
-        let output = Command::new("gh")
-            .args(["api", "--hostname", "github.com", "--method", "GET"])
-            .args(["--include", "-H", &accept, path])
-            .output()
-            .map_err(|error| format!("failed to run gh: {error}"))?;
-        // gh exits nonzero for an HTTP error but still prints the answer, so
-        // the status line decides, not the exit code.
-        parse_included(&output.stdout).ok_or_else(|| {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let reason = stderr.lines().next().unwrap_or("no output");
-            format!("GET {path} gave no HTTP answer: {reason}")
-        })
+        super::http::get(path, accept)
     }
 }
 
@@ -299,9 +287,13 @@ pub(crate) fn names_subject(stdout: &[u8], subject: &ExpectedSubject) -> bool {
 /// Create `directory`, failing if it exists, readable only by this user
 /// where the platform supports modes: a draft release's assets are private.
 fn private_dir(directory: &std::path::Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = {
+        let mut builder = builder;
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
     builder.create(directory)
 }
 

@@ -183,7 +183,14 @@ a `package.json` with JavaScript or TypeScript source at the root or under
 `src/`, `test/` or `tests/`, whether or not a Python project marker is also
 present (#11336). A `packages/`, `apps/`, `libs/` or `libraries/` child shaped
 that way selects it too, which is how a JavaScript-only workspace is selected
-(#15914). Beside a `Cargo.toml`, only the root and `src/` count, since
+(#15914). A running language server reloads the detected languages when one
+of these inputs appears or disappears, below the root as well as at it
+(#15988): the path rule beside the detector
+(`nested_typescript_detection_input`) names the nested inputs, and the
+watcher registers globs for them anchored at the workspace root, since a
+client may match an unanchored glob against the absolute path. A `Cargo.toml`
+appearing or disappearing beside a package-led manifest, and a deleted folder
+that could have held these inputs, ask for the same reload. Beside a `Cargo.toml`, only the root and `src/` count, since
 Rust `tests/` hold integration tests and fixtures (#11418). A binary built without
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.
@@ -200,6 +207,15 @@ an actionable message naming the missing Cargo feature, such as
 `lang-typescript`, `lang-python`, `lang-perl`, `lang-julia`, or `lang-go`. The editor and other projection
 surfaces must treat that as unavailable adapter state, not as a reason to
 invent diagnostics.
+
+That refusal applies to a `ripr.toml` in the analysis root. A `ripr.toml`
+discovered in an ancestor directory is repository policy written for the
+repository's full build, so a reduced binary that inherits it leaves the
+uncompiled preview language out of the effective set instead of refusing
+(#16130). Rust is still analyzed. Each uncompiled language that changed
+files gets a `language_adapter_unavailable` limitation naming the missing
+Cargo feature and a bounded listing of those files, so the analysis is not
+complete over them.
 
 ### Exact handwritten Rust recovery
 
