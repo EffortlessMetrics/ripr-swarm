@@ -533,7 +533,7 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
     // `f(boom())` evaluates `boom()` before `f` starts; if it throws, `f`
     // never runs and the omitted default never applies (#17004 review). A
     // call, member read or `new` in an argument withholds the credit; a
-    // literal, negated number or literal-only object keeps it.
+    // literal, negated number, identifier or literal-only object keeps it.
     let refused = [
         (
             "throwing-call-argument",
@@ -547,6 +547,10 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
             "new-argument",
             "  expect(f(new Number(2) as unknown as number)).toBe(8);",
         ),
+        (
+            "computed-key-object-argument",
+            "  const k = (): string => 'v';\n  expect(f({ [k()]: 2 } as unknown as number)).toBeNaN();",
+        ),
     ];
     for (label, body) in refused {
         let found = finding_for(label, body)?;
@@ -558,6 +562,10 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
             "identifier-argument",
             "  const two = 2;\n  expect(f(two)).toBe(8);",
         ),
+        (
+            "literal-object-argument",
+            "  expect(f({ v: 2 } as unknown as number)).toBeNaN();",
+        ),
     ];
     for (label, body) in credited {
         let found = finding_for(label, body)?;
@@ -567,6 +575,74 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
         {
             return Err(format!(
                 "{label}: an argument that evaluates without running code keeps the default credit: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The owner `src/lib.ts` with `params` before the changed `n` default.
+fn earlier_parameter_finding(
+    label: &str,
+    params: &str,
+    call: &str,
+) -> Result<OwnerFinding, String> {
+    let owner = format!("export function f({params}, n: number = 4): number {{\n  return n;\n}}\n");
+    let old = format!("export function f({params}, n: number = 3): number {{");
+    let test = format!(
+        "import {{ expect, test }} from 'vitest';\nimport {{ f }} from '../src/lib';\ntest('case', () => {{\n  expect({call}).toBe(4);\n}});\n"
+    );
+    owner_finding(
+        label,
+        &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+        "src/lib.ts",
+        (1, &old),
+        "f",
+    )
+}
+
+#[test]
+fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
+    // Binding the earlier parameters runs before the changed default is
+    // read: a destructured earlier parameter given `undefined`, or an
+    // omitted earlier parameter whose own default throws, stops the call
+    // first (#17004 review). Plain identifier bindings with no default or
+    // a literal default keep the credit.
+    let refused = [
+        (
+            "destructured-earlier",
+            "{ a }: { a: number }",
+            "f(undefined as unknown as { a: number })",
+        ),
+        ("array-earlier", "[a]: number[]", "f([1])"),
+        ("call-earlier-default", "a: number = Number(1)", "f()"),
+    ];
+    let mut credited_wrongly = Vec::new();
+    for (label, params, call) in refused {
+        let found = earlier_parameter_finding(label, params, call)?;
+        if found.text.contains("default_applied") {
+            credited_wrongly.push(label);
+        }
+    }
+    if !credited_wrongly.is_empty() {
+        return Err(format!(
+            "an earlier binding that may throw withholds the default credit: {credited_wrongly:?}"
+        ));
+    }
+    let credited = [
+        ("plain-earlier", "a: number", "f(1)"),
+        ("optional-earlier", "a?: number", "f()"),
+        ("literal-default-earlier", "a: number = 1", "f()"),
+    ];
+    for (label, params, call) in credited {
+        let found = earlier_parameter_finding(label, params, call)?;
+        if !found
+            .text
+            .contains("typescript_infection: yes (default_applied)")
+        {
+            return Err(format!(
+                "{label}: plain earlier bindings keep the default credit: {}",
                 found.text
             ));
         }

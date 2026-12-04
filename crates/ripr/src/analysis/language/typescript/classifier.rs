@@ -12770,13 +12770,17 @@ fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
     // Every supplied argument must evaluate without throwing or running
     // code: `f(boom())` never enters `f`, so its omitted default never
     // applies (#17004 review).
-    found.calls.iter().all(|arguments| {
-        arguments.len() <= found.change.index
-            && arguments.iter().all(|argument| {
-                !argument.contains("...")
-                    && super::unused_default_guard::argument_evaluation_completes(argument)
-            })
-    })
+    // Binding the earlier parameters must not throw either: a destructured
+    // earlier parameter or a throwing earlier default stops the call before
+    // the changed default is read.
+    found.change.earlier_bindings_complete
+        && found.calls.iter().all(|arguments| {
+            arguments.len() <= found.change.index
+                && arguments.iter().all(|argument| {
+                    !argument.contains("...")
+                        && super::unused_default_guard::argument_evaluation_completes(argument)
+                })
+        })
 }
 
 fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefault> {

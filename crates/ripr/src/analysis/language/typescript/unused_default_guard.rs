@@ -22,6 +22,12 @@ pub(crate) struct ChangedDefault {
     pub(crate) index: usize,
     /// The parameter as written before its default (`wcag2`, `{ a, b }`).
     pub(crate) name: String,
+    /// #14817: every earlier parameter binds a plain identifier and has no
+    /// default or one whose evaluation completes, so binding the earlier
+    /// arguments cannot throw before this default is read. A destructured
+    /// earlier parameter (`function f({ a }, b = 2)` called as
+    /// `f(undefined)`) or a throwing earlier default (`a = boom()`) is not.
+    pub(crate) earlier_bindings_complete: bool,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
@@ -87,10 +93,33 @@ pub(crate) fn changed_default_parameter(
     {
         return None;
     }
+    let earlier_bindings_complete = new_params.params[..index].iter().all(|earlier| {
+        binds_plain_identifier(&earlier.binding)
+            && earlier
+                .default
+                .as_deref()
+                .is_none_or(argument_evaluation_completes)
+    });
     Some(ChangedDefault {
         index,
         name: param.binding.clone(),
+        earlier_bindings_complete,
     })
+}
+
+/// Whether a parameter as written (`a`, `a?: number`, `a: T`) binds one
+/// plain identifier rather than a destructuring pattern.
+fn binds_plain_identifier(binding: &str) -> bool {
+    let name = binding
+        .split([':', '?', '='])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Whether a call argument is definitely not `undefined`, so a default at
@@ -191,8 +220,6 @@ fn balanced_span(masked: &str, open: char, close: char) -> Option<usize> {
     None
 }
 
-/// Whether the text parses as exactly one expression of the kind `accept`
-/// names (a `new` expression, a function or an arrow), with nothing after it.
 /// #14817: whether evaluating `argument` before the call starts can be
 /// read as completing, so an owner call that omits a later parameter does
 /// run the owner. Only shapes whose evaluation cannot throw or run code
@@ -246,6 +273,8 @@ fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
     }
 }
 
+/// Whether the text parses as exactly one expression of the kind `accept`
+/// names (a `new` expression, a function or an arrow), with nothing after it.
 fn one_expression_is(argument: &str, accept: impl Fn(&Expression<'_>) -> bool) -> bool {
     let source = format!("({argument});");
     let allocator = Allocator::default();

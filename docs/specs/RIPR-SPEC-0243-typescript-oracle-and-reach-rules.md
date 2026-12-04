@@ -3654,8 +3654,12 @@ keys); do not take the next number.
   position), no argument of any such call is a spread, and every supplied
   argument evaluates without running code (a literal, plain identifier,
   negated number, function value, or array or object literal of those;
-  `f(boom())`, a member read or `new` never establishes that `f` runs),
-  the new default
+  `f(boom())`, a member read or `new` never establishes that `f` runs;
+  type assertions and parentheses are looked through, and an identifier
+  read in its temporal dead zone is not modelled), and every earlier
+  parameter binds a plain identifier with no default or a default of that
+  kind (a destructured earlier parameter or an earlier `a = boom()` may
+  throw before the changed default is read), the new default
   applies on each call read: infection reads `yes`
   (`default_applied`) instead of `infection_unknown` (`default_parameter`).
   The class stays as the ladder read it; no value is evaluated, so an exact
