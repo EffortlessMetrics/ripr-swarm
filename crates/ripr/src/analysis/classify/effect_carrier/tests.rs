@@ -881,23 +881,16 @@ fn free_helper_callee_resolves_from_probe_expression() {
     let Some(self_ty) = super::container_self_type(&owner.item.container) else {
         return;
     };
-    let methods = super::SelfTypeMethods::collect(&self_ty, &index);
+    let context = EffectMethods::new(&index);
+    let methods = context.for_type(self_ty);
     assert!(
-        super::resolve_effect_callee(
-            "refresh_low_stock_fn(self, sku)",
-            &self_ty,
-            &index,
-            &methods,
-        )
-        .is_some(),
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods,)
+            .is_some(),
         "free helper callee"
     );
-    let Some((_callee, name)) = super::resolve_effect_callee(
-        "refresh_low_stock_fn(self, sku)",
-        &self_ty,
-        &index,
-        &methods,
-    ) else {
+    let Some((_callee, name)) =
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods)
+    else {
         return;
     };
     assert_eq!(name, "refresh_low_stock_fn");
@@ -1079,13 +1072,16 @@ mod tests {
 #[test]
 fn shared_method_names_scan_once_for_successive_carriers() {
     let idx = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
-    let names = EffectMethodNames::new(&idx);
-    let owner = owner(&idx, "receive");
-    let probe = effect_probe(owner, "self.refresh_low_stock(sku)");
-    assert!(EffectStateCarrier::establish_with_names(&probe, owner, &idx, false, &names).is_none());
+    let names = EffectMethods::new(&idx);
+    let receiver = owner(&idx, "receive");
+    let probe = effect_probe(receiver, "self.refresh_low_stock(sku)");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, false, &names).is_none()
+    );
     assert_eq!(names.visits.load(std::sync::atomic::Ordering::Relaxed), 0);
-    let first = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
-    let second = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
+    assert!(names.census.get().is_none());
+    let first = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
+    let second = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
     assert!(
         first.is_some() && second.is_some(),
         "both carriers must establish"
@@ -1115,11 +1111,20 @@ fn shared_method_names_scan_once_for_successive_carriers() {
     assert!(!first.admits(test, &assertion));
     assert!(!second.admits(test, &assertion));
 
-    let other = index(&[(LIB, "struct Other; impl Other { fn other(&self) {} }")]);
-    let other_names = names.names(&other);
-    assert!(other_names.contains("other"));
-    assert!(!other_names.contains("history"));
-    assert!(names.names(&idx).contains("history"));
+    let rival = format!(
+        "{LEDGER}\nstruct Other; impl Other {{ fn refresh_low_stock(&mut self) {{}} fn other_only(&self) {{}} }}"
+    );
+    let other = index(&[(LIB, &rival), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let other_owner = owner(&other, "receive");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, other_owner, &other, true, &names)
+            .is_none()
+    );
+    let rival_context = EffectMethods::new(&other);
+    let original =
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &rival_context);
+    assert!(original.is_some_and(|carrier| !carrier.any_method.contains("other_only")));
+    assert!(rival_context.census.get().is_none());
 }
 
 #[test]
@@ -1140,16 +1145,79 @@ fn classifier_reuses_effect_method_names_across_probes() {
             None,
         )
     };
+    methods::COLLECTIONS.with(|count| count.set(0));
     let first = serde_json::to_value(classify());
     let second = serde_json::to_value(classify());
     assert!(first.is_ok() && second.is_ok());
     assert_eq!(first.ok(), second.ok());
+    assert_eq!(methods::COLLECTIONS.with(|count| count.get()), 1);
     assert_eq!(
         reach
-            .effect_method_names
+            .effect_methods
             .visits
             .load(std::sync::atomic::Ordering::Relaxed),
         idx.functions().len(),
         "classification must use the run-local names for both probes"
     );
+}
+
+#[test]
+fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
+    let mut idx = index(&[
+        (
+            "src/left.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn left(&self) {} }",
+        ),
+        (
+            "src/right.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn right(&self) {} }",
+        ),
+        (
+            LIB,
+            r#"
+            type Alias = left::Dial;
+            impl Alias { fn via_alias(&self) {} fn alias_only(&self) {} }
+            trait Tick { fn tick(&self) {} fn factory() {} }
+            impl Tick for Alias { fn tick(&self) {} }
+            struct Clock;
+            impl Clock { fn via_alias(&self) {} }
+            fn free() {}
+        "#,
+        ),
+    ]);
+    // Old cached facts and lexical fallback can carry an unknown container.
+    let mut unknown = owner(&idx, "free").clone();
+    unknown.name = "unknown".into();
+    unknown.item.container = FunctionContainer::Unknown;
+    idx.extend_functions([unknown]);
+    let context = EffectMethods::new(&idx);
+    for _ in 0..2 {
+        let dial = context.for_type("Dial");
+        assert_eq!(
+            dial.resolve("left").map(|f| f.file.as_path()),
+            Some(Path::new("src/left.rs"))
+        );
+        assert_eq!(
+            dial.resolve("right").map(|f| f.file.as_path()),
+            Some(Path::new("src/right.rs"))
+        );
+        assert_eq!(dial.by_name["bump"].len(), 2);
+        assert!(!dial.is_contested("bump"));
+        assert!(dial.resolve("bump").is_none());
+        let alias = context.for_type("Alias");
+        assert!(!alias.by_name.contains_key("left"));
+        assert!(alias.resolve("alias_only").is_some_and(|f| matches!(&f.item.container, FunctionContainer::Inherent { self_ty } if self_ty == "Alias")));
+        assert!(dial.resolve("alias_only").is_none());
+        assert!(alias.is_contested("unknown"));
+        assert_eq!(alias.by_name["tick"].len(), 1);
+        assert!(
+            matches!(&alias.by_name["tick"][0].item.container, FunctionContainer::TraitImpl { trait_path, .. } if trait_path == "Tick")
+        );
+        assert!(alias.is_contested("tick"));
+        assert!(alias.resolve("tick").is_none());
+        assert!(alias.is_contested("factory"));
+        assert!(alias.is_contested("via_alias"));
+        assert!(alias.resolve("via_alias").is_none());
+        assert!(!alias.is_contested("free"));
+    }
 }

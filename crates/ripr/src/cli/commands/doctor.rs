@@ -686,6 +686,11 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
             lines.push(format!("  error: {}", display_text(&error)));
         }
     }
+    if let Ok(loaded) = config {
+        for warning in &loaded.deprecation_warnings {
+            lines.push(compact_tilde_line(warning));
+        }
+    }
     for tool in output::doctor::DOCTOR_TOOLS {
         let name = format!("tool_{tool}");
         match check_named(report, &name) {
