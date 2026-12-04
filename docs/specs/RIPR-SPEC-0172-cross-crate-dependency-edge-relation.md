@@ -379,7 +379,7 @@ The competitor and owner-crate foreign-import rules above still apply.
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_on_narrowed_index_fails_closed`
 - `crates/ripr/src/analysis/classify/related_tests.rs::tests::manifests_with_unindexed_files_names_partial_packages`
-- `crates/ripr/src/analysis/syntax/ra.rs::tests::impl_context_names_the_self_type_only_for_plain_named_impls`
+- `crates/ripr/src/analysis/syntax/ra/tests.rs::impl_context_names_the_self_type_only_for_plain_named_impls`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::a_member_of_a_workspace_below_the_root_keeps_its_own_test`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::the_same_crate_path_in_two_workspaces_names_two_packages`
 
@@ -612,8 +612,10 @@ when:
   inside the body whose path does not start at another crate
   (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
   body `use` whose first segment names another crate
-  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
-  mention;
+  (`use pricing::discount;`, `use pricing::{discount, tax};`, with or
+  without attributes before it) is not such a mention. A `cfg` or `cfg_attr`
+  attribute makes the import conditional and a `pub use` is not read, so
+  both stay mentions;
 - the segment is bound by a local item, a child module, a pattern, a nested
   block, a renamed or unreadable import (an `extern crate` item included), or
   may be bound by a glob other than an inline module's `use super::*;`. A

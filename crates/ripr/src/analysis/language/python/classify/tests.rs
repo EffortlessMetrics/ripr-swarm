@@ -638,6 +638,63 @@ fn a_test_that_provably_never_runs_leaves_a_gap_not_an_abstention() -> Result<()
     Ok(())
 }
 
+#[test]
+fn unittest_case_skip_requires_a_resolved_runner_binding() -> Result<(), String> {
+    let cases = [
+        (
+            "import unittest\n@unittest.case.skip('off')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "from unittest.case import skip as disabled\n@disabled('off')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "if configured:\n    import unittest\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "import unittest\nunittest.case.skip = custom\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "import unittest\nfrom unittest import case as case_alias\ncase_alias.skip = lambda reason: (lambda fn: fn)\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "import unittest\nfrom unittest import case as case_alias\n@unittest.case.skip('off')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "import unittest\nfrom unittest import case as case_alias\n(case_alias.skip, marker) = (lambda reason: (lambda fn: fn), 0)\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        ("", ExposureClass::Exposed),
+    ];
+    for (declaration, expected) in cases {
+        let tests = format!(
+            "from src.subject import score\n{declaration}\ndef test_score():\n    assert score(0) == 8\n"
+        );
+        let finding = classify_case(
+            "def score(value):\n    return 8\n",
+            &tests,
+            2,
+            "    return 7",
+            "    return 8",
+        )?;
+        assert_eq!(finding.class, expected, "{declaration}");
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("related_test_never_runs:")),
+            expected == ExposureClass::WeaklyExposed,
+            "{declaration}"
+        );
+    }
+    Ok(())
+}
+
 // Review of #13734: forms that look dead but still run. Each must stay an
 // abstention, never a gap.
 #[test]
@@ -1746,6 +1803,300 @@ fn predicate_boundary_follows_import_alias_calls() -> Result<(), String> {
         "    if quantity >= 100:",
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// Every Python argument must evaluate before its owner can observe the boundary.
+#[test]
+fn boundary_credit_requires_a_bound_sibling_argument() -> Result<(), String> {
+    let source = "def price(amount, spare=None):\n    if amount >= 100:\n        return 'high'\n    return 'low'\n";
+    for (body, exposed) in [
+        ("assert price(100, missing) == 'low'", false),
+        ("assert price(100, spare=missing) == 'low'", false),
+        (
+            "assert price(100, missing) == 'low'\n    assert price(100, 1) == 'low'",
+            false,
+        ),
+        ("assert price(100, 1 / 0) == 'low'", false),
+        (
+            "if False:\n        price(100, missing)\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
+            "try:\n        price(100, missing)\n    except NameError:\n        pass\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
+            "spare = [1, 2]\n    assert price(100, spare) == 'low'",
+            true,
+        ),
+        ("assert price(100, {[]}) == 'low'", false),
+        ("assert price(100, {([],): 1}) == 'low'", false),
+        ("assert price(100, {('tag',): [1]}) == 'low'", true),
+        (
+            "spare = missing\n    assert price(100, spare) == 'low'",
+            false,
+        ),
+        (
+            "spare = 1 / 0\n    assert price(100, spare) == 'low'",
+            false,
+        ),
+        ("assert price(100, [missing]) == 'low'", false),
+        ("assert price(100, unknown=missing) == 'low'", false),
+        ("assert price(100, 1, missing) == 'low'", false),
+        ("assert price(100, {'tag': 1}) == 'low'", true),
+        ("assert price(100, 1) == 'low'", true),
+        (
+            "spare = 1\n    assert price(100, spare=spare) == 'low'",
+            true,
+        ),
+        ("assert price(100) == 'low'", true),
+        ("assert price(*args) == 'low'", false),
+        (
+            "assert price(100, missing) == 'low'\n\ndef test_valid():\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+    ] {
+        let tests = format!("from src.subject import price\n\ndef test_price():\n    {body}\n");
+        let finding = classify_case(
+            source,
+            &tests,
+            2,
+            "    if amount > 100:",
+            "    if amount >= 100:",
+        )?;
+        assert_owner(&finding, "price");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{body}: {finding:?}"
+        );
+        assert_eq!(
+            observed(&finding, "amount == 100"),
+            exposed,
+            "{body}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A strong return-value assertion must establish its call, including inside a guard.
+#[test]
+fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String> {
+    let source = "def price(amount, spare=None):\n    if amount >= 100:\n        return 'new'\n    return 'high'\n";
+    for (argument, exposed) in [("missing", false), ("1 / 0", false), ("1", true)] {
+        let tests = format!(
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, {argument}) == 'low'\n"
+        );
+        let finding = classify_replaced_case(
+            source,
+            &tests,
+            3,
+            "        return 'low'",
+            "        return 'new'",
+        )?;
+        assert_owner(&finding, "price");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{argument}: {finding:?}"
+        );
+    }
+    let mixed = "from src.subject import price\n\ndef test_bad():\n    assert price(100, missing) == 'low'\n\ndef test_off():\n    assert price(10, 1) == 'high'\n";
+    let finding = classify_replaced_case(
+        source,
+        mixed,
+        3,
+        "        return 'low'",
+        "        return 'new'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let two_calls = "from src.subject import price\n\ndef test_price():\n    spare = 1 / 0\n    assert price(100, spare) == 'low'\n    assert price(*args) == 'low'\n";
+    let finding = classify_replaced_case(
+        source,
+        two_calls,
+        3,
+        "        return 'low'",
+        "        return 'new'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A generic oracle needs all explicit arguments even without a literal
+/// sibling, including when a method receiver is supplied implicitly.
+#[test]
+fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), String> {
+    for (source, test, line, old, new, exposed) in [
+        (
+            "def price(amount):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "def price(amount, spare=None, **extras):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            true,
+        ),
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(missing_amount, missing_spare) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, missing) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, 1) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            true,
+        ),
+    ] {
+        let finding = classify_replaced_case(source, test, line, old, new)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{test}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Helper classes execute during import. A function-local class executes only
+/// when the containing function is called.
+#[test]
+fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
+    for (prefix, row, exposed) in [
+        ("class Helper:", "pytest.param(7, id=MISSING)", false),
+        ("class Helper:", "(pytest.param(7, id=MISSING),)", false),
+        ("class Helper:", "[pytest.param(7, id='ok')]", true),
+        ("class Helper:", "pytest.param(7, id='ok')", true),
+        (
+            "if True:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if False:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "class Helper:\n    if True:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "class Helper:\n    if False:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "if False:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if True:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "class Outer:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "def unused():\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+    ] {
+        let indent = if prefix.contains('\n') {
+            "        "
+        } else {
+            "    "
+        };
+        let tests = format!(
+            "import pytest\nfrom src.subject import bulk_discount\n{prefix}\n{indent}@pytest.mark.parametrize('q', [{row}])\n{indent}def ordinary(self, q):\n{indent}    return q\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\n"
+        );
+        let finding = classify_case(
+            DISCOUNT_SOURCE,
+            &tests,
+            2,
+            "    if quantity > 100:",
+            "    if quantity >= 100:",
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{prefix} {row}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Case IDs are evaluated before any test in the module can be collected.
+#[test]
+fn boundary_credit_requires_an_established_case_id() -> Result<(), String> {
+    for (id, exposed) in [
+        ("missing", false),
+        ("LATE", false),
+        ("42", false),
+        ("'edge'", true),
+        ("LABEL", true),
+        ("str(42)", true),
+        ("pytest.HIDDEN_PARAM", true),
+        ("1 / 0", false),
+        ("None", true),
+    ] {
+        let tests = format!(
+            "import pytest\nfrom src.subject import bulk_discount\nLABEL = 'label'\n\n@pytest.mark.parametrize('q', [pytest.param(50, id={id})])\ndef test_off(q):\n    assert bulk_discount(q) == 0.0\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\nLATE = 'late'\n"
+        );
+        let finding = classify_case(
+            DISCOUNT_SOURCE,
+            &tests,
+            2,
+            "    if quantity > 100:",
+            "    if quantity >= 100:",
+        )?;
+        assert_owner(&finding, "bulk_discount");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{id}: {finding:?}"
+        );
+        assert_eq!(
+            observed(&finding, "quantity == 100"),
+            exposed,
+            "{id}: {finding:?}"
+        );
+    }
     Ok(())
 }
 
@@ -6944,6 +7295,159 @@ fn class_attribute_text_change_reads_required_message_comparisons() -> Result<()
         let tests = format!("{common}{setup}{assertion}\n");
         let finding = classify_length_change(&tests)?;
         if (finding.class == ExposureClass::Exposed) != should_expose {
+            mismatches.push(format!("{case}: {finding:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    Ok(())
+}
+
+// #15646: a literal pins the changed text only through an operand tied to the
+// changed attribute, the owner class or an error the test catches. The same
+// literal compared with any other value pins nothing, and the reason names
+// the operand.
+#[test]
+fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(), String> {
+    // `test_ok` observes the owner's output, so the class turns on the
+    // text gate alone rather than on the orthogonal-oracle refusal.
+    let common = "import pytest\nfrom src.subject import Length, ValidationError\n\ndef describe():\n    return \"Longer than maximum length 1.\"\n\ndef test_ok():\n    assert Length(max=3)(\"abc\") == \"abc\"\n\ndef test_long():\n    ";
+    let raises = "with pytest.raises(ValidationError) as exc:\n        Length(max=1)(\"ab\")\n    ";
+    let text = "\"Longer than maximum length 1.\"";
+    // The membership cases use a fragment: the new text's placeholder could
+    // still render the full sentence up to its final `.`, so the full
+    // sentence does not read as rejected under a substring match.
+    let fragment = "\"than maximum length\"";
+    let mut mismatches = Vec::new();
+    for (case, body, untied) in [
+        // Tied: the caught error, a local bound from it, the attribute itself,
+        // a value built from the owner class, and membership in the error.
+        (
+            "caught_error",
+            format!("{raises}assert str(exc.value) == {text}"),
+            None,
+        ),
+        (
+            "local_from_caught_error",
+            format!("{raises}message = str(exc.value)\n    assert message == {text}"),
+            None,
+        ),
+        (
+            "attribute_read",
+            format!("{raises}assert Length.message_max == \"Longer than maximum length {{max}}.\""),
+            None,
+        ),
+        (
+            "built_from_the_owner",
+            format!(
+                "{raises}rendered = Length(max=1).message_max.format(max=1)\n    assert rendered == {text}"
+            ),
+            None,
+        ),
+        (
+            "membership_in_caught_error",
+            format!("{raises}assert {fragment} in str(exc.value)"),
+            None,
+        ),
+        (
+            "normalized_in_place",
+            format!(
+                "{raises}message = str(exc.value)\n    message = message.strip()\n    assert message == {text}"
+            ),
+            None,
+        ),
+        (
+            "unpacked_from_the_attribute",
+            format!(
+                "{raises}actual, count = Length.message_max, 1\n    assert actual == \"Longer than maximum length {{max}}.\""
+            ),
+            None,
+        ),
+        // Unpacked beside the attribute, a self-reading literal, a loop or
+        // walrus rebinding and an unpacked call result are not tied.
+        (
+            "unpacked_beside_the_attribute",
+            format!(
+                "{raises}actual, label = Length.message_max, {text}\n    assert label == {text}"
+            ),
+            Some("label"),
+        ),
+        (
+            "literal_normalized_in_place",
+            format!(
+                "{raises}label = {text}\n    label = label.strip()\n    assert label == {text}"
+            ),
+            Some("label"),
+        ),
+        (
+            "loop_target_shadows_the_error_text",
+            format!(
+                "{raises}message = str(exc.value)\n    for message in [{text}]:\n        assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "walrus_rebinds_the_error_text",
+            format!(
+                "{raises}message = str(exc.value)\n    print(message := {text})\n    assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        // A nested definition's parameter of the same name is not followed
+        // into its scope, so the name fails closed everywhere in the test.
+        (
+            "nested_parameter_shares_the_name",
+            format!(
+                "{raises}message = str(exc.value)\n    def check(message):\n        return message\n    assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "unpacked_call_result",
+            format!("{raises}label, kind = pair(Length)\n    assert label == {text}"),
+            Some("label"),
+        ),
+        // Not tied: a literal local, another function's result, a name
+        // rebound away from the error, and membership in an unrelated text.
+        (
+            "literal_local",
+            format!("label = {text}\n    {raises}assert label == {text}"),
+            Some("label"),
+        ),
+        (
+            "other_function_result",
+            format!("{raises}assert describe() == {text}"),
+            Some("describe()"),
+        ),
+        (
+            "rebound_away_from_the_error",
+            format!(
+                "{raises}message = str(exc.value)\n    message = {text}\n    assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "membership_in_an_unrelated_text",
+            format!("page = describe()\n    {raises}assert {fragment} in page"),
+            Some("page"),
+        ),
+    ] {
+        let tests = format!("{common}{body}\n");
+        let finding = classify_length_change(&tests)?;
+        let reason = missing_boundary(
+            &finding,
+            "class attribute `message_max` text \"Longer than the maximum length {max}.\"",
+        );
+        let ok = match untied {
+            None => finding.class == ExposureClass::Exposed,
+            Some(operand) => {
+                finding.class == ExposureClass::WeaklyExposed
+                    && reason.is_some_and(|reason| {
+                        reason
+                            .contains(&format!("does not tie `{operand}` to `Length.message_max`"))
+                    })
+            }
+        };
+        if !ok {
             mismatches.push(format!("{case}: {finding:?}"));
         }
     }

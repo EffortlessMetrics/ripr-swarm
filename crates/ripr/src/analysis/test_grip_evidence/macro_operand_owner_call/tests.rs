@@ -1,0 +1,540 @@
+use super::*;
+
+#[test]
+fn only_an_untrusted_macro_holding_every_owner_call_demotes() {
+    let local = "macro_rules! check_ok { ($e:expr) => { 1 }; }";
+    let cases: &[(&str, Option<&str>, bool)] = &[
+        ("assert_eq!(check_ok!(pick(0)), Mode::A)", Some(local), true),
+        ("assert_eq!(mystery!(pick(0)), Mode::A);", None, true),
+        ("assert_eq!(pick(0), Mode::A)", None, false),
+        ("assert_eq!(vec![pick(0)], vec![Mode::A])", None, false),
+        ("assert_eq!(format!(\"{:?}\", pick(0)), \"A\")", None, false),
+        (
+            "assert_eq!(vec![pick(0)], vec![Mode::A])",
+            Some("macro_rules! vec { ($($t:tt)*) => { 0 }; }"),
+            true,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), pick(1))",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), pick::<u8>(1))",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), { let _ = pick(0); Mode::A })",
+            Some(local),
+            true,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), { crate::pick(0); Mode::A })",
+            Some(local),
+            true,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), { pick(0) })",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), { pick(0)?; Mode::A })",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), { let v = pick(0); v })",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), [0].map(pick))",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick::<u8>(0)), Mode::A)",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), other.pick(0))",
+            Some(local),
+            true,
+        ),
+        (
+            "assert_eq!(check_ok!(other.pick(0)), Mode::A)",
+            Some(local),
+            false,
+        ),
+        (
+            "assert_eq!(check_ok!(pick(0)), cfg.pick)",
+            Some(local),
+            true,
+        ),
+        (
+            "assert_eq!(check_ok!(other(0)), Mode::A)",
+            Some(local),
+            false,
+        ),
+        ("assert_eq!(vec![check_ok!(pick(0))], v)", Some(local), true),
+        ("assert!(picked)", None, false),
+    ];
+    let pick = OwnerName {
+        name: "pick",
+        types: Vec::new(),
+    };
+    for (text, source, expected) in cases {
+        assert_eq!(
+            owner_call_only_inside_untrusted_macro(text, &pick, *source),
+            *expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_call_qualified_by_another_type_is_not_the_owner() {
+    let new = OwnerName {
+        name: "new",
+        types: vec!["Widget".to_string()],
+    };
+    let cases: &[(&str, bool)] = &[
+        ("assert_eq!(mystery!(Widget::new()), w)", true),
+        ("assert_eq!(mystery!(Self::new()), w)", true),
+        ("assert_eq!(mystery!(widgets::new()), w)", true),
+        ("assert_eq!(mystery!(Other::new()), w)", false),
+        ("assert_eq!(mystery!(Other::new()), Widget::new())", false),
+        ("assert_eq!(mystery!(Widget::new()), Other::new())", true),
+        ("assert_eq!(mystery!(w.new()), w)", true),
+        // Without a binding that states its type, `other` is unresolved,
+        // so its call keeps the parsed reading; the typed `let other =
+        // Other;` case is pinned end to end.
+        ("assert_eq!(mystery!(w.new()), other.new())", false),
+        ("assert_eq!(mystery!(w.new()), w.new())", false),
+        // An unresolved receiver keeps the parsed reading on either side.
+        ("assert_eq!(mystery!(w.new()), w.clone().new())", false),
+        ("assert_eq!(mystery!(w.clone().new()), Mode::A)", false),
+        ("assert_eq!(mystery!(w.clone().new()), other.new())", false),
+        ("assert_eq!(mystery!((w).new()), Mode::A)", true),
+        // A field receiver is unresolved, so its call stays a free use.
+        ("assert_eq!(mystery!(w.new()), holder.w.new())", false),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(
+            owner_call_only_inside_untrusted_macro(text, &new, None),
+            *expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_local_bound_to_the_owner_counts_only_when_every_use_is_held() {
+    let pick = OwnerName {
+        name: "pick",
+        types: Vec::new(),
+    };
+    let local = "macro_rules! check_ok { ($e:expr) => { 1 }; }";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "let r = pick(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let mut r = pick(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        ("let r = pick(0);", "assert_eq!(r, Mode::A)", false),
+        ("let r = pick(0);", "assert_eq!(check_ok!(r), r)", false),
+        // #16220: a call of a function-item alias observes the owner.
+        (
+            "let r = pick(0); let f = pick;",
+            "assert_eq!(check_ok!(r), f(0))",
+            false,
+        ),
+        (
+            "let f = pick;",
+            "assert_eq!(check_ok!(f(0)), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0); let f = pick;",
+            "assert_eq!(check_ok!(r), f)",
+            true,
+        ),
+        (
+            "let r = pick(0); let s = r.clone();",
+            "assert_eq!(check_ok!(r), s)",
+            false,
+        ),
+        (
+            "let r = other(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0).unwrap();",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = (pick(0))?.clone();",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0).unwrap();",
+            "assert_eq!(check_ok!(r), r)",
+            false,
+        ),
+        (
+            "let r = pick(0).expect(\"picked\");",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let mut seen = Ok(Mode::B); let r = pick(0).inspect(|v| { seen = Ok(v.clone()); });",
+            "assert_eq!(check_ok!(r), seen)",
+            false,
+        ),
+        // #16220: a function item cannot capture, so `map(helper)` is
+        // transparent and the demotion fires; `unwrap_or` selects rather
+        // than invokes, so its path fallback is transparent too.
+        (
+            "let r = pick(0).map(helper);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0).unwrap_or(fallback);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0).record();",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0).unwrap(); let actual = &pick(0);",
+            "assert_eq!(check_ok!(r), *actual)",
+            false,
+        ),
+        (
+            "let r = pick(0).unwrap(); let a = pick(0); let b = &a;",
+            "assert_eq!(check_ok!(r), *b)",
+            false,
+        ),
+        (
+            "let r = pick(0).unwrap(); let actual = pick(0).map(helper);",
+            "assert_eq!(format!(\"{actual:?}{:?}\", check_ok!(r)), \"\")",
+            false,
+        ),
+        (
+            "let r = pick(0).unwrap(); let actual = &pick(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        // #16220: an unrelated method's name token is not a free
+        // observation of the free function, so the demotion still holds.
+        (
+            "let r = pick(0).unwrap(); let actual = Other.pick(0);",
+            "assert_eq!(check_ok!(r), actual)",
+            true,
+        ),
+        (
+            "let r = other(pick(0));",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = x.pick(0).unwrap();",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = x.pick(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0); let r = 1;",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(vec![r], vec![Mode::A])",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(check_ok!(r.0), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{r:?}{}\", check_ok!(r)), \"Ok(A)\")",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{{r}}{}\", check_ok!(r)), \"Ok(A)\")",
+            true,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{{{r}}}{}\", check_ok!(r)), \"{Ok(A)}\")",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{:r$}{}\", \"x\", check_ok!(r)), \"x\")",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{:.r$}{}\", 1.0, check_ok!(r)), \"1\")",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{:0r$}{}\", \"x\", check_ok!(r)), \"x\")",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{:pr$}{}\", \"x\", check_ok!(r)), \"x\")",
+            true,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(format!(\"{:p1r$}{}\", \"x\", check_ok!(r)), \"x\")",
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(check_ok!(pick(0)), Holder { pick: 1 })",
+            true,
+        ),
+        (
+            "let pick = pick(0);",
+            "assert_eq!(check_ok!(pick), Mode::A)",
+            true,
+        ),
+        (
+            "let pick = pick(0);",
+            "assert_eq!(check_ok!(pick), pick)",
+            false,
+        ),
+        (
+            "let r = pick(0); let s = &r;",
+            "assert_eq!(check_ok!(Holder { r: r }), *s)",
+            false,
+        ),
+        (
+            "let r = pick(0);",
+            "assert_eq!(check_ok!(Holder { r: r }), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0); let _ = &r;",
+            "assert_eq!(check_ok!((pick(0), r)), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0); let _ = &r;",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0); let _ = fixture.r; let _ = m::r; let _ = S { r: 1 };",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r: Result<Mode, ()> = pick(0); let s = r.clone();",
+            "assert_eq!(check_ok!(r), s)",
+            false,
+        ),
+        (
+            "let r: Result<Mode, ()> = pick(0);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0); let _ = S { r };",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+        (
+            "let r = pick(0); println!(\"{r}\");",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+    ];
+    for (setup, assertion, expected) in cases {
+        let body = format!("fn t() {{ {setup} {assertion}; }}");
+        let locals = owner_result_locals(&body, &pick, Some(local));
+        assert_eq!(
+            owner_use_only_inside_untrusted_macro(assertion, &pick, &locals, Some(local), &body),
+            *expected,
+            "{setup} {assertion}"
+        );
+    }
+}
+
+#[test]
+fn a_function_item_argument_is_transparent_but_a_closure_is_not() {
+    // #16220: `map(helper)` invokes a function item, which cannot capture,
+    // so the local is evidence and the demotion fires. `inspect(|v| ..)`
+    // invokes a closure, which can capture and record, so the local is not
+    // evidence and the test keeps its parsed reading. `unwrap_or(fallback)`
+    // selects rather than invokes, so its path fallback is transparent.
+    let pick = OwnerName {
+        name: "pick",
+        types: Vec::new(),
+    };
+    let local = "macro_rules! check_ok { ($e:expr) => { 1 }; }";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "let r = pick(0).map(helper);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let r = pick(0).unwrap_or(fallback);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            true,
+        ),
+        (
+            "let mut seen = Ok(Mode::B); let r = pick(0).inspect(|v| { seen = Ok(v.clone()); });",
+            "assert_eq!(check_ok!(r), seen)",
+            false,
+        ),
+        (
+            "let mut seen = Ok(Mode::B); let callback = |v: &Mode| { seen = Ok(v.clone()); }; let r = pick(0).inspect(callback);",
+            "assert_eq!(check_ok!(r), seen)",
+            false,
+        ),
+        (
+            "let r = pick(0).map(|v| v);",
+            "assert_eq!(check_ok!(r), Mode::A)",
+            false,
+        ),
+    ];
+    for (setup, assertion, expected) in cases {
+        let body = format!("fn t() {{ {setup} {assertion}; }}");
+        let locals = owner_result_locals(&body, &pick, Some(local));
+        assert_eq!(
+            owner_use_only_inside_untrusted_macro(assertion, &pick, &locals, Some(local), &body),
+            *expected,
+            "{setup} {assertion}"
+        );
+    }
+}
+
+#[test]
+fn a_field_label_or_member_does_not_make_an_alias_carry_the_local() {
+    // #16220: `Holder { r: .. }.r` names a field, not a read of the local
+    // `r`, so `actual` does not carry the owner's result and the demotion
+    // still fires. The real borrow control stays tracked.
+    let pick = OwnerName {
+        name: "pick",
+        types: Vec::new(),
+    };
+    let local = "macro_rules! check_ok { ($e:expr) => { 1 }; }";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "let r = pick(0).unwrap(); let actual = Holder { r: Ok(Mode::A) }.r;",
+            "assert_eq!(check_ok!(r), actual)",
+            true,
+        ),
+        (
+            "let r = pick(0).unwrap(); let actual = Holder { pick: Ok(Mode::A) }.pick;",
+            "assert_eq!(check_ok!(r), actual)",
+            true,
+        ),
+        (
+            "let r = pick(0).unwrap(); let actual = &pick(0);",
+            "assert_eq!(check_ok!(r), *actual)",
+            false,
+        ),
+    ];
+    for (setup, assertion, expected) in cases {
+        let body = format!("fn t() {{ {setup} {assertion}; }}");
+        let locals = owner_result_locals(&body, &pick, Some(local));
+        assert_eq!(
+            owner_use_only_inside_untrusted_macro(assertion, &pick, &locals, Some(local), &body),
+            *expected,
+            "{setup} {assertion}"
+        );
+    }
+}
+
+#[test]
+fn a_method_owner_field_access_is_not_a_call() {
+    // #16220: with a method owner, `Holder { pick: .. }.pick` is a field
+    // access, not a call of the owner, so `actual` does not carry the
+    // owner's result and the demotion still fires. The method call
+    // `picker.pick(0)` and the real borrow control stay tracked.
+    let pick = OwnerName {
+        name: "pick",
+        types: vec!["Picker".to_string()],
+    };
+    let local = "macro_rules! check_ok { ($e:expr) => { 1 }; }";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "let r = picker.pick(0).unwrap(); let actual = Holder { pick: Ok(Mode::A) }.pick;",
+            "assert_eq!(check_ok!(r), actual)",
+            true,
+        ),
+        (
+            "let r = picker.pick(0).unwrap(); let actual = &picker.pick(0);",
+            "assert_eq!(check_ok!(r), *actual)",
+            false,
+        ),
+        (
+            "let r = picker.pick(0).unwrap(); let m = cfg.pick;",
+            "assert_eq!(check_ok!(r), m)",
+            true,
+        ),
+    ];
+    for (setup, assertion, expected) in cases {
+        let body = format!("fn t() {{ {setup} {assertion}; }}");
+        let locals = owner_result_locals(&body, &pick, Some(local));
+        assert_eq!(
+            owner_use_only_inside_untrusted_macro(assertion, &pick, &locals, Some(local), &body),
+            *expected,
+            "{setup} {assertion}"
+        );
+    }
+}
+
+#[test]
+fn macro_rules_declarations_come_from_syntax() {
+    let names = |source: &str| {
+        local_macro_rules_names(source)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("macro_rules! vec { () => {} }"), ["vec"]);
+    assert_eq!(names("macro_rules!vec{}"), ["vec"]);
+    assert_eq!(
+        names("macro_rules /* shadow */ ! vec { () => {} }"),
+        ["vec"]
+    );
+    assert_eq!(
+        names("mod t { fn f() { macro_rules! vec { () => {} } } }"),
+        ["vec"]
+    );
+    assert_eq!(names("macro_rules! vec2 { () => {} }"), ["vec2"]);
+    assert!(names("// macro_rules! vec is not needed\nfn f() {}").is_empty());
+    assert!(names("const S: &str = \"macro_rules! vec {}\";").is_empty());
+    assert!(names("let vec = 1;").is_empty());
+}

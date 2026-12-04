@@ -67,8 +67,9 @@ use crate::analysis::probes::{collision_ordinals, collision_rank_key};
 use crate::domain::StaticLimitKind;
 use crate::domain::{
     Confidence, DiscriminatorShape, ExposureClass, Finding, LanguageId as DomainLanguageId,
-    LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily,
-    RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState, indefinite_article,
+    LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength, OwnerKind, Probe,
+    ProbeFamily, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+    indefinite_article,
 };
 use std::path::Path;
 
@@ -461,6 +462,83 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
+    let mut scratch = value_origins
+        .as_deref()
+        .map(|_| crate::value_origins::ValueOrigins::default());
+    let ordinary = classify_with_mock_siblings(
+        site.clone(),
+        line_text,
+        old_line_text,
+        owners,
+        all_tests,
+        no_behavior,
+        owner_source,
+        scratch.as_mut(),
+        related.as_deref_mut(),
+        &[],
+    )?;
+    // An existing negative can identify exactly which boundary is missing.
+    // Only a promotion needs a second reading without the provably failing tests.
+    let failed: Vec<_> = if ordinary.class == ExposureClass::Exposed
+        && matches!(
+            site.owner.owner_kind,
+            Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+        ) {
+        let candidates = match related.as_deref_mut() {
+            Some(memo) => memo.candidates(site.owner, all_tests),
+            None => related_test_candidates(site.owner, all_tests),
+        };
+        candidates
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c.relation,
+                    PythonRelationKind::SyntacticCall
+                        | PythonRelationKind::ImportAliasCall
+                        | PythonRelationKind::LocalBinding
+                ) && super::call_failure::before_entry(site.owner, owner_source, c.test)
+            })
+            .map(|c| c.test)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if failed.is_empty() {
+        if let (Some(real), Some(recorded)) = (value_origins.as_deref_mut(), scratch) {
+            real.extend(recorded);
+        }
+        return Some(ordinary);
+    }
+    classify_with_mock_siblings(
+        site,
+        line_text,
+        old_line_text,
+        owners,
+        all_tests,
+        no_behavior,
+        owner_source,
+        value_origins,
+        related,
+        &failed,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "same resolved site and receipts for both mock-sibling readings"
+)]
+fn classify_with_mock_siblings<'a>(
+    site: ChangeSite<'_>,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    no_behavior: PythonNoBehaviorContext<'_>,
+    owner_source: Option<&str>,
+    mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
+    mut related: Option<&mut RelatedCandidateMemo<'a>>,
+    failed: &[&PythonTest],
+) -> Option<Finding> {
     let mut dropped = false;
     // The sibling-dropped pass is speculative: it records into a fresh scratch
     // that is merged into the real receipts only when its result is returned.
@@ -478,6 +556,7 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
         scratch.as_mut(),
         related.as_deref_mut(),
         Some(&mut dropped),
+        failed,
     );
     let keep_independent = !dropped
         || independent
@@ -500,6 +579,7 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
         value_origins,
         related,
         None,
+        failed,
     )
 }
 
@@ -518,6 +598,7 @@ fn classify_change_for_owner_inner<'a>(
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
     set_aside_mock_siblings: Option<&mut bool>,
+    failed: &[&PythonTest],
 ) -> Option<Finding> {
     let ChangeSite {
         file,
@@ -590,6 +671,14 @@ fn classify_change_for_owner_inner<'a>(
             None => cross_module_callers_exceed_cap(owner, owners),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    for candidate in &mut related_candidates {
+        if failed
+            .iter()
+            .any(|&test| std::ptr::eq(test, candidate.test))
+        {
+            candidate.relation = PythonRelationKind::UnreadCallArguments;
+        }
+    }
     // `f(g(x)) == g(x)` pins `f` but not `g` (#9814): the exact reading is
     // per finding, so a test with such an assertion is replaced by its
     // owner-resolved copy for this finding only.
@@ -1025,6 +1114,18 @@ fn classify_change_for_owner_inner<'a>(
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
+        })
+        .or_else(|| {
+            // #16009: a changed class-body dunder binding that no related test
+            // dispatches through.
+            super::class_attr_reader::python_dunder_alias_dispatch_limit(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                line,
+                &related_candidates,
+            )
         })
     };
     // A literal keyword-argument line (`stacklevel=3,`) is read as the call it
@@ -1552,24 +1653,32 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     // Recorded-container reader gate (#16010): a rewritten
-    // `self._name.append(..)` is observed only by a test that reads the
-    // container or calls something that reads it. A pin on the method's own
-    // result reaches the owner without observing what it records. Shapes
-    // whose readers cannot be listed from this file fail open.
-    let self_container_gap = static_limit
+    // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
+    // that reads the container or calls something that reads it. A pin on
+    // the owner's own result reaches it without observing what it records.
+    // Shapes whose readers cannot all be listed fail open.
+    let self_container_read = static_limit
         .is_none()
         .then(|| {
             self_container_reader::python_self_container_reader_gap(
-                line_text,
-                old_line_text,
+                &self_container_reader::ChangedRecord {
+                    text: line_text,
+                    old_text: old_line_text,
+                    line,
+                },
                 owner,
                 owners,
                 owner_source,
-                line,
                 &related_candidates,
+                all_tests,
             )
         })
         .flatten();
+    let (static_limit, self_container_gap) = match self_container_read {
+        Some(self_container_reader::ContainerObservation::Gap(gap)) => (static_limit, Some(gap)),
+        Some(self_container_reader::ContainerObservation::Limited(limit)) => (Some(limit), None),
+        None => (static_limit, None),
+    };
     // #13622: an old-type exact assertion after a raised-type replacement is
     // recorded as advisory evidence only; it never changes the class here. The
     // gap-bound repair closure reads it (RIPR-SPEC-0310).

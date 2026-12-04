@@ -1048,6 +1048,45 @@ fn stub_body(
         (None, _) => None,
     };
 
+    // A `fmt` method of `Display`, `Debug` or another `std::fmt` trait takes
+    // a `&mut Formatter`, which a test cannot build on stable Rust and whose
+    // written text it cannot read back. The text leaves through formatting
+    // the value, so the stub formats `subject` and compares the string.
+    if let (Some(subject), Some(spec)) = (
+        receiver,
+        format_trait_spec(
+            signature,
+            owner_trait,
+            signature.return_type.as_deref().unwrap_or_default(),
+            source,
+            seam.byte_offset(),
+        ),
+    ) {
+        // `std::format!` behind a block-scoped `extern crate std;` compiles
+        // in a `#![no_std]` crate's test too, and the format string reaches
+        // the trait impl even when an inherent `fn to_string(&self)` would
+        // shadow `ToString::to_string`.
+        let rendered = format!("std::format!(\"{{{subject}{spec}}}\")");
+        lines.insert(0, "extern crate std;".to_string());
+        let label = format!(
+            "ripr: write the exact text `{rendered}` should produce{}",
+            discriminator_hint(seam, &[subject.to_string()])
+        );
+        lines.push(format!(
+            "let expected: &str = todo!(\"{}\");",
+            escape(&label)
+        ));
+        lines.push(format!("assert_eq!({rendered}, expected);"));
+        fill_ins.push(label);
+        return Ok(StubBody {
+            lines,
+            fill_ins,
+            derived_inputs,
+            receiver_setup,
+            input_setup,
+        });
+    }
+
     if let Some(reused) = &reused {
         let names = reused
             .values
@@ -1108,6 +1147,26 @@ fn stub_body(
         }
         arguments.push(argument);
     }
+    // The inputs the test chooses, named in the fill-in guidance. A `&mut`
+    // parameter is an output the call writes into, not a chosen input; a
+    // `&mut self` receiver is still built by the test, so it stays.
+    let input_names: Vec<String> = receiver
+        .map(str::to_string)
+        .into_iter()
+        .chain(
+            signature
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, param)| strip_mut_reference(&param.ty).is_none())
+                .map(|(index, param)| {
+                    param
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("arg{}", index + 1))
+                }),
+        )
+        .collect();
 
     let call = match (&qualified_self, receiver, self_type) {
         (Some(qualified), receiver, _) => {
@@ -1181,27 +1240,12 @@ fn stub_body(
         // A value seam, or an error seam whose variant is not a nameable
         // path: assert the whole value the developer writes.
         None => {
-            let hint = if derived_inputs.is_empty() {
-                discriminator_hint(seam)
-            } else {
-                format!(" for {}", inputs_text(&written_inputs))
-            };
             let traits = value_traits(&return_type, source);
-            let label = match traits {
-                ValueTraits::Unknown => format!(
-                    "ripr: assert that `actual` is the value `{}` should return{hint}",
-                    signature.name
-                ),
-                ValueTraits::PartialEqAndDebug => format!(
-                    "ripr: write the value `{}` should return{hint}",
-                    signature.name
-                ),
-            };
             // #8361: when the written inputs decide the owner's path to a
             // constant, the label names what the changed code (and, for a
             // relational boundary, its neighbor operator) returns there. The
             // value is never written as `expected`: the change may be the bug.
-            let hint = matches!(traits, ValueTraits::PartialEqAndDebug)
+            let value_hint = matches!(traits, ValueTraits::PartialEqAndDebug)
                 .then(|| {
                     expected_value::expected_value(
                         seam,
@@ -1212,6 +1256,31 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            let hint = if !derived_inputs.is_empty() {
+                format!(" for {}", inputs_text(&written_inputs))
+            } else if value_hint.is_some()
+                && matches!(
+                    seam.required_discriminator(),
+                    RequiredDiscriminator::ReturnValue { .. }
+                )
+            {
+                // The value note below already says what the changed code
+                // returns, so the changed code is not quoted twice.
+                chosen_inputs_text(&input_names)
+            } else {
+                discriminator_hint(seam, &input_names)
+            };
+            let label = match traits {
+                ValueTraits::Unknown => format!(
+                    "ripr: assert that `actual` is the value `{}` should return{hint}",
+                    signature.name
+                ),
+                ValueTraits::PartialEqAndDebug => format!(
+                    "ripr: write the value `{}` should return{hint}",
+                    signature.name
+                ),
+            };
+            let hint = value_hint;
             let label = match hint {
                 Some(hint) => {
                     let neighbor = hint
@@ -1266,7 +1335,7 @@ fn stub_body(
             targets.push((binding, ty));
         }
         let hint = if derived_inputs.is_empty() {
-            discriminator_hint(seam)
+            discriminator_hint(seam, &input_names)
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
@@ -1467,13 +1536,13 @@ fn crate_public_const_declared(source: &str, name: &str) -> bool {
         .filter_map(ast::Const::cast)
         .any(|constant| {
             crate_root_pub_visibility(constant.syntax())
-                && !const_has_cfg_gate(&constant)
+                && !has_cfg_gate(&constant)
                 && constant.name().is_some_and(|bound| bound.text() == name)
         })
 }
 
-fn const_has_cfg_gate(constant: &ast::Const) -> bool {
-    ast::HasAttrs::attrs(constant).any(|attr| {
+fn has_cfg_gate(item: &impl ast::HasAttrs) -> bool {
+    item.attrs().any(|attr| {
         let text = attr
             .syntax()
             .text()
@@ -2100,16 +2169,42 @@ fn logical_split(seam: &RepoSeam) -> Option<String> {
     ))
 }
 
-fn discriminator_hint(seam: &RepoSeam) -> String {
+/// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
+/// nothing when it chooses none.
+fn chosen_inputs_text(inputs: &[String]) -> String {
+    match inputs {
+        [] => String::new(),
+        [only] => format!(" for `{only}`"),
+        [rest @ .., last] => format!(
+            " for {} and `{last}`",
+            rest.iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The tail of a "write the value `owner` should return" fill-in. A boundary
+/// names the condition that tells the change apart (`when total == 100`). A
+/// changed return value only names the changed code, so the tail names the
+/// inputs the test chooses and quotes the change after them: "should return
+/// when 43" or "should return when self.items.sum() >= self.limit" does not
+/// read as a sentence and suggests a condition the change does not state.
+fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
     match seam.required_discriminator() {
-        RequiredDiscriminator::BoundaryValue { description }
-        | RequiredDiscriminator::ReturnValue { description }
-            if !description.trim().is_empty() =>
-        {
+        RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" when {boundary}"),
                 None => format!(" when {}", one_line(description)),
             }
+        }
+        RequiredDiscriminator::ReturnValue { description } if !description.trim().is_empty() => {
+            format!(
+                "{} (the changed code is `{}`)",
+                chosen_inputs_text(inputs),
+                one_line(description)
+            )
         }
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" when the `{}` arm runs", one_line(arm))
@@ -2119,6 +2214,317 @@ fn discriminator_hint(seam: &RepoSeam) -> String {
         }
         _ => format!(" for these inputs (`{}`)", one_line(seam.expression())),
     }
+}
+
+/// The format spec (`""` for `Display`, `":?"` for `Debug`, ...) when the
+/// owner is the `fmt` method of a `std::fmt` formatting trait: `&self`, one
+/// `&mut Formatter` parameter, returning `fmt::Result`. A bare trait name
+/// (`impl Display for T`) counts only when the file neither declares a trait
+/// of that name nor imports it from outside `std::fmt`/`core::fmt`.
+fn format_trait_spec(
+    signature: &OwnerSignature,
+    owner_trait: Option<&str>,
+    return_type: &str,
+    source: &str,
+    offset: usize,
+) -> Option<&'static str> {
+    if signature.name != "fmt" || signature.receiver != Some(OwnerReceiver::Ref) {
+        return None;
+    }
+    let [param] = signature.params.as_slice() else {
+        return None;
+    };
+    let formatter = strip_generic_arguments(strip_mut_reference(&param.ty)?);
+    if !matches!(
+        formatter,
+        "Formatter" | "fmt::Formatter" | "std::fmt::Formatter" | "core::fmt::Formatter"
+    ) || !matches!(
+        return_type.trim(),
+        "Result" | "fmt::Result" | "std::fmt::Result" | "core::fmt::Result"
+    ) {
+        return None;
+    }
+    let trait_path = strip_generic_arguments(owner_trait?);
+    let trait_name = ["std::fmt::", "core::fmt::", "fmt::"]
+        .iter()
+        .find_map(|prefix| trait_path.strip_prefix(prefix))
+        .unwrap_or(trait_path);
+    let spec = match trait_name {
+        "Display" => "",
+        "Debug" => ":?",
+        "LowerHex" => ":x",
+        "UpperHex" => ":X",
+        "Octal" => ":o",
+        "Binary" => ":b",
+        "LowerExp" => ":e",
+        "UpperExp" => ":E",
+        "Pointer" => ":p",
+        _ => return None,
+    };
+    // A file that does not parse cleanly fails closed, and so does one that
+    // rebinds `std`, `core` or `alloc` (`mod std`, `use mine as core`).
+    let parse = parse_clean_source_file(source)?;
+    let root = parse.tree();
+    if !std_roots_are_real_in(&root, &roots_reached(&root, trait_path, trait_name)) {
+        return None;
+    }
+    // Only the imports of the module that holds the impl can bind a name in
+    // its header; one in a sibling module does not.
+    let scope = impl_scope_uses(&root, offset)?;
+    let names_std_trait = match trait_path.strip_prefix("fmt::") {
+        // `fmt::Display` is the std trait only when `fmt` is the std module.
+        Some(_) => fmt_module_is_std_in(&root) && scope_imports_std_fmt(&scope),
+        None if trait_name == trait_path => bare_name_is_std_fmt_trait(&root, &scope, trait_name),
+        None => true,
+    };
+    names_std_trait.then_some(spec)
+}
+
+const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
+/// The crate roots (`std`, `core`, `alloc`) the impl's trait is reached
+/// through: the trait path's own first segment, or, for a `fmt::` or bare
+/// path, the first segment of each import that binds `fmt` or the name.
+fn roots_reached(root: &ast::SourceFile, trait_path: &str, trait_name: &str) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add = |path: &str| {
+        let first = path.split("::").next().unwrap_or_default();
+        if STD_ROOTS.contains(&first) && !roots.iter().any(|seen| seen == first) {
+            roots.push(first.to_string());
+        }
+    };
+    // A path that already starts at a root (`std::fmt::Display`) does not
+    // resolve through any import.
+    let first = trait_path.split("::").next().unwrap_or_default();
+    if STD_ROOTS.contains(&first) {
+        return vec![first.to_string()];
+    }
+    for tree in root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+    {
+        let full = full_use_path(&tree);
+        let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+        let bound = match tree.rename().and_then(|rename| rename.name()) {
+            Some(alias) => alias.text().to_string(),
+            None => full.rsplit("::").next().unwrap_or_default().to_string(),
+        };
+        if bound == "fmt" || bound == trait_name {
+            add(&full);
+        }
+    }
+    roots
+}
+
+/// Whether each of `roots` names the real crate in this file: no `mod std`,
+/// no `extern crate other as core`, and no `use` that binds the name to
+/// another path. A root the impl does not reach is not checked, so a
+/// crate's own `mod core` does not refuse `impl fmt::Display`.
+fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
+    let checked = |name: &str| roots.iter().any(|reached| reached == name);
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| module.name().is_some_and(|n| checked(n.text())));
+    let renamed_crate = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|krate| {
+            let alias = krate
+                .rename()
+                .and_then(|rename| rename.name())
+                .map(|alias| alias.text().to_string());
+            let crate_name = krate.name_ref().map(|name| name.text().to_string());
+            alias.is_some_and(|alias| checked(&alias) && Some(&alias) != crate_name.as_ref())
+        });
+    let rebound_by_use = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        .any(|tree| {
+            let full = full_use_path(&tree);
+            let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+            let bound = match tree.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => full.rsplit("::").next().unwrap_or_default().to_string(),
+            };
+            checked(&bound) && full != bound
+        });
+    !declares && !renamed_crate && !rebound_by_use
+}
+
+/// Whether a bare `name` in an impl header can be the `std::fmt` trait: the
+/// file declares no `trait name`, any `fmt` it names is the std module, and
+/// the impl's own module imports `name`, every such import being that same
+/// trait from `std::fmt`, `core::fmt`, `alloc::fmt` or a std `fmt`. With no
+/// such import the name is unresolved (a glob such as `use custom::*` or a
+/// parent module may supply a user trait), so it does not count.
+fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, scope: &[ast::UseTree], name: &str) -> bool {
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Trait::cast)
+        .any(|declared| declared.name().is_some_and(|n| n.text() == name));
+    if declares || !fmt_module_is_std_in(root) {
+        return false;
+    }
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == name)
+        .map(|(full, _)| full)
+        .collect();
+    // `use std::fmt::Debug as Display` binds `Display` to `Debug`: the spec
+    // is chosen from the bound name, so only an import of that same trait
+    // counts.
+    !imports.is_empty()
+        && imports.iter().all(|full| {
+            ["std::fmt::", "core::fmt::", "alloc::fmt::"]
+                .iter()
+                .any(|prefix| full.strip_prefix(prefix) == Some(name))
+                || (full.strip_prefix("fmt::") == Some(name) && scope_imports_std_fmt(scope))
+        })
+}
+
+/// Whether the impl's module imports `fmt`, and only as `std::fmt`,
+/// `core::fmt` or `alloc::fmt`. Without such an import `fmt` may come from a
+/// glob or a parent module, so it does not count.
+fn scope_imports_std_fmt(scope: &[ast::UseTree]) -> bool {
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == "fmt")
+        .map(|(full, _)| full)
+        .collect();
+    !imports.is_empty()
+        && imports
+            .iter()
+            .all(|full| matches!(full.as_str(), "std::fmt" | "core::fmt" | "alloc::fmt"))
+}
+
+/// The leaf `use` trees declared directly in the module that holds the impl
+/// at `offset` (the file root for a top-level impl): the imports that can
+/// bind a name in that impl's header. `None` when no impl holds `offset` or
+/// any of those imports is cfg-gated.
+fn impl_scope_uses(root: &ast::SourceFile, offset: usize) -> Option<Vec<ast::UseTree>> {
+    use ra_ap_syntax::ast::HasModuleItem;
+    let offset = ra_ap_syntax::TextSize::try_from(offset).ok()?;
+    let owner = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Impl::cast)
+        .filter(|item| item.syntax().text_range().contains_inclusive(offset))
+        .min_by_key(|item| item.syntax().text_range().len())?;
+    let items: Vec<ast::Item> = match owner.syntax().ancestors().find_map(ast::Module::cast) {
+        Some(module) => module.item_list()?.items().collect(),
+        None => root.items().collect(),
+    };
+    let imports: Vec<ast::Use> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            ast::Item::Use(import) => Some(import),
+            _ => None,
+        })
+        .collect();
+    // A cfg-gated import binds its name only in some builds, and which one a
+    // plain `cargo test` sees is not known here: refuse rather than guess.
+    if imports.iter().any(has_cfg_gate) {
+        return None;
+    }
+    Some(
+        imports
+            .into_iter()
+            .filter_map(|import| import.use_tree())
+            .flat_map(|tree| {
+                tree.syntax()
+                    .descendants()
+                    .filter_map(ast::UseTree::cast)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+            .collect(),
+    )
+}
+
+/// The full imported path (without a trailing `::self`) and the name a leaf
+/// `use` tree binds.
+fn use_binding(tree: &ast::UseTree) -> (String, String) {
+    let full = full_use_path(tree);
+    let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+    let bound = match tree.rename().and_then(|rename| rename.name()) {
+        Some(alias) => alias.text().to_string(),
+        None => full.rsplit("::").next().unwrap_or_default().to_string(),
+    };
+    (full, bound)
+}
+
+/// Whether a `fmt` path segment in this file can be the `std::fmt` module:
+/// the file declares no `mod fmt` or `extern crate .. as fmt`, and a `use`
+/// binds `fmt` (directly or renamed) only from `std::fmt`, `core::fmt` or
+/// `alloc::fmt`.
+fn fmt_module_is_std_in(root: &ast::SourceFile) -> bool {
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| module.name().is_some_and(|n| n.text() == "fmt"));
+    // `extern crate fmt;` or `extern crate other as fmt;` names a crate.
+    let extern_fmt = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|krate| {
+            let bound = match krate.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => krate
+                    .name_ref()
+                    .map(|name| name.text().to_string())
+                    .unwrap_or_default(),
+            };
+            bound == "fmt"
+        });
+    if declares || extern_fmt {
+        return false;
+    }
+    root.syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        .filter_map(|tree| {
+            // `use std::fmt::{self}` binds `fmt` through `self`.
+            let full = full_use_path(&tree);
+            let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+            let bound = match tree.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => full.rsplit("::").next().unwrap_or_default().to_string(),
+            };
+            (bound == "fmt").then_some(full)
+        })
+        .all(|full| matches!(full.as_str(), "std::fmt" | "core::fmt" | "alloc::fmt"))
+}
+
+/// The full imported path of a leaf `use` tree, from the outermost tree
+/// inward, without whitespace or a leading `::`.
+fn full_use_path(tree: &ast::UseTree) -> String {
+    let mut segments: Vec<String> = tree
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|ancestor| ancestor.path())
+        .map(|path| path.syntax().text().to_string())
+        .collect();
+    segments.reverse();
+    let full: String = segments
+        .join("::")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    full.trim_start_matches("::").to_string()
 }
 
 fn name_suffix(kind: SeamKind) -> &'static str {

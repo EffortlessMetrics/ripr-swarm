@@ -99,6 +99,7 @@ mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
+mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -5441,11 +5442,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -6327,7 +6328,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6356,7 +6359,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -9581,11 +9586,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -20379,12 +20384,19 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         {
             return Err("expected the delivered warning severity".to_string());
         }
-        if served[0].code
-            != Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE.to_string(),
-            ))
-        {
-            return Err("expected the governed scope code delivered".to_string());
+        let Some(tower_lsp_server::ls_types::NumberOrString::String(code)) = &served[0].code else {
+            return Err("expected a string code for catalog lookup".to_string());
+        };
+        if code != super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE {
+            return Err(format!("expected the governed scope code, got {code}"));
+        }
+        let catalog = super::diagnostic_catalog::metadata_for(code)
+            .ok_or_else(|| format!("missing catalog entry for {code}"))?;
+        if catalog.default_severity != super::diagnostic_catalog::CatalogDefaultSeverity::Warning {
+            return Err(format!(
+                "catalog severity for {code} must match the delivered warning, got {:?}",
+                catalog.default_severity
+            ));
         }
         if !served[0].message.contains("diff_scope_oversized") {
             return Err("expected the delivered guard message".to_string());
@@ -24852,6 +24864,112 @@ fn work_done_progress_no_traffic_when_root_or_config_unavailable_before_start() 
             return Err(format!(
                 "config-failed refresh created progress traffic: {:?}",
                 sink.events()
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String> {
+    // #16548: `ripr.refresh` arriving while a `workspace/configuration` pull
+    // is unanswered used to start under the previous settings; the pull then
+    // invalidated that run and replaced it with a deferred-seam one. The
+    // command now reaches the scheduler only once the pull has settled.
+    work_done_progress_runtime()?.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns on
+        // scheduler acceptance (#8733) instead of running an analysis whose
+        // client requests nobody answers in this harness.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        let refresh = backend.execute_command(ExecuteCommandParams {
+            command: REFRESH_COMMAND.to_string(),
+            arguments: vec![],
+            work_done_progress_params: Default::default(),
+        });
+        tokio::pin!(refresh);
+        if tokio::time::timeout(Duration::from_millis(200), &mut refresh)
+            .await
+            .is_ok()
+        {
+            return Err("the refresh answered while the settings pull was unresolved".to_string());
+        }
+        let requested = || {
+            backend
+                .refresh_scheduler_for_test()
+                .telemetry()
+                .explicit_refresh_requests
+        };
+        if requested() != 0 {
+            return Err("the refresh reached the scheduler before the pull settled".to_string());
+        }
+
+        backend.set_config_pull_state_for_test(super::state::ConfigPullState::Applied);
+        // Shorter than the five-second bound, so the settled state and not
+        // the bound is what released the refresh.
+        tokio::time::timeout(Duration::from_secs(3), &mut refresh)
+            .await
+            .map_err(|elapsed| {
+                format!("the refresh did not answer after the pull settled: {elapsed}")
+            })?
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+        if requested() != 1 {
+            return Err(format!(
+                "the settled pull must release exactly one refresh request, saw {}",
+                requested()
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_refresh_does_not_wait_out_an_unanswered_settings_pull() -> Result<(), String> {
+    // The wait is bounded: a client that never answers the pull must not
+    // make the refresh gesture look dead (#8733). Paused time makes the
+    // bound elapse without a real delay.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns
+        // without running an analysis under the paused clock.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        backend
+            .execute_command(ExecuteCommandParams {
+                command: REFRESH_COMMAND.to_string(),
+                arguments: vec![],
+                work_done_progress_params: Default::default(),
+            })
+            .await
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+
+        let requested = backend
+            .refresh_scheduler_for_test()
+            .telemetry()
+            .explicit_refresh_requests;
+        if requested != 1 {
+            return Err(format!(
+                "an unanswered pull must still let the refresh through once, saw {requested}"
             ));
         }
         Ok(())

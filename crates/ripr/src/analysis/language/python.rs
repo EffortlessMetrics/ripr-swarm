@@ -287,70 +287,8 @@ fn reidentify_python_finding(finding: &mut Finding, normalized: &str) {
 }
 
 #[cfg(test)]
-mod python_identity_review_controls {
-    use super::PythonIdentityContext;
-
-    #[test]
-    fn comment_boundaries_respect_literals_and_crlf() -> Result<(), String> {
-        let expr = |source: &str| -> Result<String, String> {
-            let context = PythonIdentityContext::new(source).ok_or("source did not lex")?;
-            let expected = source
-                .strip_prefix("def label(x):\n    ")
-                .ok_or("fixture prefix missing")?
-                .trim_end();
-            context
-                .normalize(2, expected)
-                .ok_or_else(|| "source span mismatch".to_string())
-        };
-        let active = "def label(x):\n    return (\"a b\" # note\n      + x\n    )\n";
-        let formatted = "def label(x):\n    return  (\"a b\" # note\r\n       + x\n    )\n";
-        let commented = "def label(x):\n    return (\"a b\" # note + x\n    )\n";
-        let quoted_hash = "def label(x):\n    return (\"a # b\"\n      + x\n    )\n";
-        let quoted_hash_format = "def label(x):\n    return  (\"a # b\"\n       + x\n    )\n";
-        assert_eq!(expr(active)?, expr(formatted)?);
-        assert_ne!(expr(active)?, expr(commented)?);
-        assert_eq!(expr(quoted_hash)?, expr(quoted_hash_format)?);
-        Ok(())
-    }
-
-    #[test]
-    fn a_statement_repeated_on_one_line_normalizes_when_readings_agree() -> Result<(), String> {
-        let source = "def f(x):\n    return x; return x\n";
-        let context = PythonIdentityContext::new(source).ok_or("source did not lex")?;
-        assert_eq!(
-            context.normalize(2, "return x"),
-            Some("return x".to_string())
-        );
-        let quoted = "def f(x):\n    y = 'a  b'; z = 'a  b'; y = 'a  b'\n";
-        let context = PythonIdentityContext::new(quoted).ok_or("source did not lex")?;
-        assert!(context.normalize(2, "y = 'a  b'").is_some());
-        // One reading is code and the other sits inside a literal: ambiguous.
-        let mixed = "def f(x):\n    return x; s = 'return x'\n";
-        let context = PythonIdentityContext::new(mixed).ok_or("source did not lex")?;
-        assert!(context.normalize(2, "return x").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn multiline_literal_space_is_data_and_outer_formatting_is_not() -> Result<(), String> {
-        let a = "def label():\n    return  \"\"\"foo \nbar\"\"\"\n";
-        let b = "def label():\n    return    \"\"\"foo \nbar\"\"\"\n";
-        let c = "def label():\n    return  \"\"\"foo  \nbar\"\"\"\n";
-        let normalize = |source: &str| -> Result<String, String> {
-            let line = source
-                .lines()
-                .nth(1)
-                .ok_or("fixture opening line missing")?;
-            PythonIdentityContext::new(source)
-                .ok_or("fixture source did not lex")?
-                .normalize(2, line)
-                .ok_or_else(|| "fixture line did not match source context".to_string())
-        };
-        assert_eq!(normalize(a)?, normalize(b)?);
-        assert_ne!(normalize(a)?, normalize(c)?);
-        Ok(())
-    }
-}
+#[path = "python/python_identity_review_controls_tests.rs"]
+mod python_identity_review_controls;
 
 /// Workspace files whose facts are extracted per parallel batch before the
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
@@ -361,6 +299,7 @@ mod arm_activation;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
+mod call_failure;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -2650,61 +2589,7 @@ impl PythonAdapter {
 }
 
 #[cfg(test)]
-mod parse_budget_limitation_tests {
-    use super::DomainLanguageId;
-    use super::parse_budget_limitation;
-    use crate::analysis::language::python::source_facts::{
-        PythonSourceFacts, PythonSourceLimitation,
-    };
-    use crate::analysis_outcome::{AnalysisRecoveryKind, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS};
-    use crate::domain::StaticLimitKind;
-    use std::path::PathBuf;
-
-    #[test]
-    fn fixture_refusal_survives_long_repository_relative_path() -> Result<(), String> {
-        let deep = PathBuf::from(format!(
-            "tests/syntax-tests/{}/file.py",
-            "nested/".repeat(120)
-        ));
-        let facts = PythonSourceFacts {
-            file: deep.clone(),
-            language: DomainLanguageId::Python.as_str(),
-            owners: Vec::new(),
-            tests: Vec::new(),
-            fixtures: Vec::new(),
-            fixture_side_effects: Default::default(),
-            substitution_scope: Default::default(),
-            helper_module: Default::default(),
-            conftest_implicit_setup: false,
-            conftest_declares_fixture_or_hook: false,
-            facts: Vec::new(),
-            limitations: vec![PythonSourceLimitation {
-                kind: StaticLimitKind::UnsupportedSyntax,
-                evidence: "parse_budget: depth exceeded".to_string(),
-                missing: String::new(),
-            }],
-            docstring_line_ranges: Vec::new(),
-            import_line_ranges: Vec::new(),
-            assigned_attributes: None,
-            module_attribute_writes: Vec::new(),
-            foreign_lexes: None,
-            star_facts: None,
-        };
-        let limitation = parse_budget_limitation(&deep, &facts)?
-            .ok_or_else(|| "expected a parse-budget limitation".to_string())?;
-        assert_eq!(
-            limitation.recovery.kind,
-            AnalysisRecoveryKind::DeclarePreviewExcludedPatterns
-        );
-        let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
-        assert!(
-            detail.chars().count() <= MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
-            "detail must stay bounded, got {} chars",
-            detail.chars().count()
-        );
-        Ok(())
-    }
-}
+mod parse_budget_limitation_tests;
 
 #[cfg(test)]
 mod property_assertion_tests;
