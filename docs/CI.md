@@ -213,11 +213,14 @@ and a non-positive state token, also states it (`VERDICT: REPAIR_REQUIRED`,
 value under a label (`- **Status:** REVIEW_READY`) is narration, not a refusal.
 A COMMENT whose first line is `VERDICT: APPROVE <full 40-character head SHA>` at
 column zero, with the SHA equal to that review's head and only a blocker-free tail
-after it, is the same attestation in verdict form, and `VERDICT: BLOCK` /
-`VERDICT: BLOCKED <sha>` on that first line is a negative statement; every other
-`VERDICT:` prose is neutral (#8157). This keeps an
-automated verdict review from superseding an earlier marker from the same login as
-neutral chatter.
+after it, is the same attestation in verdict form. `VERDICT: BLOCK` /
+`VERDICT: BLOCKED <sha>` on that first line is a negative statement, as is a
+`Verdict` field whose value is not `APPROVE`-led (`Verdict: REVIEW_READY`
+therefore refuses instead of attesting). An `APPROVE`-led malformed value is
+neutral unless its remainder contradicts or negates approval (#8157, #14592,
+#14603). That malformed-`APPROVE` neutrality only means the verdict is neither
+an attestation nor a negative veto; a separate substantive review containing it
+still supersedes that login's earlier marker under the latest-review rule.
 A state word inside prose, such as a backticked quotation of a marker or "the earlier
 review is superseded", is narration and is not read, because that scan ejected fully
 green queue entries after the whole run (#11566). The PR author can still
@@ -1605,6 +1608,15 @@ xvfb-run -a npm run test:e2e
 
 The extension e2e (`vscode-e2e.yml`) runs as a job of an admitted `merge-ready` or merge-group routed run when the selected diff changes `editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, or admission supplies the `vscode` or `full-ci` label. PRs use the admitted PR diff. Merge groups compare G with its unique common ancestor with a freshly fetched destination tip, then test the queued composition. The event base may itself be an unlanded lower G, so it is not a complete comparison baseline. A lower prefix landed with the same commit identity becomes part of the destination; unreadable, shallow, disconnected or ambiguous destination history keeps extension proof selected. The `vscode surface` job selects on any classification failure. Other PRs and groups skip it. The legacy `CI` workflow runs it on manual dispatch or a validated frozen-subject call selecting `run_vscode`; its main-push subscription is retired. A skipped selected e2e fails the required routed result (#12122, #8082).
 
+The selector first tries an anonymous, bounded bare fetch of the exact comparison
+commits and their trees from this public repository. It does not need source
+blobs or a working copy. An unavailable or invalid fast-path subject retains the
+original complete checkout. Both paths run the same conservative selector and,
+for merge groups, freshly fetch the protected destination before choosing the
+comparison base. No prior selection result is reused. Local Git controls cover
+blobless transport and full-checkout parity; net hosted runner-time savings
+require a complete native run, including misses and fallback costs.
+
 The `test:e2e` step launches a headless VS Code instance via `@vscode/test-electron`, activates the extension in a fixture Rust workspace, and runs the smoke test suite. `xvfb-run` provides the virtual display required on Linux CI runners. The runner pins host user-data at `target/ripr/vscode-test-user-data` (logs under `logs/`). If the host fails — including before Mocha starts — it copies a size-capped, redacted log subset into `target/ripr/vscode-test-host-diagnostics/`. The vscode job uploads that directory only on `failure()`, with 5-day retention. Diagnostic collection cannot change the original test exit status and is not a root-cause fix.
 
 The VS Code extension build and extension publish workflows use Node 24. This
@@ -2050,11 +2062,10 @@ establish queue activation, installed runner capacity, or execution within a
 | `security.yml` `dependency-review` | `ubuntu-latest` | Manual dispatch with explicit base/head commit IDs; no PR subscription |
 | `source-of-truth.yml` both jobs | `ubuntu-latest` | Retained schedule or manual dispatch |
 | `badge-endpoints.yml` | `ubuntu-latest` | Manual dispatch only |
-| `droid-security-scan.yml` | Group `em-ci-review`, tier `droid-review` | Retained schedule or manual dispatch |
+| `droid-security-scan.yml` | `ubuntu-latest` | Weekly schedule or manual dispatch |
 
-The separate automatic `droid.yml` reviewer is retired. The retained security
-scan declares `self-hosted`, `Linux`, `X64`, `em-ci`, `trusted-pr` and
-`droid-review` labels; that declaration is not a runtime readiness observation.
+Automatic Droid PR review was retired in #8052. The separate `@droid`
+comment listener was retired in #12973.
 The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 

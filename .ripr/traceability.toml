@@ -7998,11 +7998,11 @@ tests = [
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_future_limitation_kind_then_full_consumer_preserves_its_kind_and_detail",
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_exposed_finding_without_gap_then_public_packet_emits_explicit_null_witness",
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_public_packet_when_rendered_then_complete_wire_is_recorded",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_empty_limitations_when_roundtripped_then_omitted_array_is_restored",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_populated_limitations_when_roundtripped_then_every_row_is_retained",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_absent_or_null_optional_facts_then_both_decode_to_none",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_null_or_malformed_limitations_then_deserialization_still_refuses",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_optional_witness_facts_when_roundtripped_then_presence_and_values_survive",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_empty_limitations_when_roundtripped_then_omitted_array_is_restored",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_populated_limitations_when_roundtripped_then_every_row_is_retained",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_absent_or_null_optional_facts_then_both_decode_to_none",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_null_or_malformed_limitations_then_deserialization_still_refuses",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_optional_witness_facts_when_roundtripped_then_presence_and_values_survive",
   "crates/ripr/src/cli/commands/lsp_tests.rs::lsp_terminal_hint_is_written_only_for_terminal_stdin",
   "crates/ripr/src/cli/commands/lsp_tests.rs::lsp_terminal_hint_survives_an_unwritable_stderr",
   "crates/ripr/src/lsp/progress/tests.rs::terminal_cancellation_after_end_delivery_does_not_duplicate",
@@ -10581,6 +10581,8 @@ spec = "docs/specs/RIPR-SPEC-0148-source-promotion-preflight.md"
 tests = [
   "xtask/src/reports/source_promotion.rs::tests::public_preflight_requires_complete_native_handoff_inputs",
   "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_accepts_independently_selected_applicable_subset",
+  "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_requires_bound_ledger_range_touched",
+  "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_refuses_wrong_or_missing_ledger_path_identity",
   "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_parses_crlf_without_changing_raw_decision_identity",
   "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_rereads_decisions_before_receipt_and_binds_source_identity",
   "xtask/src/reports/release/candidate_harness/live_head/handoff/tests.rs::native_handoff_refuses_absent_decisions_and_generic_successful_ci",
@@ -10609,6 +10611,7 @@ fixtures = [
 ]
 code = [
   "xtask/src/reports/release/candidate_harness/live_head/handoff.rs",
+  "xtask/src/reports/release/candidate_harness/live_head.rs",
   "xtask/src/reports/release/candidate_harness/live_head/handoff/native.rs",
   "xtask/src/reports/source_promotion.rs",
   "xtask/src/command.rs",
@@ -11334,6 +11337,7 @@ tests = [
   "crates/ripr/tests/pre_commit_hook_manifest.rs::commit_hook_entry_analyzes_the_first_commit_instead_of_refusing_an_unborn_head",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::unborn_head_keeps_other_bases_refused",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::oversized_first_commit_refusal_names_the_hook_bypass_and_scoping",
+  "crates/ripr/tests/pre_commit_hook_manifest.rs::both_hooks_select_every_analyzable_language_through_one_or_list",
 ]
 fixtures = []
 code = [

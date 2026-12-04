@@ -2257,6 +2257,7 @@ pub(crate) fn files_content_hash(files: &[(PathBuf, Vec<u8>)]) -> String {
 /// guarantees a fingerprint-rebuilt key is byte-identical to a freshly
 /// computed one.
 pub(crate) struct WorkspaceKeyContext<'a> {
+    pub(crate) rust_config: &'a crate::config::RustLanguageConfig,
     pub(crate) workspace_root: &'a Path,
     pub(crate) cfg_features: Option<&'a str>,
     pub(crate) config_text: Option<&'a str>,
@@ -2347,12 +2348,13 @@ impl WorkspaceKeyContext<'_> {
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash = match linked_crate_root_identity(self.workspace_root) {
-            Some(identity) => hash_str(&format!(
-                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-            )),
-            None => workspace_manifests_hash,
-        };
+        let workspace_manifests_hash =
+            match declared_root_identity(self.workspace_root, self.rust_config) {
+                Some(identity) => hash_str(&format!(
+                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+                )),
+                None => workspace_manifests_hash,
+            };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2394,6 +2396,7 @@ impl WorkspaceKeyContext<'_> {
 impl WorkspaceState<'_> {
     pub(crate) fn cache_key(&self) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
+            rust_config: &Default::default(),
             workspace_root: self.workspace_root,
             cfg_features: self.cfg_features,
             config_text: self.config_text,
@@ -5027,10 +5030,12 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64(bytes))
 }
 
-/// Where every symlinked production root the workspace's manifests build
-/// lands, root-relative, or `None` when no built root is reached through a
-/// link (#16045 review).
-fn linked_crate_root_identity(root: &Path) -> Option<String> {
+/// Source-role inputs outside the discovered files' content hashes: linked
+/// production roots and the resolved reach of explicit manifest-side libraries.
+fn declared_root_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
     let mut manifests = Vec::new();
     collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
     let relative = |path: &Path| {
@@ -5048,6 +5053,19 @@ fn linked_crate_root_identity(root: &Path) -> Option<String> {
             Some(parent) if !parent.as_os_str().is_empty() => root.join(parent),
             _ => root.to_path_buf(),
         };
+        if let Some(modules) =
+            super::workspace::manifest_side_module_identity(root, &package_dir, text, rust_config)
+        {
+            // Preserve the old identity for every other layout.
+            lines.insert(format!("manifest-side\t{}", relative(&manifest)));
+            for module in modules {
+                lines.insert(format!(
+                    "module\t{}\t{}",
+                    relative(&manifest),
+                    relative(&module)
+                ));
+            }
+        }
         for (file, dir) in super::workspace::linked_production_roots(root, &package_dir, text) {
             lines.insert(format!(
                 "{}\t{}\t{}",
@@ -5399,6 +5417,9 @@ fn proptest_cache_identity(
         Err(failure) => format!("unverified:{failure:?}"),
     }
 }
+
+#[cfg(test)]
+mod failure_merge_tests;
 
 #[cfg(test)]
 mod tests;
