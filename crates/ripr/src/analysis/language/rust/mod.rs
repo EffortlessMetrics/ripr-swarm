@@ -2844,6 +2844,17 @@ impl RustAdapter {
             })
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
+        // #17008: a changed Rust file whose name is not valid UTF-8 (git
+        // spells it C-quoted, `"src/bad\377.rs"`) can never be compiled:
+        // `mod`, `#[path]` and Cargo target paths are all UTF-8. The source
+        // role and module-graph keys are lossy text, so such a file matched
+        // no orphan verdict and silently seeded nothing. It is refused here,
+        // by its raw identity, and named by a typed limitation instead.
+        let non_utf8_changed_rust_paths = changed_rust_paths
+            .iter()
+            .filter(|path| path.to_str().is_none())
+            .cloned()
+            .collect::<BTreeSet<_>>();
         // Instant/Draft/Fast index nothing without a changed Rust file or an
         // open index document. Walking the workspace is then a fixed cost
         // with no findings (#8547 remaining discovery floor). Deep/Ready
@@ -3386,7 +3397,9 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+            if non_utf8_changed_rust_paths.contains(&changed.path)
+                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
+            {
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
@@ -3930,9 +3943,15 @@ impl RustAdapter {
                 )?)
                 .chain(unreached_module_limitations(
                     changed_rust_paths.iter().filter(|path| {
-                        layout_seeded_rust_paths.contains(*path)
+                        !non_utf8_changed_rust_paths.contains(*path)
+                            && layout_seeded_rust_paths.contains(*path)
                             && source_role_context.module_graph_orphans.contains(*path)
                     }),
+                )?)
+                .chain(non_utf8_name_limitations(
+                    non_utf8_changed_rust_paths
+                        .iter()
+                        .filter(|path| !absent_changed_files.contains(*path)),
                 )?)
                 .chain(unresolved_route_limitations(
                     files_with_findings.iter().filter_map(|path| {
@@ -3965,8 +3984,13 @@ fn workspace_index_spans_workspace(
 /// Bounds a path to `max_chars` for a recovery sentence, whose length is
 /// capped: a long path shortens the sentence, never fails the analysis.
 fn bounded_path_display(path: &Path, max_chars: usize) -> String {
+    bounded_display_text(&path.to_string_lossy().replace('\\', "/"), max_chars)
+}
+
+/// [`bounded_path_display`] over already-rendered path text.
+fn bounded_display_text(text: &str, max_chars: usize) -> String {
     // Recovery prose stays on one line for a name with a line break (#16455).
-    let display = crate::terminal_text::prose_path_text(&path.to_string_lossy().replace('\\', "/"));
+    let display = crate::terminal_text::prose_path_text(text);
     if display.chars().count() > max_chars {
         let kept = max_chars.saturating_sub(1);
         let shown = display.chars().take(kept).collect::<String>();
@@ -4064,6 +4088,52 @@ fn unreached_module_limitations<'a>(
                     "No Cargo target's module tree reaches this changed Rust file: no `mod`, \
                  `#[path]` or `include!` names it, so rustc does not compile it and its \
                  change seeds no finding.",
+                )
+        })
+        .collect()
+}
+
+/// One typed limitation per changed Rust file whose name is not valid UTF-8
+/// (#17008). No `mod`, `#[path]` or Cargo target can name such a file, so
+/// rustc never compiles it and ripr analyzes nothing in it; the run names it
+/// instead of reading as complete. The path is spelled in the injective
+/// stable form (each invalid byte as `%XX`), never lossy text that could
+/// merge two distinct names.
+fn non_utf8_name_limitations<'a>(
+    paths: impl Iterator<Item = &'a std::path::PathBuf>,
+) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage,
+    };
+    paths
+        .map(|path| {
+            let stable = crate::analysis::stable_path_text(path);
+            let named = bounded_display_text(&crate::analysis::stable_display_path_text(path), 160);
+            let limitation = AnalysisLimitation::new(
+                AnalysisLimitationKind::LanguageScopeUnsupported,
+                AnalysisStage::LanguageAdapter,
+                AnalysisRecovery::new(
+                    AnalysisRecoveryKind::InspectFailure,
+                    format!(
+                        "The changed Rust file {named} has a name that is not valid UTF-8 \
+                         (invalid bytes shown as %XX), so no `mod`, `#[path]` or Cargo target \
+                         can compile it and its change was not analyzed. Rename the file to a \
+                         UTF-8 name, then re-run: `git mv` and commit the rename for a tracked \
+                         file, or a plain filesystem rename for an untracked one."
+                    ),
+                )?,
+            );
+            // A path the portable form rejects drops the field, never the run;
+            // the recovery text still names the file.
+            limitation
+                .clone()
+                .with_path(&stable)
+                .unwrap_or(limitation)
+                .with_affected_items(1)?
+                .with_detail(
+                    "This changed Rust file's name is not valid UTF-8, so no Cargo target \
+                     can compile it and its change seeds no finding; it was not analyzed.",
                 )
         })
         .collect()
@@ -4357,5 +4427,7 @@ mod diff_workspace_skip_tests;
 mod facade_reach_tests;
 #[cfg(test)]
 mod handwritten_files_tests;
+#[cfg(all(test, unix))]
+mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;
