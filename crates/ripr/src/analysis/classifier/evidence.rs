@@ -1104,17 +1104,8 @@ impl ClassifiedProbeEvidence {
                     // identity gates, as boundary pairing reads it.
                     .with_helper_loans(
                         context.related_tests.iter().map(|(test, _)| *test),
-                        |test, assertion| {
-                            pin_syntax
-                                .helper_loan(test, assertion, context.index)
-                                .filter(|loan| {
-                                    helper_pins_owner_call(
-                                        &loan.helper,
-                                        &mask_comments_and_strings(&test.body),
-                                        context.owner_fn.map_or("", |owner| owner.name.as_str()),
-                                    )
-                                })
-                        },
+                        pin_syntax,
+                        context.index,
                     )
                     // RIPR-SPEC-0229 decision 7: a constant-row table's cells (#5328).
                     .with_table_rows(context.related_tests.iter().map(|(test, _)| *test))
