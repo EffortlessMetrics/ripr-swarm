@@ -97,6 +97,31 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
         .collect()
 }
 
+/// The module-scope names that may not hold their single binding: bound
+/// more than once at module scope (an import plus an assignment, `def`,
+/// `del`, loop/`with`/`except` target), bound by a walrus or a `global`
+/// declaration, or written as a module attribute in this file. `*` alone
+/// when the module's bindings cannot be enumerated (a star import, a
+/// module-scope `match`, or a dynamic namespace writer), so no imported
+/// name is trusted (#14150).
+pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+    let facts = ModuleBindingFacts::of(source, statements);
+    if facts.opaque {
+        return vec!["*".to_string()];
+    }
+    let mut names: Vec<String> = facts
+        .counts
+        .iter()
+        .filter(|(_, count)| **count != 1)
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.extend(facts.rebound.iter().cloned());
+    names.extend(facts.attributes.iter().cloned());
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
 /// with the byte offset where its statement starts.
 #[derive(Clone, Copy, Debug)]
@@ -111,14 +136,32 @@ pub(super) struct PythonModuleValue<'a> {
 pub(super) struct PythonModuleNames<'a> {
     /// Plain `NAME = <value>` bindings nothing rebinds.
     pub(super) values: Vec<PythonModuleValue<'a>>,
-    /// Every name bound exactly once at module scope (an import counts) and
-    /// never rebound, under the same conditions as [`module_literal_constants`].
-    pub(super) stable: std::collections::BTreeSet<String>,
+    /// Each enumerated binding is true if it is stable. None means the
+    /// import-time walk could not enumerate this namespace.
+    names: Option<std::collections::BTreeMap<String, bool>>,
 }
 
 impl PythonModuleNames<'_> {
     pub(super) fn holds(&self, name: &str) -> bool {
-        self.stable.contains(name)
+        self.names.as_ref().and_then(|names| names.get(name)) == Some(&true)
+    }
+
+    pub(super) fn binds(&self, name: &str) -> bool {
+        self.names
+            .as_ref()
+            .is_some_and(|names| names.contains_key(name))
+    }
+
+    pub(super) fn absent_at(&self, name: &str, offset: usize) -> bool {
+        !super::call_failure::builtin(name)
+            && (self
+                .names
+                .as_ref()
+                .is_some_and(|names| !names.contains_key(name))
+                || self
+                    .values
+                    .iter()
+                    .any(|v| v.name == name && v.offset > offset))
     }
 }
 
@@ -148,13 +191,16 @@ pub(super) fn module_stable_names<'a>(
         .filter(|value| stable.holds(value.name))
         .collect();
     PythonModuleNames {
+        names: Some(
+            stable
+                .counts
+                .keys()
+                .chain(&stable.globals)
+                .chain(&stable.walrus)
+                .map(|name| (name.clone(), stable.holds(name)))
+                .collect(),
+        ),
         values,
-        stable: stable
-            .counts
-            .keys()
-            .filter(|name| stable.holds(name))
-            .cloned()
-            .collect(),
     }
 }
 
@@ -545,6 +591,9 @@ pub(super) struct PythonTestRebinding {
     /// `class`, assignments, loop and `with` targets), so a builtin it replaces
     /// is visible even when bound a single time.
     pub(super) module_bound: Arc<Vec<String>>,
+    /// Names last bound by a plain top-level assignment to a literal.
+    #[serde(default)]
+    pub(super) noncallable_literals: Arc<Vec<String>>,
     /// The module's bindings cannot be enumerated (a star import, a dynamic
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
@@ -639,6 +688,7 @@ pub(super) fn python_test_rebinding(
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
         module_bound: Arc::default(),
+        noncallable_literals: Arc::default(),
         module_opaque: false,
         attributes: Arc::default(),
         edited_in_diff: false,
@@ -651,6 +701,35 @@ pub(super) fn python_test_rebinding(
     }
 }
 
+/// Keep the final unconditional literal assignment even when it replaces
+/// an import. A later conditional write or other binding clears that proof.
+fn final_literal_names(statements: &[Stmt], globals: &[String], source: &str) -> Vec<String> {
+    let mut literals = std::collections::BTreeSet::new();
+    for statement in statements {
+        let mut writes = ScopeBindings::default();
+        collect_scope_bindings(std::slice::from_ref(statement), &mut writes);
+        for name in writes.names {
+            literals.remove(name.as_str());
+        }
+        if let Stmt::Assign(assign) = statement
+            && matches!(assign.value.as_ref(), Expr::Constant(_))
+        {
+            for target in &assign.targets {
+                if let Expr::Name(n) = target {
+                    literals.insert(n.id.to_string());
+                }
+            }
+        }
+    }
+    for name in globals {
+        literals.remove(name);
+    }
+    for name in walrus_target_names(source) {
+        literals.remove(name);
+    }
+    literals.into_iter().collect()
+}
+
 /// Add one test module's facts to each of its tests: names the module binds
 /// more than once or any of its functions declares `global`, attributes it
 /// assigns, and constructs that bind names the walk cannot enumerate.
@@ -661,6 +740,9 @@ pub(super) fn with_module_rebinding(
     module_constants: &[PythonModuleConstant],
     tests: &mut [PythonTest],
 ) {
+    if tests.is_empty() {
+        return;
+    }
     let mut module = ScopeBindings::default();
     collect_scope_bindings(statements, &mut module);
     let dynamic = writes_namespace_dynamically(source);
@@ -696,10 +778,12 @@ pub(super) fn with_module_rebinding(
     module_bound.dedup();
     let module_bound = Arc::new(module_bound);
     let attributes = Arc::new(attributes);
+    let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_constants = Arc::clone(&module_constants);
+        rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
         rebinding.opaque |= module.opaque || dynamic;
         rebinding.names.sort();
         rebinding.names.dedup();
@@ -1047,7 +1131,7 @@ pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl Fn
     });
 }
 
-fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
+pub(super) fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
     for default in args
         .posonlyargs
         .iter()
@@ -1069,7 +1153,7 @@ fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
+pub(super) fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(expr);
     match expr {
         Expr::BoolOp(bool_op) => {

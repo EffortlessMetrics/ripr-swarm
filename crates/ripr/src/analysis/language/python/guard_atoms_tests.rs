@@ -166,6 +166,7 @@ fn the_reader_prefers_the_call_row_over_a_constant_it_is_handed() -> Result<(), 
             },
         )]),
         elements: BTreeMap::new(),
+        dict_keys: BTreeMap::new(),
     };
     let constant = |value: &str| {
         vec![PythonModuleConstant {
@@ -278,7 +279,11 @@ fn a_shadowed_isinstance_is_not_read_as_the_builtin() -> Result<(), String> {
     // The owner's own `isinstance` parameter is what runs, so the builtin
     // reading of `isinstance(3, str)` must not demote the arm.
     let shadowed = "def label(x, isinstance):\n    if isinstance(x, str):\n        return 'text'\n";
-    assert_eq!(
+    let test = "def check(value, kind):\n    return True\n\n".to_owned()
+        + &test_of("label(3, check)", "'text'");
+    assert_eq!(classify(shadowed, OLD_NIL, &test)?, ExposureClass::Exposed);
+    // Without that binding the test raises NameError before the guard runs.
+    assert_ne!(
         classify(shadowed, OLD_NIL, &test_of("label(3, check)", "'text'"))?,
         ExposureClass::Exposed
     );
