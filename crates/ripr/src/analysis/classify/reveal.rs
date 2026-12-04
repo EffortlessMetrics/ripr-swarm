@@ -3805,7 +3805,7 @@ fn has_word(text: &str, word: &str) -> bool {
 /// Whether the test body defines a nested `fn <owner>` or binds a local
 /// named `owner` anywhere, under either shadow authority. Conservative: a
 /// binding after the assertion also refuses the sibling exclusion.
-pub(super) fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
+pub(in crate::analysis) fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
     use crate::analysis::extract::ShadowAuthority;
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, owner, usize::MAX)

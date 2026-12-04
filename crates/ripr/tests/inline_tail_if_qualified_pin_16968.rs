@@ -148,3 +148,58 @@ fn a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed
     }
     Ok(())
 }
+
+/// A test-local rebinding of the owner's name is not the owner: the
+/// inline-arm credit, like every other owner-pin route, refuses it.
+#[test]
+fn a_test_local_namesake_of_the_owner_is_not_credited() -> Result<(), String> {
+    for (prelude, body) in [
+        // A closure rebinding the owner's name.
+        (
+            "",
+            "let oneline = |n: u32| -> u32 { if n > 9 { 2 } else { 1 } };\n    assert_eq!(oneline(50), 2);",
+        ),
+        // A nested fn rebinding the owner's name.
+        (
+            "",
+            "fn oneline(n: u32) -> u32 { if n > 9 { 2 } else { 1 } }\n    assert_eq!(oneline(50), 2);",
+        ),
+        // The owner is imported, then rebound by a closure in the body.
+        (
+            "use pkg::oneline;\n",
+            "let oneline = |n: u32| -> u32 { if n > 9 { 2 } else { 1 } };\n    assert_eq!(oneline(50), 2);",
+        ),
+        // The owner is imported, then rebound by a nested fn in the body.
+        (
+            "use pkg::oneline;\n",
+            "fn oneline(n: u32) -> u32 { if n > 9 { 2 } else { 1 } }\n    assert_eq!(oneline(50), 2);",
+        ),
+        // A same-named function of another module, imported by name.
+        (
+            "mod other {\n    pub fn oneline(n: u32) -> u32 { if n > 9 { 2 } else { 1 } }\n}\nuse other::oneline;\n",
+            "assert_eq!(oneline(50), 2);",
+        ),
+    ] {
+        assert_eq!(
+            class_of(prelude, body)?,
+            ExposureClass::ReachableUnrevealed,
+            "{prelude}{body}"
+        );
+    }
+    Ok(())
+}
+
+/// A crate-qualified pin in a body that also rebinds the owner's name is
+/// refused by the inline-arm route (fail closed), so it stays below
+/// `exposed`.
+#[test]
+fn a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited()
+-> Result<(), String> {
+    for body in [
+        "let oneline = |n: u32| -> u32 { n };\n    assert_eq!(pkg::oneline(50), 2);",
+        "fn oneline(n: u32) -> u32 { n }\n    assert_eq!(pkg::oneline(50), 2);",
+    ] {
+        assert_eq!(class_of("", body)?, ExposureClass::WeaklyExposed, "{body}");
+    }
+    Ok(())
+}

@@ -1553,7 +1553,11 @@ impl ClassifiedProbeEvidence {
         // establishes the spelling, the call's identity and the assertion's
         // admission and runs the owner into the changed arm, and the owner
         // pin's closed reader must still show that the pinned value is one
-        // of the two versions' results there.
+        // of the two versions' results there. The route is scoped to the
+        // crate-qualified spelling (a bare call keeps the owner pin's own
+        // identity checks) and, like the reached-tail credit, refuses a test
+        // body that rebinds the owner's name: fail closed, not a reader of
+        // which binding a call resolves to.
         let inline_arm_reached_pin = |test: &TestSummary, assertion: &OracleFact| {
             inline_tail_if_arm_pin_required
                 && reached_tail_pin(test, assertion)
@@ -1561,16 +1565,22 @@ impl ClassifiedProbeEvidence {
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
                     .is_some_and(|(owner, pin)| {
-                        let qualified_owner_path =
+                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                            return false;
+                        }
+                        let Some(qualified_owner_path) =
                             crate::analysis::classify::own_crate_qualified_owner_path(
                                 context.index,
                                 test,
                                 owner,
-                            );
+                            )
+                        else {
+                            return false;
+                        };
                         crate::analysis::test_grip_evidence::reached_tail_pin_operands(
                             owner,
                             &assertion.text,
-                            qualified_owner_path.as_deref(),
+                            Some(qualified_owner_path.as_str()),
                             test,
                         )
                         .is_some_and(|(call, expected)| {

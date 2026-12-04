@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_crate_qualified_pin_on_the_changed_arm_is_exposed",
   "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::the_bare_imported_spelling_keeps_its_credit",
   "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed",
+  "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_test_local_namesake_of_the_owner_is_not_credited",
+  "crates/ripr/tests/inline_tail_if_qualified_pin_16968.rs::a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited",
 ]
 fixtures = [
   "fixtures/rust_return_value_inline_tail_if_arm_crate_qualified",

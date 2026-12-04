@@ -288,7 +288,9 @@ pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
     predicate_initialized_field,
 };
-pub(in crate::analysis) use reveal::{only_proximity_oracles, reveal_outcome};
+pub(in crate::analysis) use reveal::{
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+};
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
