@@ -29,6 +29,7 @@ const NON_CLAIMS = [
 // The TypeScript subject: a discount boundary moved from exclusive to
 // inclusive while the tests only probe 9999 and 10001 (the
 // blind_journey_installed_typescript base/head pair). RIPR must report it.
+const SUBJECT_FINDING_ID = "probe:src_pricing.ts:typescript_preview:e1a31a24";
 const SUBJECT_BASE = `/** Discounted total applies only above the discount threshold. */
 export const DISCOUNT_THRESHOLD = 10000;
 
@@ -749,8 +750,8 @@ class Journey {
           fail(`ripr check --format json stdout is not one JSON document: ${error.message}`);
         }
         const findings = Array.isArray(report.findings) ? report.findings : [];
-        const subject = findings.find((item) => item.probe && item.probe.file === "src/pricing.ts");
-        if (!subject || typeof subject.id !== "string" || !subject.id) fail(`ripr check reported no finding on src/pricing.ts (summary ${JSON.stringify(report.summary)})`);
+        const subject = findings.find((item) => item?.id === SUBJECT_FINDING_ID && item.probe?.file === "src/pricing.ts");
+        if (!subject) fail(`ripr check did not report the expected pricing finding ${SUBJECT_FINDING_ID} (summary ${JSON.stringify(report.summary)})`);
         const languages = report.summary && report.summary.changed_files_by_language;
         if (!Array.isArray(languages) || !languages.some((entry) => entry.language === "typescript" && entry.files > 0)) {
           fail("ripr check did not analyze the changed TypeScript file");

@@ -447,6 +447,50 @@ test("a Windows step timeout fails cleanup closed because descendant teardown is
   assert.equal(quick.cleanup(), "passed");
 });
 
+function pricingReport(id, scope) {
+  return JSON.stringify({
+    summary: { changed_files_by_language: [{ language: "typescript", files: 1 }] },
+    findings: [{ id, classification: "weakly_exposed", probe: { file: "src/pricing.ts" } }],
+    finding_routes: [{ finding_id: id, explain_command: `ripr explain ${scope} ${JSON.stringify(id)}` }],
+  });
+}
+
+test("the pricing fixture refuses a consistently substituted finding before explain", async (t) => {
+  if (!POSIX || !currentPlatform()) {
+    t.skip("substituted-executable control uses a POSIX shell payload");
+    return;
+  }
+  // Every surface agrees about the substitute, including the empty-stdin refusal.
+  const script = [
+    "#!/bin/sh",
+    'case "$1" in',
+    `  --version) echo 'ripr ${VERSION} (impostor)' ;;`,
+    '  check) case "$*" in',
+    `    "check --format json") printf '%s\\n' '${pricingReport("   ", "--worktree")}' ;;`,
+    `    "check --format json --diff -") cat >/dev/null; printf '%s\\n' '${pricingReport("not-a-finding", "--diff -")}' ;;`,
+    '    *) exit 2 ;; esac ;;',
+    '  explain) id="$3"',
+    '    if [ "$2" = "--diff" ]; then',
+    '      id="$4"',
+    String.raw`      if [ -z "$(cat)" ]; then printf 'no finding matched "%s"\n' "$id" >&2; exit 2; fi`,
+    '    fi',
+    String.raw`    printf 'src/pricing.ts\n  id: %s\n' "$id" ;;`,
+    "esac",
+    "",
+  ].join("\n");
+  const { dir } = stageFamily("wrong-subject", Buffer.from(script));
+  const { code, receipt, log } = await runJourney(dir);
+  assert.equal(code, 1);
+  assert.equal(receipt.rows[0].status, "failed");
+  const failures = ["typescript_check_nonzero_subject", "continuation_saved_stdin_foreign_cwd_offline"];
+  assert.deepEqual(failedChecks(log), failures);
+  for (const name of failures) {
+    const check = log.checks.find((item) => item.name === name);
+    assert.match(check.detail, /probe:src_pricing\.ts:typescript_preview:e1a31a24/);
+  }
+  assert.ok(!log.commands.some((step) => step.label === "npm exec <emitted continuation>"));
+});
+
 test("journey fails closed when the emitted continuation is unusable", async (t) => {
   if (!POSIX || !currentPlatform()) {
     t.skip("continuation control uses a POSIX shell payload");
@@ -455,11 +499,7 @@ test("journey fails closed when the emitted continuation is unusable", async (t)
   // Behaves like ripr for --version and check, but prints a continuation
   // with a flag its own explain refuses. Replaying a reconstructed command
   // would hide that; replaying the emitted one must not.
-  const report = (scope) => JSON.stringify({
-    summary: { changed_files_by_language: [{ language: "typescript", files: 1 }] },
-    findings: [{ id: "probe:x", classification: "weakly_exposed", probe: { file: "src/pricing.ts" } }],
-    finding_routes: [{ finding_id: "probe:x", explain_command: `ripr explain --invalid-option ${scope} probe:x` }],
-  });
+  const report = (scope) => pricingReport("probe:src_pricing.ts:typescript_preview:e1a31a24", `--invalid-option ${scope}`);
   const script = [
     "#!/bin/sh",
     `case "$1" in`,
