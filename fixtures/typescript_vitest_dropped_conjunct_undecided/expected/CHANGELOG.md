@@ -35,3 +35,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_dropped_conjunct_undecided (4)
+
+Reason:
+RIPR-SPEC-0243: #16969 missing evidence names the literal-evaluator limit
+
+Command:
+`cargo xtask goldens bless typescript_vitest_dropped_conjunct_undecided --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

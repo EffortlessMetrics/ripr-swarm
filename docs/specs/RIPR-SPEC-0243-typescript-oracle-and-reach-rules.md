@@ -1883,11 +1883,14 @@ a falsy `x` changes nothing when the fallback holds the same value.
 The operand is found at any split of the longer line, so an operand sharing
 text with its neighbour (`x > 0 && x < 10` against `x < 10`, `on && only`
 against `only`) is read, and an optional-chaining member (`b?.c`) is one
-operand. The evaluator folds only literals, parameters, arithmetic,
-comparisons, `Math` helpers and boolean operators over boolean values, so a
-change inside an `if` condition, an object literal, a string or number
-`x || y` fallback, or an expression with a call, member, `instanceof` or `new`
-always reads `weakly_exposed`, and the missing evidence says so.
+operand. A `||` operand next to `&&` (`a || b && c` against `a && c`) is a
+regrouping, not a dropped operand, and is not read. The evaluator folds only
+literals, parameters, arithmetic, comparisons, conditionals, boolean
+operators over boolean values, the rule 18 `Math` helpers and the `String` /
+`JSON.stringify` folds, so a change inside an `if` condition, an object
+literal, a string or number `x || y` fallback, or an expression with another
+call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
+missing evidence says so.
 
 ### Static limits
 

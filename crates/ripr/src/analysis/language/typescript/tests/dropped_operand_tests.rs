@@ -52,6 +52,10 @@ fn dropped_boolean_operand_reads_both_directions_and_positions() {
         ("return a && b?.c;", "return a;", Some(("&&", "b?.c"))),
         ("return a?.b && c;", "return c;", Some(("&&", "a?.b"))),
         ("return a && b?.5:1;", "return a;", None),
+        ("return x && b?.c;", "return x?.c;", None),
+        // `&&` binds tighter than `||`, so these regroup.
+        ("return a || b && c;", "return a && c;", None),
+        ("return x && a || b;", "return x && b;", None),
         // Literal operands are the same for every input.
         ("return a && true;", "return a;", None),
         ("return a || 'x';", "return a;", None),

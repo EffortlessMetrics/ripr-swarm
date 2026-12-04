@@ -33,7 +33,7 @@ impl DroppedBooleanOperand {
             ("disjunct", "the other operands are false and it is true")
         };
         format!(
-            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression of literals, parameters, arithmetic, comparisons and boolean operators, so other cases still read `weakly_exposed`.",
+            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases still read `weakly_exposed`.",
             self.operator, self.operand, self.operand
         )
     }
@@ -112,6 +112,10 @@ fn trailing_operand(before: &str, removed: &str, after: &str) -> Option<DroppedB
     if operand.starts_with(['=', '&', '|']) || !ends_operand(before) || !closes_operand(after) {
         return None;
     }
+    // `a || b && c` against `a && c` regroups: `&&` binds tighter.
+    if operator == "||" && after.trim_start().starts_with("&&") {
+        return None;
+    }
     is_single_operand(operand).then(|| DroppedBooleanOperand {
         operator,
         operand: operand.trim().to_string(),
@@ -125,6 +129,10 @@ fn leading_operand(before: &str, removed: &str, after: &str) -> Option<DroppedBo
     let operator = logical_operator(trimmed.get(split..)?)?;
     let operand = &trimmed[..split];
     if operand.ends_with(['&', '|']) || !opens_operand(before) || !starts_operand(after) {
+        return None;
+    }
+    // `x && a || b` against `x && b` regroups: `&&` binds tighter.
+    if operator == "||" && before.trim_end().ends_with("&&") {
         return None;
     }
     is_single_operand(operand).then(|| DroppedBooleanOperand {
@@ -234,6 +242,9 @@ fn ends_operand(before: &str) -> bool {
 /// follows.
 fn closes_operand(after: &str) -> bool {
     let rest = after.trim_start();
+    if rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
     rest.is_empty()
         || rest.starts_with([';', ',', ')', ']', '}', '?', ':'])
         || rest.starts_with("&&")
