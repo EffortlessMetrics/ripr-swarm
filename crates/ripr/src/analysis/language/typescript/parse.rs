@@ -472,7 +472,7 @@ impl ParseWorkerSlot {
         // The worker only exits on a closed channel, a panic or an idle
         // timeout, none of which can precede this first job.
         jobs.send(job)
-            .map_err(|_| "parse worker exited at start".to_string())?;
+            .map_err(|_send_error| "parse worker exited at start".to_string())?;
         self.0 = Some(WorkerLink { jobs, retired });
         Ok(())
     }
