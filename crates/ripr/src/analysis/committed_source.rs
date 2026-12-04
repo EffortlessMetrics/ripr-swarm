@@ -448,9 +448,18 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    crate::analysis::input_boundary::observe_module_read(root, &root.join(relative), false);
+    read_selected_bytes(root, relative, |path| std::fs::read(path))
+}
+
+fn read_selected_bytes(
+    root: &Path,
+    relative: &Path,
+    read_worktree: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root.join(relative);
+    crate::analysis::input_boundary::observe_module_read(root, &path, false);
     match lookup(root, relative) {
-        CommittedSourceRead::Worktree => std::fs::read(root.join(relative)).map(Some),
+        CommittedSourceRead::Worktree => read_worktree(&path).map(Some),
         CommittedSourceRead::Committed(bytes) => Ok(Some(bytes)),
         CommittedSourceRead::AbsentAtHead => Ok(None),
     }
@@ -476,7 +485,9 @@ pub(crate) fn read_cargo_manifest(
             _ => {}
         }
     }
-    read_source_bytes(root, relative)
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_with_limit(path, crate::bounded_input::MAX_METADATA_TOML_BYTES)
+    })
 }
 
 pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {

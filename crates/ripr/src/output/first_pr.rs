@@ -2840,7 +2840,12 @@ fn missing_discriminator_for_gap(kind: &str, suggested_assertion: Option<&str>) 
             "Error discriminator assertion for the changed behavior.".to_string()
         }
         _ => suggested_assertion
-            .map(|assertion| format!("Assertion or output proof shaped as `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Assertion or output proof shaped as {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| {
                 "Specific assertion or output proof that observes the changed behavior.".to_string()
             }),
@@ -2855,28 +2860,56 @@ fn focused_proof_intent(
 ) -> String {
     let target = target_file
         .or(related_test)
-        .map(|target| format!(" in `{target}`"))
+        .map(|target| format!(" in {}", crate::output::markdown::code_span(target)))
         .unwrap_or_default();
     match repair_route {
         "AddOutputGolden" => suggested_assertion
-            .map(|assertion| format!("Add or update the output proof{target} so `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add or update the output proof{target} so {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add or update the output proof{target}.")),
         "AddBoundaryAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused boundary assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
         "StrengthenExistingTest" => suggested_assertion
             .map(|assertion| {
-                format!("Strengthen the existing related test{target}: `{assertion}`.")
+                format!(
+                    "Strengthen the existing related test{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
             })
             .unwrap_or_else(|| format!("Strengthen the existing related test{target}.")),
         "AddValueAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused value assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused value assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused value assertion{target}.")),
         "AddErrorDiscriminator" => suggested_assertion
-            .map(|assertion| format!("Add a focused error-path assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused error-path assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused error-path assertion{target}.")),
         _ => suggested_assertion
-            .map(|assertion| format!("Add the focused proof{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add the focused proof{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add the focused proof{target}.")),
     }
 }
