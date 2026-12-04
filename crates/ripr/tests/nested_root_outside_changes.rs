@@ -228,3 +228,17 @@ fn a_committed_file_restored_in_the_worktree_is_not_named() -> Result<(), String
     assert!(report.contains("src/lib.rs"), "{report}");
     Ok(())
 }
+
+#[test]
+fn a_committed_rename_outside_the_root_is_named_once() -> Result<(), String> {
+    // The rerun detects renames and reports one changed file at the new path.
+    let fixture = Fixture::create()?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    std::fs::create_dir_all(fixture.top.join("lib2")).map_err(|e| e.to_string())?;
+    fixture.git(&["mv", "src/lib.rs", "lib2/new.rs"])?;
+    fixture.git(&["commit", "-q", "-m", "move"])?;
+    let stderr = fixture.stderr_from(&fixture.top.join("sub"), &["--format", "json"])?;
+    assert!(stderr.contains("1 file(s) changed elsewhere"), "{stderr}");
+    assert!(stderr.contains("`lib2/new.rs`"), "{stderr}");
+    Ok(())
+}

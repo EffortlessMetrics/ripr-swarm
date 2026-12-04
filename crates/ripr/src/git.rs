@@ -818,8 +818,9 @@ pub(crate) fn outside_root_changes(
     let tree_is_dirty = status.split('\0').any(|entry| !entry.is_empty());
     // Enumerate exactly what the suggested top-level rerun reads
     // (`select_live_diff_source`): on a dirty tree the working tree against
-    // the merge base, on a clean tree `base...HEAD`. Net diffs, so a file
-    // changed and later restored is not named.
+    // the merge base, on a clean tree `base...HEAD`. Net diffs with rename
+    // detection, like the rerun: a file changed and later restored is not
+    // named, and a renamed file is named once, at its new path.
     let changed = match base.filter(|base| !base.starts_with('-')) {
         Some(base) if tree_is_dirty => {
             let merge_base = run(&["merge-base", base, "HEAD"])?;
@@ -827,7 +828,7 @@ pub(crate) fn outside_root_changes(
             run(&[
                 "diff",
                 "--no-relative",
-                "--no-renames",
+                "-M",
                 "--name-only",
                 "-z",
                 merge_base,
@@ -839,7 +840,7 @@ pub(crate) fn outside_root_changes(
             run(&[
                 "diff",
                 "--no-relative",
-                "--no-renames",
+                "-M",
                 "--name-only",
                 "-z",
                 &range,
@@ -849,7 +850,7 @@ pub(crate) fn outside_root_changes(
         None if tree_is_dirty => run(&[
             "diff",
             "--no-relative",
-            "--no-renames",
+            "-M",
             "--name-only",
             "-z",
             "HEAD",
