@@ -221,6 +221,8 @@ mod boolean_pin_guard;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
+mod issue16244_masker_tests;
+#[cfg(test)]
 #[path = "tests/issue7483_masker_tests.rs"]
 mod issue7483_masker_tests;
 #[cfg(test)]
