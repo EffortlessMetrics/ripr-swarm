@@ -1684,8 +1684,10 @@ pub(crate) enum RustToolchainScope {
 /// already includes Python auto-enablement from `config::load_for_root`. The
 /// rule stays fail-closed for Rust:
 ///
-/// - an unloadable config keeps the checks required (the config check
-///   already fails the report, and nothing proves Rust is out of scope);
+/// - an unloadable config falls back to detection (#16957): Rust stays
+///   required when Rust is detected, a manifest is found, or nothing is
+///   detected; a root detected only as another language puts Rust out of
+///   scope, so the config failure is the first problem reported;
 /// - Rust absent from the effective enabled set puts it out of scope;
 /// - detected Rust markers keep the checks required, so a Rust root without
 ///   `Cargo.toml` still fails;
@@ -1708,7 +1710,19 @@ pub(crate) fn rust_toolchain_scope(
     cargo_manifest_found: bool,
 ) -> RustToolchainScope {
     let Ok(config) = config else {
-        return RustToolchainScope::Required;
+        // #16957: the config could not be read, so enablement is unknown, but
+        // detection still speaks. Markers for another language with no Rust
+        // marker and no Cargo.toml mean the root is that language's project;
+        // demanding `cargo init` there would bury the config error. With
+        // nothing detected, or Rust detected, nothing proves Rust out of scope.
+        if cargo_manifest_found || detected.is_empty() || detected.contains(&LanguageId::Rust) {
+            return RustToolchainScope::Required;
+        }
+        let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
+        return RustToolchainScope::NotInScope(format!(
+            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            names.join(", ")
+        ));
     };
     let enabled = config.languages().enabled();
     if !enabled.contains(&LanguageId::Rust) {
@@ -2212,6 +2226,9 @@ fn evaluate_doctor_core_with_probe_for_profile(
         record_output_location_refusal(&mut report, refusal);
     }
     match &config {
+        Ok(config) if !config.deprecation_warnings.is_empty() => {
+            report.add_advisory_check("config", config.deprecation_warnings.join("; "))
+        }
         Ok(config) => report.add_check(
             "config",
             DoctorStatus::Pass,

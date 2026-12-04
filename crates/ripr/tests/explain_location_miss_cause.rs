@@ -511,3 +511,235 @@ fn digit_named_and_extensionless_files_still_get_a_cause_or_hint() -> Result<(),
     }
     Ok(())
 }
+
+const EMPTY_RANGE: &str = "this range is empty and the committed listing names no ids";
+
+/// #16522: with HEAD at the default comparison base the range is empty, so the
+/// same-scope listing names no ids. `explain` and `context --at` name the same
+/// last-commit retry `ripr check` prints, rooted at the explicit `--root`, and
+/// that retry then lists the changed finding ids.
+#[test]
+fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    let root = repo.0.display().to_string();
+    for (label, args) in [
+        (
+            "explain",
+            vec!["explain", "--root", &root, "probe:anything"],
+        ),
+        (
+            "context",
+            vec!["context", "--root", &root, "--at", "probe:anything"],
+        ),
+    ] {
+        let run = repo.ripr(&args)?;
+        require_miss(label, "probe:anything", &run, None)?;
+        require_contains(label, &run.1, EMPTY_RANGE)?;
+        let retry = emitted_retry(label, &run.1)?;
+        let [check, root_flag, emitted_root, rest @ ..] = retry.as_slice() else {
+            return Err(format!("{label}: short retry {retry:?}"));
+        };
+        // The producer renders the root with `/` separators on every host.
+        if check != "check"
+            || root_flag != "--root"
+            || emitted_root.replace('\\', "/") != root.replace('\\', "/")
+            || rest != ["--committed", "--base", "HEAD~1", "--format", "json"]
+        {
+            return Err(format!(
+                "{label}: unexpected retry {retry:?} for root {root}"
+            ));
+        }
+        // The named retry is runnable and lists the changed finding ids.
+        let retry: Vec<&str> = retry.iter().map(String::as_str).collect();
+        let listing = repo.ripr(&retry)?;
+        require_contains(label, &listing.1, "\"id\": \"probe:")?;
+    }
+    Ok(())
+}
+
+/// The `ripr check ...` retry an empty-range miss names, split into argv.
+fn emitted_retry(label: &str, text: &str) -> Result<Vec<String>, String> {
+    let marker = "list its finding ids with `";
+    let start = text
+        .find(marker)
+        .map(|at| at + marker.len())
+        .ok_or_else(|| format!("{label}: no last-commit retry in: {text}"))?;
+    let rest = &text[start..];
+    let end = rest
+        .find('`')
+        .ok_or_else(|| format!("{label}: unterminated retry in: {text}"))?;
+    let words =
+        shell_words(&rest[..end]).ok_or_else(|| format!("{label}: unparsable retry in: {text}"))?;
+    match words.split_first() {
+        Some((program, args)) if program == "ripr" => Ok(args.to_vec()),
+        _ => Err(format!("{label}: retry is not a ripr command: {text}")),
+    }
+}
+
+/// Split one printed command into argv, decoding the producer's quoting: POSIX
+/// single quotes (with `'\\''` for an interior quote) and the Windows console
+/// form (double quotes, interior `""`). `None` on an unterminated quote.
+fn shell_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        other => word.push(other),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            word.push('"');
+                        }
+                        '"' => break,
+                        other => word.push(other),
+                    }
+                }
+            }
+            '\\' if chars.peek() == Some(&'\'') => {
+                chars.next();
+                in_word = true;
+                word.push('\'');
+            }
+            ch if ch.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
+}
+
+/// Each distinct `"id": "probe:..."` value in a JSON listing (a finding and
+/// its probe carry the same id).
+fn probe_ids(listing: &str) -> Vec<String> {
+    let marker = "\"id\": \"probe:";
+    listing
+        .match_indices(marker)
+        .filter_map(|(at, _)| {
+            let value = &listing[at + "\"id\": \"".len()..];
+            value.find('"').map(|end| value[..end].to_string())
+        })
+        .fold(Vec::new(), |mut ids, id| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            ids
+        })
+}
+
+/// #16522 review: an explicit `--committed` miss on a dirty working tree.
+/// `--base HEAD~1` alone reads the working tree there, so the emitted retry
+/// must carry `--committed`; executing it lists the committed predicate.
+#[test]
+fn dirty_worktree_committed_miss_retry_lists_the_committed_finding() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    let root = repo.0.display().to_string();
+    let clean = repo.ripr(&[
+        "check",
+        "--root",
+        &root,
+        "--committed",
+        "--base",
+        "HEAD~1",
+        "--format",
+        "json",
+    ])?;
+    let committed: Vec<String> = probe_ids(&clean.1)
+        .into_iter()
+        .filter(|id| id.contains(":predicate:"))
+        .collect();
+    if committed.len() != 1 {
+        return Err(format!(
+            "fixture: expected one committed predicate id, got {committed:?} in: {}",
+            clean.1
+        ));
+    }
+    // An unstaged edit restores the old predicate.
+    repo.write("src/lib.rs", OLD_SRC)?;
+    let mode_dropped = repo.ripr(&[
+        "check", "--root", &root, "--base", "HEAD~1", "--format", "json",
+    ])?;
+    if probe_ids(&mode_dropped.1).contains(&committed[0]) {
+        return Err(format!(
+            "fixture: `--base HEAD~1` without `--committed` should read the dirty working tree: {}",
+            mode_dropped.1
+        ));
+    }
+    for (label, args) in [
+        (
+            "explain",
+            vec!["explain", "--root", &root, "--committed", "probe:anything"],
+        ),
+        (
+            "context",
+            vec![
+                "context",
+                "--root",
+                &root,
+                "--committed",
+                "--at",
+                "probe:anything",
+            ],
+        ),
+    ] {
+        let run = repo.ripr(&args)?;
+        require_miss(label, "probe:anything", &run, None)?;
+        require_contains(label, &run.1, EMPTY_RANGE)?;
+        let retry = emitted_retry(label, &run.1)?;
+        let retry: Vec<&str> = retry.iter().map(String::as_str).collect();
+        let listing = repo.ripr(&retry)?;
+        if !probe_ids(&listing.1).contains(&committed[0]) {
+            return Err(format!(
+                "{label}: emitted retry {retry:?} did not list {}: {}",
+                committed[0], listing.1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #16522 control: a nonempty range (explicit `--base HEAD~1`) keeps the
+/// same-scope listing advice and gains no empty-range clause.
+#[test]
+fn nonempty_range_miss_keeps_the_same_scope_listing_only() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    for (label, run) in [
+        ("explain", repo.explain("probe:anything")?),
+        ("context", repo.context("probe:anything")?),
+    ] {
+        require_miss(label, "probe:anything", &run, None)?;
+        if run.1.contains(EMPTY_RANGE) || run.1.contains("HEAD is at the comparison base") {
+            return Err(format!(
+                "{label}: nonempty range gained the clause: {}",
+                run.1
+            ));
+        }
+        require_contains(label, &run.1, "to list available finding ids")?;
+    }
+    Ok(())
+}

@@ -858,7 +858,10 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.233`: import-path affinity for an owner inside an impl needs the test
 /// line to name its type or trait (#16523); 1.232 is claimed in flight
 /// (#16466).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
+/// `1.237`: a seam inside a match arm no related test input selects reads
+/// activation unknown (#15401).
+/// `1.238`: an `#[ignore]`d test selects no match arm (#16942).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.238";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1125,7 +1128,9 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
+/// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.240";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1394,7 +1399,9 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
+/// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.240";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -2237,6 +2244,7 @@ pub(crate) fn files_content_hash(files: &[(PathBuf, Vec<u8>)]) -> String {
 /// guarantees a fingerprint-rebuilt key is byte-identical to a freshly
 /// computed one.
 pub(crate) struct WorkspaceKeyContext<'a> {
+    pub(crate) rust_config: &'a crate::config::RustLanguageConfig,
     pub(crate) workspace_root: &'a Path,
     pub(crate) cfg_features: Option<&'a str>,
     pub(crate) config_text: Option<&'a str>,
@@ -2327,12 +2335,13 @@ impl WorkspaceKeyContext<'_> {
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash = match linked_crate_root_identity(self.workspace_root) {
-            Some(identity) => hash_str(&format!(
-                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-            )),
-            None => workspace_manifests_hash,
-        };
+        let workspace_manifests_hash =
+            match declared_root_identity(self.workspace_root, self.rust_config) {
+                Some(identity) => hash_str(&format!(
+                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+                )),
+                None => workspace_manifests_hash,
+            };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2374,6 +2383,7 @@ impl WorkspaceKeyContext<'_> {
 impl WorkspaceState<'_> {
     pub(crate) fn cache_key(&self) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
+            rust_config: &Default::default(),
             workspace_root: self.workspace_root,
             cfg_features: self.cfg_features,
             config_text: self.config_text,
@@ -4977,10 +4987,12 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64(bytes))
 }
 
-/// Where every symlinked production root the workspace's manifests build
-/// lands, root-relative, or `None` when no built root is reached through a
-/// link (#16045 review).
-fn linked_crate_root_identity(root: &Path) -> Option<String> {
+/// Source-role inputs outside the discovered files' content hashes: linked
+/// production roots and the resolved reach of explicit manifest-side libraries.
+fn declared_root_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
     let mut manifests = Vec::new();
     collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
     let relative = |path: &Path| {
@@ -4998,6 +5010,19 @@ fn linked_crate_root_identity(root: &Path) -> Option<String> {
             Some(parent) if !parent.as_os_str().is_empty() => root.join(parent),
             _ => root.to_path_buf(),
         };
+        if let Some(modules) =
+            super::workspace::manifest_side_module_identity(root, &package_dir, text, rust_config)
+        {
+            // Preserve the old identity for every other layout.
+            lines.insert(format!("manifest-side\t{}", relative(&manifest)));
+            for module in modules {
+                lines.insert(format!(
+                    "module\t{}\t{}",
+                    relative(&manifest),
+                    relative(&module)
+                ));
+            }
+        }
         for (file, dir) in super::workspace::linked_production_roots(root, &package_dir, text) {
             lines.insert(format!(
                 "{}\t{}\t{}",
@@ -5349,6 +5374,9 @@ fn proptest_cache_identity(
         Err(failure) => format!("unverified:{failure:?}"),
     }
 }
+
+#[cfg(test)]
+mod failure_merge_tests;
 
 #[cfg(test)]
 mod tests;

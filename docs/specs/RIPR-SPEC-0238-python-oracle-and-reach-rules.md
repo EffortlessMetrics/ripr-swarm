@@ -360,6 +360,26 @@ one changed raise only (#12952); the general class-only table row stays weak.
    reader; no method reads the name; or code of the same file outside the
    class mentions the name or a reader. A test that reaches a reader only
    through a helper in another source file is not seen.
+   Class dunder binding (#16009): when the changed line binds a dunder
+   directly in the owner's class body to a plain value, whether it rebinds
+   it (`__bool__ = nonempty` -> `__bool__ = empty`), adds it
+   (`__nonzero__ = __bool__` with no old line) or renames it
+   (`__bool__ = x` -> `__nonzero__ = y`), Python invokes the binding through
+   syntax on an instance, which the preview adapter cannot bind to the
+   class. If related oracle tests exist and none names the dunder in code
+   or uses a protocol the adapter reads for it (the dunder protocol readings
+   used for reach, plus `bool(` for `__bool__` and `__nonzero__`), the change
+   is `static_unknown` with static limit `dynamic_dispatch`, not `exposed`.
+   Otherwise the existing verdict stands. Mentions in comments, strings and
+   docstrings do not count. `__eq__`, `__ne__`, `__hash__`, `__str__`,
+   `__contains__`, `__enter__` and `__exit__` need the dunder spelled,
+   because `==`, `!=`, `hash(`, `str(`, `in` and `with` on any value do not
+   show dispatch through the class. Known limit: the remaining protocol
+   readings (`len(`, `iter(`, `next(`, subscripts) still credit any use. Implicit truthiness
+   (`if obj:`, `assert obj`, `not obj`) is not read as dispatch through
+   `__bool__`, so a test that only uses it also gets the limit. A decorated
+   class (a decorator can synthesize or wrap dunders) and a multi-target
+   binding (`__a__ = __b__ = x`) are not read, and keep their verdict.
    Recorded container (#16010): when the changed line rewrites a
    `self.name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
    `extendleft`, `insert`, `add`, `update`) of an ordinary method, or a
@@ -386,6 +406,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    For a private container, a reader or container mentioned only in the
    failure message of a direct bare assertion in an undecorated synchronous
    test does not observe the edit. Python evaluates the message only on failure.
+   A standalone string literal after the docstring position in the same test
+   also discards its value. Spelling a reader or container there supplies no
+   observation. Formatted strings can execute expressions and retain the usual
+   reader scan.
+   Two bounded private-list observations yield `static_unknown` when no
+   eligible test pins another recorded value. A standalone, argument-free
+   method call discards its result when the reader only returns a slice
+   (`self._name[-1:]` or `self._name[:]`). Static analysis cannot tie a
+   possible exception or side effect of that call to the changed value.
+   A direct `assert obj._name[0] == <integer>` after an `append` rewrite
+   also leaves discrimination unknown when the initializer assigns a list
+   containing one integer. The analysis cannot establish that an appended
+   value reaches the already occupied first position.
+   The same exclusions apply when checking public or module container names
+   in an oracle-eligible related test. Unrelated tests, foreign imports and
+   fixture or hook checks retain their original visibility limits.
    Existing guards for fixtures, setup receivers and attached value helpers
    still apply.
    Readers are the functions and methods of the

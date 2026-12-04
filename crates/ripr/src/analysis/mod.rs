@@ -91,14 +91,12 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
-pub(crate) use diff::parse_unified_diff_bounded_with_metadata_core;
+pub(crate) use diff::{
+    parse_unified_diff_bounded_with_metadata_core, parse_unified_diff_with_metadata,
+};
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
-/// Test-only construction handle for the deadline-refusal input-facts
-/// publisher (RIPR-SPEC-0241 #10796); production publishers run inside the
-/// analysis tree and name the type through inference.
-#[cfg(test)]
 pub(crate) use diff::LoadedDiff;
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -106,6 +104,7 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;

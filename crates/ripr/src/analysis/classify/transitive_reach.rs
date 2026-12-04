@@ -143,7 +143,7 @@ fn find_transitive_witness(owner_name: &str, index: &RustIndex) -> Option<Transi
 pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     index: &'a RustIndex,
     graph: OnceLock<ReachGraph<'a>>,
-    pub(in crate::analysis) effect_method_names: super::effect_carrier::EffectMethodNames<'a>,
+    pub(in crate::analysis) effect_methods: super::effect_carrier::EffectMethods<'a>,
     /// Answers of [`Self::transitive_witness`] and
     /// [`Self::deep_transitive_witness`] by owner name (#13754). Both read
     /// only the immutable index and graph, so an owner's answer never
@@ -1581,18 +1581,19 @@ impl OwnerReach<'_, '_> {
     }
 
     /// A same-file direct test can call the owner and independently compare
-    /// a closed value. Only its unconditional, identity-bound comparison
-    /// drops out of the working-set observation (#15807).
+    /// a closed value. A nested comparison can observe the owner through
+    /// its guard only if canonical execution admission accepts the assertion.
     pub(in crate::analysis) fn direct_test_asserts_unrelated_constant(
         &self,
         owner: &FunctionSummary,
         test: &TestFact,
         assertion: &OracleFact,
+        assertion_admitted: impl FnOnce() -> bool,
     ) -> bool {
         if test.file != owner.file {
             return false;
         }
-        super::literal_assertion::is_unconditional_closed_call_assertion(test, assertion, &|path| {
+        super::literal_assertion::has_only_closed_call_operands(assertion, &|path| {
             let name = path.rsplit("::").next().unwrap_or(path);
             self.assertion_calls_closed_constant(owner, test, assertion, path)
                 && self.index.files().get(&test.file).is_some_and(|file| {
@@ -1603,7 +1604,8 @@ impl OwnerReach<'_, '_> {
                     )
                 })
                 && (path != name || !super::reveal::test_body_shadows_owner(test, name))
-        })
+        }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
+            || !assertion_admitted())
     }
 
     fn opposite_kind_enum_path_is_closed(
@@ -1849,7 +1851,7 @@ impl<'a> TransitiveReachIndex<'a> {
         Self {
             index,
             graph: OnceLock::new(),
-            effect_method_names: super::effect_carrier::EffectMethodNames::new(index),
+            effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
         }

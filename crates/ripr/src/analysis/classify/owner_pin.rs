@@ -1229,7 +1229,7 @@ impl OwnerPinSyntax {
             == Some(true)
     }
 
-    fn admits_assertion_family(
+    pub(in crate::analysis) fn admits_assertion_family(
         &self,
         family: ProbeFamily,
         owner: Option<&FunctionSummary>,
@@ -7935,8 +7935,9 @@ impl OwnerReturnPin {
         }
     }
 
-    fn binding(&self) -> FreeOwnerBinding<'_> {
+    fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
+            doctest,
             name: &self.name,
             owner_file: &self.owner_file,
             owner_start_line: self.owner_start_line,
@@ -7951,7 +7952,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        self.binding()
+        self.binding(index.doctest_source(test).is_some())
             .path_reaches_owner(prefix, test, test_source, index, syntax)
     }
 
@@ -7962,7 +7963,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        self.binding()
+        self.binding(index.doctest_source(test).is_some())
             .bare_call_reaches_owner(test, test_source, index, syntax)
     }
 
@@ -8015,7 +8016,7 @@ impl OwnerReturnPin {
         {
             return false;
         }
-        let binding = self.binding();
+        let binding = self.binding(index.doctest_source(test).is_some());
         let imports_owner_type = |statement: &String| {
             let Some(path) = statement.trim_start().strip_prefix("use") else {
                 return false;
@@ -8074,6 +8075,7 @@ impl OwnerReturnPin {
 /// Identity-only view shared by return pins and targeted owner selection.
 /// It carries no return-value probe, expected-value oracle or pin credit.
 struct FreeOwnerBinding<'a> {
+    doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
     owner_start_line: usize,
@@ -8218,7 +8220,7 @@ impl FreeOwnerBinding<'_> {
         if file_renames_to(test_source, root)
             || !index
                 .member_crates
-                .import_names(&test.file, &owner_root)
+                .test_import_names(&test.file, &owner_root, self.doctest)
                 .iter()
                 .any(|import| import == root)
         {
@@ -8836,7 +8838,7 @@ impl FreeOwnerBinding<'_> {
         let owner_root = composed_root(self.owner_file, index);
         if index
             .member_crates
-            .import_names(scope_file, &owner_root)
+            .test_import_names(scope_file, &owner_root, self.doctest)
             .iter()
             .any(|name| name == first)
         {
@@ -8910,6 +8912,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
         owner_start_line: entry.start_line,
@@ -13469,6 +13472,7 @@ fn free_call_reaches_definition(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
         owner_start_line: owner.start_line,
@@ -13532,6 +13536,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: false,
         name: &helper.name,
         owner_file: &helper.file,
         owner_start_line: helper.start_line,

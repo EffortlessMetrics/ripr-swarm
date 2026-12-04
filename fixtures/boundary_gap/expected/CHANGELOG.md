@@ -1,5 +1,27 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.238 for ignored-test arm credit (#16942)
+
+An `#[ignore]`d test, or one a `cfg_attr` may ignore, no longer selects a
+match arm, which bumps the analyzer cache schema to 1.238. The portable
+unchanged-attempt snapshots now carry generation 1.238. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.237 for enclosing-arm activation (#15401)
+
+A seam inside a match arm that no related test input is read as selecting
+now reads activation unknown, which bumps the analyzer cache schema to 1.237.
+The portable unchanged-attempt snapshots now carry generation 1.237. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.236 for guarded closed comparisons (#15807)
+
+The portable unchanged-attempt snapshots now carry generation 1.236. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.233 for type-qualified import-path affinity (#16523)
 
 Import-path affinity for an owner inside an impl now needs the test line that

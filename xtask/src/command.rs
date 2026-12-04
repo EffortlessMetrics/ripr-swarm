@@ -632,6 +632,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
         "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
         "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+        "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
@@ -1087,6 +1088,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, the workflow file and authorizer policy in the workflow commit, and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted, and exits zero only when it is. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
         ),
         command_entry(
+            "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/publication-start-receipt.json and, on first start, one execution_started comment on the authorized issue",
+            true,
+            false,
+            "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
+        ),
+        command_entry(
             "module-health [--threshold <n>]",
             "report_only",
             "target/ripr/reports/module-health.{json,md}",
@@ -1164,7 +1173,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/precommit.md",
             false,
             true,
-            "Local formatting, repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
+            "Checks workspace formatting in bounded rustfmt batches on native Windows and Unix, then runs repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. On Unix, cargo fmt --check also checks formatting alone. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
         ),
         command_entry(
             "check-fast",
@@ -1908,7 +1917,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/readiness-snapshot.{json,md}",
             false,
             false,
-            "Projects exact-SHA package, toolchain and supply-chain evidence into the readiness snapshot without building, installing, publishing, or signing.",
+            "Projects retained exact-SHA readiness evidence, including the saved-edit sequence receipt from lsp-performance-report, without running its producers.",
         ),
         command_entry(
             "freeze-readiness --candidate <full-sha> [--public-head <full-sha>] [--control-tip <full-sha>] [--hosted-checks <check-runs.json>]... [--repo <dir>]",

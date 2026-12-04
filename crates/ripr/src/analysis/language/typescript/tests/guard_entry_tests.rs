@@ -858,3 +858,88 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
+    let derived = "  const k = x && x.kind;\n  if (k === 'a') {\n";
+    let rebound = "  if (typeof x === 'object') {\n    x = x.kind;\n";
+    for (label, before_guard, guarded, argument, expected, class) in [
+        (
+            "derived-skips",
+            "",
+            derived,
+            "{ kind: 'b' }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "derived-enters",
+            "",
+            derived,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-prior-write",
+            "  x.kind = 'a';\n",
+            derived,
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-other-receiver",
+            "  const other = { kind: 'a' };\n",
+            "  const k = x && other.kind;\n  if (k === 'a') {\n",
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-skips",
+            "",
+            rebound,
+            "7",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "rebound-enters",
+            "",
+            rebound,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-earlier",
+            "  x = { kind: 'a' };\n",
+            rebound,
+            "7",
+            "1",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let old = if guarded == rebound {
+            "    return x.length;"
+        } else {
+            "    return x.kind.length;"
+        };
+        let new = old.replace(".length;", ".length + 1;");
+        let source = format!(
+            "export function price(x: any): number {{\n{before_guard}{guarded}{new}\n  }}\n  return 2;\n}}\n"
+        );
+        let line = before_guard.lines().count() + guarded.lines().count() + 2;
+        let finding = finding_at(
+            label,
+            &source,
+            line,
+            old,
+            &new,
+            &test_with(&[(&format!("price({argument})"), expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}

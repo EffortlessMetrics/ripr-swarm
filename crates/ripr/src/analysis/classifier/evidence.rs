@@ -754,23 +754,16 @@ impl ClassifiedProbeEvidence {
             && context.workspace_complete
             && !owner_has_other_callers
             && !assertion_macros_rebound
-            && context.owner_sole_change.is_some()
+            && let Some(old) = context.owner_sole_change.as_deref()
             && let Some(owner) = context.owner_fn
-            && !context.related_tests.is_empty()
-            && context.related_tests.iter().all(|(test, reason)| {
-                *reason == RelationReason::DirectOwnerCall
-                    && crate::analysis::test_grip_evidence::changed_line_reached(
-                        owner,
-                        context.probe.location.line,
-                        test,
-                        context.index,
-                    ) == Some(false)
-            }) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                "Every related test calls the owner with arguments that select another branch than the changed line",
-            )
+            && let Some(reason) = crate::analysis::test_grip_evidence::skipped_branch_change(
+                owner,
+                context.probe,
+                old,
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, reason)
         } else {
             infect
         };
@@ -1173,12 +1166,12 @@ impl ClassifiedProbeEvidence {
         // RIPR-SPEC-0094 Part D: the state a deleted `self.callee(..)` writes,
         // established once per probe; `None` keeps the Part C reading.
         let effect_carrier = context.owner_fn.and_then(|owner| {
-            EffectStateCarrier::establish_with_names(
+            EffectStateCarrier::establish_with_methods(
                 context.probe,
                 owner,
                 context.index,
                 context.workspace_complete,
-                &proximity_reach.effect_method_names,
+                &proximity_reach.effect_methods,
             )
         });
         let package_defeats_by_file = FileDefeatMemo::default();

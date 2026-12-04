@@ -379,7 +379,7 @@ Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
 and only on Windows is it a separator. A ready Rust item whose own file, or an
-existing test its fix site extends, has no captured digest (an absolute or
+existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
 `ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
@@ -797,7 +797,8 @@ producer did not establish. The readiness block reports the committed
 producer repair-readiness facts (candidate actionability, an established
 discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
-weak directly-related test the repair extends) with the typed first-failing-gate reason when not ready — this
+weak directly-related test the repair targets; the new test goes beside it
+and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
 evidence never authorizes an edit by itself — and the repair boundary is
 `none_declared` until `ripr_prepare_repair` binds a session transaction;
 then the repair-attempt link names that transaction instead of staying an
@@ -1045,6 +1046,17 @@ exactly like `ripr agent card`, so an already-gripped seam the policy omits
 refuses with `policy_omitted` (for a `strongly_gripped` seam the detail and recovery say the change is already pinned and nothing remains to do, not that the policy is misconfigured), and an item the repair-subject resolver maps to
 no seam (for example a Python finding, since the seam inventory covers Rust
 files only) refuses with `seam_not_found` carrying the CLI's own cause text.
+Because the card read resolves the item in the current snapshot first, such an
+id is never stale there (an id the snapshot does not hold refuses earlier with
+`item_not_found`, which keeps the `ripr_list_gaps`-then-retry recovery). A
+non-Rust item or a `static_unknown` finding keeps the CLI's terminal cause; a
+listed Rust id the seam inventory resolves to no seam (for example a compound
+`while`/`if` condition whose inventory seams name only its sub-expressions,
+#16996) is described as current rather than stale. Every such
+`seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
+route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
+re-listing or calling the card again changes nothing
+(`remedy.retry_stated: false`).
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

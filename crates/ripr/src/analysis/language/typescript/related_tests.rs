@@ -5857,6 +5857,19 @@ pub(crate) fn import_alias_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    named_import_owner_locals(test, owner, alias_map, workspace_root)
+        .into_iter()
+        .filter(|local| *local != owner.name)
+        .collect()
+}
+
+/// Shadow-checked named imports of the owner in this one test.
+pub(crate) fn named_import_owner_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
     test.imports_in_file
         .iter()
         .filter(|import| {
@@ -5864,7 +5877,6 @@ pub(crate) fn import_alias_owner_locals<'t>(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && !owner.commonjs_whole_function
-                && import.local != owner.name
                 && contains_call_name(&test.body_text, &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
