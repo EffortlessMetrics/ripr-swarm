@@ -10375,7 +10375,7 @@ fn agent_repair_phases_materialize_snapshots_and_verify_json()
     let before_stderr = String::from_utf8_lossy(&before.stderr);
     assert!(
         before_stderr
-            .contains("add or strengthen one focused test (leave production code unchanged)"),
+            .contains("add one new focused test function to tests/pricing.rs (leave production code and existing tests unchanged)"),
         "before phase must name a test-only edit:\n{before_stderr}"
     );
     assert!(
