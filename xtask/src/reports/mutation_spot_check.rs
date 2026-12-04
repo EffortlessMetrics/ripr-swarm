@@ -5002,7 +5002,7 @@ mod tests {
             TEST_ANALYZER,
         );
         fs::write(&path, report.to_string()).map_err(|err| err.to_string())?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -5030,7 +5030,7 @@ mod tests {
             "status": "advisory",
         });
         fs::write(&path, old.to_string()).map_err(|err| err.to_string())?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
