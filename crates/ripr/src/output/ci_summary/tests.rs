@@ -492,6 +492,18 @@ fn the_pilot_deadline_notice_stays_silent_without_a_timeout_partial() -> TestRes
             Some(r#"{"status":"complete","reason":"timeout"}"#),
         ),
         ("malformed", Some("{ not json")),
+        (
+            "timeout-before-truncated-document",
+            Some(r#"{"status":"partial","reason":"timeout"} {"#),
+        ),
+        (
+            "timeout-before-second-document",
+            Some(r#"{"status":"partial","reason":"timeout"} {}"#),
+        ),
+        (
+            "different-reason",
+            Some(r#"{"status":"partial","reason":"timeout\n"}"#),
+        ),
         ("absent", None),
     ] {
         let fixture = Fixture::new(&format!("pilot-quiet-{label}"))?;
