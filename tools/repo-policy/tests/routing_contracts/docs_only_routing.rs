@@ -1733,7 +1733,7 @@ fn extension_queue_event_bindings_and_test_checkout_are_explicit() -> TestResult
         );
     }
     assert!(job("vscode-e2e")?.contains("      ref: ${{ github.sha }}\n"));
-    let reusable = include_str!("../../../.github/workflows/vscode-e2e.yml");
+    let reusable = include_str!("../../../../.github/workflows/vscode-e2e.yml");
     assert!(reusable.contains("          ref: ${{ inputs.ref || github.sha }}"));
     Ok(())
 }
