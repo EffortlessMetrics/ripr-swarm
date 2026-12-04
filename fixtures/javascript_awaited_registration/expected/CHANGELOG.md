@@ -301,3 +301,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_awaited_registration (26)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The assertion reads nanoid().length. Its observed length remains 21. Record unresolved repair ownership because that property observation does not establish a directly callable repair target.
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`

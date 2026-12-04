@@ -59,3 +59,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_tap_registration (6)
+
+Reason:
+RIPR-SPEC-0088 (#16710). TAP registration and the observed stringify result still establish exposure. Record unresolved repair ownership for the destructured CommonJS require of the module.exports property.
+
+Command:
+`cargo xtask goldens bless javascript_tap_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
