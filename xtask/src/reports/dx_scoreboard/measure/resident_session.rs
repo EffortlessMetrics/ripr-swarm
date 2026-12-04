@@ -48,7 +48,7 @@ pub fn main_entry() -> Result<(), String> {
     let evidence = PathBuf::from(&args[1]);
     fs::create_dir(&evidence).map_err(|e| format!("evidence directory must be new: {e}"))?;
     let evidence = fs::canonicalize(&evidence).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + Duration::from_mins(3);
     let mut report = json!({
         "schema_version": SCHEMA, "status": "incomplete", "binary": binary,
         "binary_sha256": before, "host_os": env::consts::OS, "host_arch": env::consts::ARCH,
@@ -611,24 +611,36 @@ mod tests {
     fn stale_semantics_fail_even_when_counts_match() {
         let a = json!({"items":[{"id":"a","line":3}],"count":1});
         let b = json!({"items":[{"id":"b","line":3}],"count":1});
-        assert!(require_parity(&a, &b).is_err());
-        assert!(require_changed(&a, &b).is_ok());
+        assert_eq!(
+            require_parity(&a, &b),
+            Err("resident snapshot differs from fresh same-state analysis".into())
+        );
+        assert_eq!(require_changed(&a, &b), Ok(()));
     }
     #[test]
     fn generation_only_change_is_not_a_semantic_fixture() {
         let a = json!({"snapshot_id":"one","items":[{"id":"same"}]});
         let b = json!({"snapshot_id":"two","items":[{"id":"same"}]});
-        assert!(require_changed(&a, &b).is_err());
+        assert_eq!(
+            require_changed(&a, &b),
+            Err("fixture did not establish different semantic states".into())
+        );
     }
     #[test]
     fn metadata_only_change_is_not_a_semantic_fixture() {
         let a = json!({"analysis_outcome":{"identity":"one"},"items":[{"id":"same"}]});
         let b = json!({"analysis_outcome":{"identity":"two"},"items":[{"id":"same"}]});
-        assert!(require_changed(&a, &b).is_err());
+        assert_eq!(
+            require_changed(&a, &b),
+            Err("fixture did not establish different semantic states".into())
+        );
         let c = json!({"analysis_outcome":{"identity":"two"},"items":[{"id":"changed"}]});
         let stale = stale_with_current_metadata(&a, &c);
         assert_eq!(stale["analysis_outcome"], c["analysis_outcome"]);
-        assert!(require_parity(&stale, &c).is_err());
+        assert_eq!(
+            require_parity(&stale, &c),
+            Err("resident snapshot differs from fresh same-state analysis".into())
+        );
     }
     #[test]
     fn test_only_edit_keeps_the_preceding_production_bytes() {
@@ -651,10 +663,16 @@ mod tests {
     fn lsp_evidence_digest_requires_current_status_agreement() {
         let mut listed = json!({"complete_evidence_identity":"digest:a","items":[{"id":"keep"}]});
         let wrong = json!({"diagnostic_budget":{"complete_evidence_identity":"digest:b"}});
-        assert!(normalize_lsp_evidence_identity(&mut listed, &wrong).is_err());
+        assert_eq!(
+            normalize_lsp_evidence_identity(&mut listed, &wrong),
+            Err("LSP complete-evidence status/list binding differs".into())
+        );
         assert_eq!(listed["complete_evidence_identity"], "digest:a");
         let current = json!({"diagnostic_budget":{"complete_evidence_identity":"digest:a"}});
-        assert!(normalize_lsp_evidence_identity(&mut listed, &current).is_ok());
+        assert_eq!(
+            normalize_lsp_evidence_identity(&mut listed, &current),
+            Ok("digest:a".into())
+        );
         assert_eq!(listed["items"][0]["id"], "keep");
     }
     #[test]
@@ -663,30 +681,55 @@ mod tests {
         let mut b = json!({"evidence":[{"snapshot_id":"two","item":{"canonical_id":"keep","links":{"snapshot":"ripr://snapshot/two"}}}]});
         replace_generation(&mut a, "one");
         replace_generation(&mut b, "two");
-        assert!(require_changed(&a, &b).is_err());
-        assert!(require_parity(&a, &b).is_ok());
+        assert_eq!(
+            require_changed(&a, &b),
+            Err("fixture did not establish different semantic states".into())
+        );
+        assert_eq!(require_parity(&a, &b), Ok(()));
     }
     #[test]
     fn retained_growth_control_uses_current_memory_not_lifetime_peak() {
-        assert!(retained_growth(100, 120, 20).is_ok());
-        assert!(retained_growth(100, 121, 20).is_err());
-        assert!(retained_growth(120, 100, 0).is_ok());
+        assert_eq!(retained_growth(100, 120, 20), Ok(()));
+        assert_eq!(
+            retained_growth(100, 121, 20),
+            Err("retained RSS growth exceeds the selected control threshold".into())
+        );
+        assert_eq!(retained_growth(120, 100, 0), Ok(()));
     }
     #[test]
     fn incomplete_lists_and_wrong_binding_refuse() {
-        assert!(admit_lsp(&json!({}), "s").is_err());
-        assert!(admit_mcp(&json!({"snapshot_id":"s","items":[]}), "s").is_err());
+        assert_eq!(
+            admit_lsp(&json!({}), "s"),
+            Err("LSP actionable snapshot binding failed".into())
+        );
+        assert_eq!(
+            admit_mcp(&json!({"snapshot_id":"s","items":[]}), "s"),
+            Err("MCP small fixture is paginated or missing /page/next_offset".into())
+        );
         let good = json!({"snapshot_id":"s","items":[{}],"filtered":1,"total":1,"omitted_items":[],"omitted":0,"overflowed":false,"overflow_reasons":[],"page":{"next_offset":null},"omitted_page":{"next_offset":null}});
-        assert!(admit_mcp(&good, "s").is_ok());
-        assert!(admit_mcp(&good, "other").is_err());
+        assert_eq!(admit_mcp(&good, "s"), Ok(()));
+        assert_eq!(
+            admit_mcp(&good, "other"),
+            Err("MCP list binding failed".into())
+        );
         let mut inline_only = good.clone();
         inline_only["overflowed"] = json!(true);
         inline_only["overflow_reasons"] = json!(["inline_detail_limit"]);
-        assert!(admit_mcp(&inline_only, "s").is_ok());
+        assert_eq!(admit_mcp(&inline_only, "s"), Ok(()));
         inline_only["overflow_reasons"] = json!(["serialized_byte_limit"]);
-        assert!(admit_mcp(&inline_only, "s").is_err());
+        let reason = admit_mcp(&inline_only, "s");
+        assert!(
+            matches!(
+                &reason,
+                Err(error) if error.starts_with("MCP small fixture selection overflowed or was undisclosed:")
+            ),
+            "{reason:?}"
+        );
         let mut partial = good;
         partial["omitted_page"]["next_offset"] = json!(1);
-        assert!(admit_mcp(&partial, "s").is_err());
+        assert_eq!(
+            admit_mcp(&partial, "s"),
+            Err("MCP small fixture is paginated or missing /omitted_page/next_offset".into())
+        );
     }
 }

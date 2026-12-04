@@ -625,11 +625,23 @@ mod tests {
     use super::*;
     #[test]
     fn cleanup_requires_descendant_and_pipe_completion() {
-        assert!(require_cleanup(true, true, true).is_ok());
-        assert!(require_cleanup(true, false, false).is_err());
-        assert!(require_cleanup(true, false, true).is_err());
-        assert!(require_cleanup(true, true, false).is_err());
-        assert!(require_cleanup(false, true, true).is_err());
+        assert_eq!(require_cleanup(true, true, true), Ok(()));
+        assert_eq!(
+            require_cleanup(true, false, false),
+            Err("owned cleanup control left a live descendant or unfinished pipe thread".into())
+        );
+        assert_eq!(
+            require_cleanup(true, false, true),
+            Err("owned cleanup control left a live descendant or unfinished pipe thread".into())
+        );
+        assert_eq!(
+            require_cleanup(true, true, false),
+            Err("owned cleanup control left a live descendant or unfinished pipe thread".into())
+        );
+        assert_eq!(
+            require_cleanup(false, true, true),
+            Err("owned cleanup control left a live descendant or unfinished pipe thread".into())
+        );
     }
     #[test]
     fn current_and_lifetime_peak_are_distinct() {
@@ -653,19 +665,19 @@ mod tests {
             .ok(),
             Some(value)
         );
-        assert!(
+        assert_eq!(
             read_message(
                 &mut b"Content-Length: 999999999\r\n\r\n".as_slice(),
                 Wire::Lsp
-            )
-            .is_err()
+            ),
+            Err("missing or oversized Content-Length".into())
         );
-        assert!(
+        assert_eq!(
             read_message(
                 &mut b"Content-Length: 1\r\nContent-Length: 1\r\n\r\nx".as_slice(),
                 Wire::Lsp
-            )
-            .is_err()
+            ),
+            Err("duplicate Content-Length".into())
         );
     }
 }
