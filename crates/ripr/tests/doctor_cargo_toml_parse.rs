@@ -141,8 +141,16 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
         let (_, check) = cargo_toml_check_from(Path::new(name), Some(parent))?;
         let evidence = check["evidence"].as_str().unwrap_or_default();
         assert_eq!(check["status"], "fail", "relative root: {check}");
+        // The relative root resolves against the process cwd, which the OS
+        // reports canonically (macOS `/var` is `/private/var`).
+        let canonical = fs::canonicalize(nested)
+            .map_err(|err| err.to_string())?
+            .join("rust")
+            .join("Cargo.toml");
+        let canonical_quoted = format!("'{}'", canonical.display());
         assert!(
-            evidence.contains(&format!("--manifest-path {quoted}`")),
+            evidence.contains(&format!("--manifest-path {quoted}`"))
+                || evidence.contains(&format!("--manifest-path {canonical_quoted}`")),
             "relative root must print the absolute manifest path: {evidence}"
         );
     }
