@@ -47,9 +47,7 @@ use super::exception_variant::{
     builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
     old_class_outside, owner_scope_leaves_unbound, raised_type_name,
 };
-use super::module_constants::{
-    ModuleBindingFacts, assigned_attributes, writes_namespace_dynamically,
-};
+use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::related_tests::{
     PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
     module_name_identifies_owner_for,
@@ -59,6 +57,7 @@ use super::source_utils::{SourceText, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -209,28 +208,27 @@ fn builtin_str_is_message(
 }
 
 /// Whether any related test may rebind `exception` where the owner looks it
-/// up. The test's file assigning the attribute anywhere (top level, `setUp`,
-/// the body: `subject.ValueError = Tagged`), or naming a dynamic namespace
-/// writer (`setattr`, `sys.modules`), comes from the shared rebinding facts
-/// ([`PythonTestRebinding::assigns_attribute`]). The test body and its
-/// requested fixtures are also read for the name after a `.` or as a string
-/// (`monkeypatch.setattr(subject, "ValueError", ...)`,
-/// `patch("mod.ValueError")`). A rebound class may give `str()` other text
-/// than the message, so a pattern matching neither raw message can still tell
-/// the edit apart (#16972 review).
-///
-/// [`PythonTestRebinding::assigns_attribute`]: super::module_constants::PythonTestRebinding::assigns_attribute
+/// up, read from syntactic writes only (#16972 review). The test's file
+/// assigning that attribute anywhere (top level, `setUp`, the body:
+/// `subject.ValueError = Tagged`) comes from the shared rebinding facts; the
+/// test body and its requested fixtures are read for an attribute assignment
+/// to the name and for a writer call whose argument names it
+/// ([`writer_call_names`]); and any `patch` decorator fails open, since only
+/// its name is kept. A word or string elsewhere (a regex literal
+/// `"ValueError"`, `msg="patch"`, a callee such as `dispatch`) is not a write.
+/// A rebound class may give `str()` other text than the message, so a
+/// pattern matching neither raw message can still tell the edit apart.
 fn related_tests_may_rebind(
     related_candidates: &[PythonRelatedCandidate<'_>],
     exception: &str,
 ) -> bool {
     related_candidates.iter().any(|candidate| {
-        candidate
-            .test
-            .constant_rebinding
-            .assigns_attribute(exception)
-            // `@patch("mod.ValueError", ...)` / `@patch.object(...)`: only
-            // the decorator's name is kept, so any patch decorator fails open.
+        let rebinding = &candidate.test.constant_rebinding;
+        rebinding
+            .attributes
+            .iter()
+            .chain(rebinding.foreign_attributes.iter())
+            .any(|attribute| attribute == exception)
             || candidate
                 .test
                 .decorators
@@ -248,18 +246,80 @@ fn related_tests_may_rebind(
     })
 }
 
-/// Whether `text` (a test body or a fixture body) may write `exception` as
-/// a binding, read with the shared rebinding owners rather than by words: an
-/// attribute assignment target (`subject.ValueError = Tagged`, from
-/// [`assigned_attributes`]), or a code token naming a dynamic namespace writer
-/// (`setattr(...)`, `patch(...)`, `patch.object(...)`, `sys.modules`, from
-/// [`writes_namespace_dynamically`]). A regex literal `"ValueError"`, a read
-/// `alias = builtins.ValueError`, a callee such as `dispatch` and a
-/// diagnostic string such as `msg="failed to apply patch"` are not writes.
-/// Text that does not parse fails open.
+/// Whether `text` (a test body or a fixture body) writes `exception` as a
+/// binding: an attribute assignment target (`subject.ValueError = Tagged`,
+/// from the shared [`assigned_attributes`]) or a writer call that names it
+/// ([`writer_call_names`]). Text that does not parse or lex fails open.
 fn text_may_rebind(text: &str, exception: &str) -> bool {
-    writes_namespace_dynamically(text)
-        || assigned_attributes(text).is_none_or(|names| names.iter().any(|name| name == exception))
+    assigned_attributes(text).is_none_or(|names| names.iter().any(|name| name == exception))
+        || writer_call_names(text, exception)
+}
+
+/// Whether a namespace-writer call in `text` names `exception` in its own
+/// arguments: `setattr(subject, "ValueError", ..)`, `delattr(..)`,
+/// `monkeypatch.setattr("mod.ValueError", ..)`, `patch("mod.ValueError")`,
+/// `patch.object(subject, "ValueError", ..)`, `patch.multiple(subject,
+/// ValueError=..)`, `patch.dict(vars(subject), {"ValueError": ..})`, or a
+/// subscript write `vars(subject)["ValueError"] = ..`. A string argument
+/// counts when it is the name or a dotted path ending in it. Lexing errors
+/// fail open.
+fn writer_call_names(text: &str, exception: &str) -> bool {
+    let mut tokens = Vec::new();
+    for result in lex(text.trim(), Mode::Module) {
+        match result {
+            Ok((token, _)) => tokens.push(token),
+            Err(_) => return true,
+        }
+    }
+    let dotted_tail = format!(".{exception}");
+    let names_exception = |value: &str| value == exception || value.ends_with(&dotted_tail);
+    let name_at = |index: usize| match tokens.get(index) {
+        Some(Tok::Name { name }) => Some(name.as_str()),
+        _ => None,
+    };
+    for (index, token) in tokens.iter().enumerate() {
+        // A subscript write: `[` "ValueError" `]` `=`.
+        if let Tok::String { value, .. } = token
+            && value == exception
+            && index > 0
+            && matches!(tokens.get(index - 1), Some(Tok::Lsqb))
+            && matches!(tokens.get(index + 1), Some(Tok::Rsqb))
+            && matches!(tokens.get(index + 2), Some(Tok::Equal))
+        {
+            return true;
+        }
+        let Some(name) = name_at(index) else {
+            continue;
+        };
+        let after_patch = index >= 2
+            && matches!(tokens.get(index - 1), Some(Tok::Dot))
+            && name_at(index - 2) == Some("patch");
+        let writer = matches!(name, "setattr" | "delattr" | "patch")
+            || (after_patch && matches!(name, "object" | "multiple" | "dict"));
+        if !writer || !matches!(tokens.get(index + 1), Some(Tok::Lpar)) {
+            continue;
+        }
+        let mut depth = 0_usize;
+        for (offset, argument) in tokens[index + 1..].iter().enumerate() {
+            match argument {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Tok::String { value, .. } if names_exception(value) => return true,
+                Tok::Name { name } if name == exception => {
+                    if depth == 1 && matches!(tokens.get(index + 2 + offset), Some(Tok::Equal)) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Whether the owner's own body (not a nested `def` or `class`) holds at

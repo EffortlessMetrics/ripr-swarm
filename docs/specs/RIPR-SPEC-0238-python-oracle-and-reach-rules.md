@@ -298,18 +298,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    message wrapped in text the pattern matches (the owner must be a
    module-level or class-level `def`; any other owner fails open), and only
    when no related test may rebind the class, since a rebound class can give
-   `str()` other text: its file assigns that attribute anywhere (top level,
-   `setUp` or the test, `subject.ValueError = Tagged`) or names a dynamic
-   namespace writer (`setattr`, `patch`, `sys.modules`, ...); the test carries
-   a `patch` decorator; or its body or a requested fixture writes the class,
-   read by the same code-token and assignment-target owners as the file facts
-   (an attribute assignment to the class name, or a call to a dynamic
-   namespace writer such as `setattr`, `patch`, `patch.object` or
-   `patch.multiple`). A regex literal `"ValueError"`, a read such as `alias =
-   builtins.ValueError`, a callee such as `dispatch` and a writer's name
-   inside a message string are not writes. An autouse
-   or `conftest.py` fixture the test does not request, a class decorator and a
-   computed name are not read. A wrapper
+   `str()` other text. Only syntactic writes count: the test's file assigns
+   that attribute anywhere (top level, `setUp` or the test,
+   `subject.ValueError = Tagged`); the test carries a `patch` decorator; or
+   its body or a requested fixture assigns the attribute or calls a writer
+   whose own arguments name the class (`setattr(subject, "ValueError", ...)`,
+   `monkeypatch.setattr("mod.ValueError", ...)`, `patch("mod.ValueError")`,
+   `patch.object(subject, "ValueError", ...)`, `patch.multiple(subject,
+   ValueError=...)`, `vars(subject)["ValueError"] = ...`). A regex literal
+   `"ValueError"`, a read such as `alias = builtins.ValueError`, a callee such
+   as `dispatch` and a writer's name used as a message string (`msg="patch"`)
+   are not writes. A writer call outside the test body and its requested
+   fixtures (at module level, in `setUp`, in an unrequested autouse or
+   `conftest.py` fixture), a class decorator and a computed name are not read. A wrapper
    outside the owner (a calling function or a decorator that re-raises the
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual can read `weakly_exposed`
