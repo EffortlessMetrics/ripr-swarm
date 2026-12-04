@@ -14,7 +14,9 @@ found, what discriminator is missing, and what test shape should be added.
 test.
 
 Finding selection is a prerequisite for both `context` and its `explain`
-sibling. A missing location-shaped selector such as `src/lib.rs:abc` or
+sibling. Both accept `--at <finding-id|file:line>`. `explain` also accepts the
+selector positionally, and `context` accepts `--finding` as an alias. Pass
+one selector per invocation. A missing location-shaped selector such as `src/lib.rs:abc` or
 `:::` should explain `file:line` syntax and a positive decimal line number.
 Syntax guidance follows unsuccessful selection; it must preserve exact-ID
 matching and location matching. A well-formed missing ID or
