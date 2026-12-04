@@ -8,7 +8,8 @@ use crate::output::review_comments_receipt::{
     CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM, REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
-    ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    ReviewCommentsPhaseTiming, ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    ReviewCommentsStepTiming,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -284,7 +285,6 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn oversized(&mut self, active_phase: &str, error: &str) {
-        self.close_phase(active_phase, false);
         self.close_phase(active_phase, false);
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
