@@ -33,6 +33,8 @@
 
 mod cross_crate_hop;
 mod cross_crate_path;
+pub(super) use cross_crate_path::public_path;
+mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
@@ -47,7 +49,10 @@ mod method_hop_tests;
 mod multi_caller_tests;
 #[cfg(test)]
 mod multi_site_tests;
+#[cfg(test)]
+mod receiver_shape_tests;
 mod receiver_value;
+pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
     is_receiver_cell, project_receiver_field, receiver_cell_value,
 };
@@ -239,6 +244,13 @@ pub(crate) struct HelperHop {
     /// import, a glob or `#[macro_use]`), so no bare macro in the caller
     /// is trusted to be transparent (#10351).
     pub(crate) transparent_macros_rebound: bool,
+    /// The audited macro crate roots (`tracing`, `log`, `anyhow`,
+    /// `serde_json`) the caller spells as a macro path root and whose file
+    /// names the registry crate by them (#10357), so `tracing::info!(..)` or
+    /// `serde_json::json!(..)` there is transparent when its arguments do not
+    /// mention the callee. Empty when the caller spells none or the proof
+    /// fails.
+    pub(crate) verified_macro_roots: Vec<&'static str>,
     /// The `.unwrap_or_else(<path>)` handler paths in the caller's body whose
     /// target is one workspace function that only diverges (#9638), so an
     /// `Ok` value passes through that unwrap unchanged. Resolved once at hop
@@ -759,7 +771,7 @@ pub(crate) fn direct_callers<'a>(
 }
 
 /// The bare type name of an inherent/trait impl self type, if any.
-fn impl_self_type(function: &FunctionSummary) -> Option<String> {
+pub(in crate::analysis) fn impl_self_type(function: &FunctionSummary) -> Option<String> {
     match &function.impl_context {
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => self_type
             .split('<')
@@ -784,6 +796,93 @@ enum MethodReceiver {
     Constructed(String),
 }
 
+/// Whether `receiver` ends in the whole word `self` (#15301): the word
+/// may follow any character that cannot continue a path or identifier
+/// (`=self`, `{self`, `,self`, `!self`, `&self`, `(self`, a space; any
+/// Unicode identifier-continue character joins the name), so
+/// `self.unit()` binds in `let r=self.unit()?;`. `self.field.m()`
+/// (receiver `self.field`), `x.self` and `myself` never match.
+fn receiver_ends_with_self(receiver: &str) -> bool {
+    let Some(before) = receiver.strip_suffix("self") else {
+        return false;
+    };
+    before.chars().next_back().is_none_or(|c| {
+        !(unicode_ident::is_xid_continue(c) || matches!(c, '_' | '.' | ':' | '$' | '#'))
+    })
+}
+
+/// A receiver expression that is exactly a constructed value of an
+/// upper-case type: its text ends with the constructor's closing bracket
+/// (`Parser::new(1)`, `Parser { .. }`). A receiver ending in a variable
+/// (`check(Parser::new(1), p.parse())`, where `p` is the actual
+/// receiver) never binds to an earlier constructed argument.
+fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
+    let (open_char, close_char) = match receiver.as_bytes().last() {
+        Some(b'}') => ('{', '}'),
+        Some(b')') => ('(', ')'),
+        _ => return None,
+    };
+    // Scan backward from that closing bracket only. An opener with no
+    // matching closer aborts the scan (fail closed) instead of
+    // underflowing `depth`.
+    let mut depth = 0usize;
+    let mut start = None;
+    for (at, ch) in receiver.char_indices().rev() {
+        if ch == close_char {
+            depth += 1;
+        } else if ch == open_char {
+            let next = depth.checked_sub(1)?;
+            depth = next;
+            if depth == 0 {
+                start = Some(at);
+                break;
+            }
+        }
+    }
+    let head = receiver[..start?].trim_end();
+    let ty = head
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .next()
+        .unwrap_or("")
+        .split("::")
+        .next()
+        .unwrap_or("");
+    (!ty.is_empty()
+        && ty
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+    .then(|| MethodReceiver::Constructed(ty.to_string()))
+}
+
+/// The receiver of a rustfmt-chained method call whose line starts with
+/// `.callee(` (#15301): `Parser {\n    n,\n}\n.parse()`. The receiver text
+/// is the caller body before the call line, and only a constructed value
+/// binds (a variable or call-result receiver stays unbound). `None` when
+/// the line is not exactly that shape or the body does not line up with
+/// the call fact.
+fn own_line_method_site(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+) -> Option<(usize, MethodReceiver)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&call.text);
+    let dot = masked.find(&format!(".{callee_name}("))?;
+    if !masked[..dot].trim().is_empty() {
+        return None;
+    }
+    let paren = dot + callee_name.len() + 1;
+    let index = call.line.checked_sub(caller.start_line)?;
+    let lines: Vec<&str> = caller.body.lines().collect();
+    if lines.get(index)?.trim() != call.text.trim() {
+        return None;
+    }
+    let before = lines[..index].join("\n");
+    let receiver = crate::analysis::extract::mask_comments_and_strings(&before);
+    let constructed = constructed_receiver(receiver.trim_end())?;
+    Some((paren, constructed))
+}
+
 /// The receiver of the first `.<callee>(` occurrence in `text`, with the
 /// byte index of its argument-list paren.
 fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodReceiver)> {
@@ -794,58 +893,11 @@ fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodRecei
         let dot = search + relative;
         let paren = dot + needle.len() - 1;
         let receiver = masked[..dot].trim_end();
-        if receiver == "self" || receiver.ends_with(" self") || receiver.ends_with("(self") {
+        if receiver_ends_with_self(receiver) {
             return Some((paren, MethodReceiver::SelfReceiver));
         }
-        // A constructed receiver is only the expression the method is
-        // called on, so the trimmed receiver text must end with that
-        // expression's closing bracket (`Parser::new(1).parse()`,
-        // `Parser { .. }.parse()`). A receiver ending in a variable
-        // (`check(Parser::new(1), p.parse())`, where `p` is the actual
-        // receiver) never binds to an earlier constructed argument.
-        let brackets = match receiver.as_bytes().last() {
-            Some(b'}') => Some(('{', '}')),
-            Some(b')') => Some(('(', ')')),
-            _ => None,
-        };
-        if let Some((open_char, close_char)) = brackets {
-            // Scan backward from that closing bracket only. An opener
-            // with no matching closer aborts the scan (fail closed)
-            // instead of underflowing `depth`.
-            let mut depth = 0usize;
-            let mut start = None;
-            for (at, ch) in receiver.char_indices().rev() {
-                if ch == close_char {
-                    depth += 1;
-                } else if ch == open_char {
-                    let Some(next) = depth.checked_sub(1) else {
-                        break;
-                    };
-                    depth = next;
-                    if depth == 0 {
-                        start = Some(at);
-                        break;
-                    }
-                }
-            }
-            if let Some(start) = start {
-                let head = receiver[..start].trim_end();
-                let ty = head
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-                    .next()
-                    .unwrap_or("")
-                    .split("::")
-                    .next()
-                    .unwrap_or("");
-                if !ty.is_empty()
-                    && ty
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
-                {
-                    return Some((paren, MethodReceiver::Constructed(ty.to_string())));
-                }
-            }
+        if let Some(constructed) = constructed_receiver(receiver) {
+            return Some((paren, constructed));
         }
         search = dot + 1;
     }
@@ -909,7 +961,9 @@ pub(crate) fn call_sites(
         // on a value constructed from the callee's type, binds by impl
         // identity. Any other receiver stays unbound (fail closed).
         let Some(callee) = callee else { continue };
-        let Some((paren, receiver)) = method_call_site(&call.text, callee_name) else {
+        let Some((paren, receiver)) = method_call_site(&call.text, callee_name)
+            .or_else(|| own_line_method_site(caller, call, callee_name))
+        else {
             continue;
         };
         if !method_site_binds(caller, callee, &receiver) {
@@ -1109,6 +1163,7 @@ pub(crate) fn resolve_chain(
             module_qualified: false,
             crate_qualifier: None,
             transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+            verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
             diverging_handlers: diverging_handlers(caller, callee_name, index),
         };
         return extend_chain(hop, callee_name, index, workspace_complete, visited);
@@ -1320,6 +1375,7 @@ fn chain_through_caller(
         module_qualified: false,
         crate_qualifier: None,
         transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
     extend_chain(hop, callee_name, index, workspace_complete, visited)
@@ -1347,14 +1403,26 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// (`expected.to_string()`) is not a caller: a method call can never resolve
 /// to a free function, so it neither binds nor makes the callee multi-caller.
 /// A callee whose container is not established keeps every caller.
+///
+/// #15932: a function in an integration-test crate is not a caller of a
+/// callee its crate does not export either. Its call of the name runs
+/// another function (`std::thread::sleep` beside a crate-private `sleep`),
+/// so it neither binds nor makes the callee multi-caller.
+///
+/// #16078: a test whose every call of the name is spelled through another
+/// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
+/// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
-    let callee_is_free = index
+    let callee = index
         .functions()
         .iter()
-        .find(|function| function.name == callee_name)
-        .is_some_and(|function| {
-            function.item.container == crate::analysis::facts::FunctionContainer::Free
-        });
+        .find(|function| function.name == callee_name);
+    let callee_is_free = callee.is_some_and(|function| {
+        function.item.container == crate::analysis::facts::FunctionContainer::Free
+    });
+    let callee_is_crate_private = std::cell::OnceCell::new();
+    // One pass over the tests, taken only when a free callee has a caller.
+    let tests_by_site = std::cell::OnceCell::new();
     direct_callers(callee_name, index)
         .into_iter()
         .filter(|caller| {
@@ -1364,6 +1432,35 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
                     .iter()
                     .filter(|call| call.name == callee_name)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
+        })
+        .filter(|caller| {
+            !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
+                && *callee_is_crate_private.get_or_init(|| {
+                    callee.is_some_and(|callee| {
+                        super::call_identity::owner_is_private_to_its_crate(index, callee)
+                    })
+                }))
+        })
+        .filter(|caller| {
+            !callee.is_some_and(|callee| {
+                callee_is_free
+                    && tests_by_site
+                        .get_or_init(|| {
+                            index
+                                .tests()
+                                .iter()
+                                .map(|test| {
+                                    ((test.file.as_path(), test.start_line, &*test.name), test)
+                                })
+                                .collect::<std::collections::HashMap<_, _>>()
+                        })
+                        .get(&(caller.file.as_path(), caller.start_line, &*caller.name))
+                        .is_some_and(|test| {
+                            super::call_identity::test_calls_only_name_other_crates(
+                                index, callee, test,
+                            )
+                        })
+            })
         })
         .collect()
 }
@@ -1464,7 +1561,7 @@ pub(crate) fn test_calls_method_entry(
 /// `String`, an iterator, a parameter or field) never relates the test: a
 /// method name alone is not type identity. Reads the owner-pin receiver
 /// reader, which also refuses a foreign or aliased import of the type.
-fn receivers_are_entry_type(
+pub(in crate::analysis) fn receivers_are_entry_type(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
@@ -1692,6 +1789,7 @@ fn method_hop(caller: &FunctionSummary, callee_name: &str, index: &RustIndex) ->
         module_qualified: false,
         crate_qualifier: None,
         transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     })
 }
@@ -2942,7 +3040,7 @@ fn hops_carry_owner_string_data(owner_name: &str, hops: &[HelperHop], index: &Ru
                 && format_placeholders_are_plain(&hop.caller.body)
                 && carried_value_stays_injective(&hop.caller.body, &callee.name)
                 && !caller_rebinds_parameter(&hop.caller.body, &callee.name)
-                && !caller_invokes_opaque_macro(&hop.caller.body, hop.transparent_macros_rebound)
+                && !hop_invokes_opaque_macro(hop, &callee.name)
         })
 }
 
@@ -3438,7 +3536,7 @@ fn hops_forward_owner_result_with(
                 // must not forward through a wrapper (`caller_rebinds_parameter`
                 // covers `let`/match only).
                 && !caller_body_rebinds_free_callee_name(&hop.caller.body, callee)
-                && !caller_invokes_opaque_macro(&hop.caller.body, hop.transparent_macros_rebound)
+                && !hop_invokes_opaque_macro(hop, callee)
                 && hop.arguments.iter().all(|argument| {
                     !is_identifier(argument.trim())
                         || !caller_rebinds_parameter(&hop.caller.body, argument.trim())
@@ -3452,6 +3550,8 @@ fn hops_forward_owner_result_with(
 /// change the forwarded value. Each is a parser-checked
 /// [`TRUSTED_MACRO_NAMES`](crate::analysis::syntax::TRUSTED_MACRO_NAMES)
 /// entry, so [`transparent_macro_name_rebound`] can establish its identity.
+/// The two non-standard names, `json` and `anyhow`, have the same
+/// parser-checked binding candidates and a verified drop-in import route.
 const TRANSPARENT_STD_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
@@ -3481,32 +3581,134 @@ const TRANSPARENT_STD_MACROS: &[&str] = &[
     "file",
     "line",
     "module_path",
+    // `env!` and `option_env!` expand to a literal read at compile time and
+    // evaluate no code. Both are trusted names, so the binding scan sees a
+    // local `macro_rules! env` or a foreign import of either (#10357).
+    "env",
+    "option_env",
+    // `include_str!` and `include_bytes!` expand to a literal read from a
+    // file at compile time; their argument is a path, never code. Both are
+    // trusted names (#14116), so the binding scan sees a rebinding (#10357).
+    "include_str",
+    "include_bytes",
+    // serde_json's `json!` builds a `Value` and has no `return`, `break`,
+    // `continue` or `?` of its own (the audit behind
+    // `AUDITED_VALUE_MACRO_VERSIONS`). It is not a standard macro: the
+    // binding scan exempts only a `use serde_json::json;` whose root the
+    // drop-in authority verifies at an audited locked version, and it
+    // reports any other import, glob, `#[macro_use]`, local definition or
+    // `serde_json` namespace alias as a rebinding (#10357).
+    "json",
+    // anyhow's `anyhow!` builds an `Error` from a message, format arguments
+    // or one error value, each evaluated once, with no `return`, `break`,
+    // `continue` or `?` of its own (audited for the same releases). The
+    // binding scan treats it like `json!`: only a verified
+    // `use anyhow::anyhow;` keeps it, and any other binding of `anyhow`, as a
+    // macro or as the crate's namespace, refuses it (#10357).
+    "anyhow",
+    // #16420: the leveled logging macros of an audited tracing or log
+    // release (see `audited_macro_roots`). The binding scan keeps a bare one
+    // only behind a verified `use tracing::info;` or `use log::warn;`, and
+    // the hop check also requires that its arguments do not mention the
+    // callee, since they run only when the level is enabled.
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
+];
+
+/// The [`TRANSPARENT_STD_MACROS`] names the binding scan reads only for a
+/// caller that invokes them bare, so that a rebinding of `env` or
+/// `include_str` elsewhere does not withhold credit from a wrapper that
+/// never reads it (#10357, #16388).
+const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
+    "env",
+    "option_env",
+    "include_str",
+    "include_bytes",
+    "json",
+    "anyhow",
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
 ];
 
 /// Whether any indexed file binds a [`TRANSPARENT_STD_MACROS`] name to
 /// something other than the standard macro, by the parser-backed binding
 /// scan the trusted-assertion reading uses. An out-of-line module counts as
 /// unresolved, which only withholds forwarding credit. A caller with no
-/// `!` invokes no macro, so the index scan is skipped for it.
+/// `!` invokes no macro, so the index scan is skipped for it. The
+/// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller
+/// invokes them bare; any rebinding found still refuses every bare macro.
 fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
-    caller_body.contains('!')
-        && index.files().iter().any(|(path, file)| {
-            if file.macro_candidates.as_deref().is_some_and(|candidates| {
-                TRANSPARENT_STD_MACROS
-                    .iter()
-                    .all(|name| !candidates.may_bind(name))
-            }) {
-                return false;
-            }
-            !crate::analysis::syntax::trusted_macro_binding_sites(
-                &file.source,
-                index.macro_scope_crates(),
-                TRANSPARENT_STD_MACROS,
-                &|_, _| false,
-                &|krate| index.drop_in_manifests.verified_root(path, krate),
-            )
-            .is_empty()
+    let names: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| {
+            // A body-scoped name joins only for a caller that invokes it
+            // bare, by the invocation reading the hop check uses: only a bare
+            // invocation reads the scan, and the word in a string or comment
+            // (`println!("anyhow error")`) or a qualified path invokes
+            // nothing the scan could rebind (#16388, #16420).
+            !BODY_SCOPED_TRANSPARENT_MACROS.contains(name) || invokes_bare_macro(caller_body, name)
         })
+        .collect();
+    if !caller_body.contains('!') {
+        return false;
+    }
+    let sites = |file: &crate::analysis::facts::FileData,
+                 path: &std::path::Path,
+                 requested: &[&str],
+                 context: &[&str]| {
+        crate::analysis::syntax::trusted_macro_binding_sites_in_context(
+            &file.source,
+            index.macro_scope_crates(),
+            requested,
+            context,
+            &|_, _| false,
+            &|krate| index.drop_in_manifests.verified_root(path, krate),
+        )
+    };
+    let may_bind_any = |file: &crate::analysis::facts::FileData, requested: &[&str]| {
+        file.macro_candidates
+            .as_deref()
+            .is_none_or(|candidates| requested.iter().any(|name| candidates.may_bind(name)))
+    };
+    // #16462: a transparent name the caller does not invoke still reads as
+    // its standard macro, so a verified `anyhow!(format!(..))` elsewhere is no
+    // `format` binding. That holds only while no indexed file binds the name:
+    // a parent module's `macro_rules!` reaches its out-of-line children, which
+    // a per-file scan cannot see. Those names, found once and only when the
+    // wider context changes a file's answer, stay opaque.
+    let extra: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !names.contains(name))
+        .collect();
+    let bound_anywhere = std::cell::OnceCell::new();
+    index.files().iter().any(|(path, file)| {
+        if !may_bind_any(&file, &names) || sites(&file, path, &names, &names).is_empty() {
+            return false;
+        }
+        let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
+            index
+                .files()
+                .iter()
+                .filter(|(_, other)| may_bind_any(other, &extra))
+                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
+                .map(|(name, _)| name)
+                .collect()
+        });
+        let context: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
+            .collect();
+        !sites(&file, path, &names, &context).is_empty()
+    })
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.
@@ -3525,6 +3727,7 @@ pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) 
             "debug_assert_ne",
             "vec",
         ],
+        None,
     )
 }
 
@@ -3535,10 +3738,32 @@ pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) 
 /// (`use crate as tracing;`) can route the path to an exported user macro,
 /// and ripr does not resolve path roots here (#10351).
 fn caller_invokes_opaque_macro(body: &str, transparent_macros_rebound: bool) -> bool {
-    macro_invocation_is_unestablished(body, transparent_macros_rebound, TRANSPARENT_STD_MACROS)
+    macro_invocation_is_unestablished(
+        body,
+        transparent_macros_rebound,
+        TRANSPARENT_STD_MACROS,
+        None,
+    )
 }
 
-fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted: &[&str]) -> bool {
+/// [`caller_invokes_opaque_macro`] for a hop: an audited macro under one of
+/// the hop's verified roots (`tracing::info!(..)`, `anyhow::anyhow!(..)`) is
+/// transparent when its arguments do not mention `callee` (#10357).
+fn hop_invokes_opaque_macro(hop: &HelperHop, callee: &str) -> bool {
+    macro_invocation_is_unestablished(
+        &hop.caller.body,
+        hop.transparent_macros_rebound,
+        TRANSPARENT_STD_MACROS,
+        Some((&hop.verified_macro_roots, callee)),
+    )
+}
+
+fn macro_invocation_is_unestablished(
+    body: &str,
+    macros_rebound: bool,
+    permitted: &[&str],
+    audited: Option<(&[&str], &str)>,
+) -> bool {
     // Expression keywords may precede a prefix `!` (`if !(a)`, `return !(b)`);
     // any other path before `!` and a delimiter is a macro path, even with
     // whitespace between (`bail ! (qty)` is valid Rust).
@@ -3553,6 +3778,15 @@ fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted
             return false;
         }
         let (segments, global) = macro_path_before(masked.get(..at).unwrap_or_default());
+        if let Some((roots, callee)) = audited
+            && !global
+            && audited_macro_roots::is_verified_audited_macro(&segments, roots)
+        {
+            let open = masked.get(at + 1..).map_or(0, |rest| {
+                at + 1 + (rest.len() - rest.trim_start_matches(is_rust_whitespace).len())
+            });
+            return audited_macro_roots::arguments_mention(&masked, open, callee);
+        }
         let [name] = segments.as_slice() else {
             // No path is no macro; a qualified path (`dep :: r#println!`,
             // `::m!`) may name any crate's macro, so it is opaque.
@@ -3564,7 +3798,39 @@ fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted
         if PREFIX_KEYWORDS.contains(name) {
             return false;
         }
-        macros_rebound || !permitted.contains(&name.trim_start_matches("r#"))
+        let bare = name.trim_start_matches("r#");
+        if audited_macro_roots::LEVELED_LOGGING_MACROS.contains(&bare) {
+            // #16420: a bare logging macro is the audited one only behind a
+            // verified import (the rebinding scan), and only when the helper
+            // call is not in arguments that run when the level is enabled.
+            let Some((_, callee)) = audited else {
+                return true;
+            };
+            let open = masked.get(at + 1..).map_or(0, |rest| {
+                at + 1 + (rest.len() - rest.trim_start_matches(is_rust_whitespace).len())
+            });
+            return macros_rebound
+                || !permitted.contains(&bare)
+                || audited_macro_roots::arguments_mention(&masked, open, callee);
+        }
+        macros_rebound || !permitted.contains(&bare)
+    })
+}
+
+/// Whether `body` invokes `name` as a bare macro (`info!(..)`, `r#info!`),
+/// by the invocation reading [`macro_invocation_is_unestablished`] uses.
+fn invokes_bare_macro(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
+    masked.match_indices('!').any(|(at, _)| {
+        let is_invocation = masked.get(at + 1..).is_some_and(|rest| {
+            rest.trim_start_matches(is_rust_whitespace)
+                .starts_with(['(', '[', '{'])
+        });
+        if !is_invocation {
+            return false;
+        }
+        let (segments, global) = macro_path_before(masked.get(..at).unwrap_or_default());
+        !global && matches!(segments.as_slice(), [only] if only.trim_start_matches("r#") == name)
     })
 }
 
@@ -4397,7 +4663,11 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
     // `{` or a top-level `,`, cut at a top-level `if` guard. A guard only
     // reads the parameter (`n if n > qty =>`); the pattern before it can
     // bind it (`Some(qty) if .. =>`, `Foo { qty } =>`).
-    for (at, _) in inner.match_indices("=>") {
+    let parsed_arms = match_arm_patterns_bind(body, parameter);
+    if parsed_arms == Some(true) {
+        return true;
+    }
+    for (at, _) in inner.match_indices("=>").filter(|_| parsed_arms.is_none()) {
         let start = match_arm_start(&inner[..at]);
         let arm = &inner[start..at];
         // A comma-less block arm before this one (`None => if f { 1 } else
@@ -4426,6 +4696,67 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
         }
     }
     false
+}
+
+/// Parser-backed match-arm reading (#10357 item 4): `Some(binds)` when
+/// `body` parses cleanly and no macro call's tokens hold a `=>` the parser
+/// cannot read as an arm, `None` otherwise (the lexical scan then decides).
+/// An arm binds the parameter when its pattern, not its guard or its body,
+/// holds an identifier pattern of that name, so a comma-less block arm that
+/// only reads the parameter (`0 => { qty + 1 }`) no longer refuses the arms
+/// after it.
+fn match_arm_patterns_bind(body: &str, parameter: &str) -> Option<bool> {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast::{self, HasName};
+    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
+    let root = parse.tree();
+    // A pattern macro (`bind!(qty) =>`) can bind any name once expanded.
+    let pattern_macro = root
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroPat::can_cast(node.kind()));
+    let opaque_arms = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .any(|tree| token_tree_holds_arrow(&tree));
+    if pattern_macro || opaque_arms {
+        return None;
+    }
+    let parameter = parameter.trim_start_matches("r#");
+    Some(
+        root.syntax()
+            .descendants()
+            .filter_map(ast::MatchArm::cast)
+            .filter_map(|arm| arm.pat())
+            .any(|pat| {
+                pat.syntax()
+                    .descendants()
+                    .filter_map(ast::IdentPat::cast)
+                    .filter_map(|ident| ident.name())
+                    .any(|name| name.text().trim_start_matches("r#") == parameter)
+            }),
+    )
+}
+
+/// Whether a macro call's tokens hold `=>` punctuation (one token, or `=`
+/// directly followed by `>`). String literals and comments are single
+/// tokens, so a log message such as `"qty => {qty}"` holds no arrow.
+fn token_tree_holds_arrow(tree: &ra_ap_syntax::ast::TokenTree) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, T};
+    let tokens: Vec<_> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .collect();
+    tokens.iter().enumerate().any(|(at, token)| {
+        token.kind() == T![=>]
+            || (token.kind() == T![=]
+                && tokens
+                    .get(at + 1)
+                    .is_some_and(|next| next.kind() == SyntaxKind::R_ANGLE))
+    })
 }
 
 /// Where the match arm ending at the end of `before` starts: after the
@@ -4530,1894 +4861,4 @@ fn contains_word(text: &str, word: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::FunctionSourceRole;
-    use crate::analysis::facts::{CallFact, FileFacts, FunctionImplContext, FunctionSummary};
-    use crate::domain::{RelationReason, SymbolId};
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    fn test_summary_calling(name: &str, text: &str) -> crate::analysis::facts::TestSummary {
-        crate::analysis::facts::TestSummary {
-            name: "calls".to_string(),
-            file: PathBuf::from("tests/chain.rs"),
-            start_line: 1,
-            end_line: 3,
-            body: text.into(),
-            calls: vec![CallFact {
-                name: name.to_string(),
-                line: 2,
-                text: text.to_string().into(),
-            }]
-            .into(),
-            assertions: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            generated: None,
-        }
-    }
-
-    fn function(file: &str, name: &str, calls: &[(&str, &str)]) -> FunctionSummary {
-        FunctionSummary {
-            id: SymbolId(format!("{file}::{name}")),
-            name: name.to_string(),
-            file: PathBuf::from(file),
-            start_line: 1,
-            end_line: 3,
-            body: format!("pub fn {name}(input: &str) -> bool {{ true }}").into(),
-            calls: calls
-                .iter()
-                .map(|(callee, text)| CallFact {
-                    line: 2,
-                    name: callee.to_string(),
-                    text: text.to_string().into(),
-                })
-                .collect(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    fn index(functions: Vec<FunctionSummary>) -> RustIndex {
-        index_with_tests(functions, Vec::new())
-    }
-
-    fn index_with_tests(
-        functions: Vec<FunctionSummary>,
-        tests: Vec<crate::analysis::facts::TestSummary>,
-    ) -> RustIndex {
-        RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            functions,
-            tests,
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn one_hop_chain_resolves_with_arguments() -> Result<(), String> {
-        let owner = function("src/lib.rs", "is_word_start", &[]);
-        let caller = function(
-            "src/lib.rs",
-            "classify",
-            &[("is_word_start", "is_word_start(input, 0)")],
-        );
-        let idx = index(vec![owner, caller]);
-        let chain = resolve_chain("is_word_start", &idx, true, &[]);
-        if chain.hops.is_empty() {
-            return Err(format!(
-                "expected a resolved hop, stopped: {:?}",
-                chain.stop_above
-            ));
-        }
-        assert_eq!(chain.hops[0].caller.name, "classify");
-        assert_eq!(
-            chain.hops[0].arguments,
-            vec!["input".to_string(), "0".to_string()]
-        );
-        assert_eq!(chain.entry_name(), Some("classify"));
-        Ok(())
-    }
-
-    #[test]
-    fn non_unique_callee_stops_by_name() -> Result<(), String> {
-        let a = function("src/a.rs", "helper", &[]);
-        let b = function("src/b.rs", "helper", &[]);
-        let idx = index(vec![a, b]);
-        let chain = resolve_chain("helper", &idx, true, &[]);
-        assert!(chain.hops.is_empty());
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("helper"));
-        assert!(
-            chain
-                .stop_above
-                .as_ref()
-                .is_some_and(|edge| edge.contains("not a unique function"))
-        );
-        Ok(())
-    }
-
-    // #9086: the memoized import answer is keyed by the name and the package
-    // names as well as the source, so one source asked under two names or two
-    // package sets inside a run scope gets each its own answer.
-    #[test]
-    fn scoped_import_answers_are_keyed_by_name_and_package_names() {
-        let source = "use serde::parse;\nfn t() { parse(); other(); }\n";
-        let mut foreign = index_with_tests(vec![], vec![]);
-        foreign.package_names = std::collections::BTreeSet::new();
-        let mut own = index_with_tests(vec![], vec![]);
-        own.package_names = ["serde".to_string()].into_iter().collect();
-        let ask = |index: &RustIndex, name: &str| source_imports_foreign_entry(index, source, name);
-        let unscoped = [
-            ask(&foreign, "parse"),
-            ask(&foreign, "other"),
-            ask(&own, "parse"),
-            ask(&own, "other"),
-        ];
-        assert_eq!(unscoped, [true, false, false, false]);
-        let _scope = crate::analysis::syntax::run_memo::enter();
-        // Two passes: the second is served from the scope.
-        for _ in 0..2 {
-            let scoped = [
-                ask(&foreign, "parse"),
-                ask(&foreign, "other"),
-                ask(&own, "parse"),
-                ask(&own, "other"),
-            ];
-            assert_eq!(scoped, unscoped);
-        }
-    }
-
-    // #9086: inside a scope the same (source, name, package names) query scans
-    // the source once. #11738: so does every other name or package set, since
-    // one scan of a source's macro sites answers all of them; a diff that
-    // changes many functions of one file asks about a new name per function.
-    #[test]
-    fn scoped_import_answer_scans_once_per_source() {
-        // #9217: `macro_may_define_item_named` skips `MacroSites::scan` when
-        // the source has no `!`. Keep a bang so this pin still measures
-        // scan-once-per-distinct-query, not the skip. The unused
-        // `macro_rules!` does not rebind `parse` or `other`.
-        let source = concat!(
-            "macro_rules! unused { () => {}; }\n",
-            "fn parse(x: u8) -> u8 { x }\n",
-            "fn t() { parse(1); other(2); }\n",
-        );
-        let plain = index_with_tests(vec![], vec![]);
-        let mut with_package = index_with_tests(vec![], vec![]);
-        with_package.package_names = ["serde".to_string()].into_iter().collect();
-        let scans = || super::super::macro_item_names::SCAN_COUNT.with(|count| count.get());
-        let scope = crate::analysis::syntax::run_memo::enter();
-        super::super::macro_item_names::SCAN_COUNT.with(|count| count.set(0));
-        let first = source_imports_foreign_entry(&plain, source, "parse");
-        assert_eq!(scans(), 1, "the first ask scans the source");
-        let second = source_imports_foreign_entry(&plain, source, "parse");
-        assert_eq!(first, second);
-        assert_eq!(scans(), 1, "the repeated ask is served from the scope");
-        let other = source_imports_foreign_entry(&plain, source, "other");
-        assert_eq!(scans(), 1, "another name reads the same scan");
-        let packaged = source_imports_foreign_entry(&with_package, source, "parse");
-        assert_eq!(scans(), 1, "another package set reads the same scan");
-        let edited = format!("{source}fn later() {{}}\n");
-        source_imports_foreign_entry(&plain, &edited, "parse");
-        assert_eq!(scans(), 2, "another source is a new scan");
-        drop(scope);
-        // The memoized answers are the unscoped ones, and nothing is kept
-        // once the scope ends.
-        super::super::macro_item_names::SCAN_COUNT.with(|count| count.set(0));
-        assert_eq!(source_imports_foreign_entry(&plain, source, "parse"), first);
-        assert_eq!(source_imports_foreign_entry(&plain, source, "other"), other);
-        assert_eq!(
-            source_imports_foreign_entry(&with_package, source, "parse"),
-            packaged
-        );
-        assert_eq!(scans(), 3, "outside a scope every ask scans");
-    }
-
-    // #7080: tests that call the ambiguous name enter the refused chain;
-    // tests that only call a unique wrapper of it do not.
-    #[test]
-    fn uniqueness_stop_names_the_ambiguous_entry_tests_call() {
-        let owner = function("src/op.rs", "op", &[]);
-        let parse = function("src/parse.rs", "parse", &[("op", "op(bytes)")]);
-        let twin = function("src/other.rs", "parse", &[]);
-        let with_test = |call: &str, text: &str| {
-            let mut test = test_summary_calling(call, text);
-            test.name = format!("calls_{call}");
-            test
-        };
-        let calling_parse = index_with_tests(
-            vec![owner.clone(), parse.clone(), twin.clone()],
-            vec![with_test("parse", "parse(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_parse, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_parse),
-            Some("parse")
-        );
-
-        let from_str = function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        let from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        let calling_from_str = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                from_str,
-                from_str_twin,
-            ],
-            vec![with_test("from_str", "VersionReq::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_from_str, true, &[]);
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("parse"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_from_str),
-            Some("from_str")
-        );
-
-        let outer = function("src/lib.rs", "outer", &[("inner", "internal::inner(a, b)")]);
-        let inner = function("src/internal.rs", "inner", &[]);
-        let inner_twin = function("src/lib.rs", "inner", &[]);
-        let calling_outer = index_with_tests(
-            vec![inner, inner_twin, outer],
-            vec![with_test("outer", "outer(10, 3)")],
-        );
-        let chain = resolve_chain("inner", &calling_outer, true, &[]);
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("inner"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_outer),
-            None,
-            "a unique wrapper of a non-unique helper is not an ambiguous entry"
-        );
-
-        let calling_receiver = index_with_tests(
-            vec![owner.clone(), parse.clone(), twin.clone()],
-            vec![with_test("parse", "req.parse()")],
-        );
-        let chain = resolve_chain("op", &calling_receiver, true, &[]);
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("parse"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_receiver),
-            None,
-            "a receiver call of the same name is not the ambiguous entry"
-        );
-        let calling_raw_receiver = index_with_tests(
-            vec![owner.clone(), parse.clone(), twin.clone()],
-            vec![with_test("parse", r#"req.r#parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_raw_receiver, true, &[]);
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("parse"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_raw_receiver),
-            None,
-            "a raw-identifier receiver of the same name is not the ambiguous entry"
-        );
-        let mut raw_foreign_parse = parse.clone();
-        raw_foreign_parse.impl_context = FunctionImplContext::Free;
-        let mut raw_foreign_twin = twin.clone();
-        raw_foreign_twin.impl_context = FunctionImplContext::Free;
-        let calling_raw_foreign = index_with_tests(
-            vec![owner.clone(), raw_foreign_parse, raw_foreign_twin],
-            vec![with_test("parse", r#"foreign::r#parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_raw_foreign, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_raw_foreign),
-            None,
-            "a raw-identifier foreign path is not a free-function entry"
-        );
-        let calling_bare_raw = index_with_tests(
-            vec![owner.clone(), parse.clone(), twin.clone()],
-            vec![with_test("parse", r#"r#parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_bare_raw, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_bare_raw),
-            Some("parse"),
-            "bare r#parse is still the ambiguous entry"
-        );
-        assert!(test_call_invokes_named_entry(
-            "Version::parse(\">=1.0\")",
-            "parse"
-        ));
-        assert!(test_call_invokes_named_entry(r#"parse (">=1.0")"#, "parse"));
-        assert!(test_call_invokes_named_entry(
-            r#"parse::<&str>(">=1.0")"#,
-            "parse"
-        ));
-        assert!(test_call_invokes_named_entry(
-            "Version::parse::<&str>(v)",
-            "parse"
-        ));
-        assert!(!test_call_invokes_named_entry("req.parse()", "parse"));
-        assert!(test_call_invokes_named_entry(
-            r#"match parse(">=1.0") { _ => {} }"#,
-            "parse"
-        ));
-        assert!(
-            !test_call_invokes_named_entry("fn parse() {}", "parse"),
-            "a fn item is not a free-function entry"
-        );
-        assert!(
-            !test_call_invokes_named_entry("pub(crate) async fn parse() {}", "parse"),
-            "a qualified fn item is not a free-function entry"
-        );
-        assert!(test_call_invokes_named_entry("return parse(x)", "parse"));
-        assert!(test_call_invokes_named_entry(
-            "if parse(x).is_err()",
-            "parse"
-        ));
-        assert!(test_call_invokes_named_entry("::parse(\">=1.0\")", "parse"));
-        assert!(test_call_invokes_named_entry(
-            "foreign::Parser::<u8>::parse(value)",
-            "parse"
-        ));
-        assert!(
-            !test_call_invokes_named_entry("req. parse()", "parse"),
-            "whitespace after a receiver dot is still a receiver call"
-        );
-        assert!(
-            !test_call_invokes_named_entry(r#"req.r#parse(">=1.0")"#, "parse"),
-            "a raw-identifier receiver is still a receiver call (#7270)"
-        );
-        assert!(
-            test_call_invokes_named_entry(r#"r#parse(">=1.0")"#, "parse"),
-            "bare r#parse is the same identifier as parse (#7270 / #7080)"
-        );
-        assert!(
-            !test_call_invokes_named_entry("fn r#parse() {}", "parse"),
-            "fn r#parse is still an item, not a free-function entry"
-        );
-        assert!(
-            !test_call_invokes_named_entry(
-                r#"req.parse(); assert_eq!(message, "parse(")"#,
-                "parse"
-            ),
-            "a string occurrence of parse( is not the free-function entry"
-        );
-        assert!(
-            !test_call_invokes_named_entry("req.parse(); // parse(", "parse"),
-            "a comment occurrence of parse( is not the free-function entry"
-        );
-
-        let receiver_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "req.parse()")]);
-        let from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        let calling_from_str_receiver = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                receiver_from_str,
-                from_str_twin,
-            ],
-            vec![with_test("from_str", "VersionReq::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_from_str_receiver, true, &[]);
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("parse"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_from_str_receiver),
-            None,
-            "a non-unique wrapper that only receiver-calls the helper is not an entry"
-        );
-
-        let mut workspace_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        workspace_from_str.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let mut workspace_from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        workspace_from_str_twin.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let calling_foreign = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                workspace_from_str,
-                workspace_from_str_twin,
-            ],
-            vec![with_test("from_str", "serde_json::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_foreign, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_foreign),
-            None,
-            "an unrelated qualified from_str is not the workspace entry"
-        );
-
-        let foreign_wrapper = function(
-            "src/from_str.rs",
-            "from_str",
-            &[("parse", "serde_json::parse(text)")],
-        );
-        let mut parse_free = parse.clone();
-        parse_free.impl_context = FunctionImplContext::Free;
-        let mut twin_free = twin.clone();
-        twin_free.impl_context = FunctionImplContext::Free;
-        let from_str_twin_foreign = function("src/other_from_str.rs", "from_str", &[]);
-        let calling_foreign_wrapper = index_with_tests(
-            vec![
-                owner.clone(),
-                parse_free,
-                twin_free,
-                foreign_wrapper,
-                from_str_twin_foreign,
-            ],
-            vec![with_test("from_str", "VersionReq::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_foreign_wrapper, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_foreign_wrapper),
-            None,
-            "a wrapper that only foreign-qualifies parse is not an entry"
-        );
-
-        let mut local_wrapper =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        local_wrapper.nested_fn_names = vec!["parse".to_string()].into();
-        let from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        let calling_local_wrapper = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                local_wrapper,
-                from_str_twin,
-            ],
-            vec![with_test("from_str", "VersionReq::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_local_wrapper, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_local_wrapper),
-            None,
-            "a wrapper-local parse binding is not the refused helper"
-        );
-
-        let mut fallback = with_test("parse", "parse(\">=1.0\")");
-        fallback.file = PathBuf::from("tests/fallback.rs");
-        fallback.body = "fn parse() {}\nparse(\">=1.0\")".into();
-        fallback.calls[0].line = 2;
-        let calling_fallback = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            functions: vec![owner.clone(), parse.clone(), twin.clone()],
-            tests: vec![fallback],
-            files: BTreeMap::from([(
-                PathBuf::from("tests/fallback.rs"),
-                FileFacts {
-                    path: PathBuf::from("tests/fallback.rs"),
-                    source: "fn parse() {}\nparse(\">=1.0\")".into(),
-                    used_lexical_fallback: true,
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        let chain = resolve_chain("op", &calling_fallback, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_fallback),
-            None,
-            "a lexical-fallback local fn parse is not the workspace entry"
-        );
-
-        let mut imported = with_test("from_str", "from_str(\">=1.0\")");
-        imported.body = "use serde_json::from_str;\nfrom_str(\">=1.0\")".into();
-        let calling_imported = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]),
-                function("src/other_from_str.rs", "from_str", &[]),
-            ],
-            vec![imported],
-        );
-        let chain = resolve_chain("op", &calling_imported, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_imported),
-            None,
-            "a foreign import of from_str is not the workspace entry"
-        );
-
-        let mut imported_qualified = with_test("from_str", "VersionReq::from_str(\">=1.0\")");
-        imported_qualified.body =
-            "use serde_json::from_str;\nVersionReq::from_str(\">=1.0\")".into();
-        let mut workspace_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        workspace_from_str.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let mut workspace_from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        workspace_from_str_twin.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let calling_imported_qualified = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                workspace_from_str,
-                workspace_from_str_twin,
-            ],
-            vec![imported_qualified],
-        );
-        let chain = resolve_chain("op", &calling_imported_qualified, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_imported_qualified),
-            Some("from_str"),
-            "a foreign import does not shadow VersionReq::from_str"
-        );
-
-        let mut local_and_qualified = with_test("from_str", "VersionReq::from_str(\">=1.0\")");
-        local_and_qualified.nested_fn_names = vec!["from_str".to_string()].into();
-        let mut workspace_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        workspace_from_str.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let mut workspace_from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        workspace_from_str_twin.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let calling_local_and_qualified = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                workspace_from_str,
-                workspace_from_str_twin,
-            ],
-            vec![local_and_qualified],
-        );
-        let chain = resolve_chain("op", &calling_local_and_qualified, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_local_and_qualified),
-            Some("from_str"),
-            "a local from_str binding does not shadow VersionReq::from_str"
-        );
-
-        let mut wrapping_imported_parse =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        wrapping_imported_parse.body = "use serde_json::parse;\nparse(text)".into();
-        wrapping_imported_parse.impl_context = FunctionImplContext::Free;
-        let calling_wrapping_imported = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                wrapping_imported_parse,
-                function("src/other_from_str.rs", "from_str", &[]),
-            ],
-            vec![with_test("from_str", "from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_wrapping_imported, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_wrapping_imported),
-            None,
-            "a wrapper that imports foreign parse is not an extras entry"
-        );
-
-        let mut parse_free = parse.clone();
-        parse_free.impl_context = FunctionImplContext::Free;
-        let mut twin_free = twin.clone();
-        twin_free.impl_context = FunctionImplContext::Free;
-        let calling_generic = index_with_tests(
-            vec![owner.clone(), parse_free, twin_free],
-            vec![with_test("parse", "foreign::Parser::<u8>::parse(value)")],
-        );
-        let chain = resolve_chain("op", &calling_generic, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_generic),
-            None,
-            "a generic-qualified foreign parse is not a free-function entry"
-        );
-
-        let mut wrapping_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        wrapping_from_str.impl_context = FunctionImplContext::Free;
-        let mut associated_from_str = function("src/version_req.rs", "from_str", &[]);
-        associated_from_str.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let calling_associated_sibling = index_with_tests(
-            vec![
-                owner.clone(),
-                parse.clone(),
-                twin.clone(),
-                wrapping_from_str,
-                associated_from_str,
-            ],
-            vec![with_test("from_str", "VersionReq::from_str(\">=1.0\")")],
-        );
-        let chain = resolve_chain("op", &calling_associated_sibling, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_associated_sibling),
-            None,
-            "VersionReq::from_str must not credit a free from_str wrapper"
-        );
-
-        let mut workspace_from_str =
-            function("src/from_str.rs", "from_str", &[("parse", "parse(text)")]);
-        workspace_from_str.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        let mut workspace_from_str_twin = function("src/other_from_str.rs", "from_str", &[]);
-        workspace_from_str_twin.impl_context = FunctionImplContext::Impl {
-            self_type: "VersionReq".to_string(),
-        };
-        for text in [
-            r#"serde_json::from_str(a); VersionReq::from_str(b)"#,
-            r#"VersionReq::from_str(b); serde_json::from_str(a)"#,
-        ] {
-            let calling_same_line = index_with_tests(
-                vec![
-                    owner.clone(),
-                    parse.clone(),
-                    twin.clone(),
-                    workspace_from_str.clone(),
-                    workspace_from_str_twin.clone(),
-                ],
-                vec![with_test("from_str", text)],
-            );
-            let chain = resolve_chain("op", &calling_same_line, true, &[]);
-            assert_eq!(
-                ambiguous_helper_entry_called_by_tests(&chain, &calling_same_line),
-                Some("from_str"),
-                "a later workspace from_str on the same line still enters: {text}"
-            );
-        }
-
-        let mut free_parse = parse.clone();
-        free_parse.impl_context = FunctionImplContext::Free;
-        let mut free_twin = twin.clone();
-        free_twin.impl_context = FunctionImplContext::Free;
-        let calling_fn_item = index_with_tests(
-            vec![owner.clone(), free_parse, free_twin],
-            vec![with_test(
-                "parse",
-                "fn parse() { prop_assert_eq!(super::parse(1), 1); }",
-            )],
-        );
-        let chain = resolve_chain("op", &calling_fn_item, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_fn_item),
-            None,
-            "a fn item on CallFact.text is not a free-function entry"
-        );
-
-        let mut local_parse = with_test("parse", "parse(\">=1.0\")");
-        local_parse.nested_fn_names = vec!["parse".to_string()].into();
-        let calling_local = index_with_tests(vec![owner, parse, twin], vec![local_parse]);
-        let chain = resolve_chain("op", &calling_local, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_local),
-            None,
-            "a test-local fn parse is not the workspace entry"
-        );
-    }
-
-    // #7268: the uniqueness-stop name is `parse`, but the hop is `A::parse`.
-    // `B::parse` must not credit that hop; bare `parse(` and `A::parse(` still
-    // enter. Distinct Impl contexts establish the specific functions.
-    #[test]
-    fn uniqueness_stop_does_not_credit_qualified_sibling_of_the_hop() {
-        let owner = function("src/op.rs", "op", &[]);
-        let mut hop = function("src/a.rs", "parse", &[("op", "op(bytes)")]);
-        hop.impl_context = FunctionImplContext::Impl {
-            self_type: "A".to_string(),
-        };
-        let mut sibling = function("src/b.rs", "parse", &[]);
-        sibling.impl_context = FunctionImplContext::Impl {
-            self_type: "B".to_string(),
-        };
-        let with_test = |call: &str, text: &str| {
-            let mut test = test_summary_calling(call, text);
-            test.name = format!("calls_{call}");
-            test
-        };
-
-        let calling_sibling = index_with_tests(
-            vec![owner.clone(), hop.clone(), sibling.clone()],
-            vec![with_test("parse", r#"B::parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_sibling, true, &[]);
-        assert_eq!(
-            chain.hops.len(),
-            1,
-            "A::parse remains the unique caller of op"
-        );
-        assert_eq!(chain.hops[0].caller.name, "parse");
-        assert_eq!(uniqueness_refusal_callee(&chain), Some("parse"));
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_sibling),
-            None,
-            "B::parse must not credit the A::parse hop"
-        );
-
-        let calling_bare = index_with_tests(
-            vec![owner.clone(), hop.clone(), sibling.clone()],
-            vec![with_test("parse", r#"parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_bare, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_bare),
-            Some("parse"),
-            "bare parse( still enters the uniqueness-stop (#7080)"
-        );
-
-        let calling_hop = index_with_tests(
-            vec![owner, hop, sibling],
-            vec![with_test("parse", r#"A::parse(">=1.0")"#)],
-        );
-        let chain = resolve_chain("op", &calling_hop, true, &[]);
-        assert_eq!(
-            ambiguous_helper_entry_called_by_tests(&chain, &calling_hop),
-            Some("parse"),
-            "A::parse still enters the uniqueness-stop hop"
-        );
-    }
-
-    #[test]
-    fn incomplete_workspace_stops_by_name() -> Result<(), String> {
-        let owner = function("src/lib.rs", "helper", &[]);
-        let idx = index(vec![owner]);
-        let chain = resolve_chain("helper", &idx, false, &[]);
-        assert!(chain.hops.is_empty());
-        assert!(
-            chain
-                .stop_above
-                .as_ref()
-                .is_some_and(|edge| edge.contains("workspace-complete"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn recursion_stops_at_the_bound() -> Result<(), String> {
-        let a = function("src/a.rs", "a", &[("b", "b()")]);
-        let b = function("src/b.rs", "b", &[("a", "a()")]);
-        let idx = index(vec![a, b]);
-        let chain = resolve_chain("a", &idx, true, &[]);
-        assert!(
-            chain
-                .stop_above
-                .as_ref()
-                .is_some_and(|edge| edge.contains("recursion"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn multiple_callers_stop_the_binding() -> Result<(), String> {
-        let owner = function("src/lib.rs", "helper", &[]);
-        let first = function("src/lib.rs", "first", &[("helper", "helper()")]);
-        let second = function("src/lib.rs", "second", &[("helper", "helper()")]);
-        let idx = index(vec![owner, first, second]);
-        let chain = resolve_chain("helper", &idx, true, &[]);
-        assert!(chain.hops.is_empty());
-        assert!(
-            chain
-                .stop_above
-                .as_ref()
-                .is_some_and(|edge| edge.contains("2 callers"))
-        );
-        Ok(())
-    }
-
-    // #3296 review B1: a method call site (`word.validate()`) shares
-    // the callee's bare name but is not callee identity — it must
-    // never bind a hop.
-    #[test]
-    fn method_call_sites_never_bind() -> Result<(), String> {
-        assert!(!is_direct_call_site("word.validate()", "validate"));
-        assert!(!is_direct_call_site("internal::inner(a, b)", "inner"));
-        // #3713 review (splitter-occurrence thread): the shared
-        // occurrence rule looks past the shadowed `outer_inner(` prefix to
-        // the direct `inner(2)` site.
-        assert!(is_direct_call_site("outer_inner(inner(2))", "inner"));
-        assert!(is_direct_call_site(
-            "is_word_start(input, 0)",
-            "is_word_start"
-        ));
-        assert!(is_direct_call_site("let x = helper();", "helper"));
-        Ok(())
-    }
-
-    // #8633 Graphite review: the backward bracket scan in
-    // `method_call_site` must fail closed, never panic or bind a
-    // variable receiver to an earlier constructed argument.
-    #[test]
-    fn method_call_site_unmatched_opener_does_not_panic_or_bind() {
-        // Reverse scan reaches the unmatched `(` of `(y` at depth 0.
-        assert_eq!(method_call_site("Foo::new(1) + (y.total()", "total"), None);
-        assert_eq!(method_call_site("Foo::new(1) + (y.secs()", "secs"), None);
-    }
-
-    #[test]
-    fn method_call_site_variable_receiver_after_constructed_argument_does_not_bind() {
-        // The actual receiver is the variable `p`; the earlier
-        // `Parser::new(1)` argument must not earn Constructed credit.
-        assert_eq!(
-            method_call_site("check(Parser::new(1), p.total())", "total"),
-            None
-        );
-        assert_eq!(
-            method_call_site("check(Parser { n: 1 }, p.total())", "total"),
-            None
-        );
-    }
-
-    #[test]
-    fn method_call_site_genuine_constructed_receiver_still_binds() {
-        for (text, callee, ty) in [
-            ("Parser::new(1).total()", "total", "Parser"),
-            ("Parser { n: 1 }.total()", "total", "Parser"),
-            ("Parser::new(1).secs()", "secs", "Parser"),
-        ] {
-            assert!(
-                matches!(
-                    method_call_site(text, callee),
-                    Some((_, MethodReceiver::Constructed(ref found))) if found == ty
-                ),
-                "{text}"
-            );
-        }
-    }
-
-    fn one_hop_chain(caller_body: &str) -> HelperChain {
-        let mut caller = function("src/lib.rs", "wrapper", &[]);
-        caller.body = caller_body.to_string().into();
-        HelperChain {
-            hops: vec![HelperHop {
-                caller,
-                call_text: String::new(),
-                arguments: Vec::new(),
-                receiver: None,
-                through_macro: false,
-                multi_site: false,
-                module_qualified: false,
-                crate_qualifier: None,
-                transparent_macros_rebound: false,
-                diverging_handlers: Vec::new(),
-            }],
-            stop_above: None,
-        }
-    }
-
-    #[test]
-    fn method_entry_checks_only_the_prefix_the_test_enters() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "pub struct Pool {}\nimpl Pool {\n    pub fn grow(&mut self) -> usize { 1 }\n}\npub fn above() {}\n#[test]\nfn enters_lower() {\n    let mut pool = Pool {};\n    assert_eq!(pool.grow(), 1);\n}\n";
-        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            functions: facts.functions.clone(),
-            tests: facts.tests.clone(),
-            files: [(path, facts)].into_iter().collect(),
-            ..Default::default()
-        });
-        let hop = |name, module_qualified| -> Result<HelperHop, String> {
-            Ok(HelperHop {
-                caller: index
-                    .functions()
-                    .iter()
-                    .find(|item| item.name == name)
-                    .ok_or_else(|| format!("missing caller {name}"))?
-                    .clone(),
-                call_text: String::new(),
-                arguments: Vec::new(),
-                receiver: None,
-                through_macro: false,
-                multi_site: false,
-                module_qualified,
-                crate_qualifier: None,
-                transparent_macros_rebound: false,
-                diverging_handlers: Vec::new(),
-            })
-        };
-        // Exercise the entry consumer directly: production chain selection may
-        // prune an unused upper caller before this boundary is reached.
-        let mut chain = HelperChain {
-            hops: vec![hop("grow", false)?, hop("above", true)?],
-            stop_above: None,
-        };
-        let test = index.tests().iter().next().ok_or("missing test")?;
-        assert!(test_calls_method_entry(&index, test, &chain));
-        chain.hops[0].module_qualified = true;
-        assert!(!test_calls_method_entry(&index, test, &chain));
-        Ok(())
-    }
-
-    // #10284 review: keyword-prefixed negation is not a macro, while a
-    // user macro stays opaque with or without space before its `!`.
-    #[test]
-    fn opaque_macro_detection_separates_keywords_from_macro_paths() {
-        for body in [
-            "if !(a && b) { 1 } else { 0 }",
-            "return !(flag);",
-            "while !(done) {}",
-            "let same = a != b;",
-            "assert_eq!(a, b); write!(out, \"x\"); vec![1]",
-            "let s = \"bail!(x)\"; // bail!(x)",
-        ] {
-            assert!(!caller_invokes_opaque_macro(body, false), "{body}");
-        }
-        for body in [
-            "bail!(x);",
-            "bail ! (x);",
-            "bail !\n{ x };",
-            "crate::m::bail![x];",
-            // #10351 review: a bare logging name may be a crate's own
-            // early-returning macro, and a path root may be a crate alias
-            // (`use crate as tracing;`), so no path-qualified macro is
-            // trusted.
-            "info!(qty);",
-            "helpers::info!(qty);",
-            "tracing::info!(qty);",
-            "log::warn!(qty);",
-            "std::println!(\"x\");",
-            // #10351 review: spacing, comments and raw identifiers do not
-            // turn a qualified path into a bare trusted name.
-            "dep :: println!(qty);",
-            "dep::r#println!(qty);",
-            "dep /* c */ :: r#println ! (qty);",
-            "::println!(qty);",
-            // #10351 review: a non-ASCII identifier is one token, not its
-            // ASCII tail.
-            "éprintln!(qty);",
-            "r#éprintln!(qty);",
-            "dep::éprintln!(qty);",
-            // #10351 review: U+200E/U+200F are Rust whitespace, so they
-            // neither cut a qualified path nor hide an invocation.
-            "dep::\u{200E} println!(qty);",
-            "dep\u{200F}::println!(qty);",
-            "bail_at_ten!\u{200E}(qty);",
-            "bail_at_ten\u{200F}!(qty);",
-        ] {
-            assert!(caller_invokes_opaque_macro(body, false), "{body}");
-        }
-        // Once any file rebinds a standard name, no bare macro is trusted.
-        assert!(caller_invokes_opaque_macro("println!(\"x\");", true));
-        assert!(!caller_invokes_opaque_macro("let same = a != b;", true));
-        assert!(!caller_invokes_opaque_macro("r#println!(\"x\");", false));
-        assert_eq!(macro_path_before("x; éprintln"), (vec!["éprintln"], false));
-        assert_eq!(
-            macro_path_before("x; dep    :: r#m "),
-            (vec!["dep", "r#m"], false)
-        );
-        assert!(caller_invokes_opaque_macro("r#if!(x);", false));
-        assert_eq!(macro_path_before("x; :: m"), (vec!["m"], true));
-        assert_eq!(macro_path_before("let s = a"), (vec!["a"], false));
-        assert_eq!(macro_path_before("(a) "), (Vec::<&str>::new(), false));
-    }
-
-    // #10357 item 3: literal/bool std macros (`cfg!`, `line!`, …) expand with
-    // no `return`, but were missing from the transparent allowlist.
-    #[test]
-    fn transparent_std_macros_include_cfg_and_line_literals() -> Result<(), String> {
-        use crate::analysis::facts::OwnedRustIndex;
-        for body in [
-            "let _d = cfg!(debug_assertions); if is_bulk(qty) { 5 } else { 0 }",
-            "let _here = line!(); if is_bulk(qty) { 5 } else { 0 }",
-            "file!(); column!(); module_path!(); if is_bulk(qty) { 5 } else { 0 }",
-        ] {
-            assert!(
-                !caller_invokes_opaque_macro(body, false),
-                "expected transparent: {body}"
-            );
-        }
-        for body in [
-            "env!(\"X\"); if is_bulk(qty) { 5 } else { 0 }",
-            "core::cfg!(debug_assertions); if is_bulk(qty) { 5 } else { 0 }",
-            "std::line!(); if is_bulk(qty) { 5 } else { 0 }",
-        ] {
-            assert!(
-                caller_invokes_opaque_macro(body, false),
-                "expected opaque: {body}"
-            );
-        }
-        let path = PathBuf::from("src/lib.rs");
-        let source = "macro_rules! cfg { () => { true }; }\npub fn w(qty: u32) -> u32 { cfg!(); if qty > 1 { 5 } else { 0 } }\n";
-        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
-        let index = RustIndex::from_owned(OwnedRustIndex {
-            functions: facts.functions.clone(),
-            tests: facts.tests.clone(),
-            files: [(path, facts)].into_iter().collect(),
-            ..Default::default()
-        });
-        if !transparent_macro_name_rebound("cfg!();", &index) {
-            return Err(
-                "stop condition: rebinding scan must detect local macro_rules! cfg (#10357)"
-                    .to_string(),
-            );
-        }
-        assert!(
-            caller_invokes_opaque_macro("cfg!(); if is_bulk(qty) { 5 } else { 0 }", true),
-            "rebound cfg must stay opaque"
-        );
-        Ok(())
-    }
-
-    // #6694 / #6672: an exact oracle on the wrapper's result stands for the
-    // helper's result only when the wrapper hands that result to its return.
-    #[test]
-    fn chain_forwards_owner_result_accepts_tail_call_and_if_condition() {
-        for body in [
-            "pub fn capped_score(value: u32) -> u32 {\n    capped(value, 10)\n}",
-            "pub fn order_discount(qty: u32) -> u32 {\n    if is_bulk(qty) {\n        5\n    } else {\n        0\n    }\n}",
-            "pub fn order_discount(qty: u32) -> u32 {\n    // a comment; with a semicolon\n    if !is_bulk(qty) { 0 } else { 5 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    let _unused = 3;\n    capped(qty, 10)\n}",
-            // #10284 controls: unshadowed bare standard macros expand to no
-            // `return` of their own, and a `!=` is not a macro.
-            "pub fn w(qty: u32) -> u32 {\n    println!(\"{qty}\");\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    debug_assert!(qty != 0);\n    if !is_bulk(qty) { 0 } else { 5 }\n}",
-            // Controls for the value comparison: distinct values forward.
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { 05 } else { 6 }\n}",
-            "pub fn w(qty: u32) -> &str {\n    if is_bulk(qty) { \"b\" } else { \"a\" }\n}",
-        ] {
-            let callee = if body.contains("is_bulk") {
-                "is_bulk"
-            } else {
-                "capped"
-            };
-            assert!(
-                chain_forwards_owner_result(callee, &one_hop_chain(body)),
-                "{body}"
-            );
-        }
-    }
-
-    #[test]
-    fn chain_forwards_owner_result_refuses_shapes_that_drop_or_transform_the_result() {
-        for body in [
-            // discarded result
-            "pub fn w(qty: u32) -> u32 {\n    let _ = is_bulk(qty);\n    5\n}",
-            "pub fn w(qty: u32) -> u32 {\n    is_bulk(qty);\n    5\n}",
-            // let-bound result (not followed in V1)
-            "pub fn w(qty: u32) -> u32 {\n    let bulk = is_bulk(qty);\n    if bulk { 5 } else { 0 }\n}",
-            // the call sits in one branch, behind another condition
-            "pub fn w(qty: u32) -> bool {\n    if qty == 10 { true } else { is_bulk(qty) }\n}",
-            // equal branches never reveal the helper's result
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { 5 } else { 5 }\n}",
-            // #6780 review round 2: equal by value, distinct by text
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { 05 } else { 5 }\n}",
-            "pub fn w(qty: u32) -> &str {\n    if is_bulk(qty) { \"\\x61\" } else { \"a\" }\n}",
-            // compound condition
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) && qty > 99 { 5 } else { 0 }\n}",
-            // else-if chain
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { 5 } else if qty > 3 { 1 } else { 0 }\n}",
-            // arithmetic on the result
-            "pub fn w(qty: u32) -> bool {\n    is_bulk(qty) || true\n}",
-            // early exit before the tail
-            "pub fn w(qty: u32) -> bool {\n    if qty == 10 { return true; }\n    is_bulk(qty)\n}",
-            "pub fn w(qty: u32) -> Option<bool> {\n    let q = Some(qty)?;\n    Some(is_bulk(q))\n}",
-            // method call with the same name is not the hop
-            "pub fn w(qty: u32) -> bool {\n    self.is_bulk(qty)\n}",
-            // #10284: a local binding shadows the callee
-            "pub fn w(qty: u32) -> u32 {\n    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            // #10284: a user macro may hide an early `return`
-            "pub fn w(qty: u32) -> u32 {\n    bail_at_ten!(qty);\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    crate::bail![qty];\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    bail_at_ten ! (qty);\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-        ] {
-            assert!(
-                !chain_forwards_owner_result("is_bulk", &one_hop_chain(body)),
-                "{body}"
-            );
-        }
-        assert!(!chain_forwards_owner_result(
-            "is_bulk",
-            &HelperChain {
-                hops: Vec::new(),
-                stop_above: None,
-            }
-        ));
-    }
-
-    // #6780 review B1 / B3: rebinding the forwarded parameter or a computed
-    // branch value refuses forwarding.
-    #[test]
-    fn chain_forwards_owner_result_refuses_rebinding_and_computed_branches() {
-        let chain_with_args = |body: &str| {
-            let mut chain = one_hop_chain(body);
-            if let Some(hop) = chain.hops.first_mut() {
-                hop.arguments = vec!["qty".to_string()];
-            }
-            chain
-        };
-        assert!(chain_forwards_owner_result(
-            "is_bulk",
-            &chain_with_args(
-                "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { 5 } else { 0 }\n}"
-            )
-        ));
-        assert!(chain_forwards_owner_result(
-            "is_bulk",
-            &chain_with_args(
-                "pub fn w(qty: u32) -> u32 {\n    use std::collections::HashMap;\n    if is_bulk(qty) { 5 } else { 0 }\n}"
-            )
-        ));
-        for body in [
-            "pub fn w(qty: u32) -> u32 {\n    let qty = qty * 2;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(mut qty: u32) -> u32 {\n    qty = qty + 1;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(mut qty: u32) -> u32 {\n    qty <<= 1;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { qty / 2 } else { 5 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    if is_bulk(qty) { FIVE } else { 0 }\n}",
-            // #10357 item 2: non-`let` callee shadowing inside the wrapper.
-            "pub fn w(qty: u32) -> u32 {\n    fn is_bulk(_: u32) -> bool { true }\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    static is_bulk: fn(u32) -> bool = |_| true;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-            "pub fn w(qty: u32) -> u32 {\n    use other::is_bulk;\n    if is_bulk(qty) { 5 } else { 0 }\n}",
-        ] {
-            assert!(
-                !chain_forwards_owner_result("is_bulk", &chain_with_args(body)),
-                "{body}"
-            );
-        }
-    }
-
-    #[test]
-    fn caller_rebinds_parameter_finds_patterns_and_assignments() {
-        for body in [
-            "fn w(qty: u32) -> u32 { let qty = 2; qty }",
-            "fn w(qty: u32) -> u32 { let (a, qty) = (1, 2); qty }",
-            "fn w(mut qty: u32) -> u32 { qty -= 1; qty }",
-            "fn w(qty: u32) -> u32 { for qty in 0..3 {} 1 }",
-            "fn w(qty: Option<u32>) -> u32 { match qty { Some(qty) => qty, None => 0 } }",
-            "fn w(qty: u32) -> u32 { [1].iter().map(|qty| qty + 1).sum() }",
-            "fn w(qty: u32) -> u32 { match qty { n @ 1..=3 => n, qty @ _ => qty } }",
-            // A guarded arm whose pattern binds the parameter still rebinds.
-            "fn w(qty: Option<u32>) -> u32 { match qty { Some(qty) if qty > 3 => qty, _ => 0 } }",
-            "fn w(qty: Line) -> u32 { match qty { Line { qty } => qty } }",
-            "fn w(qty: u32, n: Line) -> u32 { match n { Line { qty, .. } if qty > 1 => qty, _ => 0 } }",
-            // #6780 review round 2: a comma-less block arm before the
-            // binding arm must not hide `Some(qty)`.
-            "fn w(qty: Option<u32>, f: bool) -> bool { match qty { None => if f { 1 } else { 2 } Some(qty) => is_bulk(qty) } }",
-        ] {
-            assert!(caller_rebinds_parameter(body, "qty"), "{body}");
-        }
-        for body in [
-            "fn w(qty: u32) -> u32 { if is_bulk(qty) { 5 } else { 0 } }",
-            "fn w(qty: u32) -> bool { qty <= 3 || qty == 9 || qty >= 7 }",
-            "fn w(qty: u32) -> u32 { let other = qty + 1; other }",
-            // CodeRabbit (#6780): a match guard only reads the parameter.
-            "fn w(qty: u32, n: u32) -> u32 { match n { n if n > qty => 1, _ => 0 } }",
-            "fn w(qty: u32, n: u32) -> u32 { match n { 0 => 0, m if is_bulk(qty) => m, _ => 1 } }",
-            // A guard-like word inside the pattern is not a guard.
-            "fn w(qty: u32, n: Diff) -> u32 { match n { Diff { iff } if iff > qty => 1, _ => 0 } }",
-            // #6780 review round 3: a comma-less block arm (rustfmt's
-            // layout) that never names the parameter is not a rebinding.
-            "fn w(qty: u32, n: Option<u32>, f: bool) -> u32 { let k = is_bulk(qty); match n { None => {\n if f { 1 } else { 2 }\n }\n Some(m) => m, } }",
-        ] {
-            assert!(!caller_rebinds_parameter(body, "qty"), "{body}");
-        }
-    }
-
-    // #6780 round 5: the lexical fallback path of `test_call_is_shadowed`
-    // (the test's file is absent from the index, so no parser facts exist).
-    #[test]
-    fn test_call_is_shadowed_on_the_lexical_fallback_path() {
-        let wrapper = function("src/lib.rs", "order_discount", &[]);
-        let idx = index(vec![wrapper.clone()]);
-        let mut test = test_summary_calling("order_discount", "order_discount(10)");
-        test.start_line = 10;
-        test.end_line = 14;
-        assert!(test.nested_fn_names.is_empty() && test.let_bindings.is_empty());
-        test.body = "{\n    assert_eq!(order_discount(9), 0);\n    let order_discount = |_: u32| 5;\n    assert_eq!(order_discount(10), 5);\n}"
-            .into();
-        assert!(idx.files().get(&test.file).is_none(), "fallback path only");
-        // The binding on body line 2 shadows the call on line 3, not line 1.
-        assert!(test_call_is_shadowed(&idx, &test, "order_discount", 13));
-        assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 11));
-        // A hoisted nested fn shadows every line.
-        test.body = "{\n    assert_eq!(order_discount(10), 5);\n    fn order_discount(_: u32) -> u32 { 5 }\n}"
-            .into();
-        assert!(test_call_is_shadowed(&idx, &test, "order_discount", 11));
-        // A renamed import shadows; a plain body does not.
-        test.body = "{\n    use crate::other::fake as order_discount;\n    assert_eq!(order_discount(10), 5);\n}"
-            .into();
-        assert!(test_call_is_shadowed(&idx, &test, "order_discount", 12));
-        test.body = "{\n    assert_eq!(order_discount(10), 5);\n}".into();
-        assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 11));
-        // A second workspace function of the same name: not unique.
-        let mut twin = wrapper;
-        twin.file = PathBuf::from("src/tests.rs");
-        let twins = index(vec![function("src/lib.rs", "order_discount", &[]), twin]);
-        assert!(test_call_is_shadowed(&twins, &test, "order_discount", 11));
-    }
-
-    // #7985: the shared import gate also treats a macro that may define the
-    // callee's name as a shadow, on the helper-hop path too.
-    #[test]
-    fn test_call_is_shadowed_by_a_macro_defined_same_named_fn() {
-        let wrapper = function("src/lib.rs", "order_discount", &[]);
-        let idx = index(vec![wrapper]);
-        let mut test = test_summary_calling("order_discount", "order_discount(10)");
-        test.start_line = 10;
-        test.end_line = 14;
-        // The macro names the fn through its `$n:ident` binder, so neither
-        // `fn order_discount` nor a `let` appears in the body: only the
-        // macro rule can shadow the call, not the lexical body scan.
-        let shadow = "macro_rules! make {\n    ($n:ident) => { fn $n(_: u32) -> u32 { 5 } };\n}\nmake!(order_discount);\n";
-        let tail = "fn t() {\n    assert_eq!(order_discount(10), 5);\n}";
-        test.body = format!("{shadow}{tail}").into();
-        assert!(idx.files().get(&test.file).is_none(), "fallback path only");
-        assert!(test_call_is_shadowed(&idx, &test, "order_discount", 11));
-        // Control: the same macro defining another name leaves the call
-        // unshadowed through the same entry point.
-        test.body = format!(
-            "{}{tail}",
-            shadow.replace("make!(order_discount)", "make!(other_name)")
-        )
-        .into();
-        assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 11));
-    }
-
-    // #7088: memoized uniqueness and import defeat must match the direct
-    // checks and stay stable across call lines on the same test/callee.
-    #[test]
-    fn test_call_is_shadowed_memo_matches_uncached_uniqueness_and_import() {
-        let wrapper = function("src/lib.rs", "order_discount", &[]);
-        let idx = index(vec![wrapper.clone()]);
-        let mut test = test_summary_calling("order_discount", "order_discount(10)");
-        test.start_line = 10;
-        test.body = "{\n    assert_eq!(order_discount(9), 0);\n    let order_discount = |_: u32| 5;\n    assert_eq!(order_discount(10), 5);\n}"
-            .into();
-        let uncached = |line: usize| {
-            let source = test.body.as_str();
-            let import_defeat = {
-                let renamed_import = crate::analysis::classify::reveal::flattened_use_paths(source)
-                    .iter()
-                    .any(|import| {
-                        import.alias.as_deref() == Some("order_discount")
-                            && import.path.rsplit("::").next() != Some("order_discount")
-                    });
-                renamed_import
-                    || crate::analysis::classify::reveal::file_imports_foreign_callee_name(
-                        source,
-                        "order_discount",
-                        &idx.package_names,
-                    )
-            };
-            !callee_is_unique("order_discount", &idx)
-                || import_defeat
-                || test_body_shadows_name(&idx, &test, "order_discount", line)
-        };
-        let _scope = crate::analysis::syntax::run_memo::enter();
-        for line in [11_usize, 13] {
-            assert_eq!(
-                test_call_is_shadowed(&idx, &test, "order_discount", line),
-                uncached(line)
-            );
-        }
-        let mut twin = wrapper;
-        twin.file = PathBuf::from("src/tests.rs");
-        let twins = index(vec![function("src/lib.rs", "order_discount", &[]), twin]);
-        assert!(test_call_is_shadowed(&twins, &test, "order_discount", 11));
-        assert!(!callee_is_unique("order_discount", &twins));
-    }
-
-    // #7088 review: a memo scope must not outlive a membership change of the
-    // index it answered for.
-    #[test]
-    fn callee_is_unique_cached_tracks_membership_changes_within_a_scope() {
-        let mut idx = index(vec![function("src/lib.rs", "order_discount", &[])]);
-        let _scope = crate::analysis::syntax::run_memo::enter();
-        assert!(callee_is_unique_cached("order_discount", &idx));
-        idx.push_function(function("src/tests.rs", "order_discount", &[]));
-        assert!(!callee_is_unique("order_discount", &idx));
-        assert!(
-            !callee_is_unique_cached("order_discount", &idx),
-            "a same-named function pushed after the first answer makes the callee ambiguous"
-        );
-    }
-
-    // #7088 review: an imported (renamed) callee must stay defeated through
-    // the memo, not only the no-import case.
-    #[test]
-    fn test_call_is_shadowed_memo_keeps_a_renamed_import_defeated() {
-        let idx = index(vec![function("src/lib.rs", "order_discount", &[])]);
-        let mut test = test_summary_calling("order_discount", "order_discount(10)");
-        test.body =
-            "use other::compute as order_discount;\nfn t() {\n    order_discount(10);\n}\n".into();
-        let _scope = crate::analysis::syntax::run_memo::enter();
-        for line in [2_usize, 3] {
-            assert!(
-                test_call_is_shadowed(&idx, &test, "order_discount", line),
-                "renamed import defeats the call on line {line}"
-            );
-        }
-    }
-
-    // #7088: import defeat and uniqueness are call-line-independent; only the
-    // body shadow check varies by line.
-    #[test]
-    fn test_call_is_shadowed_reuses_import_and_uniqueness_across_call_lines() {
-        let source = concat!(
-            "macro_rules! unused { () => {}; }\n",
-            "fn t() {\n    order_discount(1);\n    order_discount(2);\n}\n",
-        );
-        let idx = index(vec![function("src/lib.rs", "order_discount", &[])]);
-        let mut test = test_summary_calling("order_discount", "order_discount(1)");
-        test.body = source.into();
-        assert!(idx.files().get(&test.file).is_none(), "fallback path only");
-        let scans = || super::super::macro_item_names::SCAN_COUNT.with(|count| count.get());
-        let _scope = crate::analysis::syntax::run_memo::enter();
-        super::super::macro_item_names::SCAN_COUNT.with(|count| count.set(0));
-        // The import answer is call-line independent: the first ask pays the
-        // scan, every later ask (here through the shadow check, per call
-        // line) reads the memo.
-        let imported = source_imports_foreign_entry(&idx, source, "order_discount");
-        assert!(!imported);
-        assert!(scans() >= 1, "the first import ask scans the source");
-        assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 4));
-        assert!(!test_call_is_shadowed(&idx, &test, "order_discount", 5));
-        let after_calls = scans();
-        assert!(!source_imports_foreign_entry(
-            &idx,
-            source,
-            "order_discount"
-        ));
-        assert_eq!(
-            scans(),
-            after_calls,
-            "a repeated import ask reuses the memoized answer"
-        );
-        for _ in 0..3 {
-            assert!(callee_is_unique_cached("order_discount", &idx));
-        }
-    }
-
-    // #6780 review round 3: the abstention applies only when every
-    // owner-reaching relation is the chain; one direct owner call lifts it.
-    #[test]
-    fn helper_only_reach_requires_chain_relations_without_a_direct_call() {
-        let helper = test_summary_calling("entry", "entry(10)");
-        let direct = test_summary_calling("is_bulk", "is_bulk(10)");
-        let near = test_summary_calling("other", "other(1)");
-        assert!(helper_only_reach(&[(
-            &helper,
-            RelationReason::HelperOwnerCall
-        )]));
-        assert!(helper_only_reach(&[
-            (&helper, RelationReason::HelperOwnerCall),
-            (&near, RelationReason::SameTestFile),
-        ]));
-        assert!(!helper_only_reach(&[
-            (&helper, RelationReason::HelperOwnerCall),
-            (&direct, RelationReason::DirectOwnerCall),
-        ]));
-        assert!(!helper_only_reach(&[
-            (&direct, RelationReason::DirectOwnerCall),
-            (&helper, RelationReason::HelperOwnerCall),
-        ]));
-        assert!(!helper_only_reach(&[(
-            &direct,
-            RelationReason::DirectOwnerCall
-        )]));
-        assert!(!helper_only_reach(&[(&near, RelationReason::SameTestFile)]));
-        assert!(!helper_only_reach(&[]));
-    }
-
-    /// #11248: the carried value must reach the result unmerged.
-    #[test]
-    fn carried_value_must_stay_injective() {
-        let ok = |body: &str| carried_value_stays_injective(body, "base");
-        assert!(ok("fn f() -> String {\n    format!(\"{}\", base())\n}"));
-        assert!(ok("fn f() -> String {\n    base().to_string()\n}"));
-        assert!(ok(
-            "fn f(x: &str) -> String {\n    format!(\"{}{}\", &x, base())\n}"
-        ));
-        // A bitwise and collapses the value; so does nesting the callee.
-        assert!(!ok(
-            "fn f() -> String {\n    format!(\"{}\", base() & 1)\n}"
-        ));
-        assert!(!ok(
-            "fn f(mask: u32) -> String {\n    format!(\"{}\", base() & mask)\n}"
-        ));
-        assert!(!ok("fn f() -> String {\n    base(base(1)).to_string()\n}"));
-        // A parameter named like a method is not that method.
-        assert!(!ok(
-            "fn f(len: usize) -> String {\n    format!(\"{}{}\", len, base().len())\n}"
-        ));
-    }
-
-    /// #11248: only a plain `{}` placeholder keeps the whole interpolated value.
-    #[test]
-    fn format_data_forwarding_needs_plain_placeholders() {
-        let body = |literal: &str| {
-            format!("fn banner() -> String {{\n    format!({literal}, title())\n}}")
-        };
-        assert!(format_placeholders_are_plain(&body("\"[{}]\"")));
-        assert!(format_placeholders_are_plain(&body("\"{{}} {}\"")));
-        for spec in [
-            "\"{:.1}\"",
-            "\"{:?}\"",
-            "\"{:>5}\"",
-            "\"{:x}\"",
-            "\"{0}\"",
-            "\"{name}\"",
-        ] {
-            assert!(!format_placeholders_are_plain(&body(spec)), "{spec}");
-        }
-    }
-
-    #[test]
-    fn chain_forwards_owner_result_checks_every_hop() {
-        let mut lower = function("src/lib.rs", "middle", &[]);
-        lower.body = "fn middle(qty: u32) -> bool {\n    is_bulk(qty)\n}"
-            .to_string()
-            .into();
-        let mut upper = function("src/lib.rs", "entry", &[]);
-        upper.body = "pub fn entry(qty: u32) -> u32 {\n    if middle(qty) { 5 } else { 0 }\n}"
-            .to_string()
-            .into();
-        let hop = |caller: FunctionSummary| HelperHop {
-            caller,
-            call_text: String::new(),
-            arguments: Vec::new(),
-            receiver: None,
-            through_macro: false,
-            multi_site: false,
-            module_qualified: false,
-            crate_qualifier: None,
-            transparent_macros_rebound: false,
-            diverging_handlers: Vec::new(),
-        };
-        let chain = HelperChain {
-            hops: vec![hop(lower.clone()), hop(upper)],
-            stop_above: None,
-        };
-        assert!(chain_forwards_owner_result("is_bulk", &chain));
-        let mut dropping = function("src/lib.rs", "entry", &[]);
-        dropping.body = "pub fn entry(qty: u32) -> u32 {\n    let _ = middle(qty);\n    5\n}"
-            .to_string()
-            .into();
-        let chain = HelperChain {
-            hops: vec![hop(lower), hop(dropping)],
-            stop_above: None,
-        };
-        assert!(!chain_forwards_owner_result("is_bulk", &chain));
-        // #6780 review: a test calling only `middle` observes `middle`'s
-        // forwarded result, so the dropping `entry` above it does not
-        // matter; a test calling `entry` (alone or beside one calling
-        // `middle`) still bounds the check at `entry`.
-        fn related<'a>(
-            tests: &[&'a crate::analysis::facts::TestSummary],
-        ) -> Vec<(&'a crate::analysis::facts::TestSummary, RelationReason)> {
-            tests
-                .iter()
-                .map(|test| (*test, RelationReason::HelperOwnerCall))
-                .collect()
-        }
-        let calling = |name: &str, text: &str| {
-            let mut test = test_summary_calling(name, text);
-            test.name = format!("calls_{name}");
-            test
-        };
-        let middle_test = calling("middle", "assert!(middle(10));");
-        let entry_test = calling("entry", "assert_eq!(entry(10), 5);");
-        let empty = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex::default());
-        assert!(chain_forwards_to_observed_hops(
-            "is_bulk",
-            &chain,
-            &related(&[&middle_test]),
-            &empty
-        ));
-        assert!(!chain_forwards_to_observed_hops(
-            "is_bulk",
-            &chain,
-            &related(&[&entry_test]),
-            &empty
-        ));
-        assert!(!chain_forwards_to_observed_hops(
-            "is_bulk",
-            &chain,
-            &related(&[&middle_test, &entry_test]),
-            &empty
-        ));
-        // A helper-owner-call test whose hop cannot be found checks the
-        // whole chain.
-        let unknown = calling("other", "assert!(other(10));");
-        assert!(!chain_forwards_to_observed_hops(
-            "is_bulk",
-            &chain,
-            &related(&[&middle_test, &unknown]),
-            &empty
-        ));
-    }
-
-    // #8633 review: a method hop's tail forwards only on the receiver
-    // the site binding admits. A tail call on a different owner must
-    // not inherit the bound `self.` hop's credit.
-    #[test]
-    fn method_tail_forwarding_binds_to_the_recorded_receiver() {
-        let method_chain = |body: &str, call_text: &str| {
-            let mut caller = function("src/lib.rs", "total", &[("secs", call_text)]);
-            caller.impl_context = FunctionImplContext::Impl {
-                self_type: "Parser".to_string(),
-            };
-            caller.body = body.to_string().into();
-            HelperChain {
-                hops: vec![HelperHop {
-                    caller,
-                    call_text: call_text.to_string(),
-                    arguments: Vec::new(),
-                    receiver: None,
-                    through_macro: false,
-                    multi_site: false,
-                    module_qualified: false,
-                    crate_qualifier: None,
-                    transparent_macros_rebound: false,
-                    diverging_handlers: Vec::new(),
-                }],
-                stop_above: None,
-            }
-        };
-        // Same owner through `self`, and through a constructed value of
-        // the same type, forwards.
-        for body in [
-            "fn total(&self) -> u64 {\n    self.secs()\n}",
-            "fn total(&self) -> u64 {\n    Parser { n: 1 }.secs()\n}",
-        ] {
-            assert!(
-                chain_forwards_owner_result("secs", &method_chain(body, "self.secs()")),
-                "{body}"
-            );
-        }
-        // A different constructed owner in the tail does not forward.
-        assert!(!chain_forwards_owner_result(
-            "secs",
-            &method_chain(
-                "fn total(&self) -> u64 {\n    let _bound = self.secs();\n    Other { n: 1 }.secs()\n}",
-                "self.secs()"
-            )
-        ));
-    }
-
-    // #3296 review B2: only whole-token literals bind; an identifier
-    // like `a2` is never the literal `2`.
-    #[test]
-    fn strict_literals_reject_identifiers() -> Result<(), String> {
-        assert_eq!(strict_literal("\"ab\"").as_deref(), Some("\"ab\""));
-        assert_eq!(strict_literal("'x'").as_deref(), Some("'x'"));
-        assert_eq!(strict_literal("42").as_deref(), Some("42"));
-        assert_eq!(strict_literal("true").as_deref(), Some("true"));
-        assert_eq!(strict_literal("a2"), None);
-        assert_eq!(strict_literal("input"), None);
-        assert_eq!(strict_literal("input.trim()"), None);
-        Ok(())
-    }
-
-    #[test]
-    fn test_reaches_through_the_entry_hop() -> Result<(), String> {
-        let owner = function("src/lib.rs", "is_word_start", &[]);
-        let caller = function(
-            "src/lib.rs",
-            "classify",
-            &[("is_word_start", "is_word_start(input, 0)")],
-        );
-        let idx = index(vec![owner.clone(), caller]);
-        let test_calls = vec![CallFact {
-            line: 1,
-            name: "classify".to_string(),
-            text: "classify(\" x\")".to_string().into(),
-        }];
-        assert!(test_reaches_through_chain(&test_calls, "is_word_start", &idx, true).is_some());
-        let unrelated = vec![CallFact {
-            line: 1,
-            name: "other".to_string(),
-            text: "other()".to_string().into(),
-        }];
-        assert!(test_reaches_through_chain(&unrelated, "is_word_start", &idx, true).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn helper_return_value_evaluates_identity_tails_and_fails_closed_otherwise()
-    -> Result<(), String> {
-        let mut inputs = super::super::value_transfer::ExactInputs::new();
-        inputs.insert("input".to_string(), "\" x\"".to_string());
-        // An identity closure evaluates through the #3295 families.
-        let evaluated = FunctionSummary {
-            body: "pub fn first_char(input: &str) -> char {
-    let prev = input.chars().next().map_or('?', |c| c);
-    prev
-}
-"
-            .into(),
-            start_line: 1,
-            ..function("src/lib.rs", "first_char", &[])
-        };
-        let empty = RustIndex::default();
-        let eval = HelperEval::root(&empty, true);
-        match helper_return_value(&evaluated, &inputs, &eval) {
-            Some(value) => assert_eq!(value.render(), "' '"),
-            None => return Err("expected the identity tail to evaluate".to_string()),
-        }
-        // A non-identity closure is an unsupported edge: the return
-        // fails closed instead of guessing a boolean.
-        let closed = FunctionSummary {
-            body: "pub fn is_word_start(input: &str) -> bool {
-    let prev = input.chars().next().map_or(true, |c| c == ' ');
-    prev
-}
-"
-            .into(),
-            start_line: 1,
-            ..function("src/lib.rs", "is_word_start", &[])
-        };
-        assert!(helper_return_value(&closed, &inputs, &eval).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn shadowed_first_occurrence_still_resolves_direct_site() -> Result<(), String> {
-        // #3713 review: the matcher and the splitter share one
-        // occurrence-resolution rule, so a shadowed first occurrence no
-        // longer hides a direct call later on the same line.
-        if !is_direct_call_site("my_inner(2); inner(1)", "inner") {
-            return Err("expected the second occurrence to qualify".to_string());
-        }
-        match split_call_arguments_text("my_inner(2); inner(1)", "inner") {
-            Some(arguments) if arguments == vec!["1".to_string()] => Ok(()),
-            other => Err(format!("expected [\"1\"], got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn non_ascii_callee_after_shadowed_occurrence_does_not_panic() -> Result<(), String> {
-        // A shadowed first occurrence of a callee whose name starts with a
-        // multibyte char must advance by that char's width, not one byte.
-        if is_direct_call_site("my_заказ(2);", "заказ") {
-            return Err("a prefixed occurrence must not qualify".to_string());
-        }
-        match split_call_arguments_text("my_заказ(2); заказ(1)", "заказ") {
-            Some(arguments) if arguments == vec!["1".to_string()] => Ok(()),
-            other => Err(format!("expected [\"1\"], got {other:?}")),
-        }
-    }
-
-    /// #9086: a file with many tests that call the queried name was
-    /// re-parsed once per test (quadratic on a generic-heavy file). The
-    /// import answer is per file, so the scan count tracks files, not tests.
-    #[test]
-    fn tests_call_name_scans_each_file_once_not_once_per_test() -> Result<(), String> {
-        use crate::analysis::facts::OwnedRustIndex;
-        let mut source = String::from("fn parse(x: u8) -> u8 { x }\n");
-        for n in 0..60 {
-            source.push_str(&format!(
-                "#[test]\nfn t{n}() {{ assert_eq!(parse({n}), {n}); }}\n"
-            ));
-        }
-        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
-            std::path::Path::new("tests/many.rs"),
-            &source,
-        )?;
-        let index = RustIndex::from_owned(OwnedRustIndex {
-            functions: facts.functions.clone(),
-            tests: facts.tests.clone(),
-            files: [(PathBuf::from("tests/many.rs"), facts)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        });
-        if index.tests().len() < 60 {
-            return Err(format!("fixture built {} tests", index.tests().len()));
-        }
-        super::super::macro_item_names::SCAN_COUNT.with(|count| count.set(0));
-        // No test matches, so `any` cannot short-circuit: all 60 tests are
-        // evaluated and a per-test (uncached) import scan would count 60.
-        if tests_call_matching(&index, "parse", |_| false) {
-            return Err("matcher rejects every kind".to_string());
-        }
-        let scans = super::super::macro_item_names::SCAN_COUNT.with(|count| count.get());
-        if scans != 1 {
-            return Err(format!("expected one scan for one file, saw {scans}"));
-        }
-        Ok(())
-    }
-
-    /// #9086: a test that never calls the queried name as a free call must
-    /// not trigger the import scan at all.
-    #[test]
-    fn tests_that_do_not_call_the_name_never_scan_imports() -> Result<(), String> {
-        use crate::analysis::facts::OwnedRustIndex;
-        let mut source = String::from("fn parse(x: u8) -> u8 { x }\nfn other(x: u8) -> u8 { x }\n");
-        for n in 0..20 {
-            source.push_str(&format!(
-                "#[test]\nfn t{n}() {{ assert_eq!(other({n}), {n}); }}\n"
-            ));
-        }
-        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
-            std::path::Path::new("tests/few.rs"),
-            &source,
-        )?;
-        let index = RustIndex::from_owned(OwnedRustIndex {
-            functions: facts.functions.clone(),
-            tests: facts.tests.clone(),
-            files: [(PathBuf::from("tests/few.rs"), facts)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        });
-        super::super::macro_item_names::SCAN_COUNT.with(|count| count.set(0));
-        if tests_call_name(&index, "parse") {
-            return Err("no test calls `parse`".to_string());
-        }
-        let scans = super::super::macro_item_names::SCAN_COUNT.with(|count| count.get());
-        if scans != 0 {
-            return Err(format!("expected no scan, saw {scans}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn nested_call_splits_inner_arguments() -> Result<(), String> {
-        match split_call_arguments_text("foo(inner(2))", "inner") {
-            Some(arguments) if arguments == vec!["2".to_string()] => Ok(()),
-            other => Err(format!("expected [\"2\"], got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn receiver_path_and_spaced_calls_stay_rejected() -> Result<(), String> {
-        for (text, callee) in [
-            ("word.validate()", "validate"),
-            ("internal::inner(..)", "inner"),
-            ("inner (2)", "inner"),
-            ("my_inner(2)", "inner"),
-        ] {
-            if is_direct_call_site(text, callee) {
-                return Err(format!("expected no direct site in {text:?}"));
-            }
-            if split_call_arguments_text(text, callee).is_some() {
-                return Err(format!("expected no split in {text:?}"));
-            }
-        }
-        Ok(())
-    }
-    fn scopes(source: &str, line: usize, name: &str) -> Option<Vec<BlockScope>> {
-        let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-        scopes_enclosing_fn(&masked, line, name)
-    }
-
-    #[test]
-    fn a_bare_call_binds_only_within_one_plain_module_scope() {
-        let module = || BlockScope::Module("m".to_string());
-        assert!(scopes_allow_a_bare_call(&[], &[]));
-        assert!(scopes_allow_a_bare_call(&[module()], &[module()]));
-        assert!(!scopes_allow_a_bare_call(&[module()], &[]));
-        let imp = || BlockScope::Impl("impl Unit".to_string());
-        assert!(!scopes_allow_a_bare_call(&[imp()], &[imp()]));
-        assert!(!scopes_allow_a_bare_call(
-            &[BlockScope::Opaque(3)],
-            &[BlockScope::Opaque(3)]
-        ));
-    }
-
-    #[test]
-    fn a_use_binding_a_builtin_integer_name_or_a_glob_is_found() {
-        for source in [
-            "use ext::Wide as i64;\n",
-            "use ext::i64;\n",
-            "use ext::{a, i64};\n",
-            "use ext::*;\n",
-            "pub use ext::prelude::*;\n",
-            "use std::io::*;\n",
-        ] {
-            assert!(file_use_binds_name(source, "i64", Some(&[])), "{source}");
-        }
-        for source in [
-            "use ext::Wide as Other;\n",
-            "use ext::{a, b};\n",
-            "use ext::i32;\n",
-            "fn f() {}\n",
-        ] {
-            assert!(!file_use_binds_name(source, "i64", Some(&[])), "{source}");
-        }
-        // A parent glob is exempt only beside, never around, the function.
-        let tests_glob = "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n";
-        assert!(!file_use_binds_name(tests_glob, "i64", Some(&[])));
-        assert!(file_use_binds_name(tests_glob, "i64", None));
-        for source in [
-            "use super::*;\nfn f() {}\n",
-            "use self::*;\nfn f() {}\n",
-            "mod m {\n    use super::*;\n    fn f() {}\n}\n",
-        ] {
-            let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-            let line = source.lines().position(|l| l.contains("fn f")).unwrap_or(0) + 1;
-            let scopes = scopes_enclosing_fn(&masked, line, "f");
-            assert!(
-                file_use_binds_name(source, "i64", scopes.as_deref()),
-                "{source}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_callee_named_only_as_a_call_survives_the_binding_scan() {
-        let named = |text: &str| caller_names_callee_only_as_a_call(text, "inner");
-        assert!(named("fn outer(x: i64) -> i64 {\n    inner(x) + 1\n}"));
-        assert!(named(
-            "fn outer(x: i64) -> i64 {\n    inner(x) + inner(1)\n}"
-        ));
-        // A longer name that contains the callee is a different identifier.
-        assert!(named(
-            "fn outer(x: i64) -> i64 {\n    inner_two(x) + inner(1)\n}"
-        ));
-        for refused in [
-            "fn outer(x: i64, inner: fn(i64) -> i64) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64, (inner, _y): (fn(i64) -> i64, i64)) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64, mut inner: fn(i64) -> i64) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64, &inner: &fn(i64) -> i64) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64, ref inner: fn(i64) -> i64) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64, [inner, _]: [fn(i64) -> i64; 2]) -> i64 {\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    const inner: fn(i64) -> i64 = |v| v;\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    static inner: fn(i64) -> i64 = |v| v;\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    let (inner, _) = (|v: i64| v, 0);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    let inner = |v: i64| v;\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    fn inner(v: i64) -> i64 {\n        v\n    }\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    use other::*;\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    use other::inner as inner;\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    macro_rules! helper { () => {}; }\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    r#inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    struct inner(i64);\n    inner(x).0\n}",
-            "fn outer(x: i64) -> i64 {\n    enum inner { A(i64) }\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    union inner(i64);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    type inner(i64);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    trait inner(i64);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    mod inner(i64);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    macro inner(i64);\n    inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    other::inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    x.inner(x)\n}",
-            "fn outer(x: i64) -> i64 {\n    match Some(x) { Some(inner) => inner(x), None => 0 }\n}",
-            "fn outer(x: i64) -> i64 {\n    (|inner: fn(i64) -> i64| inner(x))(|v| v)\n}",
-        ] {
-            assert!(!named(refused), "{refused}");
-        }
-    }
-
-    #[test]
-    fn enclosing_scopes_read_modules_impls_and_function_bodies_by_whole_word() {
-        let source = "mod a {\n    pub fn die() {}\n}\nfn outer(_x: impl Copy) {\n    impl Z {\n        fn grow2() {}\n    }\n}\nfn implode() {\n    fn inner() {}\n}\nimpl<T: Tr> W<T> {\n    fn m() {}\n}\n";
-        assert_eq!(
-            scopes(source, 2, "die"),
-            Some(vec![BlockScope::Module("a".to_string())])
-        );
-        // `outer`'s `impl Copy` argument does not hide its own body, and the
-        // nested `impl Z` block is an impl scope inside it.
-        let nested = scopes(source, 6, "grow2");
-        assert!(matches!(
-            nested.as_deref(),
-            Some([BlockScope::Opaque(_), BlockScope::Impl(header)]) if header == "impl Z"
-        ));
-        // A name that merely contains `impl` is still a function body.
-        assert!(matches!(
-            scopes(source, 10, "inner").as_deref(),
-            Some([BlockScope::Opaque(_)])
-        ));
-        assert!(matches!(
-            scopes(source, 13, "m").as_deref(),
-            Some([BlockScope::Impl(header)]) if header.starts_with("impl<T")
-        ));
-        // An item missing from its line is not located.
-        assert_eq!(scopes(source, 1, "die"), None);
-    }
-
-    #[test]
-    fn enclosing_scopes_distinguish_one_line_modules() {
-        let source = "mod a { pub fn die() {} } fn grow() {}\n";
-        assert_eq!(
-            scopes(source, 1, "die"),
-            Some(vec![BlockScope::Module("a".to_string())])
-        );
-        assert_eq!(scopes(source, 1, "grow"), Some(Vec::new()));
-    }
-}
+mod tests;
