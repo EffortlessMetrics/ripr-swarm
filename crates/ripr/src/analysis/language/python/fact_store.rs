@@ -80,7 +80,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `27`: a bare boolean assertion records its plain-name arguments and whether
 /// the test settled each as a pytest parametrize argname (#15310); `26` entries
 /// drop such calls, so a parametrized bare assertion stays smoke.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "27";
+/// `28`: each test records the same-file value helpers its body calls
+/// (#15350); older entries lack them, so the helper never relates the test.
+/// `29`: a handler whose every decorator is a static route decorator records
+/// its bare callees (#14150); older entries leave them empty, so a helper the
+/// handler calls never relates through the route.
+/// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
+/// `31`: record final literal callee bindings and limit ID failure to
+/// demonstrably invalid values or failed evaluation (#16324).
+/// `32`: import-time collection controls follow the chosen literal Boolean
+/// branch in module and class bodies (#16324).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "32";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -156,6 +166,7 @@ struct StoredFacts {
 struct RebindingModuleLists {
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
+    noncallable_literals: Arc<Vec<String>>,
     attributes: Arc<Vec<String>>,
 }
 
@@ -221,6 +232,7 @@ impl StoredFacts {
             RebindingModuleLists {
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
+                noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
                 attributes: std::mem::take(&mut rebinding.attributes),
             }
         }));
@@ -292,10 +304,12 @@ impl StoredFacts {
             let RebindingModuleLists {
                 module_names,
                 module_bound,
+                noncallable_literals,
                 attributes,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
+            rebinding.noncallable_literals = noncallable_literals;
             rebinding.attributes = attributes;
             test.imports = imports;
             test.constant_rebinding = rebinding;
