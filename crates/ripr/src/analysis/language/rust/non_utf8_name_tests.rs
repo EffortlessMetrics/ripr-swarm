@@ -4,8 +4,9 @@
 //! typed limitation rather than count it and report nothing.
 use super::RustAdapter;
 use crate::analysis::language::LanguageAdapter;
+use crate::analysis::language::LanguageDiffResult;
 use crate::analysis::{AnalysisMode, AnalysisOptions, diff};
-use crate::analysis_outcome::AnalysisLimitationKind;
+use crate::analysis_outcome::{AnalysisLimitation, AnalysisLimitationKind};
 use crate::config::OraclePolicy;
 use std::ffi::OsStr;
 use std::fs;
@@ -86,13 +87,7 @@ fn raw(bytes: &[u8]) -> PathBuf {
 fn analyze(
     fixture: &Fixture,
     diff_text: &str,
-) -> Result<
-    (
-        Vec<diff::ChangedFile>,
-        crate::analysis::language::LanguageDiffResult,
-    ),
-    String,
-> {
+) -> Result<(Vec<diff::ChangedFile>, LanguageDiffResult), String> {
     let changed = diff::parse_unified_diff(diff_text);
     let result = RustAdapter.analyze_diff(
         &draft_options(&fixture.0),
@@ -102,10 +97,7 @@ fn analyze(
     Ok((changed, result))
 }
 
-fn finding_files(
-    fixture: &Fixture,
-    result: &crate::analysis::language::LanguageDiffResult,
-) -> Vec<Vec<u8>> {
+fn finding_files(fixture: &Fixture, result: &LanguageDiffResult) -> Vec<Vec<u8>> {
     result
         .findings
         .iter()
@@ -120,10 +112,20 @@ fn finding_files(
         .collect()
 }
 
-fn of_kind(
-    result: &crate::analysis::language::LanguageDiffResult,
-    kind: AnalysisLimitationKind,
-) -> Vec<&crate::analysis_outcome::AnalysisLimitation> {
+/// The non-UTF-8 name limitations; orphan limitations share the kind.
+fn non_utf8_named(result: &LanguageDiffResult) -> Vec<&AnalysisLimitation> {
+    of_kind(result, AnalysisLimitationKind::LanguageScopeUnsupported)
+        .into_iter()
+        .filter(|limitation| {
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("not valid UTF-8"))
+        })
+        .collect()
+}
+
+fn of_kind(result: &LanguageDiffResult, kind: AnalysisLimitationKind) -> Vec<&AnalysisLimitation> {
     result
         .limitations
         .iter()
@@ -179,7 +181,7 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
         files.iter().all(|file| file != b"src/bad\xff.rs"),
         "the non-UTF-8 file must seed no finding: {files:?}"
     );
-    let named = of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported);
+    let named = non_utf8_named(&result);
     assert_eq!(named.len(), 1, "{:?}", result.limitations);
     let limitation = named[0];
     assert_eq!(limitation.path, None, "{limitation:?}");
@@ -196,16 +198,21 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
             && limitation.recovery.detail.contains("Rename the file"),
         "{limitation:?}"
     );
-    // The literal-percent file owns its plain path; no limitation for the raw
-    // file claims it, and the UTF-8 control earns none.
+    // The literal-percent file owns its plain path: exactly one limitation
+    // claims it, its own orphan record, and the UTF-8 control earns none.
+    let literal = result
+        .limitations
+        .iter()
+        .filter(|limitation| limitation.path.as_deref() == Some("src/bad%FF.rs"))
+        .collect::<Vec<_>>();
+    assert_eq!(literal.len(), 1, "{:?}", result.limitations);
     assert!(
-        result
-            .limitations
-            .iter()
-            .filter(|limitation| limitation.path.as_deref() == Some("src/bad%FF.rs"))
-            .all(|limitation| limitation.kind != AnalysisLimitationKind::LanguageScopeUnsupported),
+        literal[0]
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("module tree")),
         "{:?}",
-        result.limitations
+        literal[0]
     );
     assert!(
         result
@@ -242,7 +249,7 @@ fn absent_non_utf8_changed_file_keeps_only_the_absent_limitation() -> Result<(),
     );
 
     assert!(
-        of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported).is_empty(),
+        non_utf8_named(&result).is_empty(),
         "{:?}",
         result.limitations
     );
@@ -301,7 +308,7 @@ fn colliding_lossy_spellings_keep_each_raw_file_named() -> Result<(), String> {
         .collect()
     );
 
-    let named = of_kind(&result, AnalysisLimitationKind::LanguageScopeUnsupported);
+    let named = non_utf8_named(&result);
     assert_eq!(named.len(), 2, "{:?}", result.limitations);
     for escaped in ["src/bad%FF.rs", "src/bad%FE.rs"] {
         assert_eq!(
@@ -319,6 +326,18 @@ fn colliding_lossy_spellings_keep_each_raw_file_named() -> Result<(), String> {
     );
     assert_eq!(absent.len(), 1, "{:?}", result.limitations);
     assert_eq!(absent[0].path.as_deref(), Some("src/bad\u{FFFD}.rs"));
+    // The absent UTF-8 file keeps only that record: the raw siblings' lossy
+    // orphan key must not also name it.
+    assert_eq!(
+        result
+            .limitations
+            .iter()
+            .filter(|limitation| limitation.path.as_deref() == Some("src/bad\u{FFFD}.rs"))
+            .count(),
+        1,
+        "{:?}",
+        result.limitations
+    );
     Ok(())
 }
 

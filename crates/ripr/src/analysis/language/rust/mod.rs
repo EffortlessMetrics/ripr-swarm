@@ -3949,7 +3949,11 @@ impl RustAdapter {
                 )?)
                 .chain(unreached_module_limitations(
                     changed_rust_paths.iter().filter(|path| {
+                        // An absent file keeps only its absent-file record; a
+                        // lossy orphan key from a raw sibling must not also
+                        // name it (#17008).
                         !non_utf8_changed_rust_paths.contains(*path)
+                            && !absent_changed_set.contains(&workspace::normalize_path(path))
                             && layout_seeded_rust_paths.contains(*path)
                             && source_role_context.module_graph_orphans.contains(*path)
                     }),
