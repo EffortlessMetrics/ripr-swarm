@@ -3695,19 +3695,23 @@ unlocalized; the source repair removes a demonstrated unowned-write path,
 and hosted qualification must establish the resulting test behavior. Other
 direct Git probes and broader Windows/load acceptance remain separate work.
 
-## 2026-12-04: An owned deadline hid a lock the child never releases (#17052)
+## 2026-12-04: An owned deadline hid an artifact-directory lock wait (#17052)
 
 Three release-harness tests reported `exceeded owned process deadline` on
 every Windows host that ran them, hosted and local, and passed in WSL. Since
 #16584 the owned Cargo configuration pinned `build.build-dir` to the canonical
-target while the `--target-dir` operand kept the caller's spelling. Cargo
-1.95.0 on Windows locks the artifact directory once per path spelling, so a
-qualified install waited on its own lock: one idle thread, no child process,
-and the deadline as the only visible symptom. One test alone on a quiet host
-reproduced the fifteen-minute stop. By hand the same install finished in two
-seconds under 1.95.0 once the two operands were spelled alike, and under
-1.100.0 in every shape. Linux writes the canonical form of these paths as the
-same text, which fits its green runs.
+target while the `--target-dir` operand kept the caller's spelling. On
+Windows the canonical form adds the `\\?\` verbatim prefix, so the two named
+one directory with different texts. Under the pinned Cargo 1.95.0 a qualified
+install then printed `Blocking waiting for file lock on artifact directory`
+and waited: one idle thread, no child process, and the deadline as the only
+visible symptom. One test alone on a quiet host reproduced the fifteen-minute
+stop. By hand the same install finished in seconds under 1.95.0 with different
+build and target directories, with one spelling for both, and under 1.100.0 in
+every shape. The four tests pass on Linux with either spelling, where
+`canonicalize` returns the operand's own text when the operand is already
+resolved. Why 1.95.0 waits on two spellings of one directory was not
+established; the repair keeps the operands alike instead.
 
 The deadline message carried neither the deadline, the measured time nor the
 child's last stderr line, so the daily Windows advisory, which reports and

@@ -41,10 +41,10 @@ fn real_cargo_roster_keeps_all_publishable_members_and_exact_manifests() -> Resu
         "git='https://example.invalid/foreign/protocol-wire'",
     );
     assert_ne!(foreign, original);
-    // Git for Windows' default `core.autocrlf=true` reaches Git below the repository's
-    // own configuration. Put the stage's resets under that host setting: a stage which
-    // follows it rewrites the manifest with CRLF, and the roster then refuses the bytes
-    // instead of the foreign origin (#17052).
+    // Run the stage's resets as a host with Git for Windows' default
+    // `core.autocrlf=true` would (`GIT_CONFIG_GLOBAL`, git 2.32+). Without the stage's
+    // own `core.autocrlf=false` that reset rewrites the changed manifest with CRLF, and
+    // the roster refuses those bytes instead of the foreign origin (#17052).
     let host = fixture.root.join("autocrlf-host.gitconfig");
     std::fs::write(&host, b"[core]\n\tautocrlf = true\n").map_err(|error| error.to_string())?;
     let host = [(

@@ -596,35 +596,38 @@ mod tests {
         let fixture = owned_root("spelling")?;
         // The redundant component keeps the operand's spelling apart from its canonical
         // form on every host, which is what a canonical `\\?\` path does on Windows.
-        let target = fixture.0.join(".").join("install-target");
-        let config_path =
-            owned_cargo_config(&fixture.0, "install", &target, None, &BTreeMap::new())?;
-        let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
-        let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
-        let args = install_args(
+        let target = fixture.0.join(".").join("target");
+        let install = install_args(
             Path::new("x"),
             Path::new("x"),
             Path::new("x"),
             &target,
             None,
         );
-        let operand = args
-            .windows(2)
-            .find(|pair| pair[0] == "--target-dir")
-            .map(|pair| pair[1].as_str())
-            .ok_or("install arguments lack --target-dir")?;
-        assert_eq!(parsed["build"]["build-dir"].as_str(), Some(operand));
-        // Control (#17052): the canonical spelling is a second name for the operand's
-        // directory, and Cargo 1.95.0 on Windows then blocked its own qualified install
-        // on the artifact-directory lock.
-        assert_ne!(
-            target
-                .canonicalize()
-                .map_err(|error| error.to_string())?
-                .to_str(),
-            Some(operand),
-            "this fixture does not give the canonical form a second spelling"
-        );
+        let package = package_args(Path::new("x"), Path::new("x"), &target, false, &[], None);
+        for (phase, args) in [("install", install), ("package", package)] {
+            let operand = args
+                .windows(2)
+                .find(|pair| pair[0] == "--target-dir")
+                .map(|pair| pair[1].as_str())
+                .ok_or_else(|| format!("{phase} arguments lack --target-dir"))?;
+            let config_path =
+                owned_cargo_config(&fixture.0, phase, &target, None, &BTreeMap::new())?;
+            let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
+            let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
+            let configured = parsed["build"]["build-dir"].as_str();
+            assert_eq!(configured, Some(operand), "{phase}");
+            // Control (#17052): the canonical spelling is a second name for the
+            // operand's directory, and with the two spelled apart a qualified install
+            // under Cargo 1.95.0 on Windows waited on the artifact-directory lock until
+            // its deadline.
+            let canonical = target.canonicalize().map_err(|error| error.to_string())?;
+            assert_ne!(
+                configured,
+                canonical.to_str(),
+                "{phase}: this fixture does not give the canonical form a second spelling"
+            );
+        }
         Ok(())
     }
 
@@ -658,37 +661,46 @@ mod tests {
     #[test]
     fn qualified_command_deadline_names_the_deadline_and_the_last_output() {
         #[cfg(unix)]
-        let (program, flag, script) = (
+        let (program, flag, waiting, silent) = (
             "sh",
             "-c",
             "echo 'Blocking waiting for file lock on artifact directory' >&2; sleep 30",
+            "sleep 30",
         );
         #[cfg(windows)]
-        let (program, flag, script) = (
+        let (program, flag, waiting, silent) = (
             "cmd",
             "/C",
             "echo Blocking waiting for file lock on artifact directory 1>&2 & ping -n 30 127.0.0.1 > nul",
+            "ping -n 30 127.0.0.1 > nul",
         );
-        let args = [flag.to_string(), script.to_string()];
-        let error = qualified_command(
-            Path::new(program),
-            &args,
-            &std::env::temp_dir(),
-            Duration::from_millis(1500),
-            "deadline witness",
-        )
-        .err()
-        .unwrap_or_else(|| "the witness exited before its deadline".to_string());
-        assert!(
-            error.starts_with(
-                "deadline witness exceeded owned process deadline (deadline 1.5s, ran "
-            ),
-            "{error}"
-        );
+        // The clock starts before the child is spawned, so the limit leaves a slow runner
+        // time to start the shell and write its line.
+        let deadline = |script: &str| {
+            let args = [flag.to_string(), script.to_string()];
+            qualified_command(
+                Path::new(program),
+                &args,
+                &std::env::temp_dir(),
+                Duration::from_secs(5),
+                "deadline witness",
+            )
+            .err()
+            .unwrap_or_else(|| "the witness exited before its deadline".to_string())
+        };
+        let prefix = "deadline witness exceeded owned process deadline (deadline 5s, ran ";
+        let error = deadline(waiting);
+        assert!(error.starts_with(prefix), "{error}");
         assert!(
             error.ends_with(
                 "last stderr line: Blocking waiting for file lock on artifact directory"
             ),
+            "{error}"
+        );
+        // A child that said nothing gets no line of its own.
+        let error = deadline(silent);
+        assert!(
+            error.starts_with(prefix) && error.ends_with(')') && !error.contains("stderr"),
             "{error}"
         );
     }
@@ -1053,9 +1065,9 @@ fn owned_cargo_config(
         .map_err(|error| format!("create owned Cargo build target: {error}"))?;
     // Containment is decided on the canonical form. The configured value below keeps
     // the caller's spelling instead, which must read exactly as its `--target-dir`
-    // operand: Cargo 1.95.0 on Windows blocks forever on "file lock on artifact
-    // directory" when the two name one directory with different spellings, such as a
-    // canonical `\\?\` form beside a plain one (#17052).
+    // operand: Cargo 1.95.0 on Windows waited on its own "file lock on artifact
+    // directory" until the owned deadline when the two named one directory with
+    // different spellings, a canonical `\\?\` form beside a plain one (#17052).
     let canonical_target = target_root
         .canonicalize()
         .map_err(|error| format!("resolve owned Cargo build target: {error}"))?;
@@ -1120,11 +1132,15 @@ fn qualified_command_with_environment(
         // A silent wait is a symptom, not a diagnosis: Cargo's last line names the
         // lock or step it stopped at, and a deadline is only readable beside the
         // measured time (#17052).
-        return Err(format!(
-            "{context} exceeded owned process deadline (deadline {timeout:?}, ran {:?}); last stderr line: {}",
-            output.duration,
-            last_stderr_line(&output.stderr)
-        ));
+        let mut error = format!(
+            "{context} exceeded owned process deadline (deadline {timeout:?}, ran {:?})",
+            output.duration
+        );
+        if let Some(line) = last_stderr_line(&output.stderr) {
+            error.push_str("; last stderr line: ");
+            error.push_str(&line);
+        }
+        return Err(error);
     }
     if !output.status.is_some_and(|status| status.success()) {
         return Err(format!(
@@ -1137,18 +1153,15 @@ fn qualified_command_with_environment(
 }
 
 /// The last non-empty stderr line, cut to its final 300 characters.
-fn last_stderr_line(stderr: &[u8]) -> String {
+fn last_stderr_line(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);
-    let Some(line) = text
+    let line = text
         .lines()
         .rev()
         .map(str::trim_end)
-        .find(|line| !line.trim().is_empty())
-    else {
-        return String::new();
-    };
+        .find(|line| !line.trim().is_empty())?;
     let skip = line.chars().count().saturating_sub(300);
-    line.chars().skip(skip).collect()
+    Some(line.chars().skip(skip).collect())
 }
 
 /// Stage the admitted commit for packaging when its stripped source root holds
