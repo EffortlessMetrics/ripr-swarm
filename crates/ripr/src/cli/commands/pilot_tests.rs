@@ -64,7 +64,7 @@ fn pilot_python_preview_counts_uncommitted_python_change() -> Result<(), String>
         ..CheckInput::default()
     };
     let config = load_for_root(&root)?;
-    let change =
+    let (change, _) =
         load_pilot_current_change(&input, &config, Some(std::time::Duration::from_secs(30)));
     assert!(
         change.is_working_tree(),
@@ -101,7 +101,7 @@ fn pilot_python_preview_follows_working_tree_when_edit_restores_base() -> Result
         ..CheckInput::default()
     };
     let config = load_for_root(&root)?;
-    let change =
+    let (change, _) =
         load_pilot_current_change(&input, &config, Some(std::time::Duration::from_secs(30)));
     assert!(
         matches!(change, output::pilot::PilotCurrentChange::NoChange { .. }),

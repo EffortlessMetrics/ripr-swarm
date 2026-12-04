@@ -5,6 +5,7 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
 mod section_heading;
@@ -1016,10 +1017,16 @@ pub(crate) fn resolve_effective_base_core_with_commit(
                 return Err(CoreError::repository_root_unusable(message));
             }
             let fetch = missing_ref_repair(root, explicit, "--base", git_timeout);
+            // An unborn HEAD has no other ref to choose, so the route stands alone.
+            let alternative = if fetch.starts_with(UNBORN_NO_COMMITS_PREFIX) {
+                "."
+            } else {
+                ", or choose another ref this repository has (`git branch --all` lists its \
+                 branches)."
+            };
             Err(CoreError::base_unresolvable(format!(
                 "the base `{explicit}` does not resolve to a commit (the analysis did not \
-                 run). {fetch}, or choose another ref this repository has (`git branch --all` \
-                 lists its branches)."
+                 run). {fetch}{alternative}"
             )))
         }
         Some(output) => {
@@ -1636,6 +1643,14 @@ fn head_parent_commit_resolves(root: &Path, git_timeout: Option<Duration>) -> bo
     .is_ok_and(|output| output.status.success())
 }
 
+/// The shared first-commit route for an unborn `HEAD`, bound to `root`.
+fn unborn_route(root: &Path) -> String {
+    use crate::agent::loop_commands::{bound_root, shell_arg};
+    crate::domain::unborn_first_commit_route(&crate::domain::unborn_first_commit_check_command(
+        &shell_arg(&bound_root(&root.to_string_lossy())),
+    ))
+}
+
 /// Repository facts that explain why no default base resolved and which
 /// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
 /// checkout never fetched its base branch, and a repository whose default
@@ -1645,9 +1660,10 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
     match probe_head_ref_state(root, git_timeout) {
         HeadRefState::Unreadable(message) => return format!(" {message}"),
         HeadRefState::Unborn => {
-            return " This repository has no commits yet; analyze the staged first \
-                commit with `--base HEAD --worktree`, or commit once to get a default base."
-                .to_string();
+            return format!(
+                " This repository has no commits yet; {}.",
+                unborn_route(root)
+            );
         }
         HeadRefState::Unknown => return String::new(),
         HeadRefState::Resolved => {}
@@ -2372,6 +2388,9 @@ fn remote_name_is_plain(name: &str) -> bool {
             .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-'))
 }
 
+/// Lead of the unborn-HEAD refusal; the `--base` error keys its tail on it.
+const UNBORN_NO_COMMITS_PREFIX: &str = "This repository has no commits yet";
+
 /// The repair for a revision that does not resolve. `git fetch` never
 /// deepens a shallow clone, so an ancestor such as `HEAD~5` needs the
 /// unshallow repair there. Otherwise the advice follows the repo's own
@@ -2414,9 +2433,17 @@ fn missing_ref_repair(
             HeadRefState::Unborn
         )
     {
-        return "This repository has no commits yet, so no revision can resolve: commit once, \
-         then re-run"
-            .to_string();
+        // `--base HEAD` is the one base `--worktree` can still analyze (the
+        // staged first commit); any other ref needs a commit first (#16959).
+        if flag == "--base" && missing_ref == "HEAD" {
+            return format!(
+                "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: {}",
+                unborn_route(root)
+            );
+        }
+        return format!(
+            "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: commit once, then re-run"
+        );
     }
     // #15484: a commit id or a version tag is never brought in by a branch
     // fetch, so it gets its own fetch before the shallow and branch arms.
@@ -3169,6 +3196,63 @@ fn run_git_diff_bytes(
     git_timeout: Option<Duration>,
     max_stdout_bytes: Option<usize>,
 ) -> Result<Vec<u8>, CoreError> {
+    let patch = run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        None,
+    )?;
+    // A source file git printed as binary is read again as text (#14230):
+    // the attribute behind it can live outside the repository.
+    let binary_sources = binary_rendering::binary_source_sections(&patch);
+    if binary_sources.is_empty() {
+        return Ok(patch);
+    }
+    let pathspecs =
+        binary_rendering::text_pathspecs(&binary_sources, extra_args.contains(&"--relative"));
+    match run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        Some(&pathspecs),
+    ) {
+        Ok(text_patch) => Ok(binary_rendering::take_text_sections(
+            patch,
+            &binary_sources,
+            &text_patch,
+        )),
+        Err(err)
+            if err.is_git_invocation_timeout()
+                || crate::git::is_git_not_found_on_path(&err.to_string())
+                || err.is_analysis_cancelled() =>
+        {
+            Err(err)
+        }
+        // Any other failure of the second read (the text exceeds the stdout
+        // limit, say) leaves the first patch, where the file is disclosed as
+        // binary.
+        Err(_) => Ok(patch),
+    }
+}
+
+/// One `git diff` under the pinned presentation. `text_pathspecs`, when
+/// given, makes it the second read of [`run_git_diff_bytes`]: `--text`,
+/// limited to those paths (to every path when the list is empty).
+fn run_git_diff_once(
+    root: &Path,
+    range: &str,
+    extra_args: &[&str],
+    unified: &str,
+    git_timeout: Option<Duration>,
+    max_stdout_bytes: Option<usize>,
+    text_pathspecs: Option<&[String]>,
+) -> Result<Vec<u8>, CoreError> {
     // Delegate the spawn to the shared git authority (#1921, #2303), which
     // spawns with `current_dir(root)`. A missing root never reaches the
     // spawn: `load_diff_with_effective_base` rejects non-directories up
@@ -3192,13 +3276,8 @@ fn run_git_diff_bytes(
             format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
-    // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
-    // a dangling user orderfile otherwise aborts the diff before any
-    // analysis runs, and a live one only reorders output the parser does
-    // not need ordered. An empty value is NOT an off switch — git fails
-    // reading orderfile `''` — while /dev/null holds no patterns on any
-    // platform git runs (verified on git-for-Windows 2.47.1, which maps it
-    // to NUL; the hostile-config test pins the behavior everywhere it runs).
+    // The shared runner neutralizes ambient diff.orderFile with the
+    // platform's null device (#5325, #9375).
     // `diff.renames=true` pins git's own default (#14193). With an ambient
     // `diff.renames=false` a renamed and edited file arrives as a deletion
     // plus a whole new file, so every line of it is read as added and probed
@@ -3216,8 +3295,6 @@ fn run_git_diff_bytes(
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
-        "-c",
-        "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
         "-c",
@@ -3269,7 +3346,16 @@ fn run_git_diff_bytes(
         unified_arg.as_str(),
         "--inter-hunk-context=0",
     ]);
+    // `--text` outranks a `-diff` or `binary` attribute and a driver's
+    // `binary` setting; it comes last so it also outranks `--binary`.
+    if text_pathspecs.is_some() {
+        args.push("--text");
+    }
     args.push(range);
+    if let Some(pathspecs) = text_pathspecs.filter(|pathspecs| !pathspecs.is_empty()) {
+        args.push("--");
+        args.extend(pathspecs.iter().map(String::as_str));
+    }
     let output = match max_stdout_bytes {
         Some(limit) => crate::git::run_git_output_with_optional_deadline_and_limit(
             root,

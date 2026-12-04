@@ -520,7 +520,10 @@ fn rejected_summary_retains_selected_status_and_verifying_attempt() -> Result<()
     for (value, expected) in [
         (Some("100"), "recorded nextest exit 100"),
         (Some("143"), "recorded nextest exit 143"),
-        (Some("143\n::error::shutdown"), "invalid nextest status"),
+        (Some("007"), "invalid nextest status"),
+        // Over the status byte budget the receipt is refused unread, so its
+        // text can never reach the summary.
+        (Some("143\n::error::shutdown"), "nextest status unavailable"),
         (None, "nextest status unavailable"),
     ] {
         match value {
@@ -1065,4 +1068,46 @@ fn singleton_receipts_still_reach_every_existing_validation_boundary() -> Result
         }
     }
     Ok(())
+}
+
+#[test]
+fn singleton_receipt_byte_limits_include_exactly_the_last_byte() -> Result<(), String> {
+    let root = crate::tests::temp_dir("singleton-receipt-byte-limits");
+    println!("Using temporary directory: {root:?}");
+    let (dir, options) = complete_singleton(&root, 1, false)?;
+    for (name, limit) in [
+        ("shard-1.status", 4),
+        ("run-context.txt", 8 * 1024),
+        ("list-1.txt", 16 * 1024 * 1024),
+        ("list-all.txt", 16 * 1024 * 1024),
+        ("junit.xml", 32 * 1024 * 1024),
+    ] {
+        let path = dir.join(name);
+        let original = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+        // A leading blank line preserves these fixture identities and XML.
+        let mut padded = format!("{}\n{original}", " ".repeat(limit - original.len() - 1));
+        write(&path, &padded)?;
+        let accepted = verify(&options, Ok(attempt_blobs()));
+        assert!(
+            accepted.problems.is_empty(),
+            "{name}: {:?}",
+            accepted.problems
+        );
+        padded.push(' ');
+        write(&path, &padded)?;
+        let refused = verify(&options, Ok(attempt_blobs()));
+        let why = if name == "run-context.txt" {
+            "cannot read singleton run context".to_string()
+        } else {
+            format!("cannot read {name}")
+        };
+        let expected = format!("{why}: receipt exceeds {limit} bytes");
+        assert!(
+            refused.problems.iter().any(|p| p.contains(&expected)),
+            "{name}: {:?}",
+            refused.problems
+        );
+        fs::write(path, original).map_err(|err| err.to_string())?;
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
 }
