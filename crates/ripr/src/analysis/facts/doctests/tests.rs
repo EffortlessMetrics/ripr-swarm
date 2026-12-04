@@ -755,6 +755,37 @@ fn gate_resolution_answers_only_provably_true() {
 }
 
 #[test]
+fn a_test_gate_resolves_with_test_as_the_build_flag() {
+    use super::test_gate_is_default_enabled;
+    use std::collections::BTreeSet;
+    let defaults: BTreeSet<String> = ["a"].iter().map(|name| name.to_string()).collect();
+    for (attribute, expected) in [
+        ("#[cfg(feature = \"a\")]", true),
+        ("#![cfg(feature = \"a\")]", true),
+        ("  #[cfg(all(test, feature = \"a\"))]\n", true),
+        ("#[cfg(any(feature = \"c\", feature = \"a\"))]", true),
+        // `doctest` is the doc-example build's flag, not a test target's.
+        ("#[cfg(all(doctest, feature = \"a\"))]", false),
+        ("#[cfg(feature = \"c\")]", false),
+        ("#[cfg(not(feature = \"c\"))]", false),
+        ("#[cfg(all(feature = \"a\", unix))]", false),
+        ("#[cfg_attr(feature = \"a\", ignore)]", false),
+        ("#[ignore]", false),
+        ("#[cfg(feature = \"a\"", false),
+    ] {
+        assert_eq!(
+            test_gate_is_default_enabled(attribute, Some(&defaults)),
+            expected,
+            "{attribute}"
+        );
+        assert!(
+            !test_gate_is_default_enabled(attribute, None),
+            "no manifest authority: {attribute}"
+        );
+    }
+}
+
+#[test]
 fn the_feature_table_is_read_where_the_analyzed_sources_are_read() -> Result<(), Box<dyn Error>> {
     use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
     use std::sync::Arc;
@@ -784,6 +815,190 @@ fn the_feature_table_is_read_where_the_analyzed_sources_are_read() -> Result<(),
         let plain = doctests(&dir.0, &["src/lib.rs"])?.len();
         assert_eq!(plain, usize::from(worktree == worktree_on), "{worktree}");
     }
+    Ok(())
+}
+
+#[test]
+fn doc_examples_use_the_exact_package_at_the_analyzed_commit() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::{probe, with_overlay};
+    use crate::analysis::facts::member_crates::MemberCrates;
+    use crate::testing::fixture_git::fixture_git_ok;
+    use std::sync::Arc;
+
+    let dir = temp_dir("doctest-overlay-packages")?;
+    let root = &dir.0;
+    let on = "[features]\ndefault = [\"slow\"]\nslow = []\n";
+    let off = "[lib]\ndoctest = false\n[features]\nslow = []\n";
+    let lib = format!("{WIRE}{GATED_EXAMPLE}#[cfg(feature = \"slow\")]\npub fn gated() {{}}\n");
+    let outer = "[features]\ndefault = [\"slow\", \"outer_only\"]\nslow = []\nouter_only = []\n";
+    package(root, outer, "")?;
+    for (name, manifest) in [
+        ("deleted", off),
+        ("replaced", off),
+        ("control", on),
+        ("hidden", on),
+    ] {
+        package(&root.join(name), manifest, &lib)?;
+    }
+    fs::create_dir_all(root.join("untracked/src"))?;
+    fs::write(root.join("untracked/src/lib.rs"), &lib)?;
+    fixture_git_ok(root, &["init", "-q"])?;
+    fixture_git_ok(root, &["add", "."])?;
+    fixture_git_ok(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "committed library targets",
+        ],
+    )?;
+
+    fs::remove_file(root.join("deleted/Cargo.toml"))?;
+    fs::remove_file(root.join("hidden/Cargo.toml"))?;
+    fixture_git_ok(root, &["rm", "-q", "replaced/Cargo.toml"])?;
+    for name in ["untracked", "replaced"] {
+        fs::copy(
+            root.join("control/Cargo.toml"),
+            root.join(name).join("Cargo.toml"),
+        )?;
+    }
+
+    // Read the feature and the indexed fence lines separately. An ungated
+    // fence can register even when feature resolution returns no defaults.
+    let inspect = |name| -> Result<_, Box<dyn Error>> {
+        let file = format!("{name}/src/lib.rs");
+        let features = MemberCrates::new(root)
+            .default_library_features(Path::new(&file))
+            .unwrap_or_default();
+        assert!(
+            !features.contains("outer_only"),
+            "{file} borrowed the outer package"
+        );
+        let fences: Vec<_> = doctests(root, &[&file])?
+            .into_iter()
+            .map(|(_, line, calls_owner)| (line, calls_owner))
+            .collect();
+        Ok((features.contains("slow"), fences))
+    };
+    let admitted = (true, vec![(3, true), (9, true)]);
+    let refused = (false, vec![]);
+    assert_eq!(inspect("deleted")?, refused);
+    assert_eq!(inspect("hidden")?, refused);
+    for name in ["untracked", "replaced", "control"] {
+        assert_eq!(inspect(name)?, admitted, "worktree {name}");
+    }
+
+    let overlay = probe(root, None)?.ok_or("dirty Cargo manifests must produce an overlay")?;
+    let historical = with_overlay(Some(Arc::new(overlay)), || {
+        ["deleted", "untracked", "replaced", "control", "hidden"].map(inspect)
+    });
+    let observed: Result<Vec<_>, _> = historical.into_iter().collect();
+    assert_eq!(
+        observed?,
+        [
+            refused.clone(),
+            refused.clone(),
+            refused,
+            admitted.clone(),
+            admitted
+        ]
+    );
+    Ok(())
+}
+
+/// An unchanged manifest uses the on-disk leg of the committed reader. Bound
+/// that read itself, before handing bytes to the target and feature lookups.
+#[test]
+fn unchanged_doctest_manifest_is_read_under_the_metadata_limit() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::read_cargo_manifest;
+    use crate::bounded_input::MAX_METADATA_TOML_BYTES;
+    let dir = temp_dir("doctest-manifest-limit")?;
+    let root = &dir.0;
+    let path = Path::new("Cargo.toml");
+    let mut manifest = b"[package]\nname='wire'\nversion='0.1.0'\n#".to_vec();
+    manifest.resize(usize::try_from(MAX_METADATA_TOML_BYTES)?, b' ');
+    fs::write(root.join(path), &manifest)?;
+    assert_eq!(
+        read_cargo_manifest(root, path)?.as_deref(),
+        Some(manifest.as_slice())
+    );
+    manifest.push(b' ');
+    fs::write(root.join(path), &manifest)?;
+    let error = read_cargo_manifest(root, path)
+        .err()
+        .ok_or("expected an oversized manifest read to fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    Ok(())
+}
+
+/// #8780 (review of #14264): the package that owns a gated test file is
+/// selected through the committed-source overlay, like its feature table.
+#[test]
+fn the_test_files_package_is_selected_where_the_analyzed_sources_are_read()
+-> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use crate::analysis::facts::member_crates::MemberCrates;
+    use std::sync::Arc;
+    const OUTER: &str = "[package]\nname = \"wire\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\ndefault = [\"slow\"]\nslow = []\n";
+    const INNER: &str = "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nslow = []\n";
+    let slow_is_default = |root: &Path, file: &str| {
+        MemberCrates::new(root)
+            .default_test_features(Path::new(file))
+            .map(|features| features.contains("slow"))
+    };
+
+    // An uncommitted nested manifest does not hide the commit's package.
+    let dir = temp_dir("test-gate-untracked-manifest")?;
+    package(
+        &dir.0,
+        "\n[features]\ndefault = [\"slow\"]\nslow = []\n",
+        "",
+    )?;
+    fs::create_dir_all(dir.0.join("tests"))?;
+    fs::write(dir.0.join("tests/Cargo.toml"), INNER)?;
+    let overlay = CommittedSourceOverlay::from_entries(
+        &dir.0,
+        [
+            ("Cargo.toml", Some(OUTER.as_bytes())),
+            ("tests/Cargo.toml", None),
+        ],
+    );
+    let committed = with_overlay(Some(Arc::new(overlay)), || {
+        slow_is_default(&dir.0, "tests/pin.rs")
+    });
+    assert_eq!(committed, Some(true), "the commit has one package");
+    // With no overlay the worktree's nested package is the authority.
+    assert_eq!(slow_is_default(&dir.0, "tests/pin.rs"), Some(false));
+
+    // An uncommitted deletion of a nested manifest does not hand its test
+    // the outer package's defaults.
+    let dir = temp_dir("test-gate-deleted-manifest")?;
+    package(
+        &dir.0,
+        "\n[features]\ndefault = [\"slow\"]\nslow = []\n",
+        "",
+    )?;
+    fs::create_dir_all(dir.0.join("inner/tests"))?;
+    let overlay = CommittedSourceOverlay::from_entries(
+        &dir.0,
+        [
+            ("Cargo.toml", Some(OUTER.as_bytes())),
+            ("inner/Cargo.toml", Some(INNER.as_bytes())),
+        ],
+    );
+    let committed = with_overlay(Some(Arc::new(overlay)), || {
+        slow_is_default(&dir.0, "inner/tests/pin.rs")
+    });
+    assert_eq!(
+        committed,
+        Some(false),
+        "the commit's nested package owns it"
+    );
+    assert_eq!(slow_is_default(&dir.0, "inner/tests/pin.rs"), Some(true));
     Ok(())
 }
 

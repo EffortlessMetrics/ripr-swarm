@@ -319,6 +319,9 @@ ripr agent verify-execute \
   --json
 ```
 
+The packet must carry `verification_commands`: a Rust seam packet from
+`ripr agent packet --seam-id` does not, and is refused with
+`verification_rejected_policy` (`packet verification_commands is required`).
 The result path must be new and under the selected root. Execution requires
 explicit authority; omitting `--authorize` yields a policy refusal. Exit `0`
 means a bounded observation was committed, **including a failed comparison**;

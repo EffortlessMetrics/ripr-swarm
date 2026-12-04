@@ -157,7 +157,9 @@ ripr continue --root . --attempt ATTEMPT_ID
 
 Inspect that attempt's verdict, static movement, limitations and receipt. A
 stronger static classification does not imply the test ran; a passing test does
-not imply the static gap closed. Recheck the original changed-behavior scope as
+not imply the static gap closed. The `agent repair` after phase also accepts
+`--test-result FILE`, a caller-run libtest result that ripr validates and
+records but never executes. Recheck the original changed-behavior scope as
 needed without discarding its input selector. Do not turn disappearance from a
 filtered display, a changed base, suppression or missing evidence into closure.
 

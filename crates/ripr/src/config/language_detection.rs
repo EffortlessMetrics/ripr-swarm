@@ -7,44 +7,67 @@ use std::path::Path;
 use crate::analysis;
 use crate::domain::LanguageId;
 
-/// Shallow marker scan: look for files/dirs that indicate a language is
-/// present. Only inspects `root`, `root/src/`, and immediate child dirs of
-/// `root` — no recursion, no AST parsing, no workspace pipeline.
-///
-/// Returns `false` (no marker found) when any `read_dir` call fails; doctor
-/// must never panic or OOM on a scan error.
-fn shallow_has_extension(root: &Path, extension: &str) -> bool {
-    let dirs_to_scan: [&Path; 2] = [root, &root.join("src")];
-    for dir in dirs_to_scan {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some(extension) {
-                    return true;
-                }
-            }
-        }
+/// Visit entry-name extensions at the root and one level below it. Read
+/// `src` explicitly so it remains visible even if the root cannot be listed.
+fn any_shallow_extension(root: &Path, mut matches: impl FnMut(&str) -> bool) -> bool {
+    fn in_dir(dir: &Path, visit: &mut impl FnMut(&Path) -> bool) -> bool {
+        std::fs::read_dir(dir)
+            .is_ok_and(|entries| entries.flatten().any(|entry| visit(&entry.path())))
     }
-    // Also scan one level of child dirs of root.
+
+    let mut visit = |path: &Path| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(&mut matches)
+    };
+    let mut incomplete = true;
     if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let child = entry.path();
-            if child.is_dir() {
-                let sub_entries = std::fs::read_dir(&child).into_iter().flatten().flatten();
-                for sub in sub_entries {
-                    let path = sub.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some(extension) {
-                        return true;
-                    }
-                }
+        incomplete = false;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let path = entry.path();
+            // Entry names (including directories and dangling links) are markers.
+            // Follow immediate directory links, but never descend a second level.
+            if visit(&path) || (path.is_dir() && in_dir(&path, &mut visit)) {
+                return true;
             }
         }
     }
-    false
+    incomplete && in_dir(&root.join("src"), &mut visit)
 }
 
 fn shallow_has_file(root: &Path, name: &str) -> bool {
     root.join(name).exists() || root.join("src").join(name).exists()
+}
+
+fn has_typescript_config(root: &Path) -> bool {
+    ["package.json", "tsconfig.json", "deno.json", "deno.jsonc"]
+        .iter()
+        .any(|name| shallow_has_file(root, name))
+}
+
+/// Nested Python package roots for a root that no other language claims
+/// (#13618). The advisory can ask this independently of language detection.
+pub(crate) fn nested_python_packages_unclaimed(root: &Path) -> Vec<std::path::PathBuf> {
+    nested_python_packages_if_unclaimed(root, || {
+        crate::domain::rust_markers_at(root)
+            || has_typescript_config(root)
+            || any_shallow_extension(root, analysis::is_ts_js_source_extension)
+    })
+}
+
+fn nested_python_packages_if_unclaimed(
+    root: &Path,
+    rust_or_web: impl FnOnce() -> bool,
+) -> Vec<std::path::PathBuf> {
+    // jsconfig owns a root for this purpose without detecting a language.
+    if shallow_has_file(root, "jsconfig.json") || rust_or_web() {
+        return Vec::new();
+    }
+    super::python::nested_python_package_roots(root)
 }
 
 /// Detect which languages have concrete file markers in this workspace.
@@ -52,41 +75,37 @@ fn shallow_has_file(root: &Path, name: &str) -> bool {
 /// TypeScript, JavaScript, Python, Perl).
 pub(crate) fn detect_languages(root: &Path) -> Vec<LanguageId> {
     let mut found = Vec::new();
+    let rust = crate::domain::rust_markers_at(root);
+    let mut typescript = has_typescript_config(root);
+    let mut javascript = false;
+    let mut python = ["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"]
+        .iter()
+        .any(|name| shallow_has_file(root, name));
 
-    // Rust: Cargo.toml at root OR .rs files in root/src (shared with the
-    // enablement tip so a TypeScript-only root is not told to enable Rust).
-    if crate::domain::rust_markers_at(root) {
+    // With both languages known, no extension can change the result. A JS
+    // hit alone cannot end the scan because a later TS hit takes precedence.
+    if !(typescript && python) {
+        any_shallow_extension(root, |extension| {
+            match analysis::ts_js_source_kind(extension) {
+                Some(analysis::TsJsSourceKind::TypeScript) => typescript = true,
+                Some(analysis::TsJsSourceKind::JavaScript) => javascript = true,
+                None => python |= extension == "py",
+            }
+            typescript && python
+        });
+    }
+
+    if rust {
         found.push(LanguageId::Rust);
     }
-
-    // TypeScript: package.json, tsconfig.json, or a TypeScript-source
-    // extension (.ts/.tsx/.mts/.cts) at a shallow depth. #4116: both
-    // extension families consume the shared TS/JS extension authority.
-    if shallow_has_file(root, "package.json")
-        || shallow_has_file(root, "tsconfig.json")
-        || analysis::TYPESCRIPT_SOURCE_EXTENSIONS
-            .iter()
-            .any(|extension| shallow_has_extension(root, extension))
-    {
+    if typescript {
         found.push(LanguageId::TypeScript);
-    }
-
-    // JavaScript: JavaScript-source extensions (.js/.jsx/.mjs/.cjs), only
-    // when no TypeScript markers were found.
-    if !found.contains(&LanguageId::TypeScript)
-        && analysis::JAVASCRIPT_SOURCE_EXTENSIONS
-            .iter()
-            .any(|extension| shallow_has_extension(root, extension))
-    {
+    } else if javascript {
         found.push(LanguageId::JavaScript);
     }
-
-    // Python: pyproject.toml, setup.py, setup.cfg, pytest.ini, or .py files
-    if shallow_has_file(root, "pyproject.toml")
-        || shallow_has_file(root, "setup.py")
-        || shallow_has_file(root, "setup.cfg")
-        || shallow_has_file(root, "pytest.ini")
-        || shallow_has_extension(root, "py")
+    if python
+        || !nested_python_packages_if_unclaimed(root, || rust || typescript || javascript)
+            .is_empty()
     {
         found.push(LanguageId::Python);
     }
@@ -153,3 +172,6 @@ fn has_perl_project_markers(root: &Path) -> bool {
         .iter()
         .any(|marker| root.join(marker).is_file())
 }
+
+#[cfg(test)]
+mod nested_python_tests;

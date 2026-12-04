@@ -6,10 +6,11 @@
 //! point operators at that config instead of advising a source rewrite.
 
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
-use std::path::{Component, Path};
+use std::path::Path;
 
 /// Directory-name markers that commonly identify fixture, golden, or data trees
 /// rather than hand-written production source (#5380).
+#[cfg(any(test, feature = "lang-python"))]
 const FIXTURE_DIRECTORY_MARKERS: &[&str] = &[
     "__snapshots__",
     "cassettes",
@@ -31,9 +32,10 @@ const FIXTURE_DIRECTORY_MARKERS: &[&str] = &[
 
 /// Whether `path` lies under a directory component that usually denotes
 /// fixture or checked-in data rather than authored production code.
+#[cfg(any(test, feature = "lang-python"))]
 pub(crate) fn is_probable_fixture_or_data_path(path: &Path) -> bool {
     path.components().any(|component| {
-        let Component::Normal(name) = component else {
+        let std::path::Component::Normal(name) = component else {
             return false;
         };
         let name = name.to_string_lossy();
@@ -61,31 +63,4 @@ pub(crate) fn path_matches_preview_excluded_patterns(patterns: &[String], path: 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn syntax_highlighted_fixture_path_is_probable_fixture() {
-        assert!(is_probable_fixture_or_data_path(Path::new(
-            "tests/syntax-tests/highlighted/Python/battest.py"
-        )));
-    }
-
-    #[test]
-    fn ordinary_src_path_is_not_probable_fixture() {
-        assert!(!is_probable_fixture_or_data_path(Path::new("src/app.py")));
-    }
-
-    #[test]
-    fn excluded_pattern_matches_repository_relative_globs() {
-        let patterns = vec!["tests/syntax-tests/**".to_string()];
-        assert!(path_matches_preview_excluded_patterns(
-            &patterns,
-            Path::new("tests/syntax-tests/highlighted/x.py")
-        ));
-        assert!(!path_matches_preview_excluded_patterns(
-            &patterns,
-            Path::new("src/app.py")
-        ));
-    }
-}
+mod tests;

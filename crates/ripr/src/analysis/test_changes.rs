@@ -17,6 +17,31 @@ use std::time::Duration;
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) unresolved: bool,
+    /// Test-evidence functions the diff touched, as `(file, function name)`.
+    /// Best-effort positive evidence only: a file whose functions could not
+    /// be attributed contributes nothing here, so absence never proves a
+    /// test is unchanged (#13893).
+    pub(crate) functions: BTreeSet<(PathBuf, String)>,
+    /// Head-side touched test functions with their head start line, so a
+    /// related test can be matched by position as well as name.
+    pub(crate) head_functions: BTreeSet<(PathBuf, String, usize)>,
+    /// Test-evidence function names defined more than once in one file (for
+    /// example `checks` in two modules), on either side of the diff. A name
+    /// match alone cannot identify which of them changed, so matching such a
+    /// name requires the head start line too (#13893).
+    pub(crate) ambiguous_names: BTreeSet<(PathBuf, String)>,
+}
+
+#[cfg(test)]
+impl DiffTestChanges {
+    /// Whether the diff touched the named test function in `file`. Test-only:
+    /// production matching goes through `changed_reaching_tests`, which also
+    /// normalizes paths.
+    pub(crate) fn touches_function(&self, file: &Path, name: &str) -> bool {
+        self.functions
+            .iter()
+            .any(|(changed_file, changed_name)| changed_file == file && changed_name == name)
+    }
 }
 
 /// Read changed Rust files within the remaining admission budget, at the
@@ -45,6 +70,11 @@ pub(crate) fn diff_test_changes(
         bytes: remaining_bytes,
     };
     let layout = SourceRoleContext::empty();
+    // Whole test-evidence files are disclosed by path alone. Their functions
+    // are attributed afterwards with whatever budget the source files leave,
+    // so the extra attribution can never turn a resolved source file into an
+    // unresolved one.
+    let mut test_files = Vec::new();
     for file in parsed.changed_files {
         if super::cancellation::checkpoint().is_err() {
             changes.unresolved = true;
@@ -54,73 +84,36 @@ pub(crate) fn diff_test_changes(
             continue;
         }
         if classify_with(&file.path, &layout) == SourceRole::TestEvidence {
-            changes.files.push(file.path);
+            changes.files.push(file.path.clone());
+            test_files.push(file);
             continue;
         }
-        if file
-            .path
-            .extension()
-            .is_none_or(|extension| extension != "rs")
+        match attribute_changed_functions(root, head, &file, config, &mut budget) {
+            Some((added, removed)) => {
+                let touched = added.as_ref().is_some_and(|side| !side.touched.is_empty())
+                    || removed
+                        .as_ref()
+                        .is_some_and(|side| !side.touched.is_empty());
+                if !touched && (added.is_none() || removed.is_none()) {
+                    changes.unresolved = true;
+                }
+                record_functions(&mut changes, &file.path, (added, removed));
+                if touched {
+                    changes.files.push(file.path);
+                }
+            }
+            None if is_rust_path(&file.path) => changes.unresolved = true,
+            None => {}
+        }
+    }
+    for file in test_files {
+        if super::cancellation::checkpoint().is_err() {
+            break;
+        }
+        if let Some((added, removed)) =
+            attribute_changed_functions(root, head, &file, config, &mut budget)
         {
-            continue;
-        }
-        if !file
-            .path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            changes.unresolved = true;
-            continue;
-        }
-        let Some(path) = file.path.to_str() else {
-            changes.unresolved = true;
-            continue;
-        };
-        // Git paths are already slash-separated. A literal Unix backslash
-        // belongs to the object name and must not be rewritten for display.
-        let object = format!("{head}:{path}");
-        if budget.files == 0 {
-            changes.unresolved = true;
-            continue;
-        }
-        budget.files -= 1;
-        let Some(size) = blob_size(root, &object) else {
-            changes.unresolved = true;
-            continue;
-        };
-        let Ok(output_limit) = usize::try_from(size.max(1)) else {
-            changes.unresolved = true;
-            continue;
-        };
-        if size > budget.bytes {
-            changes.unresolved = true;
-            continue;
-        }
-        budget.bytes -= size;
-        let source = crate::git::run_git_output_with_deadline_and_limit(
-            root,
-            &["show", "--no-textconv", &object],
-            Duration::from_mins(1),
-            output_limit,
-        )
-        .ok()
-        .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
-        .and_then(|output| String::from_utf8(output.stdout).ok());
-        let Some(source) = source else {
-            changes.unresolved = true;
-            continue;
-        };
-        let added = touches_test(root, head, &file, &source, false, config, &mut budget);
-        let removed = if file.removed_lines.is_empty() {
-            Some(false)
-        } else {
-            reconstruct_old_source(&source, &file)
-                .and_then(|old| touches_test(root, head, &file, &old, true, config, &mut budget))
-        };
-        if added == Some(true) || removed == Some(true) {
-            changes.files.push(file.path);
-        } else if added.is_none() || removed.is_none() {
-            changes.unresolved = true;
+            record_functions(&mut changes, &file.path, (added, removed));
         }
     }
     changes.files.sort();
@@ -132,6 +125,95 @@ pub(crate) fn diff_test_changes(
 struct DisclosureBudget {
     files: usize,
     bytes: u64,
+}
+
+fn is_rust_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "rs")
+}
+
+fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSides) {
+    let (added, removed) = sides;
+    for (side, head) in [(added, true), (removed, false)] {
+        let Some(side) = side else {
+            continue;
+        };
+        for name in side.duplicate_names {
+            changes.ambiguous_names.insert((path.to_path_buf(), name));
+        }
+        for (name, start_line) in side.touched {
+            if head {
+                changes
+                    .head_functions
+                    .insert((path.to_path_buf(), name.clone(), start_line));
+            }
+            changes.functions.insert((path.to_path_buf(), name));
+        }
+    }
+}
+
+/// Test-evidence functions one side of a diff touched, as `(name, start line
+/// in that side's coordinates)`, plus the evidence names that side defines
+/// more than once.
+#[derive(Debug, Default)]
+struct TouchedSide {
+    touched: BTreeSet<(String, usize)>,
+    duplicate_names: BTreeSet<String>,
+}
+
+/// Test-evidence functions touched on the added and removed sides of one
+/// changed Rust file. `None` means the file itself could not be read within
+/// budget (or is not Rust); a side of `None` means that side's syntax could
+/// not be attributed.
+type ChangedSides = (Option<TouchedSide>, Option<TouchedSide>);
+
+fn attribute_changed_functions(
+    root: &Path,
+    head: &str,
+    file: &ChangedFile,
+    config: &RiprConfig,
+    budget: &mut DisclosureBudget,
+) -> Option<ChangedSides> {
+    if !is_rust_path(&file.path) {
+        return None;
+    }
+    if !file
+        .path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    // Git paths are already slash-separated. A literal Unix backslash
+    // belongs to the object name and must not be rewritten for display.
+    let path = file.path.to_str()?;
+    let object = format!("{head}:{path}");
+    if budget.files == 0 {
+        return None;
+    }
+    budget.files -= 1;
+    let size = blob_size(root, &object)?;
+    let output_limit = usize::try_from(size.max(1)).ok()?;
+    if size > budget.bytes {
+        return None;
+    }
+    budget.bytes -= size;
+    let source = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &["show", "--no-textconv", &object],
+        Duration::from_mins(1),
+        output_limit,
+    )
+    .ok()
+    .filter(|output| output.status.success() && output.stdout.len() as u64 == size)
+    .and_then(|output| String::from_utf8(output.stdout).ok())?;
+    let added = touches_test(root, head, file, &source, false, config, budget);
+    let removed = if file.removed_lines.is_empty() {
+        Some(TouchedSide::default())
+    } else {
+        reconstruct_old_source(&source, file)
+            .and_then(|old| touches_test(root, head, file, &old, true, config, budget))
+    };
+    Some((added, removed))
 }
 
 fn blob_size(root: &Path, object: &str) -> Option<u64> {
@@ -166,14 +248,14 @@ fn touches_test(
     old: bool,
     config: &RiprConfig,
     budget: &mut DisclosureBudget,
-) -> Option<bool> {
+) -> Option<TouchedSide> {
     let lines = if old {
         &changed.removed_lines
     } else {
         &changed.added_lines
     };
     if lines.is_empty() {
-        return Some(false);
+        return Some(TouchedSide::default());
     }
     let facts = RaRustSyntaxAdapter
         .summarize_file(&changed.path, source)
@@ -192,16 +274,31 @@ fn touches_test(
     }
     normalize_reconstructed_source_roles(&mut index, root, config.analysis().test_harnesses())
         .ok()?;
-    Some(lines.iter().any(|line| {
-        index.functions().iter().any(|function| {
+    let evidence = index
+        .functions()
+        .iter()
+        .filter(|function| {
             function.file == changed.path
                 && function.source_role.is_evidence_role()
                 // A proof harness is verification source, not a test.
                 && function.source_role != crate::analysis::facts::FunctionSourceRole::ProofHarness
-                && function.start_line <= line.line
-                && line.line <= function.end_line
         })
-    }))
+        .collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let mut side = TouchedSide::default();
+    for function in &evidence {
+        if !seen.insert(function.name.as_str()) {
+            side.duplicate_names.insert(function.name.clone());
+        }
+        if lines
+            .iter()
+            .any(|line| function.start_line <= line.line && line.line <= function.end_line)
+        {
+            side.touched
+                .insert((function.name.clone(), function.start_line));
+        }
+    }
+    Some(side)
 }
 
 fn is_wrapper_test_attr(attr: &str) -> bool {
@@ -392,6 +489,9 @@ fn head_metadata_toml(root: &Path, head: &str, path: &Path) -> Option<Option<Str
     {
         return None;
     }
+    // Companion paths are built with native joins; Git object names use `/`.
+    // On Unix a backslash is part of the filename, not a separator.
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
     let object = format!("{head}:{path}");
     let kind = crate::git::run_git_output_with_deadline_and_limit(
         root,
@@ -437,6 +537,8 @@ fn head_blob(
     {
         return None;
     }
+    // Preserve literal Unix backslashes while serializing native Windows joins.
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
     let object = format!("{head}:{path}");
     let kind = crate::git::run_git_output_with_deadline_and_limit(
         root,
@@ -473,302 +575,4 @@ fn head_blob(
 }
 
 #[cfg(all(test, feature = "lang-rust"))]
-mod tests {
-    use super::*;
-    use crate::config::RiprConfig;
-    use crate::testing::fixture_git::{fixture_git_ok, fixture_git_stdout, remove_fixture_tree};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    const WRAPPER: &str = "#[proc_macro_attribute]\npub fn wrapped_test(_attr: TokenStream, item: TokenStream) -> TokenStream {\n    quote! { #[::tokio::test] #item }\n}\n";
-    const ADDED_TEST: &str =
-        "#[crate::test]\nfn aliased() {\n    assert_eq!(crate::value(), 1);\n}\n";
-    const LOOKALIKE: &str =
-        "#[crate::tests]\nfn lookalike() {\n    assert_eq!(crate::value(), 1);\n}\n";
-    const BUILTIN: &str = "#[test]\nfn builtin() {\n    assert_eq!(crate::value(), 1);\n}\n";
-
-    struct AliasWorkspace {
-        root: PathBuf,
-    }
-
-    impl AliasWorkspace {
-        fn new(label: &str, alias: &str) -> Result<Self, String> {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "ripr-review-crate-test-{}-{}-{}",
-                label,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(root.join("app/src")).map_err(|err| err.to_string())?;
-            std::fs::create_dir_all(root.join("macros/src")).map_err(|err| err.to_string())?;
-            std::fs::write(
-                root.join("Cargo.toml"),
-                "[workspace]\nmembers = [\"app\", \"macros\"]\nresolver = \"2\"\n",
-            )
-            .map_err(|err| err.to_string())?;
-            std::fs::write(
-                root.join("app/Cargo.toml"),
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nmy_macros = { path = \"../macros\" }\n",
-            )
-            .map_err(|err| err.to_string())?;
-            std::fs::write(
-                root.join("macros/Cargo.toml"),
-                "[package]\nname = \"my_macros\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
-            )
-            .map_err(|err| err.to_string())?;
-            std::fs::write(root.join("macros/src/lib.rs"), WRAPPER)
-                .map_err(|err| err.to_string())?;
-            std::fs::write(
-                root.join("app/src/lib.rs"),
-                format!("{alias}pub fn value() -> u32 {{ 1 }}\n"),
-            )
-            .map_err(|err| err.to_string())?;
-            std::fs::write(root.join("app/src/user.rs"), "// module\n")
-                .map_err(|err| err.to_string())?;
-            let fixture = Self { root };
-            fixture_git_ok(&fixture.root, &["init", "-q"])?;
-            fixture_git_ok(&fixture.root, &["config", "core.autocrlf", "false"])?;
-            fixture.commit("before")?;
-            Ok(fixture)
-        }
-
-        fn write_relative(&self, relative: &str, contents: &str) -> Result<(), String> {
-            std::fs::write(self.root.join(relative), contents).map_err(|err| err.to_string())
-        }
-
-        fn commit_message(&self, message: &str) -> Result<(), String> {
-            fixture_git_ok(
-                &self.root,
-                &[
-                    "-c",
-                    "user.name=RIPR fixture",
-                    "-c",
-                    "user.email=ripr@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "-qm",
-                    message,
-                ],
-            )
-        }
-
-        fn commit(&self, message: &str) -> Result<(), String> {
-            fixture_git_ok(&self.root, &["add", "."])?;
-            self.commit_message(message)
-        }
-
-        fn commit_paths(&self, message: &str, paths: &[&str]) -> Result<(), String> {
-            for path in paths {
-                fixture_git_ok(&self.root, &["add", "--", path])?;
-            }
-            self.commit_message(message)
-        }
-
-        fn add_module_item(&self, item: &str) -> Result<String, String> {
-            self.write_relative("app/src/user.rs", &format!("// module\n{item}"))?;
-            self.commit("after")?;
-            let diff = fixture_git_stdout(&self.root, &["diff", "--unified=0", "HEAD^", "HEAD"])?;
-            if !diff.contains("diff --git a/app/src/user.rs b/app/src/user.rs") {
-                return Err(format!(
-                    "expected a module-only diff, got {diff}; inspect the fixture diff, then re-run"
-                ));
-            }
-            if diff.contains("diff --git a/app/src/lib.rs") || diff.contains("diff --git a/macros/")
-            {
-                return Err(format!(
-                    "crate root or wrapper must stay unchanged: {diff}; inspect the fixture diff, then re-run"
-                ));
-            }
-            Ok(diff)
-        }
-
-        fn app_manifest(dep_path: &str) -> String {
-            format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nmy_macros = {{ path = \"{dep_path}\" }}\n"
-            )
-        }
-    }
-
-    impl Drop for AliasWorkspace {
-        fn drop(&mut self) {
-            let _ = remove_fixture_tree(&self.root);
-        }
-    }
-
-    fn changes_for(root: &Path, diff: &str) -> DiffTestChanges {
-        diff_test_changes(
-            root,
-            "HEAD",
-            diff,
-            &RiprConfig::default(),
-            usize::MAX,
-            u64::MAX,
-        )
-    }
-
-    #[test]
-    fn added_module_crate_test_is_a_test_edit() -> Result<(), String> {
-        let fixture = AliasWorkspace::new("credited", "use my_macros::wrapped_test as test;\n")?;
-        let diff = fixture.add_module_item(ADDED_TEST)?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "readable alias workspace must resolve: {changes:?}"
-        );
-        assert_eq!(
-            changes.files,
-            [PathBuf::from("app/src/user.rs")],
-            "a new #[crate::test] function in a module must count as a test edit: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn added_module_crate_test_without_alias_is_not_a_test_edit() -> Result<(), String> {
-        let fixture = AliasWorkspace::new("no-alias", "")?;
-        let diff = fixture.add_module_item(ADDED_TEST)?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "missing alias must resolve closed: {changes:?}"
-        );
-        assert!(
-            changes.files.is_empty(),
-            "#[crate::test] without a crate-root alias must not become a test edit: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn added_module_crate_tests_lookalike_is_not_a_test_edit() -> Result<(), String> {
-        let fixture = AliasWorkspace::new("lookalike", "use my_macros::wrapped_test as test;\n")?;
-        let diff = fixture.add_module_item(LOOKALIKE)?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "lookalike must resolve closed: {changes:?}"
-        );
-        assert!(
-            changes.files.is_empty(),
-            "#[crate::tests] must not inherit crate::test credit: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn added_module_crate_test_with_foreign_import_is_not_a_test_edit() -> Result<(), String> {
-        let fixture =
-            AliasWorkspace::new("foreign", "use external_macros::wrapped_test as test;\n")?;
-        let diff = fixture.add_module_item(ADDED_TEST)?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "foreign import must resolve closed: {changes:?}"
-        );
-        assert!(
-            changes.files.is_empty(),
-            "a namesake wrapper must not credit a foreign import: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn added_module_builtin_test_stays_a_test_edit() -> Result<(), String> {
-        let fixture = AliasWorkspace::new("builtin", "")?;
-        let diff = fixture.add_module_item(BUILTIN)?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "builtin #[test] must resolve: {changes:?}"
-        );
-        assert_eq!(
-            changes.files,
-            [PathBuf::from("app/src/user.rs")],
-            "ordinary #[test] in a module must not require alias companions: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn overlapping_companion_test_line_does_not_credit_production_edit() -> Result<(), String> {
-        let fixture = AliasWorkspace::new("overlap", "use my_macros::wrapped_test as test;\n")?;
-        let crate_root_test = format!(
-            "use my_macros::wrapped_test as test;\npub fn value() -> u32 {{ 1 }}\n\n#[test]\nfn crate_root_test() {{\n{}\n}}\n",
-            "    let _ = value();\n".repeat(12)
-        );
-        fixture.write_relative("app/src/lib.rs", &crate_root_test)?;
-        fixture.write_relative("app/src/user.rs", &format!("// module\n{ADDED_TEST}"))?;
-        fixture.commit("seed wrapper and crate-root test")?;
-        let diff = fixture.add_module_item(&format!(
-            "{ADDED_TEST}pub fn production() -> u32 {{\n    2\n}}\n"
-        ))?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "overlapping companion fixture must resolve: {changes:?}"
-        );
-        assert!(
-            changes.files.is_empty(),
-            "a production edit must not inherit a companion test at the same line: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dirty_worktree_missing_path_still_credits_head_wrapper() -> Result<(), String> {
-        let fixture =
-            AliasWorkspace::new("dirty-head-ok", "use my_macros::wrapped_test as test;\n")?;
-        let diff = fixture.add_module_item(ADDED_TEST)?;
-        fixture.write_relative(
-            "app/Cargo.toml",
-            &AliasWorkspace::app_manifest("../macros-missing"),
-        )?;
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "HEAD wrapper path must still resolve through a dirty missing worktree path: {changes:?}"
-        );
-        assert_eq!(
-            changes.files,
-            [PathBuf::from("app/src/user.rs")],
-            "a dirty missing worktree path must not drop HEAD wrapper credit: {changes:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dirty_worktree_valid_path_does_not_credit_when_head_path_missing() -> Result<(), String> {
-        let fixture =
-            AliasWorkspace::new("dirty-head-miss", "use my_macros::wrapped_test as test;\n")?;
-        fixture.write_relative(
-            "app/Cargo.toml",
-            &AliasWorkspace::app_manifest("../macros-missing"),
-        )?;
-        fixture.commit("head missing wrapper path")?;
-        fixture.write_relative("app/Cargo.toml", &AliasWorkspace::app_manifest("../macros"))?;
-        fixture.write_relative("app/src/user.rs", &format!("// module\n{ADDED_TEST}"))?;
-        fixture.commit_paths("after", &["app/src/user.rs"])?;
-        let diff = fixture_git_stdout(&fixture.root, &["diff", "--unified=0", "HEAD^", "HEAD"])?;
-        if !diff.contains("diff --git a/app/src/user.rs b/app/src/user.rs") {
-            return Err(format!(
-                "expected a module-only diff, got {diff}; inspect the fixture diff, then re-run"
-            ));
-        }
-        if diff.contains("diff --git a/app/Cargo.toml") {
-            return Err(format!(
-                "dirty manifest must stay uncommitted: {diff}; inspect the HEAD diff, then re-run"
-            ));
-        }
-        let changes = changes_for(&fixture.root, &diff);
-        assert!(
-            !changes.unresolved,
-            "missing HEAD wrapper path must resolve closed: {changes:?}"
-        );
-        assert!(
-            changes.files.is_empty(),
-            "a dirty worktree wrapper path must not credit a missing HEAD dependency: {changes:?}"
-        );
-        Ok(())
-    }
-}
+mod tests;

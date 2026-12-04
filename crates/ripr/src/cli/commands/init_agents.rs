@@ -8,6 +8,7 @@
 use super::init::{InitAction, InitTarget, path_is_occupied};
 use crate::cli::commands_options::InitAgent;
 use crate::cli::suggest::unknown_value;
+use crate::domain::LanguageId;
 use crate::output;
 use std::path::{Path, PathBuf};
 
@@ -20,10 +21,6 @@ const BEGIN_PREFIX: &str = "<!-- ripr:agents:begin";
 const BEGIN_LINE: &str = "<!-- ripr:agents:begin (written by `ripr init --agents`; `--force` refreshes this section, keep your own notes outside the markers) -->";
 const END_LINE: &str = "<!-- ripr:agents:end -->";
 
-const CURSOR_FRONTMATTER: &str = "---\ndescription: ripr static test-gap finder; run it after changing Rust behavior\nalwaysApply: false\nglobs: [\"**/*.rs\"]\n---\n";
-
-pub(super) const FOLLOW_UP: &str = "Commit the agent instruction file(s) so every session sees them. Register the MCP server only if your agent prefers tools over the CLI: see docs/AGENT_QUICKSTART.md.";
-
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
@@ -35,28 +32,28 @@ Only edit tests. Never change production code to make a gap go away.
 Keep the same --base and source options for every check below.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet`   (add `--base <branch>` if there is no origin/main|master)
-           Read "Start here": File, Missing check, Related test, Next step.
-           Exit code is 0 even with gaps. 2 = could not run; 3 = ripr declined (read stderr).
-2. DETAIL  Run the `ripr explain ...` / `ripr context ...` lines it printed, exactly as printed
-           (ids belong to that run). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`
-           prints a compiling skeleton; it fails on purpose (`todo!`) until you fill it in.
-3. WRITE   One focused test next to the existing tests (the file "Related test" names).
-           Use assert_eq! on the exact changed value(s): every changed field, branch and
-           boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only
-           whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass. Then `ripr check --quiet` again
-           (a dirty tree is analyzed automatically; new files need `git add -N PATH`).
-5. DONE    Read `ripr check --quiet --json` separately; require exit 0 and these fields:
-           `analysis_outcome.outcome.kind`: `complete_no_findings` or `complete_with_findings`;
-           `analysis_outcome.analysis_complete`: true; `summary.findings` = `summary.exposed`.
-           Missing required fields, `analysis_outcome.document_complete: false`, or
-           `unanalyzed_working_tree: true` mean STOP. Empty `.findings` alone is never enough.
-           Report tests added and the static result; this does not establish runtime bug detection.
+1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
+           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+           Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
+2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+           Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
+           only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
+           If it prints `next=ripr context ...`, follow that as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
+3. WRITE   One focused test next to the related test. Pin what the changed code does now:
+           assert_eq! on exact values for every changed field, branch and boundary (below,
+           equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
+4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
+           once more on the same root, base and saved source (new files need `git add -N PATH`).
+           Check its exit status before reading it; do not change inputs before DONE.
+5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
+           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
+           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
+           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
@@ -64,9 +61,230 @@ Optional guided repair (Rust seams ripr can bind to one test file):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
-Do not read target/ripr/pilot/*.json (2-4 MB) or docs/OUTPUT_SCHEMA.md (1 MB).
+Do not read target/ripr/pilot/*.json (2-4 MB).
 MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
 "#;
+
+/// Languages the written instructions cover. A Rust-only (or undetected) root
+/// keeps the Rust text byte for byte; Python and TypeScript/JavaScript get the
+/// verify command and assertion advice that fit them.
+///
+/// A preview language counts only when it is both detected and enabled for
+/// `ripr check`; a detected language that is not enabled is named in a note
+/// instead, so the instructions never promise analysis that will not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AgentLanguages {
+    pub(super) rust: bool,
+    pub(super) python: bool,
+    pub(super) typescript: bool,
+    /// Python detected but not enabled.
+    pub(super) python_not_enabled: bool,
+    /// TypeScript/JavaScript detected but not enabled.
+    pub(super) typescript_not_enabled: bool,
+}
+
+impl AgentLanguages {
+    #[cfg(test)]
+    pub(super) const RUST: Self = Self {
+        rust: true,
+        python: false,
+        typescript: false,
+        python_not_enabled: false,
+        typescript_not_enabled: false,
+    };
+
+    /// Detect from the file markers `ripr check` uses, keeping the preview
+    /// languages `enabled` (the effective `[languages].enabled`) turns on.
+    /// Nothing covered means Rust, the primary language.
+    pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
+        let found = crate::config::language_detection::detect_languages(root);
+        Self::from_languages(&found, enabled)
+    }
+
+    fn from_languages(found: &[LanguageId], enabled: &[LanguageId]) -> Self {
+        let python_found = found.contains(&LanguageId::Python);
+        let typescript_found =
+            found.contains(&LanguageId::TypeScript) || found.contains(&LanguageId::JavaScript);
+        // The config's `javascript` alias parses to `TypeScript`.
+        let python = python_found && enabled.contains(&LanguageId::Python);
+        let typescript = typescript_found && enabled.contains(&LanguageId::TypeScript);
+        let rust = found.contains(&LanguageId::Rust) || !(python || typescript);
+        Self {
+            rust,
+            python,
+            typescript,
+            python_not_enabled: python_found && !python,
+            typescript_not_enabled: typescript_found && !typescript,
+        }
+    }
+
+    /// Note for detected languages `ripr check` will not analyze; empty when
+    /// every detected language is enabled.
+    fn not_enabled_note(self) -> String {
+        let (label, entries) = match (self.python_not_enabled, self.typescript_not_enabled) {
+            (false, false) => return String::new(),
+            (true, true) => (
+                "Python and TypeScript/JavaScript",
+                "`python` and `typescript`",
+            ),
+            (true, false) => ("Python", "`python`"),
+            (false, true) => ("TypeScript/JavaScript", "`typescript`"),
+        };
+        format!(
+            "\n{label} files here are NOT analyzed: ripr.toml `[languages].enabled` lacks {entries}\n(or this ripr build has no support for them), so `ripr check` reports nothing for them.\nRun `ripr doctor` for the fix; do not treat them as covered.\n"
+        )
+    }
+
+    fn preview_label(self) -> &'static str {
+        match (self.python, self.typescript) {
+            (true, true) => "Python and TypeScript/JavaScript",
+            (true, false) => "Python",
+            _ => "TypeScript/JavaScript",
+        }
+    }
+
+    fn verify_command(self) -> &'static str {
+        match (self.python, self.typescript) {
+            (true, true) => {
+                "your test runner on the new test (Python: `pytest -k <name>` or `python -m unittest <module.Class.test_name>`; TypeScript: `npx jest -t \"<name>\"` or `npx vitest run -t \"<name>\"`)"
+            }
+            (true, false) => {
+                "`pytest -k <your_test_name>` (or `python -m unittest <module.Class.test_name>`)"
+            }
+            _ => "`npx jest -t \"<name>\"` (or `npx vitest run -t \"<name>\"`)",
+        }
+    }
+
+    fn assertion_advice(self) -> &'static str {
+        match (self.python, self.typescript) {
+            (true, true) => {
+                "Python: `assert result == expected` or `self.assertEqual`, not bare\n           `assert result`, `is not None` or `len(x) > 0`. TypeScript: `toBe` / `toEqual` on\n           exact values, not `toBeTruthy()` or `toBeDefined()`."
+            }
+            (true, false) => {
+                "Use `assert result == expected` (or `self.assertEqual`)\n           on exact values, not bare `assert result`, `is not None` or `len(x) > 0`."
+            }
+            _ => {
+                "Use `toBe` / `toEqual` on exact values, not `toBeTruthy()`,\n           `toBeDefined()` or `not.toThrow()` alone."
+            }
+        }
+    }
+
+    /// The instruction text written between the markers.
+    pub(super) fn block(self) -> String {
+        format!("{}{}", self.language_block(), self.not_enabled_note())
+    }
+
+    fn language_block(self) -> String {
+        let preview = self.python || self.typescript;
+        if !preview {
+            return AGENT_BLOCK.to_string();
+        }
+        if self.rust {
+            return format!(
+                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Write the\ntest by hand next to the related test with exact values, and verify it with {}.\n",
+                self.verify_command()
+            );
+        }
+        format!(
+            r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
+ripr reads your diff and says which changed lines no test would notice. It never runs
+tests; "exposed" is static evidence only. It does not edit files. {label} support is a
+preview, so results are advisory.
+
+Before you start: commit the source change (new files need `git add -N PATH`).
+Only edit tests. Never change production code to make a gap go away.
+Keep the same --base and source options for every check below.
+
+Loop (max 3 rounds per gap):
+1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
+           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+           Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
+           An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
+2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+           Otherwise follow the printed `ripr explain ...` command as printed, then the
+           `ripr context ...` it names, if any (JSON).
+3. WRITE   One focused test next to the related test. Pin what the changed code does now
+           (an input whose behavior did not change keeps its value). Assert exact values: every
+           changed field, branch and boundary (below, equal, above). {advice}
+4. VERIFY  Run {verify}; it must pass.
+           Then run `ripr check --quiet --format agent` once on the same root, base and
+           saved source (new files need `git add -N PATH`). The new test must be in the
+           analyzed source: commit it, or pass `--worktree` to both FIND and VERIFY. Check that
+           run's exit status before reading it; do not change inputs before DONE.
+5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
+           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
+           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
+           `done=` or an empty gap list alone is never enough.
+           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           Report tests and static result; this does not establish runtime bug detection.
+
+STOP and report instead of looping when:
+- the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
+- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
+  `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
+
+`ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
+`ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop.
+
+Do not read target/ripr/pilot/*.json (2-4 MB).
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+"#,
+            label = self.preview_label(),
+            advice = self.assertion_advice(),
+            verify = self.verify_command(),
+        )
+    }
+
+    /// Cursor rule front matter: globs and description follow the languages.
+    fn cursor_frontmatter(self) -> String {
+        let mut globs: Vec<&str> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
+        if self.rust {
+            globs.push("\"**/*.rs\"");
+            names.push("Rust");
+        }
+        if self.python {
+            globs.push("\"**/*.py\"");
+            names.push("Python");
+        }
+        if self.typescript {
+            globs.extend([
+                "\"**/*.ts\"",
+                "\"**/*.tsx\"",
+                "\"**/*.mts\"",
+                "\"**/*.cts\"",
+                "\"**/*.js\"",
+                "\"**/*.jsx\"",
+                "\"**/*.mjs\"",
+                "\"**/*.cjs\"",
+            ]);
+            names.push("TypeScript");
+        }
+        format!(
+            "---\ndescription: ripr static test-gap finder; run it after changing {} behavior\nalwaysApply: false\nglobs: [{}]\n---\n",
+            names.join("/"),
+            globs.join(", ")
+        )
+    }
+
+    /// Byte length of front matter at the start of `text` that ripr itself
+    /// wrote for some language set, `None` otherwise. Only an exact match of a
+    /// generated shape counts, so user-authored front matter is never touched.
+    fn generated_cursor_frontmatter_len(text: &str) -> Option<usize> {
+        (1u8..8)
+            .map(|bits| Self {
+                rust: bits & 1 != 0,
+                python: bits & 2 != 0,
+                typescript: bits & 4 != 0,
+                python_not_enabled: false,
+                typescript_not_enabled: false,
+            })
+            .map(Self::cursor_frontmatter)
+            .find(|front| text.starts_with(front.as_str()))
+            .map(|front| front.len())
+    }
+}
 
 /// File each agent reads, relative to the init root.
 pub(super) fn instruction_file(agent: InitAgent) -> &'static str {
@@ -112,8 +330,8 @@ pub(super) fn parse_agents(value: &str, agents: &mut Vec<InitAgent>) -> Result<(
     Ok(())
 }
 
-fn marked_section() -> String {
-    format!("{BEGIN_LINE}\n{AGENT_BLOCK}{END_LINE}\n")
+fn marked_section(languages: AgentLanguages) -> String {
+    format!("{BEGIN_LINE}\n{}{END_LINE}\n", languages.block())
 }
 
 /// Byte range of an existing marked section, `None` when there is none.
@@ -157,13 +375,14 @@ pub(super) fn plan_agent_target(
     agent: InitAgent,
     path: PathBuf,
     force: bool,
+    languages: AgentLanguages,
 ) -> Result<InitTarget, String> {
     let shown = output::path::human_path(&path);
-    let section = marked_section();
+    let section = marked_section(languages);
     if !path_is_occupied(&path)? {
         let mut body = String::new();
         if agent == InitAgent::Cursor {
-            body.push_str(CURSOR_FRONTMATTER);
+            body.push_str(&languages.cursor_frontmatter());
         }
         body.push_str(&section);
         return Ok(InitTarget {
@@ -175,7 +394,9 @@ pub(super) fn plan_agent_target(
     // The atomic write swaps the directory entry, which would replace a
     // symlinked (shared or dotfiles-managed) file with a plain copy.
     if std::fs::symlink_metadata(&path)
-        .map_err(|err| format!("cannot inspect {shown}: {err}"))?
+        .map_err(|err| {
+            format!("cannot inspect {shown}: {err}; check permissions on that path, then rerun")
+        })?
         .file_type()
         .is_symlink()
     {
@@ -193,14 +414,23 @@ pub(super) fn plan_agent_target(
         .map_err(|err| format!("cannot read existing {shown}: {err}; fix its permissions or encoding, or remove it, nothing was written"))?;
     match find_section(&text, &shown)? {
         Some((start, end)) => {
-            if text[start..end] == section || !force {
+            let mut body = format!("{}{}{}", &text[..start], section, &text[end..]);
+            // A refresh also brings ripr's own Cursor front matter (its globs)
+            // up to the current languages; anything else before the section
+            // is the user's and stays as written.
+            if agent == InitAgent::Cursor
+                && let Some(len) = AgentLanguages::generated_cursor_frontmatter_len(&body)
+                && len <= start
+            {
+                body.replace_range(..len, &languages.cursor_frontmatter());
+            }
+            if body == text || !force {
                 return Ok(InitTarget {
                     path,
                     action: InitAction::LeaveUnchanged,
                     body: text,
                 });
             }
-            let body = format!("{}{}{}", &text[..start], section, &text[end..]);
             Ok(InitTarget {
                 path,
                 action: InitAction::Update,
@@ -234,231 +464,5 @@ fn agent_name(agent: InitAgent) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_root(name: &str) -> Result<PathBuf, String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| err.to_string())?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-init-agents-{name}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
-        Ok(root)
-    }
-
-    fn plan(agent: InitAgent, path: &Path, force: bool) -> Result<InitTarget, String> {
-        plan_agent_target(agent, path.to_path_buf(), force)
-    }
-
-    /// Plan, then apply the way `apply_init_plan` writes an update.
-    fn apply(target: &InitTarget) -> Result<(), String> {
-        if target.action == InitAction::LeaveUnchanged {
-            return Ok(());
-        }
-        if let Some(parent) = target.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
-        std::fs::write(&target.path, &target.body).map_err(|err| err.to_string())
-    }
-
-    fn read(path: &Path) -> Result<String, String> {
-        std::fs::read_to_string(path).map_err(|err| err.to_string())
-    }
-
-    #[test]
-    fn block_fits_the_budget_and_names_the_stop_rules() {
-        assert!(
-            AGENT_BLOCK.lines().count() <= 40,
-            "block grew past 40 lines"
-        );
-        for needle in [
-            "DONE",
-            "STOP and report",
-            "Analyzer limit",
-            "exits 2 or 3",
-            "ripr repair",
-        ] {
-            assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
-        }
-    }
-
-    #[test]
-    fn quickstart_page_carries_the_identical_block() -> Result<(), String> {
-        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/AGENT_QUICKSTART.md");
-        let text = read(&page)?;
-        assert!(
-            text.contains(AGENT_BLOCK),
-            "docs/AGENT_QUICKSTART.md must contain the exact block `ripr init --agents` writes"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn create_writes_a_marked_section_and_cursor_gets_frontmatter() -> Result<(), String> {
-        let root = temp_root("create")?;
-        let claude = plan(InitAgent::Claude, &root.join("CLAUDE.md"), false)?;
-        assert_eq!(claude.action, InitAction::Create);
-        assert!(claude.body.starts_with(BEGIN_PREFIX));
-        assert!(claude.body.ends_with(&format!("{END_LINE}\n")));
-        let cursor = plan(InitAgent::Cursor, &root.join(CURSOR_RULE_FILE), false)?;
-        assert!(cursor.body.starts_with("---\n"));
-        assert!(cursor.body.contains(BEGIN_PREFIX));
-        Ok(())
-    }
-
-    #[test]
-    fn append_keeps_the_users_content_and_a_rerun_is_idempotent() -> Result<(), String> {
-        let root = temp_root("idem")?;
-        let path = root.join("AGENTS.md");
-        let mine = "# My project\n\nUse tabs.";
-        std::fs::write(&path, mine).map_err(|err| err.to_string())?;
-        let first = plan(InitAgent::Codex, &path, false)?;
-        assert_eq!(first.action, InitAction::Update);
-        assert!(first.body.starts_with("# My project\n\nUse tabs.\n\n"));
-        apply(&first)?;
-        let after_first = read(&path)?;
-        let second = plan(InitAgent::Codex, &path, false)?;
-        assert_eq!(second.action, InitAction::LeaveUnchanged);
-        apply(&second)?;
-        assert_eq!(
-            read(&path)?,
-            after_first,
-            "a rerun must not change the file"
-        );
-        let forced = plan(InitAgent::Codex, &path, true)?;
-        assert_eq!(forced.action, InitAction::LeaveUnchanged);
-        assert_eq!(forced.body, after_first);
-        assert_eq!(after_first.matches(BEGIN_PREFIX).count(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn an_edited_section_is_kept_unless_forced_and_force_keeps_the_rest() -> Result<(), String> {
-        let root = temp_root("force")?;
-        let path = root.join("CLAUDE.md");
-        let text = format!("before\n{BEGIN_LINE}\nstale edited text\n{END_LINE}\nafter\n");
-        std::fs::write(&path, &text).map_err(|err| err.to_string())?;
-        let kept = plan(InitAgent::Claude, &path, false)?;
-        assert_eq!(kept.action, InitAction::LeaveUnchanged);
-        assert_eq!(
-            kept.body, text,
-            "no-force must not rewrite an edited section"
-        );
-        let forced = plan(InitAgent::Claude, &path, true)?;
-        assert_eq!(forced.action, InitAction::Update);
-        assert_eq!(
-            forced.body,
-            format!("before\n{}after\n", marked_section()),
-            "force must replace exactly the marked section and nothing else"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn marker_text_in_prose_is_not_a_section() -> Result<(), String> {
-        let root = temp_root("prose")?;
-        let path = root.join("CLAUDE.md");
-        let text = format!("Docs: write `{BEGIN_PREFIX}` to start a section.\nmore\n");
-        std::fs::write(&path, &text).map_err(|err| err.to_string())?;
-        let planned = plan(InitAgent::Claude, &path, true)?;
-        assert_eq!(planned.action, InitAction::Update);
-        assert!(planned.body.starts_with(&text), "user prose must be kept");
-        assert!(planned.body.ends_with(&marked_section()));
-        Ok(())
-    }
-
-    #[test]
-    fn repeated_nested_reversed_and_orphan_markers_fail_closed() -> Result<(), String> {
-        let root = temp_root("layouts")?;
-        let path = root.join("CLAUDE.md");
-        let layouts = [
-            format!("{BEGIN_LINE}\na\n{END_LINE}\nmine\n{BEGIN_LINE}\nb\n{END_LINE}\n"),
-            format!("{BEGIN_LINE}\na\n{BEGIN_LINE}\nb\n{END_LINE}\nmine\n"),
-            format!("{BEGIN_LINE}\na\n{END_LINE}\nmine\n{END_LINE}\n"),
-            format!("mine\n{END_LINE}\n{BEGIN_LINE}\na\n"),
-            format!("mine\n{END_LINE}\nmore\n"),
-        ];
-        for text in &layouts {
-            std::fs::write(&path, text).map_err(|err| err.to_string())?;
-            for force in [false, true] {
-                let err = plan(InitAgent::Claude, &path, force)
-                    .err()
-                    .ok_or("an ambiguous marker layout must be refused")?;
-                assert!(err.contains("nothing was written"), "{err}");
-            }
-            assert_eq!(read(&path)?, *text, "the file must be untouched");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unterminated_marker_fails_closed_without_writing() -> Result<(), String> {
-        let root = temp_root("unterminated")?;
-        let path = root.join("CLAUDE.md");
-        let text = format!("keep me\n{BEGIN_LINE}\nmy notes with no end marker\n");
-        std::fs::write(&path, &text).map_err(|err| err.to_string())?;
-        for force in [false, true] {
-            let err = plan(InitAgent::Claude, &path, force)
-                .err()
-                .ok_or("an unterminated marker must be refused")?;
-            assert!(err.contains("without its end marker"), "{err}");
-        }
-        assert_eq!(read(&path)?, text);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_and_non_file_targets_are_refused() -> Result<(), String> {
-        let root = temp_root("symlink")?;
-        let real = root.join("real.md");
-        std::fs::write(&real, "mine\n").map_err(|err| err.to_string())?;
-        let link = root.join("CLAUDE.md");
-        std::os::unix::fs::symlink(&real, &link).map_err(|err| err.to_string())?;
-        let err = plan(InitAgent::Claude, &link, true)
-            .err()
-            .ok_or("a symlinked instruction file must be refused")?;
-        assert!(err.contains("is a symlink"), "{err}");
-        let dir = root.join("AGENTS.md");
-        std::fs::create_dir(&dir).map_err(|err| err.to_string())?;
-        let err = plan(InitAgent::Codex, &dir, true)
-            .err()
-            .ok_or("a directory must be refused")?;
-        assert!(err.contains("not a regular file"), "{err}");
-        assert_eq!(read(&real)?, "mine\n");
-        Ok(())
-    }
-
-    #[test]
-    fn non_utf8_content_is_refused_not_clobbered() -> Result<(), String> {
-        let root = temp_root("binary")?;
-        let path = root.join("CLAUDE.md");
-        std::fs::write(&path, [0xff, 0xfe, 0x00]).map_err(|err| err.to_string())?;
-        let err = plan(InitAgent::Claude, &path, true)
-            .err()
-            .ok_or("unreadable text must be refused")?;
-        assert!(err.contains("cannot read existing"), "{err}");
-        Ok(())
-    }
-
-    #[test]
-    fn parse_accepts_each_target_all_and_dedups() -> Result<(), String> {
-        let mut agents = Vec::new();
-        parse_agents("cursor", &mut agents)?;
-        parse_agents("all", &mut agents)?;
-        assert_eq!(
-            agents,
-            vec![InitAgent::Cursor, InitAgent::Claude, InitAgent::Codex]
-        );
-        let err = parse_agents("copilot", &mut agents)
-            .err()
-            .ok_or("unknown target must be refused")?;
-        assert!(err.contains("copilot") && err.contains("cursor"), "{err}");
-        Ok(())
-    }
-}
+#[path = "init_agents_tests.rs"]
+mod tests;

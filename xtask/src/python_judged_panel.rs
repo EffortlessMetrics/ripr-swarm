@@ -62,7 +62,7 @@ pub(crate) const KNOWN_LIMITATION_QUALITIES: [&str; 4] =
 /// The product-contract StaticLimitKind vocabulary, mirrored exactly from
 /// `crates/ripr-contract/src/domain/language.rs` (`StaticLimitKind::as_str`). Do not
 /// invent kinds here; extend the product enum first, then this mirror.
-const KNOWN_STATIC_LIMIT_KINDS: [&str; 33] = [
+const KNOWN_STATIC_LIMIT_KINDS: [&str; 39] = [
     "dynamic_dispatch",
     "metaprogramming",
     "missing_import_graph",
@@ -75,6 +75,7 @@ const KNOWN_STATIC_LIMIT_KINDS: [&str; 33] = [
     "cross_language_oracle_visibility_unresolved",
     "rust_transitive_reach_unresolved",
     "rust_integration_public_api_path_unresolved",
+    "rust_trait_dispatch_unresolved",
     "rust_macro_reach_unresolved",
     "rust_macro_wrapped_test_call_unresolved",
     "rust_macro_wrapped_assertion_unresolved",
@@ -96,6 +97,11 @@ const KNOWN_STATIC_LIMIT_KINDS: [&str; 33] = [
     "rust_inherent_receiver_unestablished",
     "rust_field_match_selector_unresolved",
     "typescript_workspace_discovery_truncated",
+    "typescript_workspace_read_limited",
+    "rust_future_never_polled",
+    "activation_boundary_input_unresolved",
+    "rust_gated_doctest_unread",
+    "rust_unowned_literal_reader_unresolved",
 ];
 /// Historical sweep renditions are hand-trimmed; a retained anchor line within
 /// this distance of the rendition's changed position is disclosed as a warning.

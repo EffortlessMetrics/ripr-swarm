@@ -28,6 +28,9 @@ pub(super) enum CliCommand {
     CoverageGrip(Vec<String>),
     AssistantLoop(Vec<String>),
     FirstPr(Vec<String>),
+    /// The `start-here` alias of `first-pr`: same behavior, but refusals name
+    /// the command the caller actually ran (#15249).
+    StartHere(Vec<String>),
     FirstAction(Vec<String>),
     Reports(Vec<String>),
     Calibrate(Vec<String>),
@@ -41,6 +44,7 @@ pub(super) enum CliCommand {
     Context(Vec<String>),
     Doctor(Vec<String>),
     Capabilities(Vec<String>),
+    Completions(Vec<String>),
     Lsp(Vec<String>),
     PrSummary(Vec<String>),
     Annotations(Vec<String>),
@@ -71,9 +75,7 @@ impl CliCommand {
             // arguments so an extra token is never silently discarded (#9867).
             Some("--help" | "-h") if wants_all(&command_args) => match command_args.len() {
                 1 => Ok(Self::HelpAll),
-                _ => Err(
-                    "usage: ripr --help --all (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands".to_string(),
-                ),
+                _ => Err(strict_route_usage("--help --all", &command_args[1..])),
             },
             None | Some("--help" | "-h") => Ok(Self::Help),
             // `ripr help` (no subcommand) prints the top-level help, identical
@@ -82,16 +84,13 @@ impl CliCommand {
             // `ripr <command> --help [args...]` — i.e. the rest of the args are
             // preserved with `--help` prepended, so each command's existing
             // `--help` branch prints its own help. `help` followed by an
-            // unknown command still returns the unknown-command error so a
+            // unknown topic still refuses, as an unknown help topic, so a
             // typo is not silently swallowed.
             Some("help") => {
                 if wants_all(&command_args) {
                     return match command_args.len() {
                         1 => Ok(Self::HelpAll),
-                        _ => Err(
-                            "usage: ripr help --all (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands"
-                                .to_string(),
-                        ),
+                        _ => Err(strict_route_usage("help --all", &command_args[1..])),
                     };
                 }
                 // `ripr help --json` is the versioned machine-discovery route
@@ -99,10 +98,7 @@ impl CliCommand {
                 if command_args.first().is_some_and(|arg| arg == "--json") {
                     return match command_args.len() {
                         1 => Ok(Self::HelpJson),
-                        _ => Err(
-                            "usage: ripr help --json (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands"
-                                .to_string(),
-                        ),
+                        _ => Err(strict_route_usage("help --json", &command_args[1..])),
                     };
                 }
                 // `ripr help workflow [name]` is the bounded workflow-discovery
@@ -111,10 +107,22 @@ impl CliCommand {
                 if command_args.first().is_some_and(|arg| arg == "workflow") {
                     return help_workflow_command(&command_args[1..]);
                 }
+                // A flag here is a slip on one of help's own two options. The
+                // command-position rewrite below would answer `help --al`
+                // with "options go after the command, e.g. `ripr check --al`",
+                // advice that names a flag `check` does not have.
+                if let Some(first) = command_args.first()
+                    && let Some(error) = help_option_typo_error(first)
+                {
+                    return Err(error);
+                }
                 let (target, rest) = match command_args.split_first() {
                     Some((target, rest)) => (target.clone(), rest.to_vec()),
                     None => return Ok(Self::Help),
                 };
+                if let Some(error) = unknown_help_topic_error(&target) {
+                    return Err(error);
+                }
                 Self::from_parts(Some(&target), help_request_args(rest))
             }
             Some("--version" | "-V") => Ok(Self::Version),
@@ -124,9 +132,23 @@ impl CliCommand {
             Some(command) => match crate::cli::command_catalog::resolve_top_level(command) {
                 Some(entry) => {
                     reject_unsupported_extended_help(entry.dispatch, command, &command_args)?;
-                    Ok(cli_command_from_dispatch(entry.dispatch, command_args))
+                    Ok(
+                        match cli_command_from_dispatch(entry.dispatch, command_args) {
+                            CliCommand::FirstPr(args) if command == "start-here" => {
+                                CliCommand::StartHere(args)
+                            }
+                            other => other,
+                        },
+                    )
                 }
-                None => Err(unknown_command_error(command)),
+                None => {
+                    // `ripr --bogus check` typed a command after the stray
+                    // option; `ripr --bogus` typed none (#15257).
+                    let command_typed = command_args
+                        .iter()
+                        .any(|arg| crate::cli::command_catalog::resolve_top_level(arg).is_some());
+                    Err(unknown_command_error(command, command_typed))
+                }
             },
         }
     }
@@ -194,6 +216,23 @@ fn help_workflow_command(args: &[String]) -> Result<CliCommand, String> {
     }
 }
 
+/// The options `ripr help` itself accepts in first position.
+const HELP_OPTIONS: &[&str] = &["--all", "--json"];
+
+/// The error for a near miss on one of [`HELP_OPTIONS`], or `None` when the
+/// token is not flag-shaped, is a top-level flag slip (`--hlep` keeps its
+/// `--help` suggestion), or is close to neither option.
+fn help_option_typo_error(arg: &str) -> Option<String> {
+    if !arg.starts_with('-') || closest_flag(arg).is_some() {
+        return None;
+    }
+    let option = crate::accepted_value::closest(arg, HELP_OPTIONS.iter().copied())?;
+    let message =
+        format!("unknown help argument {arg:?}. Did you mean `{option}`? Run `ripr --help`.");
+    crate::cli::usage_refusal::note_unknown_argument(arg, &message, "ripr --help");
+    Some(message)
+}
+
 /// Arguments for `ripr help <command> [words...] [flags...]` (#4378).
 ///
 /// `--help` goes after the leading subcommand words, so `help agent repair`
@@ -254,6 +293,7 @@ fn cli_command_from_dispatch(
         CommandDispatch::Context => CliCommand::Context(command_args),
         CommandDispatch::Doctor => CliCommand::Doctor(command_args),
         CommandDispatch::Capabilities => CliCommand::Capabilities(command_args),
+        CommandDispatch::Completions => CliCommand::Completions(command_args),
         CommandDispatch::Lsp => CliCommand::Lsp(command_args),
         CommandDispatch::PrSummary => CliCommand::PrSummary(command_args),
         CommandDispatch::Annotations => CliCommand::Annotations(command_args),
@@ -269,7 +309,62 @@ fn cli_command_from_dispatch(
     }
 }
 
-fn unknown_command_error(command: &str) -> String {
+/// The usage refusal of a strict one-flag route (`--help --all`, `help --all`,
+/// `help --json`). `extras` are the arguments after the route's own flag; the
+/// first is recorded as a stray argument, so a JSON-requested run gets the
+/// `cli_refusal` document the contract promises for that class (#16072).
+pub(super) fn strict_route_usage(route: &str, extras: &[String]) -> String {
+    let message = format!(
+        "usage: ripr {route} (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands"
+    );
+    if let Some(extra) = extras.first() {
+        crate::cli::usage_refusal::note_unknown_argument(extra, &message, "ripr --help");
+    }
+    message
+}
+
+fn unknown_command_error(command: &str, command_typed: bool) -> String {
+    let message = unknown_command_message(command, command_typed);
+    // #11584: typed code and token for a JSON-requested boundary.
+    crate::cli::usage_refusal::note_unknown_command(command, &message);
+    message
+}
+
+/// `ripr help <topic>` where the topic is a plain word that is neither a
+/// command nor a near miss the command-position message already answers
+/// (`version`, the workflow route). The request was for
+/// help, so the refusal says so instead of claiming the user ran an unknown
+/// command (#16374). `ripr help` with no topic prints the same overview as
+/// `ripr --help`, and `ripr help workflow` lists workflows.
+fn unknown_help_topic_error(topic: &str) -> Option<String> {
+    if topic.trim().is_empty()
+        || topic.starts_with('-')
+        || topic == "version"
+        || crate::cli::command_catalog::resolve_top_level(topic).is_some()
+        || closest_of(topic, &["workflow"]).is_some()
+    {
+        return None;
+    }
+    let suggestion = crate::cli::command_catalog::nested_route_for_subcommand(topic)
+        .or_else(|| closest_command(topic));
+    let hint = match suggestion {
+        Some(suggestion) => format!(" Did you mean `ripr help {suggestion}`?"),
+        None => String::new(),
+    };
+    let message = format!(
+        "unknown help topic {topic:?}.{hint} Run `ripr help` to list commands, or `ripr help workflow` to list workflows."
+    );
+    crate::cli::usage_refusal::note_unknown_help_topic(topic, &message);
+    Some(message)
+}
+
+fn unknown_command_message(command: &str, command_typed: bool) -> String {
+    // An empty command name is nearly always an unset shell variable
+    // (`ripr $CMD`). Echoing `""` back says nothing about that (#15985).
+    if command.trim().is_empty() {
+        return "the command name is empty, which usually means an unset shell variable. Run `ripr --help` to list commands."
+            .to_string();
+    }
     // A flag in command position means options were put before the command.
     if command.starts_with('-') {
         if let Some(flag) = closest_flag(command) {
@@ -277,24 +372,57 @@ fn unknown_command_error(command: &str) -> String {
                 "unknown command {command:?}. Did you mean `{flag}`? Run `ripr --help`."
             );
         }
-        let example = if command == "--root" {
-            "--root .".to_string()
-        } else {
-            format!("{command} ...")
+        // The example names `ripr check`, so only a spelling `check` accepts
+        // may appear in it: `ripr -q check` used to be told to run
+        // `ripr check -q ...`, which `check` then rejects.
+        use crate::cli::suggest::FlagPlacement;
+        return match crate::cli::suggest::flag_placement("check", command) {
+            FlagPlacement::Documented => {
+                let example = if command == "--root" {
+                    "--root .".to_string()
+                } else {
+                    format!("{command} ...")
+                };
+                format!(
+                    "unknown command {command:?}; options go after the command, e.g. `ripr check {example}`"
+                )
+            }
+            FlagPlacement::Near(flag) => format!(
+                "unknown command {command:?}; options go after the command. Did you mean `ripr check {flag}`? Run `ripr --help`."
+            ),
+            // No command was typed, so naming `ripr check` would claim a
+            // command the user never ran (#15257).
+            FlagPlacement::Unknown if !command_typed => {
+                format!("unknown option {command}; run `ripr --help` to list commands and options")
+            }
+            FlagPlacement::Unknown => format!(
+                "unknown command {command:?}; options go after the command, and `ripr check` has no `{}` option. Run `ripr --help`.",
+                crate::cli::suggest::flag_name(command)
+            ),
         };
-        return format!(
-            "unknown command {command:?}; options go after the command, e.g. `ripr check {example}`"
-        );
     }
     // Version is a flag here, not a subcommand; say so instead of a bare refusal.
     if command == "version" {
         return "unknown command \"version\". Did you mean `--version`? Run `ripr --help`."
             .to_string();
     }
+    // A word that is exactly a family's subcommand (`ripr ci-summary`) is that
+    // nested command typed without its family; name the full path.
+    if let Some(path) = crate::cli::command_catalog::nested_route_for_subcommand(command) {
+        return format!(
+            "unknown command {command:?}. Did you mean `ripr {path}`? Run `ripr --help`."
+        );
+    }
     match closest_command(command) {
         Some(suggestion) => {
             format!("unknown command {command:?}. Did you mean `{suggestion}`? Run `ripr --help`.")
         }
+        // Workflows are listed by `ripr help workflow`, not by a command of
+        // their own, so `ripr workflow` and `ripr help workflows` are sent
+        // there instead of to the bare command list.
+        None if closest_of(command, &["workflow"]).is_some() => format!(
+            "unknown command {command:?}. Did you mean `ripr help workflow`? Run `ripr --help`."
+        ),
         None => format!("unknown command {command:?}. Run `ripr --help`."),
     }
 }
@@ -374,496 +502,4 @@ fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{CliCommand, closest_command, known_commands, unknown_command_error};
-
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
-    }
-
-    /// `--all` selects the exhaustive reference on both help spellings, and
-    /// nothing else changes: a bare help request still gets the short screen,
-    /// `help <command>` still routes to that command's own help (#1613), and
-    /// a trailing argument after `--all` is a usage error rather than a
-    /// silently discarded token (#9867).
-    #[test]
-    fn help_all_is_reachable_from_both_help_spellings() {
-        let all = args(&["--all"]);
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), all.clone()),
-            Ok(CliCommand::HelpAll),
-            "`ripr help {all:?}` should select the full reference"
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("--help"), all.clone()),
-            Ok(CliCommand::HelpAll),
-            "`ripr --help {all:?}` should select the full reference"
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("-h"), all),
-            Ok(CliCommand::HelpAll)
-        );
-
-        // Unchanged behavior: bare help, and `help <command>`.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), Vec::new()),
-            Ok(CliCommand::Help)
-        );
-        assert_eq!(
-            CliCommand::from_parts(None, Vec::new()),
-            Ok(CliCommand::Help)
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check"])),
-            CliCommand::from_parts(Some("check"), args(&["--help"]))
-        );
-        // `--all` is a help selector, not a command: it must not fall through
-        // to the unknown-command error.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["--all"])),
-            Ok(CliCommand::HelpAll)
-        );
-    }
-
-    /// #9867: `ripr help --all <extra>` used to print the full reference and
-    /// exit 0 with the extra token silently discarded (`ripr help --all check`
-    /// meant `ripr help check` and got 200 lines instead). The route is now as
-    /// strict as `help --json`: exactly one flag, any trailing argument is a
-    /// usage error naming the accepted form.
-    #[test]
-    fn help_all_rejects_trailing_arguments() {
-        let usage = "usage: ripr help --all (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands";
-        for bad in [
-            args(&["--all", "check"]),
-            args(&["--all", "foo", "bar"]),
-            args(&["--all", "--quiet"]),
-        ] {
-            assert_eq!(
-                CliCommand::from_parts(Some("help"), bad),
-                Err(usage.to_string())
-            );
-        }
-        let flag_usage = "usage: ripr --help --all (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands";
-        assert_eq!(
-            CliCommand::from_parts(Some("--help"), args(&["--all", "check"])),
-            Err(flag_usage.to_string())
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("-h"), args(&["--all", "extra"])),
-            Err(flag_usage.to_string())
-        );
-        // The bare selector still works on both spellings.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["--all"])),
-            Ok(CliCommand::HelpAll)
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("--help"), args(&["--all"])),
-            Ok(CliCommand::HelpAll)
-        );
-    }
-
-    /// #9867: `--help --all` is a real extended-help grammar only on `check`
-    /// (#8163). Every other command sees the pair rejected with exit 2 and a
-    /// message naming the supported routes, instead of printing ordinary help
-    /// while silently discarding `--all`.
-    #[test]
-    fn help_all_flag_pair_is_rejected_outside_check() {
-        assert_eq!(
-            CliCommand::from_parts(Some("repair"), args(&["--help", "--all"])),
-            Err(
-                "`ripr repair --help --all` is not supported; extended help is available \
-                 via `ripr help --all` (or `ripr check --help --all` for check)"
-                    .to_string()
-            )
-        );
-        // Subcommand words are part of the named route.
-        assert_eq!(
-            CliCommand::from_parts(Some("gate"), args(&["evaluate", "--help", "--all"])),
-            Err(
-                "`ripr gate evaluate --help --all` is not supported; extended help is \
-                 available via `ripr help --all` (or `ripr check --help --all` for check)"
-                    .to_string()
-            )
-        );
-        // `check` keeps its documented progressive-help grammar, and a bare
-        // `--all` without `--help` is still an ordinary parse matter for
-        // check's own parser, not this gate.
-        assert_eq!(
-            CliCommand::from_parts(Some("check"), args(&["--help", "--all"])),
-            Ok(CliCommand::Check(args(&["--help", "--all"])))
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("check"), args(&["--diff", "--all"])),
-            Ok(CliCommand::Check(args(&["--diff", "--all"])))
-        );
-        // `ripr help check --all` rewrites to check's own grammar and stays.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check", "--all"])),
-            CliCommand::from_parts(Some("check"), args(&["--help", "--all"]))
-        );
-    }
-
-    /// A trailing `--all` must not capture the help request away from the
-    /// command it was asked about, or away from the unknown-command error.
-    ///
-    /// The first version of `wants_all` scanned every argument, so both of these
-    /// silently became the global catalog — and `ripr help <typo> --all` exited
-    /// 0, contradicting the `help` arm's documented promise that a typo is not
-    /// swallowed. `help_all_is_reachable_from_both_help_spellings` did not catch
-    /// it because every case there puts `--all` first, which is the one position
-    /// where scanning and first-arg agree.
-    #[test]
-    fn trailing_all_does_not_capture_command_local_or_unknown_help() {
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check", "--all"])),
-            CliCommand::from_parts(Some("check"), args(&["--help", "--all"])),
-            "`ripr help check --all` should still dispatch to check's own help"
-        );
-        assert_ne!(
-            CliCommand::from_parts(Some("help"), args(&["check", "--all"])),
-            Ok(CliCommand::HelpAll),
-            "a command-local `--all` must not select the global catalog"
-        );
-
-        let typo = CliCommand::from_parts(Some("help"), args(&["chekc", "--all"]));
-        assert_eq!(
-            typo,
-            Err(unknown_command_error("chekc")),
-            "`ripr help <typo> --all` should still report the typo"
-        );
-    }
-
-    #[test]
-    fn cli_command_from_parts_maps_current_command_surface() {
-        for (arg, expected) in [
-            (None, CliCommand::Help),
-            (Some("--help"), CliCommand::Help),
-            (Some("-h"), CliCommand::Help),
-            (Some("--version"), CliCommand::Version),
-            (Some("-V"), CliCommand::Version),
-            (Some("init"), CliCommand::Init(Vec::new())),
-            (Some("config"), CliCommand::Config(Vec::new())),
-            (Some("pilot"), CliCommand::Pilot(Vec::new())),
-            (Some("outcome"), CliCommand::Outcome(Vec::new())),
-            (Some("rerun"), CliCommand::Rerun(Vec::new())),
-            (
-                Some("evidence-health"),
-                CliCommand::EvidenceHealth(Vec::new()),
-            ),
-            (
-                Some("review-comments"),
-                CliCommand::ReviewComments(Vec::new()),
-            ),
-            (Some("gate"), CliCommand::Gate(Vec::new())),
-            (Some("baseline"), CliCommand::Baseline(Vec::new())),
-            (Some("zero"), CliCommand::Zero(Vec::new())),
-            (Some("policy"), CliCommand::Policy(Vec::new())),
-            (Some("pr-ledger"), CliCommand::PrLedger(Vec::new())),
-            (Some("pr-comments"), CliCommand::PrComments(Vec::new())),
-            (Some("pr-review"), CliCommand::PrReview(Vec::new())),
-            (Some("coverage-grip"), CliCommand::CoverageGrip(Vec::new())),
-            (
-                Some("assistant-loop"),
-                CliCommand::AssistantLoop(Vec::new()),
-            ),
-            (Some("first-pr"), CliCommand::FirstPr(Vec::new())),
-            (Some("start-here"), CliCommand::FirstPr(Vec::new())),
-            (Some("first-action"), CliCommand::FirstAction(Vec::new())),
-            (Some("reports"), CliCommand::Reports(Vec::new())),
-            (Some("calibrate"), CliCommand::Calibrate(Vec::new())),
-            (Some("receipt"), CliCommand::Receipt(Vec::new())),
-            (Some("feedback"), CliCommand::Feedback(Vec::new())),
-            (Some("agent"), CliCommand::Agent(Vec::new())),
-            (Some("swarm"), CliCommand::Swarm(Vec::new())),
-            (Some("diff"), CliCommand::Diff(Vec::new())),
-            (Some("check"), CliCommand::Check(Vec::new())),
-            (Some("explain"), CliCommand::Explain(Vec::new())),
-            (Some("context"), CliCommand::Context(Vec::new())),
-            (Some("doctor"), CliCommand::Doctor(Vec::new())),
-            (Some("lsp"), CliCommand::Lsp(Vec::new())),
-            (Some("pr-summary"), CliCommand::PrSummary(Vec::new())),
-            (Some("annotations"), CliCommand::Annotations(Vec::new())),
-            (Some("pr-evidence"), CliCommand::PrEvidence(Vec::new())),
-            (
-                Some("impacted-evidence"),
-                CliCommand::ImpactedEvidence(Vec::new()),
-            ),
-            (Some("plus"), CliCommand::RiprPlus(Vec::new())),
-            (Some("cache"), CliCommand::Cache(Vec::new())),
-        ] {
-            assert_eq!(CliCommand::from_parts(arg, Vec::new()), Ok(expected));
-        }
-    }
-
-    #[test]
-    fn cli_command_from_parts_preserves_subcommand_args() {
-        assert_eq!(
-            CliCommand::from_parts(Some("check"), args(&["--format", "json"])),
-            Ok(CliCommand::Check(args(&["--format", "json"])))
-        );
-    }
-
-    #[test]
-    fn flag_in_command_position_says_options_go_after_the_command() {
-        assert_eq!(
-            CliCommand::from_parts(Some("--root"), args(&["."])),
-            Err(
-                "unknown command \"--root\"; options go after the command, e.g. `ripr check --root .`"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            unknown_command_error("--base"),
-            "unknown command \"--base\"; options go after the command, e.g. `ripr check --base ...`"
-        );
-    }
-
-    #[test]
-    fn cli_command_from_parts_preserves_unknown_command_error() {
-        assert_eq!(
-            CliCommand::from_parts(Some("unknown"), Vec::new()),
-            Err("unknown command \"unknown\". Run `ripr --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn cli_command_from_parts_suggests_the_nearest_top_level_flag() {
-        assert_eq!(
-            CliCommand::from_parts(Some("--versoin"), Vec::new()),
-            Err(
-                "unknown command \"--versoin\". Did you mean `--version`? Run `ripr --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("-version"), Vec::new()),
-            Err(
-                "unknown command \"-version\". Did you mean `--version`? Run `ripr --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("--hepl"), Vec::new()),
-            Err(
-                "unknown command \"--hepl\". Did you mean `--help`? Run `ripr --help`.".to_string()
-            )
-        );
-        // Valid command-local options keep the placement guidance.
-        for option in ["--head", "--reason"] {
-            assert_eq!(
-                CliCommand::from_parts(Some(option), Vec::new()),
-                Err(format!(
-                    "unknown command {option:?}; options go after the command, e.g. `ripr check {option} ...`"
-                ))
-            );
-        }
-        // A flag nowhere near a top-level flag gets no invented suggestion.
-        assert_eq!(
-            CliCommand::from_parts(Some("--bogus"), Vec::new()),
-            Err(
-                "unknown command \"--bogus\"; options go after the command, e.g. `ripr check --bogus ...`"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn cli_command_from_parts_points_version_subcommand_at_the_flag() {
-        assert_eq!(
-            CliCommand::from_parts(Some("version"), Vec::new()),
-            Err(
-                "unknown command \"version\". Did you mean `--version`? Run `ripr --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn cli_command_from_parts_suggests_nearest_known_command_for_typos() {
-        assert_eq!(
-            CliCommand::from_parts(Some("chekc"), Vec::new()),
-            Err("unknown command \"chekc\". Did you mean `check`? Run `ripr --help`.".to_string())
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("review-comment"), Vec::new()),
-            Err(
-                "unknown command \"review-comment\". Did you mean `review-comments`? Run `ripr --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn closest_command_suggests_previously_missing_commands() {
-        // These commands were missing from KNOWN_COMMANDS before #1769; verify
-        // they now produce typo suggestions instead of a bare "unknown" error.
-        assert_eq!(closest_command("firts-pr"), Some("first-pr"));
-        assert_eq!(closest_command("start-hear"), Some("start-here"));
-        assert_eq!(closest_command("pr-sumary"), Some("pr-summary"));
-        assert_eq!(closest_command("annotatons"), Some("annotations"));
-        assert_eq!(closest_command("pr-evdence"), Some("pr-evidence"));
-        assert_eq!(
-            closest_command("impacted-evdence"),
-            Some("impacted-evidence")
-        );
-        assert_eq!(closest_command("pls"), Some("plus"));
-    }
-
-    #[test]
-    fn closest_command_ignores_unrelated_short_names() {
-        assert_eq!(closest_command("bogus"), None);
-        assert_eq!(closest_command("chekc"), Some("check"));
-    }
-
-    #[test]
-    fn known_commands_covers_every_parser_spelling() {
-        // Every command spelling accepted by from_parts must appear in
-        // the catalog-derived known-command list so typo suggestions work.
-        // Help/Version flags stay outside that list except the `help` command.
-        for known in known_commands() {
-            assert!(
-                CliCommand::from_parts(Some(known), Vec::new()).is_ok(),
-                "known command {known:?} is not accepted by from_parts"
-            );
-        }
-    }
-
-    #[test]
-    fn help_with_no_subcommand_returns_top_level_help() {
-        // `ripr help` is identical to `ripr --help`.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), Vec::new()),
-            Ok(CliCommand::Help)
-        );
-    }
-
-    #[test]
-    fn help_with_known_subcommand_dispatches_to_that_command_help() {
-        // `ripr help check` should dispatch the same way as `ripr check --help`,
-        // i.e. parse to CliCommand::Check carrying `["--help"]`. We pick a few
-        // representative commands to cover the surface.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check"])),
-            Ok(CliCommand::Check(args(&["--help"])))
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["outcome"])),
-            Ok(CliCommand::Outcome(args(&["--help"])))
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["gate"])),
-            Ok(CliCommand::Gate(args(&["--help"])))
-        );
-        // start-here alias should also work via help.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["start-here"])),
-            Ok(CliCommand::FirstPr(args(&["--help"])))
-        );
-    }
-
-    #[test]
-    fn help_preserves_extra_args_after_the_subcommand() {
-        // `ripr help check --root .` keeps --root . so the command's --help
-        // branch fires (each command checks args.iter().any(... == "--help")).
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check", "--root", "."])),
-            Ok(CliCommand::Check(args(&["--help", "--root", "."])))
-        );
-    }
-
-    /// `ripr help agent repair` must reach the repair subcommand's help, not
-    /// the parent `agent` overview (#4378). A prepended `--help` is matched by
-    /// the `agent` parser's first-argument branch before `repair` is seen.
-    #[test]
-    fn help_places_help_flag_after_subcommand_words() {
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["agent", "repair"])),
-            Ok(CliCommand::Agent(args(&["repair", "--help"])))
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["swarm", "queue", "--json"])),
-            Ok(CliCommand::Swarm(args(&["queue", "--help", "--json"])))
-        );
-        // Flags right after the command keep the old shape.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["agent", "--json"])),
-            Ok(CliCommand::Agent(args(&["--help", "--json"])))
-        );
-    }
-
-    #[test]
-    fn help_with_unknown_subcommand_returns_unknown_command_error() {
-        // A typo after `help` should produce the same unknown-command error as
-        // the typo would without `help`, including a typo suggestion.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["nonexistent"])),
-            Err("unknown command \"nonexistent\". Run `ripr --help`.".to_string())
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["chekc"])),
-            Err("unknown command \"chekc\". Did you mean `check`? Run `ripr --help`.".to_string())
-        );
-    }
-
-    /// `ripr help workflow [name]` parses to the bounded workflow-discovery
-    /// route: no name lists the identities, one bare name renders one
-    /// workflow, and any flag shape or extra argument is a usage error, not
-    /// an unknown-workflow lookup (#4824).
-    #[test]
-    fn help_workflow_parses_the_bounded_discovery_route() {
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["workflow"])),
-            Ok(CliCommand::HelpWorkflow(None))
-        );
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["workflow", "repair-gap"])),
-            Ok(CliCommand::HelpWorkflow(Some("repair-gap".to_string())))
-        );
-        // An alias resolves at render time, so the parser keeps the spelling.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["workflow", "adoption"])),
-            Ok(CliCommand::HelpWorkflow(Some("adoption".to_string())))
-        );
-        // Flag-shaped names and extra arguments are usage errors, keeping the
-        // failure family distinct from the unknown-workflow family.
-        let usage = "usage: ripr help workflow [<workflow-name>] (this route accepts no flags); drop the flags, or run `ripr help workflow` to list workflows";
-        for bad in [
-            args(&["workflow", "--json"]),
-            args(&["workflow", "repair-gap", "extra"]),
-        ] {
-            assert_eq!(
-                CliCommand::from_parts(Some("help"), bad),
-                Err(usage.to_string())
-            );
-        }
-    }
-
-    /// `ripr help --json` parses to the versioned machine-discovery route:
-    /// exactly the one flag, any extra argument is a usage error, and the
-    /// route intercepts before the `help <command>` rewrite (#4825).
-    #[test]
-    fn help_json_parses_the_machine_discovery_route() {
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["--json"])),
-            Ok(CliCommand::HelpJson)
-        );
-        let usage = "usage: ripr help --json (this route accepts no other arguments); drop the extra arguments, or run `ripr --help` to list commands";
-        for bad in [
-            args(&["--json", "extra"]),
-            args(&["--json", "--quiet"]),
-            args(&["--json", "--all"]),
-        ] {
-            assert_eq!(
-                CliCommand::from_parts(Some("help"), bad),
-                Err(usage.to_string())
-            );
-        }
-        // `help --json` wins over the `help <command>` rewrite only at the
-        // first argument; a later `--json` still belongs to the subcommand.
-        assert_eq!(
-            CliCommand::from_parts(Some("help"), args(&["check", "--json"])),
-            Ok(CliCommand::Check(args(&["--help", "--json"])))
-        );
-    }
-}
+mod tests;

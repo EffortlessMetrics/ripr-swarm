@@ -270,3 +270,84 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (21)
+
+Reason:
+RIPR-SPEC-0423: additive evidence_stages rows and agent stages= line; human rendering unchanged
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (22)
+
+Reason:
+RIPR-SPEC-0423: additive evidence_stages rows and agent stages= line; no test attribution; human rendering unchanged
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (23)
+
+Reason:
+RIPR-SPEC-0122: the top-gap Safe next action points at the Next step the digest prints (#14173)
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (24)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (25)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (26)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (27)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -97,3 +97,58 @@ fn unrelated_receivers_do_not_credit_the_owner_field() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_loop_receiver_confirms_the_changed_return_only_when_fed_the_owner()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ripr::{ExposureClass, ProbeFamily};
+
+    let template = include_str!(
+        "../../../fixtures/rust_field_construction_long_field_name_loop_shadow/input/src/lib.rs"
+    );
+    let manifest = include_str!(
+        "../../../fixtures/rust_field_construction_long_field_name_loop_shadow/input/Cargo.toml"
+    );
+    let diff = include_str!(
+        "../../../fixtures/rust_field_construction_long_field_name_loop_shadow/diff.patch"
+    );
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    std::fs::create_dir(root.join("src"))?;
+    std::fs::write(root.join("Cargo.toml"), manifest)?;
+    let patch = root.join("diff.patch");
+    std::fs::write(&patch, diff)?;
+    let renamed = template
+        .replace("for p in", "for q in")
+        .replace("assert_eq!(p.lift", "assert_eq!(q.lift");
+    let fresh = "Point { x: 0, lift: 1 }";
+    for (source, expected) in [
+        (renamed.clone(), ExposureClass::WeaklyExposed),
+        (renamed.replace(fresh, "p"), ExposureClass::Exposed),
+        (
+            renamed.replace(fresh, &format!("{fresh}, p")),
+            ExposureClass::Exposed,
+        ),
+        (
+            renamed.replace("assert_eq!(q.lift, 1);", "assert_eq!(q.lift, p.lift);"),
+            ExposureClass::Exposed,
+        ),
+    ] {
+        std::fs::write(root.join("src/lib.rs"), &source)?;
+        let output = check_workspace(CheckInput {
+            root: root.to_owned(),
+            diff_file: Some(patch.clone()),
+            mode: Mode::Ready,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let mut returns = output
+            .findings
+            .iter()
+            .filter(|finding| finding.probe.family == ProbeFamily::ReturnValue);
+        let found = returns.next().ok_or("missing changed return")?;
+        assert!(returns.next().is_none(), "more than one changed return");
+        assert_eq!(found.class, expected, "{source}");
+    }
+    Ok(())
+}
