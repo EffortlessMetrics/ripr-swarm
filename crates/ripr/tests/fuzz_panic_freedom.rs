@@ -1018,7 +1018,7 @@ fn output_oracle_checks_conditional_and_dictionary_fields() -> Result<(), String
                 repair.remove("seam_id");
                 routes
             },
-            "no anyOf branch matched",
+            "matched none of 2 anyOf branches",
         ),
         (
             "finding_routes",
@@ -1027,7 +1027,7 @@ fn output_oracle_checks_conditional_and_dictionary_fields() -> Result<(), String
                 routes[0]["repair"]["uncommitted_file"] = json!("src/lib.rs");
                 routes
             },
-            "matched a forbidden schema",
+            "matched a `not` schema",
         ),
     ] {
         let mut wrong = report.clone();
@@ -1036,6 +1036,45 @@ fn output_oracle_checks_conditional_and_dictionary_fields() -> Result<(), String
         assert!(
             matches!(&verdict, Err(error) if error.contains(reason)),
             "{field}: expected {reason}, got {verdict:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `pattern` is evaluated, not skipped: a string that does not match the
+/// published `generated_at` / `snapshot_identity` patterns is rejected. These
+/// fields exist only in the check-findings artifact envelope, so the control
+/// resolves each one's real published sub-schema.
+#[test]
+fn schema_validator_rejects_strings_that_miss_a_published_pattern() -> Result<(), String> {
+    use serde_json::json;
+    let root = published_schema::read("schemas/ripr/check.schema.json")?;
+    let envelope = "#/$defs/check_findings_artifact/properties";
+    let verdict = |field: &str, text: &str| {
+        let schema = json!({"$ref": format!("{envelope}/{field}")});
+        published_schema::check(&json!(text), &schema, &root, field)
+    };
+    for (field, text) in [
+        ("generated_at", "unix_ms:0"),
+        ("generated_at", "unix_ms:1735689600000"),
+        ("generated_at", "unavailable"),
+        ("snapshot_identity", "snapshot:abc"),
+    ] {
+        verdict(field, text)?;
+    }
+    for (field, text) in [
+        ("generated_at", "unix_ms:"),
+        ("generated_at", "unix_ms:12x"),
+        ("generated_at", "xunix_ms:1"),
+        ("generated_at", "now"),
+        ("generated_at", "unavailable\n"),
+        ("snapshot_identity", "not-a-snapshot"),
+        ("snapshot_identity", "xsnapshot:abc"),
+    ] {
+        let result = verdict(field, text);
+        assert!(
+            matches!(&result, Err(error) if error.contains("does not match")),
+            "{field}={text:?}: expected a pattern rejection, got {result:?}"
         );
     }
     Ok(())

@@ -372,9 +372,23 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            GENERATED_AT_PATTERN => {
+                let digits = text.strip_prefix("unix_ms:");
+                let matched = text == "unavailable"
+                    || digits
+                        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+                if !matched {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
+            SNAPSHOT_PREFIX_PATTERN => {
+                if !text.starts_with("snapshot:") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?} and {RELATIVE_WORKDIR_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
                 ));
             }
         }
@@ -390,6 +404,11 @@ pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 /// Unanchored at the end: a long flag is `--` then a lowercase letter, then
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
+/// A report timestamp: `unix_ms:` then one or more ASCII digits, or the
+/// literal `unavailable`. Anchored at both ends.
+pub const GENERATED_AT_PATTERN: &str = "^(unix_ms:[0-9]+|unavailable)$";
+/// A snapshot identity: anything starting with `snapshot:`.
+pub const SNAPSHOT_PREFIX_PATTERN: &str = "^snapshot:";
 /// A relative working directory, as `repair-assurance.schema.json` publishes
 /// it, read with ECMAScript regex semantics (the JSON Schema dialect): `.`
 /// matches no line terminator (LF, CR, U+2028, U+2029); `[^\\/]+:` needs at
@@ -480,6 +499,8 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                             | HEX_DIGEST_PATTERN
                             | LONG_FLAG_PATTERN
                             | RELATIVE_WORKDIR_PATTERN
+                            | GENERATED_AT_PATTERN
+                            | SNAPSHOT_PREFIX_PATTERN
                     )
                 ) =>
             {
