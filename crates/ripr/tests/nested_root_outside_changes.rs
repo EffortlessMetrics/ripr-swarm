@@ -177,14 +177,19 @@ fn explicit_source_or_base_gets_no_bare_root_advice() -> Result<(), String> {
         let stderr = fixture.stderr_from(&sub, extra)?;
         assert!(!stderr.contains("changed elsewhere"), "{extra:?}: {stderr}");
     }
-    // A default-scope run on a dirty tree reads the working tree only, and
-    // so does the suggested top-level rerun: name the dirty file, not the
-    // committed one.
+    // A default-scope rerun on a dirty tree diffs the working tree against
+    // the merge base, so it sees the committed and the edited file.
     let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
     assert!(stderr.contains("`src/lib.rs`"), "{stderr}");
-    assert!(!stderr.contains("committed.rs"), "{stderr}");
+    assert!(stderr.contains("`src/committed.rs`"), "{stderr}");
     let stdout = fixture.check_from(&sub, &[])?;
-    assert!(stdout.contains("1 file(s) changed elsewhere"), "{stdout}");
+    assert!(stdout.contains("2 file(s) changed elsewhere"), "{stdout}");
+    let seen = fixture.stderr_from(&fixture.top, &["--format", "json"])?;
+    let report = fixture.check_from(&fixture.top, &["--format", "json"])?;
+    assert!(
+        report.contains("src/committed.rs") && report.contains("src/lib.rs"),
+        "{report}\n{seen}"
+    );
     // On a clean tree it reads `base...HEAD`: name the committed file.
     fixture.git(&["checkout", "--", "src/lib.rs"])?;
     let stdout = fixture.check_from(&sub, &[])?;
