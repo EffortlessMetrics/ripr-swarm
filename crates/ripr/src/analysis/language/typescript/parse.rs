@@ -327,7 +327,7 @@ pub(crate) fn enum_member_finding(
 }
 
 /// Parses stacked on one parse worker (its own plus inline ones) before a
-/// further nested parse spawns a fresh worker. The adapter nests at most one
+/// further nested parse is handed to that worker's own parse worker. The adapter nests at most one
 /// parse inside another (a mask or re-parse inside fact extraction), so 2
 /// covers every real call while keeping at most two budget-bounded parses on
 /// one stack, which holds tens of thousands of levels.
@@ -439,16 +439,11 @@ thread_local! {
         std::cell::RefCell::new(ParseWorkerSlot::default());
 }
 
-#[cfg(test)]
-static PARSE_WORKERS_SPAWNED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 impl ParseWorkerSlot {
     /// Hand `job` to this thread's worker, starting a fresh one when there is
     /// none, when it retired (idle or after a panic), or when it is gone.
     /// `Err` is the thread-spawn failure text.
-    fn submit(&mut self, job: WorkerJob) -> Result<(), String> {
-        let mut job = job;
+    fn submit(&mut self, mut job: WorkerJob) -> Result<(), String> {
         if let Some(link) = &self.0 {
             // Send under the retire lock: the worker retires under the same
             // lock, so the job is either queued for a live worker or comes
@@ -474,8 +469,6 @@ impl ParseWorkerSlot {
                 parse_worker_loop(&inbox, &worker_retired);
             })
             .map_err(|error| error.to_string())?;
-        #[cfg(test)]
-        PARSE_WORKERS_SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The worker only exits on a closed channel, a panic or an idle
         // timeout, none of which can precede this first job.
         jobs.send(job)
