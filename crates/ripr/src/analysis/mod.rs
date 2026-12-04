@@ -106,6 +106,7 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;

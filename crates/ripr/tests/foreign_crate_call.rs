@@ -151,6 +151,13 @@ fn a_call_through_another_crate_is_not_a_call_of_the_workspace_function() -> Res
             ),
         ),
         (
+            "an attributed import from a registry dependency inside the body",
+            app_test(
+                "",
+                "    #[rustfmt::skip]\n    use pricing::discount;\n    assert!(discount(5) > 0);\n",
+            ),
+        ),
+        (
             "a grouped import from a registry dependency inside the body",
             app_test(
                 "",
@@ -355,6 +362,30 @@ fn a_body_use_that_may_bind_the_function_keeps_its_relation() -> Result<(), Stri
             "    use wscore::discount as cut;\n    assert_eq!(cut(1), 3);\n    assert!(pricing::discount(5) > 0);\n",
         ),
         (
+            "the function renamed by an attributed body import",
+            "    #[rustfmt::skip]\n    use wscore::discount as cut;\n    assert_eq!(cut(1), 3);\n    assert!(pricing::discount(5) > 0);\n",
+        ),
+        (
+            "a conditional body import over a file-level import of the function",
+            "    #[cfg(feature = \"external-pricing\")]\n    use pricing::discount;\n    assert_eq!(discount(1), 3);\n",
+        ),
+        (
+            "a conditional body import compiled out under test",
+            "    #[cfg(not(test))]\n    use pricing::discount;\n    assert_eq!(discount(1), 3);\n",
+        ),
+        (
+            "a conditional body import that is never compiled",
+            "    #[cfg(any())]\n    use pricing::discount;\n    assert_eq!(discount(1), 3);\n",
+        ),
+        (
+            "a conditional attribute on the body import",
+            "    #[cfg_attr(test, rustfmt::skip)]\n    use pricing::discount;\n    assert_eq!(discount(1), 3);\n",
+        ),
+        (
+            "a conditional body import beneath another attribute",
+            "    #[cfg(feature = \"external-pricing\")]\n    #[rustfmt::skip]\n    use pricing::discount;\n    assert_eq!(discount(1), 3);\n",
+        ),
+        (
             "the function imported in a nested block",
             "    {\n        use wscore::discount;\n        assert_eq!(discount(1), 3);\n    }\n    assert!(pricing::discount(5) > 0);\n",
         ),
@@ -373,7 +404,14 @@ fn a_body_use_that_may_bind_the_function_keeps_its_relation() -> Result<(), Stri
     ];
     let mut dropped = Vec::new();
     for (case, body) in cases {
-        let related = across_packages(ROOT_TOML, APP_DEPENDENCIES, &app_test("", body))
+        // The conditional imports sit over a file-level import of the
+        // workspace function, which binds the call when they compile out.
+        let uses = if case.starts_with("a conditional") {
+            "use wscore::discount;\n\n"
+        } else {
+            ""
+        };
+        let related = across_packages(ROOT_TOML, APP_DEPENDENCIES, &app_test(uses, body))
             .map_err(|error| format!("{case}: {error}"))?;
         if related != t1() {
             dropped.push((case, related));
