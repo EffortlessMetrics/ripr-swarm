@@ -99,6 +99,7 @@ mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
+mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -5441,11 +5442,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -6327,7 +6328,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6356,7 +6359,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -9581,11 +9586,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -23135,6 +23140,7 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
                     && reason.contains("`ripr check --root .`")
+                    && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
                     && reason.contains("`ripr repair <id> --root .` for Rust")
                     && !reason.contains("ripr pilot")
@@ -37496,6 +37502,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,

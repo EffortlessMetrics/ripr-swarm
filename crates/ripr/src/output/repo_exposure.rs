@@ -23,7 +23,7 @@ use crate::output::evidence_record::{evidence_record_for, evidence_record_json_v
 use crate::output::json::escape as json_escape;
 use crate::output::json::escape_into as json_escape_into;
 use crate::output::markdown::{code_span, inline_prose_literal, table_cell_text};
-use crate::output::path::display_path;
+use crate::output::path::{display_path, prose_path_text};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -206,7 +206,7 @@ impl GeneratedRustSkip {
                     .unwrap_or("parse_declined");
                 format!(
                     "{} ({token})",
-                    file.path.to_string_lossy().replace('\\', "/")
+                    prose_path_text(&file.path.to_string_lossy().replace('\\', "/"))
                 )
             })
             .collect::<Vec<_>>()
@@ -245,7 +245,7 @@ impl GeneratedRustSkip {
 fn bounded_generated_path_listing(paths: &[PathBuf]) -> String {
     let normalized: Vec<String> = paths
         .iter()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .map(|path| prose_path_text(&path.to_string_lossy().replace('\\', "/")))
         .collect();
     let shown = normalized
         .iter()
@@ -2079,9 +2079,10 @@ pub(crate) fn render_repo_exposure_md_with_owner_opt_outs(
         // `producer_failure` without discrediting readable seams.
         for limitation in evidence_limitations {
             if let Some(path) = limitation.path.as_deref() {
+                let path = code_span(&prose_path_text(path));
                 out.push_str(&format!(
                     "> Path skipped ({}; producer_stage: {}; scope: path): \
-                     `{path}` was skipped; the remaining seams were classified normally.",
+                     {path} was skipped; the remaining seams were classified normally.",
                     limitation.kind.as_str(),
                     limitation.producer_stage.as_str(),
                 ));
@@ -2095,9 +2096,15 @@ pub(crate) fn render_repo_exposure_md_with_owner_opt_outs(
                 ));
             }
             if let Some(detail) = limitation.bounded_detail.as_deref() {
-                out.push_str(&format!(" Detail: {}.", detail.trim_end_matches('.')));
+                out.push_str(&format!(
+                    " Detail: {}.",
+                    prose_path_text(detail.trim_end_matches('.'))
+                ));
             }
-            out.push_str(&format!(" Next: {}\n\n", limitation.recovery.detail));
+            out.push_str(&format!(
+                " Next: {}\n\n",
+                prose_path_text(&limitation.recovery.detail)
+            ));
         }
         // Seam-limit disclosure: emit only when a real cap fired.
         for limit in limit_info
