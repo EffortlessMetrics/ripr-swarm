@@ -2380,7 +2380,7 @@ fn ts_mask_lexically(
 /// from the text the owner was parsed from, so committed-history analysis
 /// sees the committed owner, not the worktree; the worktree file is the
 /// fallback when the owner carries no source.
-fn owner_source_lines(
+pub(crate) fn owner_source_lines(
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<String>> {
@@ -10641,8 +10641,25 @@ pub(crate) fn classify_resolved_owner(
         }
         boundary_fact = Some(fact);
     }
+    // #16325: a conditional that gains a comparison clause names no single
+    // boundary, so an exact assertion whose literal call input the old and
+    // new `return` evaluate differently is the witness instead.
     let boundary_witnessed = !strong_oracle_present
-        || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations);
+        || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
+        || (probe_shape.specific
+            && probe_shape.family == ProbeFamily::Predicate
+            && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
+            && lookup_change.is_none()
+            && ts_changed_return_separated_by_exact_assertion(
+                line,
+                line_text,
+                old_line_text,
+                context.single_line_replacement,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            ));
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
