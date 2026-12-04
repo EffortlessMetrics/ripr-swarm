@@ -12383,6 +12383,9 @@ const TS_IMPLICITLY_CALLED_METHODS: &[&str] = &[
     "then",
     "toLocaleString",
     "handleEvent",
+    "next",
+    "return",
+    "throw",
 ];
 
 /// `true` when `text` names `name` by a quoted computed key
@@ -12414,7 +12417,24 @@ fn ts_owner_class_extends(source: &str, class_name: Option<&str>) -> bool {
             continue;
         }
         found = true;
-        let heading = after.split('{').next().unwrap_or_default();
+        // The heading ends at the first `{` outside type parameters, so a
+        // generic default (`class C<T = {}> extends B {`) is read through.
+        let mut depth = 0usize;
+        let mut previous = ' ';
+        let mut end = after.len();
+        for (at, ch) in after.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' if previous != '=' => depth = depth.saturating_sub(1),
+                '{' if depth == 0 => {
+                    end = at;
+                    break;
+                }
+                _ => {}
+            }
+            previous = ch;
+        }
+        let heading = &after[..end];
         if word_occurrences(heading, "extends") > 0 {
             return true;
         }
@@ -12548,6 +12568,15 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         };
         texts.push((relative, text));
     }
+    // The owner-module checks below (declaration, default export, computed
+    // key, base class) run only on the scanned owner file: an owner the scan
+    // skipped (an excluded directory) refuses (#16970 review).
+    if !texts
+        .iter()
+        .any(|(relative, _)| *relative == owner.file.as_path())
+    {
+        return None;
+    }
     // The names a loader can use for the owner's module, or for a barrel
     // that re-exports it (`require('./index')` then a computed call): each
     // such file's stem, and its directory for an `index` file.
@@ -12583,6 +12612,11 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         let relative = *relative;
         let text = text.as_str();
         if test_files.contains(&relative) {
+            // An owner declared in a related test file would skip the
+            // owner-module checks below (#16970 review).
+            if relative == owner.file.as_path() {
+                return None;
+            }
             // A sibling test, hook or helper in a related test file may call
             // the owner without being a related candidate: every call in the
             // file outside its import lines must fill the position.

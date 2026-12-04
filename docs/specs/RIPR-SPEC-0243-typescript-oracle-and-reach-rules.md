@@ -3624,7 +3624,9 @@ keys); do not take the next number.
   keeps the verdict, since a base class, often a library's, may call it
   where no workspace file names it, and so does a method the runtime calls
   implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
-  `handleEvent`). Getters, setters, constructors and
+  `handleEvent`, and the iterator protocol's `next`, `return`, `throw`).
+  An owner module the workspace scan skipped, or one that is also a related
+  test file, keeps the verdict. Getters, setters, constructors and
   replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
   pins the production path with its omitted and `undefined` controls;
   `a_method_caller_the_scan_cannot_resolve_keeps_the_verdict` pins a bare

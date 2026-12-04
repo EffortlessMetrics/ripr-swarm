@@ -644,6 +644,12 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
         1,
     );
     let extends_base = format!("{extends_base}class Base {{}}\n");
+    let generic_extends = COUNTER.replacen(
+        "export class Counter {",
+        "export class Counter<T = {}> extends Base {",
+        1,
+    );
+    let generic_extends = format!("{generic_extends}class Base {{}}\n");
     let protocol = COUNTER.replace("inc(by", "toString(by");
     let protocol_old = COUNTER_OLD.replacen("inc(by", "toString(by", 1);
     let protocol_new = COUNTER_NEW.replacen("inc(by", "toString(by", 1);
@@ -657,7 +663,14 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
     let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
-    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 9] = [
+    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 10] = [
+        (
+            "method-generic-default-extends",
+            &generic_extends,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
         (
             "method-spaced-computed-this",
             &spaced_this,
