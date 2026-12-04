@@ -101,7 +101,7 @@ fn sequential_parses_on_one_thread_reuse_one_worker() -> Result<(), String> {
     // A second calling thread owns a second worker (parallelism is kept).
     let other = std::thread::spawn(thread_id_of_parse)
         .join()
-        .map_err(|_| "calling thread panicked".to_string())??;
+        .map_err(|_panic| "calling thread panicked".to_string())??;
     assert_ne!(other, first, "each calling thread has its own worker");
     Ok(())
 }
