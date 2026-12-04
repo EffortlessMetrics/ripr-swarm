@@ -193,6 +193,59 @@ fn balanced_span(masked: &str, open: char, close: char) -> Option<usize> {
 
 /// Whether the text parses as exactly one expression of the kind `accept`
 /// names (a `new` expression, a function or an arrow), with nothing after it.
+/// #14817: whether evaluating `argument` before the call starts can be
+/// read as completing, so an owner call that omits a later parameter does
+/// run the owner. Only shapes whose evaluation cannot throw or run code
+/// count: a literal, a plain identifier, a negated number, a function or
+/// arrow value, and an array or object literal built only from those. A
+/// call (`f(boom())`), member access, `new`, `await` or any other shape
+/// refuses. An identifier read in its temporal dead zone is not modelled.
+pub(crate) fn argument_evaluation_completes(argument: &str) -> bool {
+    let argument = argument.trim();
+    !argument.is_empty()
+        && !argument.starts_with("...")
+        && one_expression_is(argument, expression_evaluation_completes)
+}
+
+fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
+    use oxc_ast::ast::{ArrayExpressionElement, ObjectPropertyKind};
+    use oxc_syntax::operator::UnaryOperator;
+    match expression.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::Identifier(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::UnaryExpression(unary) => {
+            unary.operator == UnaryOperator::UnaryNegation
+                && matches!(
+                    unary.argument.get_inner_expression(),
+                    Expression::NumericLiteral(_) | Expression::BigIntLiteral(_)
+                )
+        }
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            other => other
+                .as_expression()
+                .is_some_and(expression_evaluation_completes),
+        }),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !property.computed && expression_evaluation_completes(&property.value)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        _ => false,
+    }
+}
+
 fn one_expression_is(argument: &str, accept: impl Fn(&Expression<'_>) -> bool) -> bool {
     let source = format!("({argument});");
     let allocator = Allocator::default();

@@ -527,3 +527,49 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
+    // `f(boom())` evaluates `boom()` before `f` starts; if it throws, `f`
+    // never runs and the omitted default never applies (#17004 review). A
+    // call, member read or `new` in an argument withholds the credit; a
+    // literal, negated number or literal-only object keeps it.
+    let refused = [
+        (
+            "throwing-call-argument",
+            "  const boom = (): number => {\n    throw new Error('stop');\n  };\n  expect(() => f(boom())).toThrow('stop');",
+        ),
+        (
+            "member-argument",
+            "  const box = { v: 2 };\n  expect(f(box.v)).toBe(8);",
+        ),
+        (
+            "new-argument",
+            "  expect(f(new Number(2) as unknown as number)).toBe(8);",
+        ),
+    ];
+    for (label, body) in refused {
+        let found = finding_for(label, body)?;
+        assert_unknown(&found, label)?;
+    }
+    let credited = [
+        ("negated-literal-argument", "  expect(f(-2)).toBe(-8);"),
+        (
+            "identifier-argument",
+            "  const two = 2;\n  expect(f(two)).toBe(8);",
+        ),
+    ];
+    for (label, body) in credited {
+        let found = finding_for(label, body)?;
+        if !found
+            .text
+            .contains("typescript_infection: yes (default_applied)")
+        {
+            return Err(format!(
+                "{label}: an argument that evaluates without running code keeps the default credit: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}
