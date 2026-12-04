@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that calls a changed function through another workspace member's `pub use` re-export (`facade::discount(100)`, `facade::pricing::discount(100)`, or `use facade::discount;`) now supplies the function's boundary input, so the change reads as noticed like the same test spelled against the defining crate. One hop only; glob, `cfg`-gated and renamed re-exports keep the earlier reading (#15911).

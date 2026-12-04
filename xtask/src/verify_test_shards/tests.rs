@@ -508,6 +508,47 @@ fn attempt_selection_preserves_xml_hashes_and_honest_disclosure() -> Result<(), 
 }
 
 #[test]
+fn rejected_summary_retains_selected_status_and_verifying_attempt() -> Result<(), String> {
+    let root = crate::tests::temp_dir("rejected-shard-summary");
+    put_attempt(&root, 1, 1)?;
+    put_attempt(&root, 2, 1)?;
+    let status = put_attempt(&root, 2, 2)?.join("shard-2.status");
+    let options = attempt_options(&root, 3);
+    let green = verify(&options, Ok(attempt_blobs()));
+    assert!(green.problems.is_empty());
+    assert!(!green.summary.contains("rejected"));
+    for (value, expected) in [
+        (Some("100"), "recorded nextest exit 100"),
+        (Some("143"), "recorded nextest exit 143"),
+        (Some("007"), "invalid nextest status"),
+        // Over the status byte budget the receipt is refused unread, so its
+        // text can never reach the summary.
+        (Some("143\n::error::shutdown"), "nextest status unavailable"),
+        (None, "nextest status unavailable"),
+    ] {
+        match value {
+            Some(value) => fs::write(&status, value),
+            None => fs::remove_file(&status),
+        }
+        .map_err(|err| err.to_string())?;
+        let refused = verify(&options, Ok(attempt_blobs()));
+        assert_eq!(refused.problems.len(), 1);
+        assert!(
+            refused
+                .summary
+                .contains("Shard verification rejected at attempt 3. Problems: 1.")
+        );
+        assert!(
+            refused
+                .summary
+                .contains(&format!("shard 2 (attempt 2): {expected}"))
+        );
+        assert!(!refused.summary.contains("shutdown"));
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
+}
+
+#[test]
 fn invalid_latest_attempt_never_falls_back_to_older_green_evidence() -> Result<(), String> {
     for label in [
         "red",
@@ -1026,4 +1067,46 @@ fn singleton_receipts_still_reach_every_existing_validation_boundary() -> Result
         }
     }
     Ok(())
+}
+
+#[test]
+fn singleton_receipt_byte_limits_include_exactly_the_last_byte() -> Result<(), String> {
+    let root = crate::tests::temp_dir("singleton-receipt-byte-limits");
+    println!("Using temporary directory: {root:?}");
+    let (dir, options) = complete_singleton(&root, 1, false)?;
+    for (name, limit) in [
+        ("shard-1.status", 4),
+        ("run-context.txt", 8 * 1024),
+        ("list-1.txt", 16 * 1024 * 1024),
+        ("list-all.txt", 16 * 1024 * 1024),
+        ("junit.xml", 32 * 1024 * 1024),
+    ] {
+        let path = dir.join(name);
+        let original = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+        // A leading blank line preserves these fixture identities and XML.
+        let mut padded = format!("{}\n{original}", " ".repeat(limit - original.len() - 1));
+        write(&path, &padded)?;
+        let accepted = verify(&options, Ok(attempt_blobs()));
+        assert!(
+            accepted.problems.is_empty(),
+            "{name}: {:?}",
+            accepted.problems
+        );
+        padded.push(' ');
+        write(&path, &padded)?;
+        let refused = verify(&options, Ok(attempt_blobs()));
+        let why = if name == "run-context.txt" {
+            "cannot read singleton run context".to_string()
+        } else {
+            format!("cannot read {name}")
+        };
+        let expected = format!("{why}: receipt exceeds {limit} bytes");
+        assert!(
+            refused.problems.iter().any(|p| p.contains(&expected)),
+            "{name}: {:?}",
+            refused.problems
+        );
+        fs::write(path, original).map_err(|err| err.to_string())?;
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
 }

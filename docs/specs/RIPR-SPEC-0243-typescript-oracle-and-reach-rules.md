@@ -3069,9 +3069,12 @@ keys); do not take the next number.
   reads `exposed` only when a related test's owner call is read as supplying
   that input class: a `null` literal; a falsy literal for `||` (not `NaN`, a
   global a test may shadow); and, only for an operand that reads a field or
-  position, `undefined`/`void 0` or a readable literal whose target field or
-  position is absent. A bare parameter never takes `undefined` or an omitted
-  argument, which a parameter default would absorb on both versions. A
+  position, `void 0` or a readable literal whose target field or position is
+  absent. A bare `undefined` is never a witness (#16136): like `NaN` it is a
+  global a test may shadow. A fallback behind a short-circuit guard
+  (`a && (b || 'd')`) is evaluated only for some guard values, so the operand
+  alone is not read as supplied (#16136). A bare parameter never takes an
+  omitted argument, which a parameter default would absorb on both versions. A
   variable, an unreadable literal (a spread, computed key, accessor,
   `__proto__`, escape, comment, template literal or non-canonical numeric key
   such as `0x10`), an `Object.prototype` member name, a later method or
@@ -3086,7 +3089,9 @@ keys); do not take the next number.
   and owner-form variants, the unreadable-literal, numeric-key, `NaN` and
   prototype controls, the member, spaced-member, pattern, nested-pattern,
   grouped, parenthesized-target, parameter-default and callback-shadowing
-  writes, and the advice wording;
+  writes, the bare-arrow call-then-write, same-spelled nested callback,
+  field-fallback write, short-circuit guard and shadowable `undefined`
+  controls (#16136), and the advice wording;
   `fixtures/typescript_added_fallback_populated_input`,
   `fixtures/typescript_added_fallback_member_write` and
   `fixtures/typescript_added_fallback_parameter_default_write` pin the rendered withheld
@@ -3504,6 +3509,22 @@ keys); do not take the next number.
   production-path positive and negative, and the honesty-corpus fixtures
   `typescript_array_is_array_guard_skipped_input` and
   `typescript_typeof_guard_skipped_input` refuse promotion independently.
+- #15261: a braced entry guard of the form `if (typeof p.key === 'kind')`
+  or `!==` can read a single own data property from a call such as
+  `size({ kind: 7 })`. The owner has one stable, non-defaulted parameter.
+  A string, number, boolean or null literal supplies its runtime kind.
+  A missing, computed or spread property, a binding supplied as the argument,
+  and a guard after another statement leave the existing verdict in place.
+  `typescript_typeof_member_guard_skipped_input` exercises the CLI. The
+  skipped, entering and unknown calls are pinned by
+  `entry_typeof_member_credits_only_possible_calls`.
+- #15261: for a single parameter without a default, the first braced
+  `if (typeof p === 'kind')` or `!==` reads the type of an explicit literal
+  primitive before assignments in the arm. A first declaration
+  `const k = p && p.key;` followed immediately by `if (k === literal)`
+  or `!==` reads the single literal own data property of an object argument.
+  Earlier writes, dynamic values and other receivers provide no such evidence.
+  `first_guard_reads_its_input_before_later_writes` exercises both forms.
 - #16435: a test registered through a renamed root
   (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
   outer registration callee is read as `test`, since extraction already proved

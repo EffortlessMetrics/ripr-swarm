@@ -2972,13 +2972,14 @@ impl TsInputClassChange {
             return match ts_input_class_nested_value(argument, &self.target) {
                 Some(value) => match value.trim() {
                     "null" => true,
-                    // `undefined` reaches a field or position read as is,
-                    // but a bare binding may carry a default that absorbs
-                    // it, exactly like an omitted argument.
-                    "undefined" | "void 0" => *accessed,
-                    // `NaN` is a global a test may shadow; `null` and the
-                    // literals below cannot be.
-                    "NaN" => false,
+                    // `void 0` reaches a field or position read as is, but
+                    // a bare binding may carry a default that absorbs it,
+                    // exactly like an omitted argument.
+                    "void 0" => *accessed,
+                    // `undefined` and `NaN` are globals a test may shadow
+                    // (`const undefined = 1`); `null` and the literals
+                    // below cannot be.
+                    "undefined" | "NaN" => false,
                     _ => !nullish_only && ts_is_falsy_non_nullish_literal(&value),
                 },
                 None => *accessed && ts_input_class_slot_absent(argument, &self.target),
@@ -3555,7 +3556,16 @@ fn ts_added_fallback_change(
                     .source_text
                     .as_deref()
                     .is_some_and(|source| !ts_operand_binding_unstable(source, base));
-                let mut target = (simple && static_subscript)
+                // `a && (b || 'd')` evaluates the fallback only while the
+                // guard is truthy, so the operand alone does not witness it.
+                let operand_start = before.chars().count() - operand.chars().count();
+                let guarded = ts_short_circuit_guarded(
+                    &masked_before
+                        .chars()
+                        .take(operand_start)
+                        .collect::<String>(),
+                );
+                let mut target = (simple && static_subscript && !guarded)
                     .then(|| ts_input_class_target(&operand, owner))
                     .flatten()
                     .unwrap_or(TsInputClassTarget {
@@ -3596,6 +3606,18 @@ fn ts_added_fallback_change(
         }
     }
     None
+}
+
+/// Whether the masked text before a fallback's operand ends in a
+/// short-circuit operator (`&&`, `||`, `??`), optionally through grouping
+/// parentheses: the fallback then runs only for some guard values, which a
+/// witness on the operand alone does not supply.
+fn ts_short_circuit_guarded(masked_prefix: &str) -> bool {
+    let mut prefix = masked_prefix.trim_end();
+    while let Some(rest) = prefix.strip_suffix('(') {
+        prefix = rest.trim_end();
+    }
+    ["&&", "||", "??"].iter().any(|op| prefix.ends_with(op))
 }
 
 /// Where an owner's body starts in its masked text: after `=>` for an arrow
@@ -10277,8 +10299,14 @@ pub(crate) fn classify_resolved_owner(
     // static_limit_kind, or repair_packet_ready. At most one assertion's
     // metadata is emitted (the strongest, by oracle_strength rank) to avoid
     // redundant evidence.
-    let oracle_metadata_lines: Vec<String> =
-        collect_oracle_metadata_evidence_lines(&probe_shape.family, related_candidates);
+    let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
+        &probe_shape.family,
+        related_candidates,
+        owner,
+        reexport_index,
+        alias_map,
+        workspace_root,
+    );
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());

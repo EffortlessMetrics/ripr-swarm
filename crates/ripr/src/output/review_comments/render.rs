@@ -34,6 +34,7 @@ pub(super) fn render_review_comments_markdown_value(
     head: &str,
     mode: &Mode,
     value: &Value,
+    python_changed: bool,
 ) -> String {
     let summary = value.get("summary").and_then(Value::as_object);
     let comments = summary
@@ -60,7 +61,11 @@ pub(super) fn render_review_comments_markdown_value(
         format!("- summary-only recommendations: {summary_only}"),
         format!("- suppressed recommendations: {suppressed}"),
     ];
-    push_analysis_scope_summary(&mut lines, value.get("analysis_scope"));
+    push_analysis_scope_summary(
+        &mut lines,
+        value.get("analysis_scope"),
+        python_changed.then_some(base),
+    );
     push_analysis_outcome_summary(&mut lines, value.get("analysis_outcome"));
     lines.push(String::new());
     lines.push(
@@ -233,6 +238,23 @@ pub(super) fn gap_record_comment_json(
             "PR comments require only nonblank verification commands.",
         ));
     }
+    let package = record
+        .typescript_package_root
+        .as_deref()
+        .filter(|dir| record.language == "typescript" && !dir.is_empty() && *dir != ".");
+    if let Some(dir) = package
+        && crate::output::markdown::confined_nested_directory(root, dir).is_none()
+    {
+        let mut withheld = gap_record_suppressed_json(
+            record,
+            super::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT,
+            super::PACKAGE_ROOT_RECOVERY,
+        );
+        if let Some(id) = non_empty(&record.canonical_gap_id) {
+            withheld["canonical_gap_id"] = json!(id);
+        }
+        return Err(withheld);
+    }
     if !seen_dedupe.insert(dedupe.to_string()) {
         return Err(gap_record_suppressed_json(
             record,
@@ -244,13 +266,19 @@ pub(super) fn gap_record_comment_json(
     let gap_id = gap_record_id(record);
     let repair_text = repair_text(repair_route);
     let why = repair_why(record, repair_route);
-    let verify_command = record.verification_commands[0].clone();
-    // #15302: prose and guidance run a nested project's command from its
-    // directory; the repair card keeps the raw ledger command.
+    let verify_command = &record.verification_commands[0];
+    // A relative ./ operand keeps cd inside this checkout even when CDPATH is set.
+    let package_cwd = package.map(|dir| format!("./{dir}"));
     let verify_display = crate::output::python_repair_card::rooted_verify_display(
-        record.verify_cwd.as_deref(),
-        &verify_command,
+        package_cwd.as_deref().or(record.verify_cwd.as_deref()),
+        verify_command,
     );
+    // The inline comment prints this singular field. The array retains ledger commands.
+    let card_verify = if package.is_some() {
+        &verify_display
+    } else {
+        verify_command
+    };
     let source_location = source_location_json(file, Some(line as usize));
 
     let mut value = json!({
@@ -296,7 +324,7 @@ pub(super) fn gap_record_comment_json(
             "repair_route": repair_route,
             "evidence_ids": &record.evidence_ids,
             "verification_commands": &record.verification_commands,
-            "verify_command": verify_command,
+            "verify_command": card_verify,
             "source_artifact": gap_ledger_path,
             "authority_boundary": record.authority_boundary.as_str(),
         },
@@ -1034,7 +1062,11 @@ pub(super) fn push_navigation_only_target_markdown(lines: &mut Vec<String>, targ
     }
 }
 
-pub(super) fn push_analysis_scope_summary(lines: &mut Vec<String>, value: Option<&Value>) {
+pub(super) fn push_analysis_scope_summary(
+    lines: &mut Vec<String>,
+    value: Option<&Value>,
+    python_base: Option<&str>,
+) {
     let Some(scope) = value.and_then(Value::as_object) else {
         return;
     };
@@ -1108,6 +1140,20 @@ pub(super) fn push_analysis_scope_summary(lines: &mut Vec<String>, value: Option
                 .to_string(),
         );
     }
+    if let Some(base) = python_base {
+        lines.push(
+            "- Python changes receive no line annotations because base/head review annotates Rust seams only. For advisory Python analysis, run the following command from the reviewed workspace root with the head revision checked out and Python preview enabled."
+                .to_string(),
+        );
+        push_markdown_command(
+            lines,
+            "Python preview",
+            &format!("ripr check --root . --base {} --committed", shell_arg(base)),
+        );
+        if considered == 0 {
+            return;
+        }
+    }
     if let (Some(limitation), Some(route)) = (
         scope.get("limitation").and_then(Value::as_str),
         scope.get("repair_route").and_then(Value::as_str),
@@ -1173,7 +1219,12 @@ pub(super) fn push_suppressed_items(lines: &mut Vec<String>, value: Option<&Valu
         // A policy suppression names its entry in `message`; show it so the
         // reader can see which entry silenced the seam (#13895).
         let detail = match string_field(item, "message") {
-            Some(message) if reason == super::SUPPRESSED_BY_POLICY_REASON => {
+            Some(message)
+                if matches!(
+                    reason,
+                    super::SUPPRESSED_BY_POLICY_REASON | super::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT
+                ) =>
+            {
                 format!("{reason} ({message})")
             }
             _ => reason.to_string(),
