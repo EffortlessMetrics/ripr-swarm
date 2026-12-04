@@ -63,24 +63,35 @@ conclusion. `SOURCE_REVIEW_READY` never authorizes landing: final published-head
 `REVIEW_READY`, actual required native checks and current integration judgment
 remain necessary.
 
-For the installed #8157 source-attestation consumer, publish a native `COMMENT`
-review on that exact head with the bare first nonblank line `SOURCE_REVIEW_READY`
-when that conclusion is earned. A legitimate same-account review is supported;
-it is not a native GitHub approval. Keep the attestation body scoped to source
-evidence without contradictory state text or later prose containing the word
-`disposition`. Put the full inspection record (including its `disposition:`
-field) and pending final-review evidence in the PR body or a Conversation
-comment, linking it from the source attestation. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
+The installed admission consumer reads native reviews on the exact PR head, not
+advisory prose. Publish `SOURCE_REVIEW_READY` only for a source-scope pass that
+still awaits hosted or integration evidence; publish `REVIEW_READY` only for
+the final published-head pass. In either case the first nonblank review line
+must be the bare marker. A legitimate same-account `COMMENT` review is
+supported; it is not a native GitHub approval. Keep the marker body scoped to
+the stated evidence, with no contradictory state text. Put the full inspection
+record and pending final-review evidence in a Conversation comment linked from
+the marker review. It may go in the PR body only when the throttled-write
+description carrier is not needed: its `disposition:` field invalidates the
+fallback. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
 
-The installed consumer selects the latest native review per login: a later
-same-account `COMMENT`, including a source-only follow-up marked
-`REVIEW_INCOMPLETE`, can replace the earlier positive attestation and refuse
-qualification. Use Conversation comments for additional evidence that does not
-change the source judgment. If source readiness actually changes, publish that
-negative judgment promptly and repair/review the affected dimensions before
-restoring it; do not preserve a positive marker over a material finding.
-These are instructions for the installed marker-based consumer, not completion
-of #8157's remaining structured-record contract.
+Every agent session posts as the same login, and admission selects the latest
+substantive native review per login. A later substantive `COMMENT` review
+supersedes the earlier marker fail-closed, including a source-only follow-up
+marked `REVIEW_INCOMPLETE` and positive-intent narrative such as
+`FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`: neither narrative
+is an accepted first-line carrier, and the verdict's non-`APPROVE` value is a
+negative statement rather than neutral prose. Empty or recognized chatter and a
+malformed-marker body scored neutral add no statement. Post follow-up evidence
+as a Conversation comment, or post a fresh plain marker after it. When
+readiness is withdrawn, use the machine-read negative exit truthful to the
+result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE` for missing
+evidence. Do not invent a state such as `REVIEW_HELD`; other valid exits,
+including bare `NOT_ESTABLISHED`, do not veto a description attestation in the
+installed parser. Never preserve a positive marker over a material finding,
+and repair/review the affected dimensions before restoring one. These are
+instructions for the installed marker-based consumer, not completion of #8157's
+remaining structured-record contract.
 
 # Inspection workspace
 

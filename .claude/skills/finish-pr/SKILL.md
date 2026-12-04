@@ -41,11 +41,16 @@ A committed candidate with `REVIEW_INCOMPLETE` may enter so the procedure can pu
 
 Routine publication and convergence inside the selected repository claim—push ordinary branch, open/update PR, reply to review, repair CI, resolve addressed threads, use protected squash merge, and clean lane-created state—do not require another owner approval. Separate authorization remains required for force-push/shared-history rewriting, settings/rulesets/secrets, public tags, releases, registry or marketplace package publication, signing or release credentials, durable-evidence deletion, or work outside the selected goal.
 
-Preserve the separate [source attestation](../review-pr/SKILL.md#source-attestation-and-final-review)
-when final review awaits hosted or integration evidence. A later same-account
-native review replaces the earlier attestation in the installed consumer;
-put evidence-only follow-ups in Conversation comments. Material findings still
-withdraw readiness and require affected proof and review.
+Preserve the review-pr marker ordering and the separate
+[source attestation](../review-pr/SKILL.md#source-attestation-and-final-review)
+when final review awaits hosted or integration evidence, before labelling or
+enqueueing. A later substantive same-account native review supersedes an earlier
+positive marker in the installed admission consumer, including positive-intent
+narrative that is not the bare marker. Put evidence-only follow-ups in
+Conversation comments or post a fresh plain marker after them. Material findings
+still withdraw readiness and require affected proof and review, recorded with
+the machine-read negative `review-pr` exit truthful to the result rather than an
+invented marker.
 
 # Procedure
 
