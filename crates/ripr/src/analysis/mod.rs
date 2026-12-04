@@ -196,7 +196,7 @@ pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotInventoryDefault,
-    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput,
+    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING,
     REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
     SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
     announce_seam_facts_cache_misses, apply_pilot_seam_budget,
@@ -212,7 +212,7 @@ pub(crate) use seam_inventory::{
     inventory_file_guidance_at_with_config, inventory_pilot_seams_report_at_with_config,
     inventory_repair_seams_report, inventory_seams_at_with_config, inventory_stub_choices,
     locate_seam_file_at_with_config, prepare_diff_scoped_classified_workspace,
-    probe_family_for_seam_kind, repo_exposure_seam_limit, scoped_file_seams,
+    probe_family_for_seam_kind, repair_widens_cut, repo_exposure_seam_limit, scoped_file_seams,
     seam_kind_for_probe_family, workspace_cache_key_and_production_files_at_with_config,
     workspace_cache_key_at_with_config,
 };

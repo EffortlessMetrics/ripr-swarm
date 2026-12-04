@@ -6462,6 +6462,113 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
+/// `bulk` one-seam functions, plus an optional production file the parser
+/// declines. `None` when an explicit limit override is set (it would change
+/// the cut's source, so the default-cut rule cannot be observed).
+fn bound_seams_limit_fact_for(
+    name: &str,
+    bulk: usize,
+    declined: bool,
+) -> Result<Option<Option<Result<Option<SeamLimitInfo>, String>>>, String> {
+    if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Ok(None);
+    }
+    let root = make_tempdir(name)?;
+    bound_seams_layout(&root)?;
+    let mut text = String::new();
+    for i in 0..bulk {
+        text.push_str(&format!("pub fn bulk_{i}(v: i32) -> bool {{ v > {i} }}\n"));
+    }
+    write_file(&root.join("src/unrelated.rs"), &text)?;
+    if declined {
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod deep;\n",
+        )?;
+        write_file(
+            &root.join("src/deep.rs"),
+            &format!(
+                "pub fn deep() {{ {}{} }}\n",
+                "{".repeat(400),
+                "}".repeat(400)
+            ),
+        )?;
+    }
+    let scoped = inventory_diff_scoped_bound_seams_at_with_config(
+        &root,
+        &RiprConfig::default(),
+        &[PathBuf::from("src/pricing.rs")],
+        &["discounted_total".to_string()],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(Some(scoped.repo_seam_limit))
+}
+
+/// The refresh judges completeness the way `ripr repair` does: a built-in
+/// default cut within the repair ceiling is lifted to the exact total, decided
+/// from the seam count this run already walked rather than by a second
+/// repo-wide classification.
+#[test]
+fn bound_seams_limit_fact_lifts_a_default_cut_within_the_repair_ceiling() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let Some(fact) = bound_seams_limit_fact_for(
+        "bound-seams-widened-limit",
+        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 200,
+        false,
+    )?
+    else {
+        return Ok(());
+    };
+    assert!(
+        matches!(fact, Some(Ok(None))),
+        "a default cut within the repair ceiling must read as complete: {fact:?}"
+    );
+    Ok(())
+}
+
+/// Negative controls for the lift: past the ceiling, or with a Rust file the
+/// parser declined, the cut still stands through the production wrapper.
+#[test]
+fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files()
+-> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    for (name, bulk, declined) in [
+        ("bound-seams-past-ceiling", REPAIR_SEAM_CEILING + 200, false),
+        (
+            "bound-seams-declined",
+            DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 200,
+            true,
+        ),
+    ] {
+        let Some(fact) = bound_seams_limit_fact_for(name, bulk, declined)? else {
+            return Ok(());
+        };
+        let Some(Ok(Some(info))) = fact else {
+            return Err(format!("{name}: the cut must still be reported: {fact:?}"));
+        };
+        assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.source, SeamLimitSource::Default, "{name}");
+    }
+    Ok(())
+}
+
+/// An explicit limit is the operator's choice and never widens (the override
+/// cannot be set in-process, so the rule is pinned directly).
+#[test]
+fn repair_widens_cut_only_for_a_default_cut_within_the_ceiling() {
+    assert!(repair_widens_cut(&SeamLimitSource::Default, 12_754));
+    assert!(repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING
+    ));
+    assert!(!repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING + 1
+    ));
+    assert!(!repair_widens_cut(&SeamLimitSource::Configured, 12_754));
+}
+
 /// A comparable projection of everything a consumer reads from a scoped
 /// inventory, excluding the per-run file-fact statistics.
 fn scoped_projection(inventory: &ScopedClassifiedSeamInventory) -> Result<String, String> {
