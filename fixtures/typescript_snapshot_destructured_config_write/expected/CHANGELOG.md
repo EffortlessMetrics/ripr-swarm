@@ -37,3 +37,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_snapshot_destructured_config_write (4)
+
+Reason:
+RIPR-SPEC-0258: refresh the human reach glossaries and their wrapping (#16429, #16460), and use one blank line before the preview note (#14957, #15147). The fixture still reports one weakly_exposed finding with a medium snapshot oracle.
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_destructured_config_write --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
