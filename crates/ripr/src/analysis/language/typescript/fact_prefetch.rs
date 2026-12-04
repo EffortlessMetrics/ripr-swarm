@@ -8,8 +8,8 @@
 //! Both derivations are pure functions of their inputs and already run on a
 //! large-stack parse worker ([`super::parse::parse_on_worker`]); the worker is
 //! reused across parses, so its thread-local caches persist, but every one of
-//! them is keyed by its full inputs and no caller thread state reaches them. This module derives a window of upcoming
-//! files on a few threads at once; the loop then seeds each result into the
+//! them is keyed by its full inputs and no caller thread state reaches them.
+//! This module derives a window of upcoming files on a few threads at once; the loop then seeds each result into the
 //! process-lifetime cache immediately before its own unchanged lookup, which
 //! serves the seeded value. The loop body, its order, its cache admissions
 //! and every output stay exactly as in the serial run.

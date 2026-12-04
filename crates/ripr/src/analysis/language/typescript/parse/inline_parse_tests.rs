@@ -87,6 +87,8 @@ fn a_nested_parse_still_honors_the_nesting_budget() -> Result<(), String> {
 
 #[test]
 fn sequential_parses_on_one_thread_reuse_one_worker() -> Result<(), String> {
+    // Thread ids are never reused, so a worker spawned per parse would give
+    // twenty-one distinct ids here.
     let first = thread_id_of_parse()?;
     let rest = (0..20)
         .map(|_| thread_id_of_parse())
@@ -96,8 +98,6 @@ fn sequential_parses_on_one_thread_reuse_one_worker() -> Result<(), String> {
         "one worker serves every parse"
     );
     assert_ne!(first, std::thread::current().id());
-    // Thread ids are never reused, so a worker spawned per parse would give
-    // twenty-one distinct ids here.
     // A second calling thread owns a second worker (parallelism is kept).
     let other = std::thread::spawn(thread_id_of_parse)
         .join()

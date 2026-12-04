@@ -327,8 +327,8 @@ pub(crate) fn enum_member_finding(
 }
 
 /// Parses stacked on one parse worker (its own plus inline ones) before a
-/// further nested parse is handed to that worker's own parse worker. The adapter nests at most one
-/// parse inside another (a mask or re-parse inside fact extraction), so 2
+/// further nested parse is handed to that worker's own parse worker. The
+/// adapter nests at most one parse inside another (a mask or re-parse inside fact extraction), so 2
 /// covers every real call while keeping at most two budget-bounded parses on
 /// one stack, which holds tens of thousands of levels.
 const MAX_INLINE_PARSE_DEPTH: usize = 2;
