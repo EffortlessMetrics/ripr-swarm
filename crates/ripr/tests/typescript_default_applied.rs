@@ -606,8 +606,9 @@ fn earlier_parameter_finding(
 fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
     // Binding the earlier parameters runs before the changed default is
     // read: a destructured earlier parameter given `undefined`, or an
-    // omitted earlier parameter whose own default throws, stops the call
-    // first (#17004 review). Plain identifier bindings with no default or
+    // omitted earlier parameter whose own default throws or reads a
+    // binding still in its temporal dead zone, stops the call first
+    // (#17004 and #17056 reviews). Plain identifier bindings with no default or
     // a literal default keep the credit.
     let refused = [
         (
@@ -617,12 +618,30 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
         ),
         ("array-earlier", "[a]: number[]", "f([1])"),
         ("call-earlier-default", "a: number = Number(1)", "f()"),
+        (
+            "later-parameter-default",
+            "a: number = b, b: number = 1",
+            "f()",
+        ),
+        ("own-parameter-default", "a: number = a", "f()"),
     ];
     let mut credited_wrongly = Vec::new();
     for (label, params, call) in refused {
         let found = earlier_parameter_finding(label, params, call)?;
         if found.text.contains("default_applied") {
             credited_wrongly.push(label);
+            continue;
+        }
+        // No infection credit of any kind, and the class never rises to
+        // exposed. These owners return `n` directly, so the ladder reads
+        // weakly_exposed with no infection line once the credit is withheld;
+        // the credited controls below carry `typescript_infection: yes` on
+        // the same owner shape.
+        if found.text.contains("typescript_infection: yes") || found.class == "exposed" {
+            return Err(format!(
+                "{label}: a withheld credit must leave no infection credit: {}",
+                found.text
+            ));
         }
     }
     if !credited_wrongly.is_empty() {

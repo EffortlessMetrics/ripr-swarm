@@ -98,7 +98,7 @@ pub(crate) fn changed_default_parameter(
             && earlier
                 .default
                 .as_deref()
-                .is_none_or(argument_evaluation_completes)
+                .is_none_or(default_evaluation_completes)
     });
     Some(ChangedDefault {
         index,
@@ -234,7 +234,24 @@ pub(crate) fn argument_evaluation_completes(argument: &str) -> bool {
         && one_expression_is(argument, expression_evaluation_completes)
 }
 
+/// Whether an earlier parameter's default value evaluates without reading
+/// any binding: the shapes `argument_evaluation_completes` accepts minus
+/// identifiers, since `a = b` before `b`, `a = a` or an undeclared name
+/// throws a ReferenceError before the changed default is read (#17056
+/// review).
+fn default_evaluation_completes(default: &str) -> bool {
+    let default = default.trim();
+    !default.is_empty()
+        && one_expression_is(default, |expression| {
+            evaluation_completes(expression, false)
+        })
+}
+
 fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
+    evaluation_completes(expression, true)
+}
+
+fn evaluation_completes(expression: &Expression<'_>, identifiers: bool) -> bool {
     use oxc_ast::ast::{ArrayExpressionElement, ObjectPropertyKind};
     use oxc_syntax::operator::UnaryOperator;
     match expression.get_inner_expression() {
@@ -243,9 +260,9 @@ fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
         | Expression::BooleanLiteral(_)
         | Expression::NullLiteral(_)
         | Expression::BigIntLiteral(_)
-        | Expression::Identifier(_)
         | Expression::ArrowFunctionExpression(_)
         | Expression::FunctionExpression(_) => true,
+        Expression::Identifier(_) => identifiers,
         Expression::TemplateLiteral(template) => template.expressions.is_empty(),
         Expression::UnaryExpression(unary) => {
             unary.operator == UnaryOperator::UnaryNegation
@@ -259,12 +276,12 @@ fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
             ArrayExpressionElement::Elision(_) => true,
             other => other
                 .as_expression()
-                .is_some_and(expression_evaluation_completes),
+                .is_some_and(|value| evaluation_completes(value, identifiers)),
         }),
         Expression::ObjectExpression(object) => {
             object.properties.iter().all(|property| match property {
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    !property.computed && expression_evaluation_completes(&property.value)
+                    !property.computed && evaluation_completes(&property.value, identifiers)
                 }
                 ObjectPropertyKind::SpreadProperty(_) => false,
             })
