@@ -526,6 +526,35 @@ before anything is written (#14230). The pin never moves a deadline
 judgment: `ripr zero status`, which judges review deadlines against its own
 stamp, stays on the current time.
 
+A patch ripr loads from Git (`--base`, the working tree, and the recorded
+`pr.diff` of the PR-evidence and CI-packet captures) carries no text after a
+hunk header's closing `@@`. Git fills that position from the path's diff
+driver (a `diff=rust` attribute, a `diff.<driver>.xfuncname`), which differs
+between machines and cannot be pinned from the command line, so
+`input_identity` and the recorded bytes would otherwise follow personal Git
+configuration. The ranges, the hunk bodies and every other line are kept as
+Git wrote them. A `--diff` file is read as given (#14230).
+
+The same patches hold a source file's text whatever Git would print for the
+path. A `-diff` or `binary` attribute, or a diff driver marked `binary`,
+makes Git print `Binary files ... differ` in place of hunks, and the
+attribute can come from `.git/info/attributes`, `core.attributesFile` or the
+system attributes file, none of which the repository carries. When a section
+for a path in a language ripr routes comes back binary, the loader asks Git
+for those paths again with `--text` and takes the text section in place of
+the binary one. It takes the section only when it holds no NUL byte, so a
+UTF-16 source file or a binary file with a source extension stays as Git
+printed it and is disclosed as unread (RIPR-SPEC-0083). NUL is Git's own
+test for binary content, applied to a blob's first 8000 bytes, so two
+checkouts of one range load the same patch. One case is left: a NUL past
+those bytes, on a line the patch shows, in a file under a binary attribute,
+which Git alone prints as text and ripr leaves binary and disclosed. A
+committed `.gitattributes` line is read through the same way: an
+attribute does not take a text source file out of the analysis. A deleted
+source file is read the same way, so its removed lines are in the patch on
+both checkouts. Files in other languages and `--diff` input are untouched
+(#14230).
+
 ## Classifications
 
 Static findings may use only these exposure classes:
@@ -1023,8 +1052,9 @@ below. Then:
   through to the compound-predicate reading (#9637, RIPR-SPEC-0158), which
   reads the comparison without its guards and would credit a boundary row
   with `express = true`, a row neither version tells apart;
-- any other compound shape (`||`, a guard that is a call or a comparison,
-  two comparisons) keeps the previous reading unchanged.
+- when a conjunction includes an unreadable guard such as `ready()`,
+  the caller's arguments cannot establish activation;
+- other compound shapes such as `||` and two comparisons retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing
@@ -1051,12 +1081,15 @@ reachability `check` requires. Such a seam is not offered as a `ripr repair`
 start (a `stock > 0 && blocked` change tested only with `blocked = false`
 starts the whole-line seam, not the boundary). So a row that misses a guard can no longer grip the seam
 while `check` reads the same change as unclear. Both views read the guard
-from the comparison's own `if`/`else if`/`while` line plus any lines rustfmt
-wraps under it that each open with `&&`, up to the opening brace, with
-comments masked; an edit
-whose old line cannot be read with the wrapped guards is declined; a predicate
-written as `let`/`return` is not yet read as guarded (#14874). Honesty-corpus case
-`rust_repo_exposure_guarded_boundary_guard_missing_not_promoted` pins it.
+from a conditional head, a simple let initializer, or a return expression.
+Continuation lines beginning with `&&` belong to that predicate through
+its opening brace or terminating semicolon. Comments do not supply a guard.
+A comparison edit whose old line cannot be read with the wrapped guards is
+declined. Honesty-corpus case
+`rust_repo_exposure_guarded_boundary_guard_missing_not_promoted` pins the
+conditional form. `rust_repo_exposure_guarded_statement_boundaries` pins
+missed guards in single-line and wrapped let statements alongside an asserted
+return with its guard held.
 
 ## Test Mapping
 

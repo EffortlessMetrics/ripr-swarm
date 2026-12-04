@@ -813,7 +813,10 @@ fn targeted_test_workflow_discloses_mutants_json_only_denominator() -> Result<()
 #[test]
 fn public_docs_only_pass_flags_the_command_help_lists() -> Result<(), String> {
     let mut cache = std::collections::BTreeMap::new();
-    let drift = undocumented_doc_flags(PUBLIC_COMMAND_DOCS, &mut cache, &run_ripr)?;
+    let drift = undocumented_doc_flags(PUBLIC_COMMAND_DOCS, &mut cache, &|args| {
+        assert!(ripr_help::prepared_help_arguments(args), "{args:?}");
+        run_ripr(args)
+    })?;
     if !drift.is_empty() {
         return Err(format!(
             "documented flags drifted from the CLI:\n{}",
@@ -830,7 +833,9 @@ fn public_docs_only_pass_flags_the_command_help_lists() -> Result<(), String> {
 }
 
 const PORTABLE_TESTS: &[&str] = &[
+    "help_documentation_links_work_outside_the_source_checkout",
     "pilot_help_describes_limit_summary_without_inventing_a_quote",
+    "agent_setup_help_is_usable_without_repository_docs",
     "init_ci_provider_errors_recover_near_misses",
     "init_ci_provider_valid_preview_keeps_workflow_contract",
     "workflow_help_lists_the_five_governed_identities",

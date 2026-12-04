@@ -112,6 +112,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         corpus: Corpus::FileName("check.json"),
         edge_fixtures: &[
             "tests/fixtures/verification/ripr/check-complete.valid.json",
+            "tests/fixtures/verification/ripr/check-empty-root-refusal.valid.json",
             "tests/fixtures/verification/ripr/check-incomplete.valid.json",
             "tests/fixtures/verification/ripr/check-limited.valid.json",
             // A bounded partial-scope run (RIPR-PROP-0019): a completed run
@@ -211,7 +212,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/check-timeout-refusal.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
-            "narrower authority: timeout_refusal_with_stashed_context_renders_input_context_at_generation_0_3 in crates/ripr/src/output/limited_check.rs asserts the rendered document's generation, keys, and fact/recovery shapes at the renderer, and check_json_analysis_timeout_retains_requested_echo_and_bounded_recovery in crates/ripr/tests/cli_smoke.rs parses the real CLI bytes of a forced-deadline run; the committed fixture is hand-written (forced-deadline bytes only exist per run), so release replay still passes it with --artifact",
+            "narrower authority: timeout_refusal_with_stashed_context_renders_input_context_at_generation_0_3 in crates/ripr/src/output/limited_check/tests.rs asserts the rendered document's generation, keys, and fact/recovery shapes at the renderer, and check_json_analysis_timeout_retains_requested_echo_and_bounded_recovery in crates/ripr/tests/cli_smoke.rs parses the real CLI bytes of a forced-deadline run; the committed fixture is hand-written (forced-deadline bytes only exist per run), so release replay still passes it with --artifact",
         ),
         edge_fixtures: &["tests/fixtures/verification/ripr/check-timeout-refusal.valid.json"],
         excluded: &[],
@@ -263,10 +264,16 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         // envelope's required fields, so they match this schema's top-level
         // shape. They carry `mode` and a `diff` scope, which this schema
         // rejects, and check.schema.json owns them.
-        excluded: &[(
-            "tests/fixtures/verification/ripr/check-limited.valid.json",
-            "a `ripr check` 0.2 refusal envelope (scope `diff`, carries `mode`), owned by check.schema.json",
-        )],
+        excluded: &[
+            (
+                "tests/fixtures/verification/ripr/check-limited.valid.json",
+                "a `ripr check` 0.2 refusal envelope (scope `diff`, carries `mode`), owned by check.schema.json",
+            ),
+            (
+                "tests/fixtures/verification/ripr/check-empty-root-refusal.valid.json",
+                "explicit empty root on `ripr check`; the diff scope and mode belong to the check 0.2 edge fixture and are outside the agent brief schema",
+            ),
+        ],
     },
     Binding {
         schema_path: "schemas/ripr/agent-packet.schema.json",
@@ -445,7 +452,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/ripr-agent-capability.schema.json",
         pointer: None,
         corpus: Corpus::Exempt(
-            "narrower authority: capability_output_matches_the_published_schema in crates/ripr/src/lsp/agent_protocol.rs; the schema's cross-file `$ref` is outside this validator",
+            "narrower authority: capability_output_matches_the_published_schema in crates/ripr/src/lsp/agent_protocol/tests.rs; the schema's cross-file `$ref` is outside this validator",
         ),
         edge_fixtures: &[],
         excluded: &[],
@@ -484,9 +491,12 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/doctor.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
-            "`ripr doctor --json` writes its report to stdout per run; no committed document holds those bytes",
+            "`ripr doctor --json` writes host-specific stdout; the retained empty-root capture is an edge fixture",
         ),
-        edge_fixtures: &["tests/fixtures/verification/ripr/doctor.valid.json"],
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/doctor.valid.json",
+            "tests/fixtures/verification/ripr/doctor-empty-root.valid.json",
+        ],
         excluded: &[],
     },
     Binding {
@@ -595,12 +605,12 @@ pub(crate) fn precommit_schema_sweep(changed: &[String]) -> Result<(), String> {
     let changed = changed.as_slice();
     let Some(trigger) = sweep_trigger(changed) else {
         println!(
-            "schema-producer-sweep: skipped, no schema or JSON document changed vs origin/main"
+            "schema-producer-sweep: skipped, no schema or JSON document in the selected change set"
         );
         return Ok(());
     };
     println!(
-        "schema-producer-sweep: running on the working tree because `{trigger}` changed vs origin/main"
+        "schema-producer-sweep: running on the working tree because `{trigger}` is in the selected change set"
     );
     schema_producer_sweep(&["--worktree".to_string()])
 }
@@ -2391,7 +2401,7 @@ mod tests {
             (
                 "timeout_refusal_with_stashed_context_renders_input_context_at_generation_0_3",
                 true,
-                include_str!("../../crates/ripr/src/output/limited_check.rs"),
+                include_str!("../../crates/ripr/src/output/limited_check/tests.rs"),
             ),
             (
                 "check_json_analysis_timeout_retains_requested_echo_and_bounded_recovery",
@@ -2411,7 +2421,7 @@ mod tests {
             (
                 "capability_output_matches_the_published_schema",
                 true,
-                include_str!("../../crates/ripr/src/lsp/agent_protocol.rs"),
+                include_str!("../../crates/ripr/src/lsp/agent_protocol/tests.rs"),
             ),
         ];
         for (name, is_test, source) in pins {

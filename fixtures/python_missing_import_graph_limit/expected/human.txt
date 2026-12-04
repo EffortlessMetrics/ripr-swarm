@@ -20,8 +20,8 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return remote_total(client, include_tax=True)
-  Analyzer limit: Static limit `missing_import_graph`: the changed line calls an imported symbol;
-    the Python preview adapter does not build an import graph or resolve imported implementation
+  Analyzer limit: Static limit `missing_import_graph`: the changed line uses an imported name. The
+    Python preview adapter does not build an import graph or resolve imported implementation
     semantics
   Related test: tests/test_totals.py:4 test_total_includes_tax
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
@@ -31,7 +31,8 @@ Start here:
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers

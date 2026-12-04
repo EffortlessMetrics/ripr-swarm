@@ -256,6 +256,43 @@ suite('Activation server start gate', () => {
     }
   });
 
+  for (const [marker, needsDepthHint] of [
+    ['tsconfig.json', false],
+    ['services/jsconfig.json', false],
+    ['packages/api/tsconfig.json', false],
+    ['apps/api/jsconfig.json', false],
+    ['libs/api/tsconfig.json', false],
+    ['libraries/api/jsconfig.json', false],
+    ['services/api/tsconfig.json', true],
+    ['services/packages/jsconfig.json', true],
+    ['packages/api/v1/jsconfig.json', true],
+    ['services/src/api/tsconfig.json', true],
+    ['services/api/v1/pyproject.toml', false],
+  ] as const) {
+    test(`activation starts for ${marker} with the applicable depth guidance`, async () => {
+      const root = tempWorkspaceDir('ripr-activation-depth-');
+      const lines: string[] = [];
+      const output = { appendLine: (line: string) => lines.push(line) } as unknown as vscode.LogOutputChannel;
+      let starts = 0;
+      try {
+        writeNestedFile(root, marker);
+        if (marker === 'services/src/api/tsconfig.json') {
+          writeNestedFile(root, 'services/src/api/pricing.ts');
+        }
+        await startServerOnActivationIfAnalyzable(
+          { start: async () => { starts += 1; } }, output, [workspaceFolder(root)]
+        );
+        assert.strictEqual(starts, 1);
+        assert.strictEqual(lines.some(line => line.includes('marker alone') &&
+          line.includes('If TypeScript is missing') && line.includes('ripr: Show Status') &&
+          line.includes('[languages] enabled') && line.includes('ripr.toml') &&
+          line.includes('ripr: Restart Server')), needsDepthHint);
+      } finally {
+        fs.rmSync(root, { force: true, recursive: true });
+      }
+    });
+  }
+
   for (const [marker, expectedStarts] of [
     ['deno.json', 1],
     ['deno.jsonc', 1],

@@ -25,6 +25,8 @@ struct Hook {
     entry: String,
     stages: String,
     pass_filenames: String,
+    types_or: String,
+    types: bool,
 }
 
 fn manifest() -> Result<String, String> {
@@ -37,9 +39,9 @@ fn manifest() -> Result<String, String> {
 /// and keeps the test free of a YAML dependency; an item missing either
 /// `id` or `entry` is an error rather than a silent skip.
 fn hooks(text: &str) -> Result<Vec<Hook>, String> {
-    type Item = (Option<String>, Option<String>, String, String);
+    type Item = (Option<String>, Option<String>, String, String, String, bool);
     fn finish(item: Option<Item>, hooks: &mut Vec<Hook>) -> Result<(), String> {
-        if let Some((id, entry, stages, pass_filenames)) = item {
+        if let Some((id, entry, stages, pass_filenames, types_or, types)) = item {
             let id = id.ok_or("hook without id")?;
             let entry = entry.ok_or_else(|| format!("hook {id} without entry"))?;
             hooks.push(Hook {
@@ -47,6 +49,8 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
                 entry,
                 stages,
                 pass_filenames,
+                types_or,
+                types,
             });
         }
         Ok(())
@@ -63,7 +67,14 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
         };
         if starts_item {
             finish(current.take(), &mut hooks)?;
-            current = Some((None, None, String::new(), String::new()));
+            current = Some((
+                None,
+                None,
+                String::new(),
+                String::new(),
+                String::new(),
+                false,
+            ));
         }
         let item = current
             .as_mut()
@@ -76,6 +87,10 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
             item.2 = value.trim().to_string();
         } else if let Some(value) = body.strip_prefix("pass_filenames: ") {
             item.3 = value.trim().to_string();
+        } else if let Some(value) = body.strip_prefix("types_or: ") {
+            item.4 = value.trim().to_string();
+        } else if body.starts_with("types:") {
+            item.5 = true;
         }
     }
     finish(current.take(), &mut hooks)?;
@@ -181,11 +196,9 @@ fn project() -> Result<Scratch, String> {
 
 /// Runs a hook entry as pre-commit would: split on whitespace, the first word
 /// resolved from PATH (here the binary under test), from the repository root.
+/// Force immediate progress so `--quiet` must suppress a real stream on every
+/// host; the two-second human-pipe hold is covered by the fake-clock tests.
 fn run_entry(root: &Path, entry: &str) -> Result<Output, String> {
-    run_entry_with_env(root, entry, &[])
-}
-
-fn run_entry_with_env(root: &Path, entry: &str, envs: &[(&str, &str)]) -> Result<Output, String> {
     let mut words = entry.split_whitespace();
     let program = words.next().ok_or("empty entry")?;
     if program != "ripr" {
@@ -195,7 +208,9 @@ fn run_entry_with_env(root: &Path, entry: &str, envs: &[(&str, &str)]) -> Result
     command
         .current_dir(root)
         .args(words)
-        .envs(envs.iter().copied());
+        .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_QUIET")
+        .env_remove("RIPR_VERBOSE");
     without_git_selectors(&mut command)
         .output()
         .map_err(|error| format!("spawn {entry}: {error}"))
@@ -223,6 +238,23 @@ fn manifest_lists_the_commit_and_push_hooks_on_separate_stages_without_filenames
     // changes what `ripr check` is asked to analyze.
     for hook in &hooks {
         assert_eq!(hook.pass_filenames, "false", "{hook:?}");
+    }
+    Ok(())
+}
+
+/// #16961: pre-commit ORs `types_or` tags, so a Python or TypeScript repo
+/// that copies `- id: ripr` must be selected, and a stray AND-ed `types:` line
+/// would silently exclude every other language again. The tags only decide
+/// when the hook runs; ripr itself decides what it analyzes.
+#[test]
+fn both_hooks_select_every_analyzable_language_through_one_or_list() -> Result<(), String> {
+    let hooks = hooks(&manifest()?)?;
+    for hook in &hooks {
+        assert_eq!(
+            hook.types_or, "[rust, python, javascript, jsx, ts, tsx]",
+            "{hook:?}"
+        );
+        assert!(!hook.types, "`types` would AND with `types_or`: {hook:?}");
     }
     Ok(())
 }
@@ -268,12 +300,14 @@ fn without_quiet_the_same_entry_writes_progress_lines() -> Result<(), String> {
     let out = run_entry(&scratch.0, &entry)?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    // A fast run on a piped stderr holds progress for 2s, so it prints
-    // nothing by default; without `--quiet` the forced stream is the control.
-    assert!(!stderr.contains("ripr progress"), "{stderr}");
-    let forced = run_entry_with_env(&scratch.0, &entry, &[("RIPR_PROGRESS", "1")])?;
-    let forced_stderr = String::from_utf8_lossy(&forced.stderr);
-    assert!(forced_stderr.contains("ripr progress"), "{forced_stderr}");
+    assert!(
+        stderr.contains("ripr progress: loading_input [worktree]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ripr progress: completed [worktree]"),
+        "{stderr}"
+    );
     Ok(())
 }
 

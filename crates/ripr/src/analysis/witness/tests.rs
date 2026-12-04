@@ -183,6 +183,7 @@ impl FindingSpec {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: self.source_currentness,
+            base_line: None,
         }
     }
 }
@@ -279,6 +280,7 @@ impl SeamSpec {
                 seam_id,
                 related_tests: self.related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(self.reach),
+                unresolved_reach_limit: None,
                 activate: stage(self.activate),
                 propagate: stage(self.propagate),
                 observe: stage(self.observe),

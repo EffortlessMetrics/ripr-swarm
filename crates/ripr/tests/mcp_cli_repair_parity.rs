@@ -11,7 +11,7 @@
 //!   the producer-side `fix_site_not_established`;
 //! - a gate-admitted weak repair target (named missing discriminator over a
 //!   weak direct test): ready on list, prepare, card and `ripr repair`, all
-//!   naming the one test file the repair extends;
+//!   naming the one test file the repair targets;
 //! - a proposal-only seam (#13538): ready on list and prepare exactly when the
 //!   CLI start gate admits it, naming the CLI edit cage's file; a seam with no
 //!   proposal stays not ready on both;
@@ -220,6 +220,10 @@ struct Observed {
     prepare_detail: String,
     card_code: Option<String>,
     card_detail: String,
+    /// `next.mcp.tool` of a refused prepare (#16978).
+    prepare_next_tool: Option<String>,
+    /// The card failure's structured `remedy` (#16978).
+    card_remedy: Value,
     repair_text: String,
     cli_card_kind: Option<String>,
     cli_card_text: String,
@@ -270,6 +274,8 @@ fn observe_listing(fixture: &Fixture, list_arguments: Value) -> Result<Observed,
         .as_str()
         .unwrap_or_default()
         .to_string();
+    let prepare_next_tool = prepare["next"]["mcp"]["tool"].as_str().map(str::to_string);
+    let card_remedy = card["failure"]["remedy"].clone();
 
     // The CLI on the same fixture: a refused `repair` publishes no attempt.
     let output = ripr()
@@ -317,6 +323,8 @@ fn observe_listing(fixture: &Fixture, list_arguments: Value) -> Result<Observed,
         prepare_detail,
         card_code,
         card_detail,
+        prepare_next_tool,
+        card_remedy,
         repair_text,
         cli_card_kind,
         cli_card_text,
@@ -520,7 +528,7 @@ fn route_not_ready_seam_is_seam_gate_refused_not_a_producer_gate() -> Result<(),
     Ok(())
 }
 
-/// A weakly exposed boundary change whose weak test the repair extends: the
+/// A weakly exposed boundary change whose weak test the repair targets: the
 /// shared gate admits the seam, so every route must call the item ready, name
 /// the same single edit file, and carry no `fix_site_not_established` claim.
 /// Before this, `ripr_list_gaps` / `ripr_prepare_repair` demanded a strong test
@@ -1017,6 +1025,23 @@ fn item_no_seam_resolves_carries_the_cli_cause_on_prepare_and_card() -> Result<(
             "{name}: card must carry the CLI's cause: {}",
             seen.card_detail
         );
+        // #16978: the terminal card refusal routes where prepare routes,
+        // never back to re-listing ids and retrying the card forever.
+        assert_eq!(
+            seen.prepare_next_tool.as_deref(),
+            Some("ripr_get_gap"),
+            "{name}: prepare routes to the gap read"
+        );
+        assert_eq!(
+            seen.card_remedy["tool"], "ripr_get_gap",
+            "{name}: card remedy must match prepare's route: {}",
+            seen.card_remedy
+        );
+        assert_eq!(
+            seen.card_remedy["retry_stated"], false,
+            "{name}: a terminal card refusal is not retry-safe: {}",
+            seen.card_remedy
+        );
         assert!(
             !seen.check_class.is_empty(),
             "{name}: the item must be a listed check class"
@@ -1258,16 +1283,18 @@ fn proposed_new_test_is_disclosed_by_mcp_and_agrees_with_the_cli_card() -> Resul
     assert_eq!(cli["proposal_kind"], disclosed["kind"], "{cli} vs {item}");
 
     // Readiness agreement: the CLI start gate admits the same seam, and the
-    // edit cage it enforces is the file `ripr_prepare_repair` names.
-    let cage = cli_start_cage_target(&fixture)?
-        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
-    assert_eq!(cage, mcp_file, "CLI cage vs MCP disclosure: {item}");
+    // edit cage it enforces is the file `ripr_prepare_repair` names. MCP
+    // prepares first: once the CLI has started a durable attempt for the
+    // seam, MCP discloses it instead of preparing a rival (#15244).
     let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
     let prepare = mcp.tool(
         "ripr_prepare_repair",
         json!({ "canonical_id": canonical_id }),
     )?;
     assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
+    let cage = cli_start_cage_target(&fixture)?
+        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
+    assert_eq!(cage, mcp_file, "CLI cage vs MCP disclosure: {item}");
     assert_eq!(prepare["allowed_edit_surface"], json!([cage]), "{prepare}");
     assert_eq!(prepare["fix_site"]["file"], json!(cage), "{prepare}");
     assert_eq!(
@@ -1350,16 +1377,18 @@ fn inline_proposal_only_item_is_ready_and_confined_like_the_cli_cage() -> Result
     assert_eq!(item["repair_packet_ready"], true, "{item}");
     assert!(item["repair_ineligibility"].is_null(), "{item}");
 
-    let policy = cli_start_policy(&fixture)?
-        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
-    assert_eq!(policy["selected_target"]["path"], "src/lib.rs", "{policy}");
-    assert_eq!(policy["inline_test_module_target"], true, "{policy}");
-
+    // MCP prepares before the CLI starts its durable attempt: afterwards MCP
+    // discloses that attempt instead of preparing a rival (#15244).
     let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
     let prepare = mcp.tool(
         "ripr_prepare_repair",
         json!({ "canonical_id": canonical_id }),
     )?;
+    let policy = cli_start_policy(&fixture)?
+        .ok_or("the CLI start gate refused the seam MCP lists as ready")?;
+    assert_eq!(policy["selected_target"]["path"], "src/lib.rs", "{policy}");
+    assert_eq!(policy["inline_test_module_target"], true, "{policy}");
+
     assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
     assert_eq!(
         prepare["allowed_edit_surface"],

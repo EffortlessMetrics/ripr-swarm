@@ -18,10 +18,13 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
+use observed_value::{ObservedOwnerValue, observed_owner_value};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
 use std::collections::BTreeMap;
+
+mod observed_value;
 
 /// The authority-boundary string carried by all TypeScript preview packets.
 const TS_AUTHORITY_BOUNDARY: &str = "preview_advisory_only";
@@ -48,6 +51,12 @@ pub(crate) enum TargetAssertionShape {
     Unreachable {
         shape: String,
         observed_call: String,
+        discriminator: String,
+    },
+    /// The borrowed expression nests same-callee calls. Boundary evidence
+    /// binds individual positions, not the validity of either call shape.
+    UnverifiedNestedOwner {
+        shape: String,
         discriminator: String,
     },
     /// The discriminator's boundary operand is a named constant
@@ -102,6 +111,12 @@ pub(crate) enum TargetAssertionShape {
         discriminator: String,
         kind: String,
     },
+    /// The observed value is not the owner call's own value (#16502): it
+    /// reads a member of the result, formats it, combines two owner calls,
+    /// or holds a comment beside a `/` that cannot be told apart from it.
+    /// No concrete shape is built from it. `shape` names the owner call with
+    /// a placeholder input, and the packet fails closed.
+    NotWholeOwnerCall { shape: String, owner: String },
 }
 
 /// The analysis-side boundary input fact (`typescript_boundary_input:
@@ -236,10 +251,12 @@ impl TargetAssertionShape {
         match self {
             Self::Observed { shape } => shape,
             Self::Unreachable { shape, .. }
+            | Self::UnverifiedNestedOwner { shape, .. }
             | Self::UnresolvedBoundary { shape, .. }
             | Self::UnboundOperand { shape, .. }
             | Self::DerivedBoundary { shape, .. }
-            | Self::KindInput { shape, .. } => shape,
+            | Self::KindInput { shape, .. }
+            | Self::NotWholeOwnerCall { shape, .. } => shape,
         }
     }
 
@@ -249,6 +266,15 @@ impl TargetAssertionShape {
     fn packet_ineligibility_reason(&self) -> Option<String> {
         match self {
             Self::Observed { .. } | Self::DerivedBoundary { .. } | Self::KindInput { .. } => None,
+            Self::UnverifiedNestedOwner { discriminator, .. } => Some(format!(
+                "do not replay the nested call; find a direct owner call with matching arguments \
+                 that reaches `{discriminator}`"
+            )),
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "write an assertion on the whole `{owner}(...)` result before this repair can \
+                 be handed to an agent: the related assertion does not assert that result \
+                 itself, so its expression is not reused as the shape"
+            )),
             Self::Unreachable {
                 observed_call,
                 discriminator,
@@ -256,7 +282,7 @@ impl TargetAssertionShape {
             } => Some(format!(
                 "derive an input that hits the boundary before this repair can be \
                  handed to an agent: observed call input `{observed_call}` does not \
-                 reach the missing discriminator `{discriminator}`"
+                 reach the missing check `{discriminator}`"
             )),
             Self::UnresolvedBoundary {
                 observed_call,
@@ -319,6 +345,10 @@ impl TargetAssertionShape {
                  \"{kind}\", written as that value in the call (a type assertion is allowed, \
                  a variable is not). Pass it at the position of the parameter the guard reads."
             )),
+            Self::UnverifiedNestedOwner { discriminator, .. } => Some(format!(
+                "Do not replay the nested call; find a direct owner call with arguments that \
+                 match its parameters and reach `{discriminator}`."
+            )),
             Self::Unreachable { discriminator, .. } => Some(format!(
                 "Do not reuse the observed call input; it cannot reach the missing \
                  discriminator `{discriminator}`. Derive an input that hits the \
@@ -341,6 +371,11 @@ impl TargetAssertionShape {
                 "Do not reuse the observed call input; it is not shown to bind \
                  `{operand}` so that the missing discriminator `{discriminator}` \
                  holds. Derive an input where `{discriminator}` holds first."
+            )),
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "Do not reuse the related assertion's expression; it is not the whole \
+                 `{owner}(...)` result. Assert that result with an input that reaches the \
+                 changed behavior."
             )),
         }
     }
@@ -407,6 +442,7 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_input(
         owner_name,
         boundary_input,
         None,
+        None,
     )
 }
 
@@ -433,11 +469,60 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     owner_name: Option<&str>,
     boundary_input: Option<&TypeScriptBoundaryInputFact>,
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
+    selected_nested_callee: Option<&str>,
 ) -> TargetAssertionShape {
     let expected_clause = match family {
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
     };
+    let normalized = observed_owner_value(observed, owner_name);
+    // Inspect the selected observation before normalization can discard its
+    // outer callee, or substitute the generic whole-result refusal.
+    if matches!(family, crate::domain::ProbeFamily::Predicate)
+        && let Some(discriminator) = missing_discriminator
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        && let Some(callee) = selected_nested_callee.map(str::to_owned).or_else(|| {
+            unverified_nested_owner_callee(observed, owner_name).or_else(|| match &normalized {
+                ObservedOwnerValue::Text(text) if text != observed => {
+                    unverified_nested_owner_callee(text, owner_name)
+                }
+                _ => None,
+            })
+        })
+    {
+        return TargetAssertionShape::UnverifiedNestedOwner {
+            shape: format!(
+                "expect({callee}(/* boundary input for {discriminator} */)){expected_clause}"
+            ),
+            discriminator: discriminator.to_string(),
+        };
+    }
+    // #16458, #16502: a shape repeats only the owner call's own value. A
+    // wrapper call (`Math.max(owner(100), 100)`) or an operator around the
+    // call (`owner(100) > 0`) gives the owner call; comments are removed; any
+    // other value that calls the owner gives no concrete shape.
+    let observed = match normalized {
+        ObservedOwnerValue::Text(text) => text,
+        ObservedOwnerValue::NotWholeOwnerCall => {
+            let owner = owner_name
+                .map(str::trim)
+                .filter(|owner| !owner.is_empty())
+                .unwrap_or("owner");
+            let input = missing_discriminator
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map_or_else(
+                    || "input that reaches the changed behavior".to_string(),
+                    |d| format!("boundary input for {d}"),
+                );
+            return TargetAssertionShape::NotWholeOwnerCall {
+                shape: format!("expect({owner}(/* {input} */)){expected_clause}"),
+                owner: owner.to_string(),
+            };
+        }
+    };
+    let observed = observed.as_str();
     let observed_shape = TargetAssertionShape::Observed {
         shape: format!("expect({observed}){expected_clause}"),
     };
@@ -447,6 +532,8 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     else {
         return observed_shape;
     };
+    let call = parse_static_call_expression(observed)
+        .filter(|call| call_callee_is_owner(&call.callee, owner_name));
     // A `typeof` kind test is met by a value of that kind at the guard's
     // parameter, whatever the observed oracle looks like (#11196).
     if let Some(kind) = typeof_kind_of_discriminator(discriminator)
@@ -462,12 +549,9 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             kind: kind.to_string(),
         };
     }
-    let Some(call) = parse_static_call_expression(observed) else {
+    let Some(call) = call else {
         return observed_shape;
     };
-    if !call_callee_is_owner(&call.callee, owner_name) {
-        return observed_shape;
-    }
     let Some(comparison) = parse_static_comparison(discriminator, boundary_parameters) else {
         // A member-path operand (mutable object property, enum member) is
         // never resolved to a value here, so the observed call is not shown
@@ -642,6 +726,94 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
         callee: callee.to_string(),
         args,
     })
+}
+
+/// The first argument of a non-owner call that is itself one direct owner
+/// call (#16458): `owner(100)` for `Math.max(owner(100), 100)`. `None` when
+/// `observed` is not a call, already calls the owner, or wraps no owner call.
+fn wrapped_owner_call_argument(observed: &str, owner_name: Option<&str>) -> Option<String> {
+    let call = parse_static_call_expression(observed)?;
+    if call_callee_is_owner(&call.callee, owner_name) {
+        return None;
+    }
+    call.args.into_iter().find(|argument| {
+        parse_static_call_expression(argument)
+            .is_some_and(|inner| call_callee_is_owner(&inner.callee, owner_name))
+    })
+}
+
+/// Check the whole observation before relying on the positional parser, whose
+/// plain-call grammar excludes type arguments, trivia, and parentheses.
+/// A repeated spelling is only a refusal signal, without a signature claim.
+fn unverified_nested_owner_callee(_observed: &str, _owner_name: Option<&str>) -> Option<String> {
+    #[cfg(feature = "lang-typescript")]
+    {
+        use crate::analysis::language::{NestedOwnerIdentity, nested_owner_call};
+        if let Ok(callee) = nested_owner_call(_observed, NestedOwnerIdentity::Spelling(_owner_name))
+        {
+            return callee;
+        }
+    }
+    // Keep the bounded lexical check when the TypeScript parser is unavailable
+    // or cannot read the observation as an expression.
+    let call = parse_static_call_expression(_observed)
+        .filter(|call| call_callee_is_owner(&call.callee, _owner_name))?;
+    call.args
+        .iter()
+        .any(|argument| mentions_same_callee_call(argument, &call.callee))
+        .then(|| call.callee.clone())
+}
+
+/// Look for same-spelled calls inside arguments when syntax is unavailable.
+fn mentions_same_callee_call(argument: &str, callee: &str) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut skip_until = 0;
+    for (index, ch) in argument.char_indices() {
+        if index < skip_until {
+            continue;
+        }
+        if let Some(current) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == current {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '\u{60}') {
+            quote = Some(ch);
+            continue;
+        }
+        let rest = &argument[index..];
+        if let Some(comment) = rest.strip_prefix("/*") {
+            skip_until = comment
+                .find("*/")
+                .map_or(argument.len(), |end| index + end + 4);
+            continue;
+        }
+        if let Some(comment) = rest.strip_prefix("//") {
+            skip_until = comment
+                .find('\n')
+                .map_or(argument.len(), |end| index + end + 2);
+            continue;
+        }
+        let Some(tail) = rest.strip_prefix(callee).map(str::trim_start) else {
+            continue;
+        };
+        let prefix = &argument[..index];
+        let attached = prefix
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+            || prefix.trim_end().ends_with('.');
+        if !attached && (tail.starts_with('(') || tail.starts_with("?.(")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Split call arguments on top-level commas, respecting nesting and quotes.
@@ -1460,6 +1632,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             owner_name.as_deref(),
             boundary_input.as_ref(),
             boundary_parameters.as_ref(),
+            evidence_value(finding, "typescript_oracle_nested_owner_call: "),
         )
     });
     // #7514: a strong assertion rejected by the effect observation guard has
@@ -1475,8 +1648,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // #12953: a bare `toThrow()` packet pins the named thrown variant
     // instead of the generic `toThrow(expected)` placeholder.
     let bare_variant_shape = bare_variant.as_ref().and_then(|variant| {
-        evidence_value(finding, "typescript_oracle_observed: ")
-            .map(|observed| format!("expect({observed}).toThrow({variant})"))
+        evidence_value(finding, "typescript_oracle_observed: ").and_then(|observed| {
+            match observed_owner_value(observed, owner_name.as_deref()) {
+                ObservedOwnerValue::Text(observed) => {
+                    Some(format!("expect({observed}).toThrow({variant})"))
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            }
+        })
     });
     let assertion_shape = if bare_variant_shape.is_some() {
         bare_variant_shape.filter(|_| !unconfirmed_effect)
@@ -1791,2011 +1970,4 @@ fn is_incomplete_repair_packet(finding: &Finding) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    // ──────────────────────────────────────────────────────────────────────
-    // §7.4 Validator-parity test: proves the flip is driven by the shared
-    // validator and not a parallel TypeScript-specific path.
-    // ──────────────────────────────────────────────────────────────────────
-
-    use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,
-        LanguageId, LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength,
-        OwnerKind, Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence, RiprEvidence,
-        SourceLocation, StageEvidence, StageState, SymbolId,
-    };
-    use crate::output::agent_seam_packets::{
-        gap_record_packet_do_not_do, validate_agent_gap_record_packet,
-    };
-    use std::path::PathBuf;
-
-    pub(crate) fn complete_finding() -> Finding {
-        Finding {
-            analysis_scope: crate::domain::AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: "probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string(),
-            canonical_gap: None,
-            probe: Probe {
-                before_condition: None,
-                id: ProbeId("probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string()),
-                location: SourceLocation::new("src/discount.ts", 3, 1),
-                owner: Some(SymbolId(
-                    "typescript:src/discount.ts::applyDiscount".to_string(),
-                )),
-                family: ProbeFamily::Predicate,
-                delta: DeltaKind::Control,
-                before: None,
-                after: Some("  if (amount >= threshold) {".to_string()),
-                expression: "  if (amount >= threshold) {".to_string(),
-                expected_sinks: Vec::new(),
-                required_oracles: Vec::new(),
-            },
-            class: ExposureClass::WeaklyExposed,
-            ripr: RiprEvidence {
-                reach: StageEvidence::new(StageState::Yes, Confidence::Low, "1 related test"),
-                infect: StageEvidence::new(
-                    StageState::Unknown,
-                    Confidence::Low,
-                    "TypeScript preview adapter does not yet model infection.",
-                ),
-                propagate: StageEvidence::new(
-                    StageState::Unknown,
-                    Confidence::Low,
-                    "TypeScript preview adapter does not yet model propagation.",
-                ),
-                reveal: RevealEvidence {
-                    observe: StageEvidence::new(StageState::Weak, Confidence::Low, "weak oracle"),
-                    discriminate: StageEvidence::new(
-                        StageState::Weak,
-                        Confidence::Low,
-                        "weak discriminator",
-                    ),
-                },
-            },
-            confidence: 0.4,
-            evidence: vec![
-                "owner: applyDiscount".to_string(),
-                "gap_state: unknown".to_string(),
-                "actionability_category: incomplete_repair_packet".to_string(),
-                "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract".to_string(),
-                "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available".to_string(),
-                "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints".to_string(),
-                "raw_evidence_ref: leg=rust_seam;file=src/discount.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_discount.ts:typescript_preview:a1b2c3d4;owner=applyDiscount".to_string(),
-                "typescript_package_root: .".to_string(),
-                "typescript_workspace_root: .".to_string(),
-                "typescript_framework_hint: jest".to_string(),
-                "typescript_runner_hint: npm".to_string(),
-                "typescript_package_confidence: high".to_string(),
-                "typescript_verify_command: jest tests/discount.test.ts".to_string(),
-                "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
-                "typescript_oracle_expected: 90".to_string(),
-                "typescript_oracle_confidence: high".to_string(),
-                "typescript_oracle_evidence_ref: tests/discount.test.ts:5".to_string(),
-                "missing_discriminator: amount >= threshold".to_string(),
-                // The analysis side pinned both sides as read-only owner
-                // parameters, so `applyDiscount(100, 100)` is shown to hit
-                // the boundary (#4759).
-                "typescript_boundary_parameters: parameter=amount;index=0;operand=threshold;operand_index=1".to_string(),
-            ],
-            missing: Vec::new(),
-            flow_sinks: Vec::new(),
-            activation: ActivationEvidence {
-                observed_values: Vec::new(),
-                missing_discriminators: vec![MissingDiscriminatorFact {
-                    value: "amount >= threshold".to_string(),
-                    reason: "changed TypeScript equality-boundary at line 3 lacks a concrete preview discriminator".to_string(),
-                    flow_sink: None,
-                                    shape: DiscriminatorShape::Other,
-                                    drafted_boundary: None,
-}],
-            },
-            stop_reasons: Vec::new(),
-            related_tests_matched_total: None,
-            related_tests: vec![RelatedTest {
-                name: "applyDiscount applies discount".to_string(),
-                file: PathBuf::from("tests/discount.test.ts"),
-                line: 4,
-                oracle_strength: OracleStrength::Weak,
-                oracle_kind: OracleKind::ExactValue,
-                oracle: Some("expect(...).toBe(...)".to_string()),
-                relation_reason: None,
-                relation_confidence: None,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }],
-            recommended_next_step: None,
-            language: Some(LanguageId::TypeScript),
-            language_status: Some(LanguageStatus::Preview),
-            owner_kind: Some(OwnerKind::Function),
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
-        }
-    }
-
-    /// #5531: the capability table has no repo-mode `repair_routing` cell for
-    /// TypeScript or JavaScript, so a repo-scoped finding projects no gap
-    /// record even though the identical diff-scoped finding does.
-    #[test]
-    fn repo_scoped_finding_projects_no_gap_record() {
-        for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
-            let mut diff = complete_finding();
-            diff.language = Some(language);
-            assert!(
-                typescript_gap_record_for(&diff).is_some(),
-                "{language:?} diff control must keep its record"
-            );
-            let mut repo = diff.clone();
-            repo.mark_repo_scoped();
-            assert!(
-                typescript_gap_record_for(&repo).is_none(),
-                "{language:?} repo-scoped finding must fail closed"
-            );
-        }
-        let mut unlabeled = complete_finding();
-        unlabeled.language = None;
-        assert!(
-            typescript_gap_record_for(&unlabeled).is_none(),
-            "a finding with no language must fail closed"
-        );
-    }
-
-    /// #5531 negative experiments: the typed scope alone drives the gate. A
-    /// typed `Repo` finding with the evidence line removed still projects
-    /// nothing, and a legacy `analysis_scope: repo` evidence line on a finding
-    /// whose typed scope is `Diff` (contradictory) fails closed too.
-    #[test]
-    fn typed_scope_is_authority_and_contradiction_fails_closed() {
-        use ripr_contract::domain::language_capability::REPO_SCOPE_EVIDENCE_LINE;
-        let mut typed_only = complete_finding();
-        typed_only.analysis_scope = crate::domain::AnalysisScope::Repo;
-        assert!(
-            typed_only
-                .evidence
-                .iter()
-                .all(|l| l != REPO_SCOPE_EVIDENCE_LINE)
-        );
-        assert!(typescript_gap_record_for(&typed_only).is_none());
-
-        let mut legacy_line_only = complete_finding();
-        legacy_line_only
-            .evidence
-            .push(REPO_SCOPE_EVIDENCE_LINE.to_string());
-        assert!(legacy_line_only.analysis_mode().is_none());
-        assert!(typescript_gap_record_for(&legacy_line_only).is_none());
-
-        let mut marked = complete_finding();
-        marked.mark_repo_scoped();
-        marked.mark_repo_scoped();
-        assert_eq!(
-            marked
-                .evidence
-                .iter()
-                .filter(|l| *l == REPO_SCOPE_EVIDENCE_LINE)
-                .count(),
-            1,
-            "the compatibility evidence line is derived once"
-        );
-    }
-
-    /// #7689: a deleted or moved line is base-side evidence, so the same
-    /// complete finding projects no gap record once its source is the base.
-    #[test]
-    fn base_side_finding_projects_no_gap_record() {
-        assert!(typescript_gap_record_for(&complete_finding()).is_some());
-        for currentness in [
-            crate::domain::SourceCurrentness::BaseDeleted,
-            crate::domain::SourceCurrentness::MovedOrRenamed,
-        ] {
-            let mut finding = complete_finding();
-            finding.source_currentness = currentness;
-            assert!(
-                typescript_gap_record_for(&finding).is_none(),
-                "{currentness:?}"
-            );
-        }
-    }
-
-    /// §7.4 Validator-parity test (architectural assertion):
-    /// The GapRecord produced by `typescript_gap_record_for` for the complete
-    /// fixture MUST pass `validate_agent_gap_record_packet`. Any future fork
-    /// of the logic would break this test.
-    #[test]
-    fn validator_parity_complete_finding_passes_shared_validator() {
-        let finding = complete_finding();
-        let maybe_record = typescript_gap_record_for(&finding);
-        assert!(
-            maybe_record.is_some(),
-            "complete finding must produce a GapRecord"
-        );
-        let record = match maybe_record {
-            Some(r) => r,
-            None => return,
-        };
-        let result = validate_agent_gap_record_packet(&record);
-        assert!(
-            result.is_ok(),
-            "shared validator must accept complete TS GapRecord, got: {:?}",
-            result
-        );
-    }
-
-    /// The target shape keeps the borrowed call but never the borrowed literal:
-    /// the borrowed assertion belongs to a weaker check that does not pin the
-    /// change, so `toBe(<its literal>)` would be a fabricated expectation.
-    #[test]
-    fn assertion_shape_keeps_the_call_and_drops_the_borrowed_literal() -> Result<(), String> {
-        let finding = complete_finding();
-        let record = typescript_gap_record_for(&finding)
-            .ok_or_else(|| "complete finding must produce a GapRecord".to_string())?;
-        let shape = record
-            .repair_route
-            .and_then(|route| route.assertion_shape)
-            .ok_or_else(|| "complete packet must carry an assertion shape".to_string())?;
-        assert_eq!(shape, "expect(applyDiscount(100, 100)).toBe(expected)");
-        Ok(())
-    }
-
-    /// RIPR-SPEC-0224 (#5525): a finding whose related row moved under
-    /// family-relevant assertion selection is never delegated, for either
-    /// disclosed move; the same complete finding without the disclosure is.
-    #[test]
-    fn moved_assertion_selection_is_never_agent_packet_eligible() -> Result<(), String> {
-        let baseline = typescript_gap_record_for(&complete_finding())
-            .ok_or_else(|| "complete finding must produce a GapRecord".to_string())?;
-        if validate_agent_gap_record_packet(&baseline).is_err() {
-            return Err("control: the undisclosed finding must stay eligible".to_string());
-        }
-        for disclosure in [
-            "typescript_assertion_selection: other_behavior_assertion_passed_over (t)",
-            "typescript_assertion_selection: no_predicate_relevant_assertion (t)",
-        ] {
-            let mut finding = complete_finding();
-            finding.evidence.push(disclosure.to_string());
-            if typescript_gap_record_for(&finding).is_some() {
-                return Err(format!(
-                    "`{disclosure}` must keep the finding non-delegatable"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn incomplete_packet_finding() -> Finding {
-        complete_finding()
-    }
-
-    /// The plain blockers name the test line, the matcher and the test that
-    /// moved, never the raw limitation id, and stay absent on a clean finding.
-    #[test]
-    fn plain_blockers_name_the_test_and_hide_the_limit_id() -> Result<(), String> {
-        let clean = complete_finding();
-        if typescript_advisory_blocker(&clean).is_some() {
-            return Err("a clean finding has no advisory blocker".to_string());
-        }
-        let mut dynamic = incomplete_packet_finding();
-        dynamic.evidence.push(
-            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/a.test.ts:12"
-                .to_string(),
-        );
-        dynamic.evidence.push(
-            "typescript_limitation_why: typescript_dynamic_assertion_unresolved \u{2014} the matcher `.deepEqual(...)` receives a non-literal dynamic argument; x"
-                .to_string(),
-        );
-        let text = typescript_advisory_blocker(&dynamic)
-            .ok_or_else(|| "dynamic limitation must read a blocker".to_string())?;
-        if !text.contains("`tests/a.test.ts:12`")
-            || !text.contains("`.deepEqual(...)`")
-            || text.contains("typescript_dynamic_assertion_unresolved")
-        {
-            return Err(format!("unexpected dynamic blocker: {text}"));
-        }
-        let mut moved = incomplete_packet_finding();
-        moved.evidence.push(
-            "typescript_assertion_selection: no_predicate_relevant_assertion (throws on bad input)"
-                .to_string(),
-        );
-        moved.evidence.push(
-            "typescript_assertion_selection: no_predicate_relevant_assertion (other)".to_string(),
-        );
-        let text = typescript_advisory_blocker(&moved)
-            .ok_or_else(|| "moved selection must read a blocker".to_string())?;
-        if !text.contains("`throws on bad input` and 1 more")
-            || !text.contains(" 1 more asserts a different")
-            || text.contains("no_predicate")
-        {
-            return Err(format!("unexpected moved blocker: {text}"));
-        }
-        moved.evidence.push(
-            "typescript_assertion_selection: no_predicate_relevant_assertion (third)".to_string(),
-        );
-        let three = typescript_advisory_blocker(&moved)
-            .ok_or_else(|| "three moved selections must read a blocker".to_string())?;
-        if !three.contains(" 2 more assert a different") {
-            return Err(format!("plural group must use `assert`: {three}"));
-        }
-        let mut single = incomplete_packet_finding();
-        single.evidence.push(
-            "typescript_assertion_selection: no_predicate_relevant_assertion (only one)"
-                .to_string(),
-        );
-        let text = typescript_advisory_blocker(&single)
-            .ok_or_else(|| "single moved selection must read a blocker".to_string())?;
-        if !text.contains("`only one` asserts a different") {
-            return Err(format!("singular wording must use `asserts`: {text}"));
-        }
-        // A different actionability category keeps its own cause.
-        let mut other = complete_finding();
-        other
-            .evidence
-            .retain(|l| !l.starts_with("actionability_category: "));
-        other
-            .evidence
-            .push("actionability_category: missing_target_shape".to_string());
-        other.evidence.push(
-            "typescript_assertion_selection: no_predicate_relevant_assertion (x)".to_string(),
-        );
-        if typescript_advisory_blocker(&other).is_some() {
-            return Err("another category must not read a moved-selection blocker".to_string());
-        }
-        // The blocker is wording only: the guard still refuses the packet.
-        if typescript_gap_record_for(&moved).is_some() {
-            return Err("moved selection must stay non-delegatable".to_string());
-        }
-        Ok(())
-    }
-
-    /// §7.4: Missing verify command → validator fails (cond. 3), stays preview.
-    #[test]
-    fn validator_parity_missing_verify_command_returns_none() {
-        let mut finding = complete_finding();
-        finding
-            .evidence
-            .retain(|l| !l.starts_with("typescript_verify_command:"));
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "missing verify command must return None (stay preview)"
-        );
-    }
-
-    /// §7.4: Missing oracle expected value → G-C fails, returns None.
-    #[test]
-    fn validator_parity_missing_oracle_expected_returns_none() {
-        let mut finding = complete_finding();
-        finding
-            .evidence
-            .retain(|l| !l.starts_with("typescript_oracle_expected:"));
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "missing oracle expected value must return None (G-C)"
-        );
-    }
-
-    /// #12953: a bare `toThrow()` error-path finding shaped like the issue
-    /// repro (no `typescript_oracle_expected`, discriminator names the new
-    /// thrown variant).
-    fn bare_throw_finding(discriminator: &str) -> Finding {
-        let mut finding = complete_finding();
-        finding.probe.family = ProbeFamily::ErrorPath;
-        finding.evidence.retain(|line| {
-            !line.starts_with("typescript_oracle_expected:")
-                && !line.starts_with("typescript_boundary_parameters: ")
-        });
-        for line in finding.evidence.iter_mut() {
-            if line.starts_with("typescript_oracle_observed: ") {
-                *line = "typescript_oracle_observed: () => parse('abcdefghijklmnop')".to_string();
-            } else if line.starts_with("missing_discriminator: ") {
-                *line = format!("missing_discriminator: {discriminator}");
-            }
-        }
-        finding.activation.missing_discriminators[0].value = discriminator.to_string();
-        finding.related_tests[0].oracle_kind = OracleKind::BroadError;
-        finding.related_tests[0].oracle_strength = OracleStrength::Weak;
-        finding.related_tests[0].oracle = Some("expect(...).toThrow()".to_string());
-        finding
-    }
-
-    /// #12953 (a): the bare `toThrow()` packet is validator-complete and
-    /// its edit target pins the named thrown variant.
-    #[test]
-    fn bare_tothrow_error_variant_projects_a_complete_packet() -> Result<(), String> {
-        let finding = bare_throw_finding("throws TooLongError");
-        let record = typescript_gap_record_for(&finding)
-            .ok_or("bare toThrow error-variant finding must project a record")?;
-        validate_agent_gap_record_packet(&record)?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or("record must carry a repair route")?;
-        if route.route_kind != "AddErrorDiscriminator" {
-            return Err(format!("unexpected route kind: {}", route.route_kind));
-        }
-        let shape = route.assertion_shape.as_deref().unwrap_or_default();
-        if shape != "expect(() => parse('abcdefghijklmnop')).toThrow(TooLongError)" {
-            return Err(format!("assertion shape must pin the variant: {shape}"));
-        }
-        Ok(())
-    }
-
-    /// A bare `toThrow()` on a generic `Error` with a literal message pins
-    /// that message: `toThrow(Error)` could not discriminate, but the message
-    /// the change fixes can (repair-start set, `typescript/panic-guard`).
-    #[test]
-    fn bare_tothrow_generic_error_message_projects_a_message_packet() -> Result<(), String> {
-        for (discriminator, line, expected) in [
-            (
-                "throws Error matching 'division by zero'",
-                "    throw new Error('division by zero');",
-                "expect(() => parse('abcdefghijklmnop')).toThrow('division by zero')",
-            ),
-            (
-                "throws Error matching \"too long\"",
-                "throw new Error(\"too long\")",
-                "expect(() => parse('abcdefghijklmnop')).toThrow('too long')",
-            ),
-        ] {
-            let mut finding = bare_throw_finding(discriminator);
-            finding.probe.expression = line.to_string();
-            let message = line
-                .split(['\'', '"'])
-                .nth(1)
-                .ok_or("fixture line must quote its message")?;
-            finding
-                .evidence
-                .push(format!("typescript_error_message_pin: {message}"));
-            let record = typescript_gap_record_for(&finding)
-                .ok_or(format!("`{discriminator}` must project a record"))?;
-            validate_agent_gap_record_packet(&record)?;
-            let route = record
-                .repair_route
-                .as_ref()
-                .ok_or("record must carry a repair route")?;
-            let shape = route.assertion_shape.as_deref().unwrap_or_default();
-            if shape != expected {
-                return Err(format!(
-                    "`{discriminator}` shape must pin the message: {shape}"
-                ));
-            }
-            if !route
-                .stop_conditions
-                .iter()
-                .any(|stop| stop.contains("different `throw`"))
-            {
-                return Err(format!("`{discriminator}` must carry the other-throw stop"));
-            }
-        }
-        Ok(())
-    }
-
-    /// #12953 negative controls: a discriminator that names no specific
-    /// variant and no plain literal message (generic `Error` alone, a
-    /// lowercase class, or a message that would need escaping, could be read
-    /// as a template, or is too short to pin anything) still projects no
-    /// record, so the shared validator is never reached with a packet whose
-    /// `toThrow(...)` edit could not discriminate the change.
-    #[test]
-    fn bare_tothrow_without_a_specific_variant_stays_not_ready() {
-        for discriminator in [
-            "throws Error",
-            "throws Error matching",
-            "throws Error matching ''",
-            "throws Error matching \"   \"",
-            "throws Error matching 'a'",
-            "throws Error matching 'e1 x2'",
-            "throws error matching \"too long\"",
-            "throws Error matching 'it\\'s gone'",
-            "throws Error matching 'don't'",
-            "throws Error matching 'bad ${value}'",
-            "throws Error matching \"too long'",
-            "throws Error matching /too long/",
-            "throws Error matching `too long`",
-            "throws Error matching 'too long' extra",
-        ] {
-            let mut finding = bare_throw_finding(discriminator);
-            finding.probe.expression = format!(
-                "throw new Error({})",
-                discriminator.trim_start_matches("throws Error matching ")
-            );
-            // The analyzer pin names the same text, so only the message rules
-            // themselves can refuse these.
-            let tail = discriminator.trim_start_matches("throws Error matching ");
-            finding.evidence.push(format!(
-                "typescript_error_message_pin: {}",
-                tail.trim_matches(|c| c == '\'' || c == '"')
-            ));
-            assert!(
-                typescript_gap_record_for(&finding).is_none(),
-                "`{discriminator}` must project no record"
-            );
-        }
-    }
-
-    /// The discriminator's literal is only the first string on the changed
-    /// line. Unless that literal is the whole `new Error(...)` argument, the
-    /// error may carry a different message, so no message packet projects.
-    #[test]
-    fn bare_tothrow_message_needs_the_analyzer_pin_fact() {
-        for pin in [None, Some("division by"), Some("division by zero occurred")] {
-            let mut finding = bare_throw_finding("throws Error matching 'division by zero'");
-            finding.probe.expression = "throw new Error('division by zero');".to_string();
-            if let Some(pin) = pin {
-                finding
-                    .evidence
-                    .push(format!("typescript_error_message_pin: {pin}"));
-            }
-            assert!(
-                typescript_gap_record_for(&finding).is_none(),
-                "pin {pin:?} must project no message record"
-            );
-        }
-    }
-
-    #[test]
-    fn bare_tothrow_message_must_be_the_whole_error_argument() {
-        for line in [
-            "throw new Error(t('too long'));",
-            "throw new Error(MESSAGES['too long']);",
-            "throw new Error(strict ? 'too long' : 'too short');",
-            "throw new Error(detail || 'too long');",
-            "throw new Error('too long' + suffix);",
-            "throw new Error('too long', { cause });",
-            "throw new RangeError('too long');",
-            "throw makeError('too long');",
-            "reject(new Error('too long'));",
-            "",
-        ] {
-            let mut finding = bare_throw_finding("throws Error matching 'too long'");
-            finding.probe.expression = line.to_string();
-            finding
-                .evidence
-                .push("typescript_error_message_pin: too long".to_string());
-            assert!(
-                typescript_gap_record_for(&finding).is_none(),
-                "`{line}` must project no message record"
-            );
-        }
-    }
-
-    #[test]
-    fn unconfirmed_strong_effect_observers_fail_shared_packet_validation() -> Result<(), String> {
-        for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {
-            for state in [StageState::Weak, StageState::No, StageState::Unknown] {
-                let mut finding = complete_finding();
-                finding.probe.family = family.clone();
-                finding.related_tests[0].oracle_strength = OracleStrength::Strong;
-                finding.ripr.reveal.observe.state = state;
-                let record = typescript_gap_record_for(&finding)
-                    .ok_or("the refused target must retain a diagnostic record")?;
-                let reason = validate_agent_gap_record_packet(&record)
-                    .err()
-                    .ok_or("an unconfirmed effect target must not be delegatable")?;
-                assert!(reason.contains("effect-observing assertion"), "{reason}");
-                assert!(
-                    record
-                        .repair_route
-                        .as_ref()
-                        .is_some_and(|route| { route.assertion_shape.is_none() })
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn effect_refusal_preserves_other_packet_target_paths() -> Result<(), String> {
-        for (family, strength, observation) in [
-            (
-                ProbeFamily::Predicate,
-                OracleStrength::Strong,
-                StageState::Weak,
-            ),
-            (
-                ProbeFamily::ReturnValue,
-                OracleStrength::Strong,
-                StageState::Weak,
-            ),
-            (
-                ProbeFamily::SideEffect,
-                OracleStrength::Medium,
-                StageState::Weak,
-            ),
-            (
-                ProbeFamily::SideEffect,
-                OracleStrength::Strong,
-                StageState::Yes,
-            ),
-        ] {
-            let mut finding = complete_finding();
-            finding.probe.family = family;
-            finding.related_tests[0].oracle_strength = strength;
-            finding.ripr.reveal.observe.state = observation;
-            let record = typescript_gap_record_for(&finding).ok_or("missing control packet")?;
-            validate_agent_gap_record_packet(&record)?;
-            assert!(
-                record
-                    .repair_route
-                    .as_ref()
-                    .is_some_and(|route| { route.assertion_shape.is_some() })
-            );
-        }
-        Ok(())
-    }
-
-    /// §7.4: Dynamic oracle limitation → G-C fails, returns None.
-    #[test]
-    fn validator_parity_dynamic_oracle_returns_none() {
-        let mut finding = complete_finding();
-        finding
-            .evidence
-            .push("typescript_limitation: typescript_dynamic_assertion_unresolved".to_string());
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "dynamic oracle limitation must return None (G-C)"
-        );
-    }
-
-    /// RIPR-SPEC-0250 rule 4: a scalar `toMatchObject` limitation withholds the
-    /// start and is worded as the scalar, not as a variable or computed value.
-    #[test]
-    fn match_object_scalar_limitation_withholds_the_start_with_its_own_wording() {
-        let mut finding = complete_finding();
-        assert!(typescript_match_object_scalar_blocker(&finding).is_none());
-        assert!(typescript_gap_record_for(&finding).is_some());
-        finding
-            .evidence
-            .push("typescript_limitation: typescript_match_object_scalar_unresolved".to_string());
-        finding.evidence.push(
-            "typescript_limitation_sample: typescript_match_object_scalar_unresolved at tests/a.test.ts:12"
-                .to_string(),
-        );
-        assert!(
-            typescript_gap_record_for(&finding).is_none(),
-            "a named limitation must withhold the start"
-        );
-        let text = typescript_match_object_scalar_blocker(&finding).unwrap_or_default();
-        assert!(text.contains("`tests/a.test.ts:12`"), "{text}");
-        assert!(text.contains("scalar literal"), "{text}");
-        assert!(!text.contains("variable or computed"), "{text}");
-    }
-
-    /// Named TypeScript limitations fail closed before packet validation.
-    #[test]
-    fn validator_parity_named_typescript_limitation_returns_none() {
-        let mut finding = complete_finding();
-        finding
-            .evidence
-            .push("typescript_limitation: typescript_custom_matcher_unresolved".to_string());
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "named TypeScript limitation must return None before packet validation"
-        );
-    }
-
-    /// §7.4: Wrong category → G-A fails, returns None.
-    #[test]
-    fn validator_parity_wrong_category_returns_none() {
-        let mut finding = complete_finding();
-        for line in finding.evidence.iter_mut() {
-            if line.starts_with("actionability_category: ") {
-                *line = "actionability_category: strong_oracle_observed".to_string();
-            }
-        }
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "non-incomplete-repair-packet category must return None (G-A)"
-        );
-    }
-
-    /// §7.4: No related tests → projection fails, returns None.
-    #[test]
-    fn validator_parity_no_related_tests_returns_none() {
-        let mut finding = complete_finding();
-        finding.related_tests.clear();
-        let record = typescript_gap_record_for(&finding);
-        assert!(record.is_none(), "no related tests must return None (G-D)");
-    }
-
-    /// §7.4: Empty missing_discriminators → G-E fails, returns None.
-    #[test]
-    fn validator_parity_no_missing_discriminators_returns_none() {
-        let mut finding = complete_finding();
-        finding.activation.missing_discriminators.clear();
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "empty missing_discriminators must return None (G-E)"
-        );
-    }
-
-    /// §7.4: Cross-language bridge limitation → G-F fails, returns None.
-    #[test]
-    fn validator_parity_cross_language_bridge_returns_none() {
-        let mut finding = complete_finding();
-        finding
-            .evidence
-            .push("typescript_limitation: typescript_cross_language_bridge_unresolved".to_string());
-        let record = typescript_gap_record_for(&finding);
-        assert!(
-            record.is_none(),
-            "cross-language bridge limitation must return None (G-F)"
-        );
-    }
-
-    #[test]
-    fn canonical_gap_id_derives_from_finding_id() {
-        let id = "probe:src_discount.ts:typescript_preview:a1b2c3d4";
-        let gap_id = typescript_canonical_gap_id(id);
-        assert_eq!(gap_id, "gap:typescript:typescript_preview:a1b2c3d4");
-    }
-
-    #[test]
-    fn canonical_gap_id_normalizes_backslashes() {
-        let id = r"probe:src\discount.ts:typescript_preview:a1b2c3d4";
-        let gap_id = typescript_canonical_gap_id(id);
-        // After backslash normalization, result still starts with gap:typescript:
-        assert!(gap_id.starts_with("gap:typescript:"));
-    }
-
-    /// RIPR-SPEC-0079 `canonical_receipt_command` field rule: the projected
-    /// record's `receipt_command` is the canonical `ripr receipt write …`
-    /// form carrying the record's canonical gap id, its verify command, and
-    /// the ledger's default preview receipt path — never `ripr outcome`.
-    #[test]
-    fn projected_receipt_command_is_canonical_receipt_write() -> Result<(), String> {
-        let record = typescript_gap_record_for(&complete_finding())
-            .ok_or("complete finding must produce a GapRecord")?;
-        let cmd = record
-            .receipt_command
-            .as_deref()
-            .ok_or("projected record must carry a receipt command")?;
-        // Host-aware quoting (#7729).
-        assert_eq!(
-            cmd,
-            format!(
-                "ripr receipt write --gap gap:typescript:typescript_preview:a1b2c3d4 \
-                 --verify-command {} --status not_run \
-                 --out target/ripr/receipts/gap-typescript-typescript_preview-a1b2c3d4.json",
-                "'jest tests/discount.test.ts'"
-            )
-        );
-        assert!(
-            !cmd.contains("ripr outcome"),
-            "receipt_command must not be a movement command: {cmd}"
-        );
-        assert!(!cmd.contains("curl"), "F7: must not contain curl");
-        assert!(!cmd.contains("http"), "F7: must not contain http");
-        Ok(())
-    }
-
-    /// §3.2 / F14: The shared `gap_record_packet_do_not_do` function must include
-    /// the preview-language clause when `language_status == "preview"`.
-    /// This proves the TS packet reuses the shared boundary list (not a fork).
-    #[test]
-    fn must_not_change_includes_preview_clause_via_shared_function() {
-        let finding = complete_finding();
-        let maybe_record = typescript_gap_record_for(&finding);
-        assert!(
-            maybe_record.is_some(),
-            "complete finding must produce a GapRecord for do_not_do test"
-        );
-        let record = match maybe_record {
-            Some(r) => r,
-            None => return,
-        };
-        let do_not_do = gap_record_packet_do_not_do(&record);
-        let has_preview_clause = do_not_do
-            .iter()
-            .any(|s| s.contains("preview-language evidence"));
-        assert!(
-            has_preview_clause,
-            "F14: gap_record_packet_do_not_do must include preview clause for language_status=preview; got: {do_not_do:?}"
-        );
-    }
-
-    // ──────────────────────────────────────────────────────────────────────
-    // #4105: observed-input vs discriminator-boundary reachability.
-    // A complete packet must not present an observed call input that provably
-    // cannot reach the named boundary as the shape for that boundary.
-    // ──────────────────────────────────────────────────────────────────────
-
-    /// A complete finding shaped like the #4105 repro: owner `login` with the
-    /// changed boundary `user.length >= 3`, a related test asserting on
-    /// `login(<observed>)`, and the missing discriminator naming the boundary.
-    fn boundary_finding(observed: &str, expected: &str, discriminator: &str) -> Finding {
-        let mut finding = complete_finding();
-        finding.id = "probe:src_auth.ts:typescript_preview:23e9836b".to_string();
-        finding
-            .evidence
-            .retain(|line| !line.starts_with("typescript_boundary_parameters: "));
-        finding.probe.owner = Some(SymbolId("typescript:src/auth.ts::login".to_string()));
-        for line in finding.evidence.iter_mut() {
-            if line.starts_with("typescript_oracle_observed: ") {
-                *line = format!("typescript_oracle_observed: {observed}");
-            } else if line.starts_with("typescript_oracle_expected: ") {
-                *line = format!("typescript_oracle_expected: {expected}");
-            } else if line.starts_with("missing_discriminator: ") {
-                *line = format!("missing_discriminator: {discriminator}");
-            }
-        }
-        finding.activation.missing_discriminators[0].value = discriminator.to_string();
-        finding
-    }
-
-    /// Wrongfam: the observed input `'alice'` has length 5, so it provably
-    /// does NOT reach the `user.length == 3` boundary. The shape must become
-    /// an explicit boundary placeholder and the packet must fail closed.
-    #[test]
-    fn observed_input_not_reaching_boundary_downgrades_to_placeholder_and_fails_closed()
-    -> Result<(), String> {
-        let finding = boundary_finding("login('alice')", "'session-for-alice'", "user.length == 3");
-        let record = typescript_gap_record_for(&finding)
-            .ok_or_else(|| "record must still project for the wrongfam finding".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        let shape = route
-            .assertion_shape
-            .as_deref()
-            .ok_or_else(|| "shape must be present".to_string())?;
-        assert_eq!(
-            shape, "expect(login(/* boundary input for user.length == 3 */)).toBe(expected)",
-            "shape must name the boundary, not the observed input"
-        );
-        assert!(
-            !shape.contains("'alice'"),
-            "placeholder shape must not reuse the observed input: {shape}"
-        );
-        assert!(
-            route.stop_conditions.iter().any(|stop| {
-                stop.contains("Do not reuse the observed call input")
-                    && stop.contains("user.length == 3")
-            }),
-            "a stop condition must forbid reusing the observed input: {:?}",
-            route.stop_conditions
-        );
-        let error = match validate_agent_gap_record_packet(&record) {
-            Err(error) => error,
-            Ok(()) => {
-                return Err(
-                    "packet must fail closed when the observed input cannot reach the boundary"
-                        .to_string(),
-                );
-            }
-        };
-        assert!(
-            error.contains("user.length == 3") && error.contains("login('alice')"),
-            "validator reason must name the boundary and the observed input: {error}"
-        );
-        Ok(())
-    }
-
-    /// Hon-style control: an observed input that DOES hit the boundary
-    /// (`'abc'` has length 3) keeps today's derived shape and the packet
-    /// stays delegatable through the shared validator.
-    #[test]
-    fn observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass()
-    -> Result<(), String> {
-        let finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(login('abc')).toBe(expected)"),
-            "boundary-hitting observed input keeps the derived shape"
-        );
-        if let Err(error) = validate_agent_gap_record_packet(&record) {
-            return Err(format!(
-                "boundary-hitting input keeps the packet delegatable; got: {error}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Multi-argument call: without signature evidence the argument binding
-    /// would be a guess, so the observed shape stands (undecided, fail-open).
-    #[test]
-    fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Result<(), String>
-    {
-        let finding = boundary_finding(
-            "login('alice', true)",
-            "'session-for-alice'",
-            "user.length == 3",
-        );
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(login('alice', true)).toBe(expected)")
-        );
-        if let Err(error) = validate_agent_gap_record_packet(&record) {
-            return Err(format!(
-                "undecided reachability must not block the packet; got: {error}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// A callee that does not resolve to the owner is never judged.
-    #[test]
-    fn non_owner_callee_is_not_judged_for_reachability() -> Result<(), String> {
-        let finding =
-            boundary_finding("helper('alice')", "'session-for-alice'", "user.length == 3");
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(helper('alice')).toBe(expected)")
-        );
-        if let Err(error) = validate_agent_gap_record_packet(&record) {
-            return Err(format!(
-                "a non-owner callee must not be judged for reachability; got: {error}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn typeof_kind_discriminator_never_reuses_the_observed_input_or_the_kind_name() {
-        for (observed, discriminator, example) in [
-            (
-                "resolveValue(42)",
-                "typeof input == \"function\"",
-                "a function value, e.g. () => value",
-            ),
-            // An observed local binding is not a call this projection can
-            // read; the kind test still asks for a value of the kind.
-            (
-                "result",
-                "typeof input == \"string\"",
-                "a string value, e.g. 'value'",
-            ),
-        ] {
-            let shape = typescript_target_assertion_shape(
-                &ProbeFamily::Predicate,
-                observed,
-                Some(discriminator),
-                Some("resolveValue"),
-            );
-            assert!(
-                matches!(shape, TargetAssertionShape::KindInput { .. }),
-                "expected a kind-input shape for {discriminator}, got {shape:?}"
-            );
-            let shape = shape.shape();
-            assert_eq!(
-                shape,
-                format!("expect(resolveValue(/* {example} */)).toBe(expected)")
-            );
-            assert!(
-                !shape.contains("42") && !shape.contains("as any"),
-                "{shape}"
-            );
-        }
-    }
-
-    #[test]
-    fn typeof_kind_shape_keeps_the_packet_delegatable_and_forbids_the_name_string() {
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "resolveValue(42)",
-            Some("typeof input == \"function\""),
-            Some("resolveValue"),
-        );
-        assert_eq!(shape.packet_ineligibility_reason(), None);
-        let stop = shape.boundary_stop_condition().unwrap_or_default();
-        assert!(
-            stop.contains("resolveValue(42)") && stop.contains("the string \"function\""),
-            "{stop}"
-        );
-    }
-
-    #[test]
-    fn a_non_typeof_discriminator_is_not_read_as_a_kind_test() {
-        for discriminator in [
-            "kind == \"function\"",
-            "typeof input == function",
-            "typeof input == \"\"",
-            "typeof input == \"two words\"",
-            // A member read or a local is never credited by an argument, so
-            // no kind-input shape may be offered for it.
-            "typeof opts.cb == \"function\"",
-            "typeof opts[0] == \"function\"",
-        ] {
-            let shape = typescript_target_assertion_shape(
-                &ProbeFamily::Predicate,
-                "resolveValue(42)",
-                Some(discriminator),
-                Some("resolveValue"),
-            );
-            assert!(
-                !matches!(shape, TargetAssertionShape::KindInput { .. }),
-                "{discriminator}: {shape:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn target_shape_numeric_boundary_miss_downgrades_to_placeholder() {
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "limit(5)",
-            Some("amount == 3"),
-            Some("limit"),
-        );
-        assert_eq!(
-            shape,
-            TargetAssertionShape::Unreachable {
-                shape: "expect(limit(/* boundary input for amount == 3 */)).toBe(expected)"
-                    .to_string(),
-                observed_call: "limit(5)".to_string(),
-                discriminator: "amount == 3".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn target_shape_numeric_boundary_hit_keeps_observed() {
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "limit(3)",
-            Some("amount == 3"),
-            Some("limit"),
-        );
-        assert_eq!(
-            shape,
-            TargetAssertionShape::Observed {
-                shape: "expect(limit(3)).toBe(expected)".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn target_shape_string_equality_boundary_respects_operator() {
-        let miss = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "greet('bob')",
-            Some("name == 'admin'"),
-            Some("greet"),
-        );
-        assert!(matches!(miss, TargetAssertionShape::Unreachable { .. }));
-        let hit = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "greet('admin')",
-            Some("name == 'admin'"),
-            Some("greet"),
-        );
-        assert!(matches!(hit, TargetAssertionShape::Observed { .. }));
-        // `!=` flips both verdicts.
-        let ne_miss = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "greet('admin')",
-            Some("name != 'admin'"),
-            Some("greet"),
-        );
-        assert!(matches!(ne_miss, TargetAssertionShape::Unreachable { .. }));
-        let ne_hit = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "greet('bob')",
-            Some("name != 'admin'"),
-            Some("greet"),
-        );
-        assert!(matches!(ne_hit, TargetAssertionShape::Observed { .. }));
-    }
-
-    #[test]
-    fn target_shape_length_comparison_operators_are_evaluated() {
-        // `'ab'.length == 3` is false → downgrade.
-        let miss = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "pad('ab')",
-            Some("user.length == 3"),
-            Some("pad"),
-        );
-        assert!(matches!(miss, TargetAssertionShape::Unreachable { .. }));
-        // `'abcd'.length < 3` is false → downgrade.
-        let miss_lt = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "pad('abcd')",
-            Some("user.length < 3"),
-            Some("pad"),
-        );
-        assert!(matches!(miss_lt, TargetAssertionShape::Unreachable { .. }));
-        // `'ab'.length < 3` is true → keep the observed shape.
-        let hit_lt = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "pad('ab')",
-            Some("user.length < 3"),
-            Some("pad"),
-        );
-        assert!(matches!(hit_lt, TargetAssertionShape::Observed { .. }));
-    }
-
-    #[test]
-    fn target_shape_escaped_literal_is_undecided() {
-        // Escape sequences make the static length unreliable — fail open.
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "login('a\\t')",
-            Some("user.length == 3"),
-            Some("login"),
-        );
-        assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
-            "escaped literals must stay undecided: {shape:?}"
-        );
-    }
-
-    #[test]
-    fn target_shape_without_discriminator_or_owner_keeps_observed() {
-        let no_discriminator = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "login('alice')",
-            None,
-            Some("login"),
-        );
-        assert!(matches!(
-            no_discriminator,
-            TargetAssertionShape::Observed { .. }
-        ));
-        let no_owner = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "login('alice')",
-            Some("user.length == 3"),
-            None,
-        );
-        assert!(matches!(no_owner, TargetAssertionShape::Observed { .. }));
-        // A plain-identifier boundary (`amount >= threshold`) without the
-        // parameter-pair fact is not shown to be bound by the observed
-        // arguments, so it fails closed instead of standing (#4759).
-        let non_literal = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "applyDiscount(100, 100)",
-            Some("amount >= threshold"),
-            Some("applyDiscount"),
-        );
-        assert!(matches!(
-            non_literal,
-            TargetAssertionShape::UnboundOperand { .. }
-        ));
-    }
-
-    #[test]
-    fn compound_expression_is_not_one_static_call() {
-        // `login('a') + login('b')` and `login('ab')('c')` must not parse as a
-        // single static call, or reachability would be judged on fabricated
-        // arguments (review: reject compounds before static reachability).
-        for expr in ["login('a') + login('b')", "login('ab')('c')"] {
-            assert!(
-                parse_static_call_expression(expr).is_none(),
-                "compound expression must be refused: {expr}"
-            );
-        }
-    }
-
-    #[test]
-    fn string_literal_with_inner_matching_quote_is_undecided() {
-        // `login('ab' + 'c')`: the argument is not a plain string literal, so
-        // its length must not be judged statically.
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "login('ab' + 'c')",
-            Some("user.length == 3"),
-            Some("login"),
-        );
-        assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
-            "non-literal argument must stay undecided: {shape:?}"
-        );
-    }
-
-    #[test]
-    fn string_length_uses_utf16_code_units() {
-        // JavaScript `String.prototype.length` counts UTF-16 code units: an
-        // astral character (e.g. emoji) counts as 2, so `login('a😀')` has
-        // length 3 and hits a `user.length == 3` boundary.
-        let shape = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "login('a😀')",
-            Some("user.length == 3"),
-            Some("login"),
-        );
-        assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
-            "UTF-16 length 3 must reach the boundary: {shape:?}"
-        );
-    }
-
-    // ──────────────────────────────────────────────────────────────────────
-    // #4215: an unresolved named-constant boundary is not evidence that the
-    // observed input discriminates it; the packet fails closed.
-    // ──────────────────────────────────────────────────────────────────────
-
-    /// The onboarding `tsapp` repro: `amount >= DISCOUNT_THRESHOLD` changed,
-    /// the only related assertion observes `discountedTotal(20000)`, and the
-    /// missing discriminator names the constant. The packet must not be
-    /// delegatable, and its shape must name the boundary, not `20000`.
-    #[test]
-    fn unresolved_constant_boundary_fails_closed_with_boundary_placeholder() -> Result<(), String> {
-        let mut finding = boundary_finding(
-            "discountedTotal(20000)",
-            "18000",
-            "amount == DISCOUNT_THRESHOLD",
-        );
-        finding.probe.owner = Some(SymbolId(
-            "typescript:src/pricing.ts::discountedTotal".to_string(),
-        ));
-        let record = typescript_gap_record_for(&finding).ok_or_else(|| {
-            "record must still project for the named-constant finding".to_string()
-        })?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some(
-                "expect(discountedTotal(/* boundary input for amount == DISCOUNT_THRESHOLD */)).toBe(expected)"
-            ),
-            "shape must name the boundary, not the observed input"
-        );
-        assert!(
-            route.stop_conditions.iter().any(|stop| {
-                stop.contains("Do not reuse the observed call input")
-                    && stop.contains("DISCOUNT_THRESHOLD")
-            }),
-            "a stop condition must forbid reusing the observed input: {:?}",
-            route.stop_conditions
-        );
-        let error = match validate_agent_gap_record_packet(&record) {
-            Err(error) => error,
-            Ok(()) => {
-                return Err(
-                    "packet must fail closed when the boundary constant is unresolved".to_string(),
-                );
-            }
-        };
-        assert!(
-            error.contains("DISCOUNT_THRESHOLD") && error.contains("discountedTotal(20000)"),
-            "validator reason must name the constant and the observed input: {error}"
-        );
-        Ok(())
-    }
-
-    /// The same finding with a literal threshold that the observed input
-    /// hits stays complete: the fail-closed arm is specific to unresolved
-    /// constants, not to every `>=`/`==` boundary.
-    #[test]
-    fn literal_boundary_hit_by_observed_input_stays_delegatable() -> Result<(), String> {
-        let mut finding = boundary_finding("discountedTotal(10000)", "9000", "amount == 10000");
-        finding.probe.owner = Some(SymbolId(
-            "typescript:src/pricing.ts::discountedTotal".to_string(),
-        ));
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(discountedTotal(10000)).toBe(expected)")
-        );
-        validate_agent_gap_record_packet(&record)
-            .map_err(|error| format!("literal boundary hit must stay delegatable; got: {error}"))
-    }
-
-    /// A literal written first is read with the operator mirrored:
-    /// `3 < amount` is `amount > 3`.
-    #[test]
-    fn target_shape_literal_first_mirrors_the_operator() {
-        let hit = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "limit(5)",
-            Some("3 < amount"),
-            Some("limit"),
-        );
-        assert!(
-            matches!(hit, TargetAssertionShape::Observed { .. }),
-            "{hit:?}"
-        );
-        let miss = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "limit(2)",
-            Some("3 < amount"),
-            Some("limit"),
-        );
-        assert!(
-            matches!(miss, TargetAssertionShape::Unreachable { .. }),
-            "{miss:?}"
-        );
-    }
-
-    #[test]
-    fn target_shape_constant_boundary_is_judged_at_any_arity_unless_an_argument_names_it() {
-        for (observed, discriminator) in [
-            ("discountedTotal(20000)", "amount == DISCOUNT_THRESHOLD"),
-            ("discountedTotal(20000)", "amount >= DISCOUNT_THRESHOLD"),
-            (
-                "discountedTotal(20000, true)",
-                "amount == DISCOUNT_THRESHOLD",
-            ),
-            ("pad('abc')", "user.length == MIN_LEN"),
-        ] {
-            let owner = observed.split('(').next();
-            let shape = typescript_target_assertion_shape(
-                &ProbeFamily::Predicate,
-                observed,
-                Some(discriminator),
-                owner,
-            );
-            assert!(
-                matches!(shape, TargetAssertionShape::UnresolvedBoundary { .. }),
-                "`{observed}` vs `{discriminator}` must fail closed: {shape:?}"
-            );
-        }
-        // A constant written first is still the boundary (the analysis side
-        // keeps operand order: `DISCOUNT_THRESHOLD <= amount` becomes
-        // `DISCOUNT_THRESHOLD == amount`).
-        let constant_first = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "discountedTotal(20000)",
-            Some("DISCOUNT_THRESHOLD == amount"),
-            Some("discountedTotal"),
-        );
-        assert!(
-            matches!(
-                constant_first,
-                TargetAssertionShape::UnresolvedBoundary { ref constant, .. }
-                    if constant == "DISCOUNT_THRESHOLD"
-            ),
-            "a leading constant boundary must fail closed: {constant_first:?}"
-        );
-        // An argument that IS the constant may hit the boundary: undecided.
-        let names_constant = typescript_target_assertion_shape(
-            &ProbeFamily::Predicate,
-            "discountedTotal(DISCOUNT_THRESHOLD)",
-            Some("amount == DISCOUNT_THRESHOLD"),
-            Some("discountedTotal"),
-        );
-        assert!(
-            matches!(names_constant, TargetAssertionShape::Observed { .. }),
-            "an argument naming the constant stays undecided: {names_constant:?}"
-        );
-    }
-
-    fn boundary_input_fact(parameter: &str, index: usize, operand: &str, value: i64) -> String {
-        format!(
-            "typescript_boundary_input: parameter={parameter};index={index};operand={operand};value={value}"
-        )
-    }
-
-    fn parsed_fact(line: &str) -> Result<TypeScriptBoundaryInputFact, String> {
-        TypeScriptBoundaryInputFact::parse(line).ok_or_else(|| format!("fact must parse: {line}"))
-    }
-
-    /// #4410 / RC rehearsal: a literal boundary the observed input misses
-    /// (`shipping(1000)` vs `amount == 5000`) projects the derived boundary
-    /// input and stays delegatable through the shared validator; the observed
-    /// input stays as context in a stop condition.
-    #[test]
-    fn missed_literal_boundary_with_input_fact_derives_the_boundary_call() -> Result<(), String> {
-        let mut finding = boundary_finding("shipping(1000)", "500", "amount == 5000");
-        finding.probe.owner = Some(SymbolId(
-            "typescript:src/shipping.mts::shipping".to_string(),
-        ));
-        // Control: without the fact the packet fails closed (#4105).
-        let closed =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        assert!(validate_agent_gap_record_packet(&closed).is_err());
-
-        finding
-            .evidence
-            .push(boundary_input_fact("amount", 0, "5000", 5000));
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(shipping(5000)).toBe(expected)")
-        );
-        assert!(
-            route.stop_conditions.iter().any(|stop| stop
-                .contains("The observed call `shipping(1000)` is not shown to hit")
-                && stop.contains("`shipping(5000)` is derived from the literal boundary")),
-            "{:?}",
-            route.stop_conditions
-        );
-        validate_agent_gap_record_packet(&record)
-            .map_err(|error| format!("derived literal boundary must be delegatable: {error}"))
-    }
-
-    /// #9107: a member-path boundary (mutable object property, enum member)
-    /// is never resolved, so the packet fails closed with a precise reason
-    /// even if the observed input looks plausible; the single immutable
-    /// same-file numeric const still resolves (alternate proof below and in
-    /// `resolved_constant_boundary_with_input_fact_is_delegatable`).
-    #[test]
-    fn member_path_boundaries_fail_closed_while_immutable_const_resolves() -> Result<(), String> {
-        for (label, discriminator, operand) in [
-            (
-                "object property",
-                "subtotal == pricingConfig.discountThreshold",
-                "pricingConfig.discountThreshold",
-            ),
-            (
-                "enum member",
-                "subtotal == DiscountTier.Volume",
-                "DiscountTier.Volume",
-            ),
-            (
-                "mirrored object property",
-                "pricingConfig.discountThreshold == subtotal",
-                "pricingConfig.discountThreshold",
-            ),
-        ] {
-            let mut finding = boundary_finding("discountedTotal(10001)", "9501", discriminator);
-            finding.probe.owner = Some(SymbolId(
-                "typescript:src/pricing.ts::discountedTotal".to_string(),
-            ));
-            let record = typescript_gap_record_for(&finding)
-                .ok_or_else(|| format!("{label}: record must project"))?;
-            let error = match validate_agent_gap_record_packet(&record) {
-                Ok(()) => return Err(format!("{label}: member boundary must fail closed")),
-                Err(error) => error.to_string(),
-            };
-            assert!(error.contains(operand), "{label}: {error}");
-            let route = record
-                .repair_route
-                .as_ref()
-                .ok_or_else(|| format!("{label}: repair route must be present"))?;
-            assert!(
-                route
-                    .assertion_shape
-                    .as_deref()
-                    .is_some_and(|shape| shape.contains("/* boundary input for ")),
-                "{label}: {:?}",
-                route.assertion_shape
-            );
-        }
-        // A member receiver against a literal or constant is not a member
-        // boundary and keeps its previous verdict.
-        for discriminator in [
-            "order.total >= 100",
-            "user.profile.age > 18",
-            "this.count == 3",
-            "order.total >= LIMIT",
-        ] {
-            assert_eq!(
-                unresolved_member_boundary(discriminator),
-                None,
-                "{discriminator}"
-            );
-        }
-        // A `.length`-named member path in boundary position is still an
-        // unresolved member operand; a `.length` receiver parses upstream.
-        assert!(is_unresolved_member_operand("pricingConfig.length"));
-        assert_eq!(
-            unresolved_member_boundary("subtotal == pricingConfig.length").as_deref(),
-            Some("pricingConfig.length")
-        );
-        assert_eq!(unresolved_member_boundary("items.length == 3"), None);
-        assert!(is_unresolved_member_operand("DiscountTier.Volume"));
-        Ok(())
-    }
-
-    /// The onboarding `tsapp` shape: the constant resolved on the analysis
-    /// side turns the #4215 fail-closed packet into a delegatable one.
-    #[test]
-    fn resolved_constant_boundary_with_input_fact_is_delegatable() -> Result<(), String> {
-        let mut finding = boundary_finding(
-            "discountedTotal(20000)",
-            "18000",
-            "amount == DISCOUNT_THRESHOLD",
-        );
-        finding.probe.owner = Some(SymbolId(
-            "typescript:src/pricing.ts::discountedTotal".to_string(),
-        ));
-        finding.evidence.push(boundary_input_fact(
-            "amount",
-            0,
-            "DISCOUNT_THRESHOLD",
-            10000,
-        ));
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(discountedTotal(10000)).toBe(expected)")
-        );
-        assert!(
-            route
-                .stop_conditions
-                .iter()
-                .any(|stop| stop.contains("derived from `DISCOUNT_THRESHOLD` = 10000")),
-            "{:?}",
-            route.stop_conditions
-        );
-        validate_agent_gap_record_packet(&record)
-            .map_err(|error| format!("resolved constant must be delegatable: {error}"))
-    }
-
-    #[test]
-    fn input_fact_binds_its_argument_position_and_both_operand_orders() -> Result<(), String> {
-        let rate_fact = parsed_fact(&boundary_input_fact("amount", 1, "100", 100))?;
-        let shape = typescript_target_assertion_shape_with_boundary_input(
-            &ProbeFamily::Predicate,
-            "applyRate(0.1, 50)",
-            Some("amount == 100"),
-            Some("applyRate"),
-            Some(&rate_fact),
-        );
-        assert_eq!(shape.shape(), "expect(applyRate(0.1, 100)).toBe(expected)");
-        assert!(shape.packet_ineligibility_reason().is_none());
-
-        let constant_fact = parsed_fact(&boundary_input_fact("amount", 0, "LIMIT", 7))?;
-        let first = typescript_target_assertion_shape_with_boundary_input(
-            &ProbeFamily::Predicate,
-            "check(1)",
-            Some("LIMIT == amount"),
-            Some("check"),
-            Some(&constant_fact),
-        );
-        assert_eq!(first.shape(), "expect(check(7)).toBe(expected)");
-        Ok(())
-    }
-
-    /// Codex on #4429: the analysis side reads `5_000` as 5000, so the
-    /// projection must too, or the literal route never becomes delegatable.
-    #[test]
-    fn separator_literal_boundary_derives_the_boundary_call() -> Result<(), String> {
-        let fact = parsed_fact(&boundary_input_fact("amount", 0, "5_000", 5000))?;
-        let shape = typescript_target_assertion_shape_with_boundary_input(
-            &ProbeFamily::Predicate,
-            "shipping(1_000)",
-            Some("amount == 5_000"),
-            Some("shipping"),
-            Some(&fact),
-        );
-        assert_eq!(shape.shape(), "expect(shipping(5000)).toBe(expected)");
-        assert!(shape.packet_ineligibility_reason().is_none());
-        for malformed in ["5__000", "5000_", "_5000", "0_5"] {
-            assert_eq!(parse_integer_literal(malformed), None, "{malformed}");
-        }
-        Ok(())
-    }
-
-    /// An escaped quote no longer ends the string when splitting arguments.
-    #[test]
-    fn argument_split_keeps_escaped_quotes_inside_their_string() {
-        assert_eq!(
-            split_top_level_args(r#""a\",b", 50"#),
-            vec![r#""a\",b""#.to_string(), "50".to_string()]
-        );
-    }
-
-    /// An observed input that already hits the boundary keeps its own shape.
-    #[test]
-    fn input_fact_never_overrides_an_observed_input_that_hits() -> Result<(), String> {
-        let fact = parsed_fact(&boundary_input_fact("amount", 0, "5000", 5000))?;
-        let shape = typescript_target_assertion_shape_with_boundary_input(
-            &ProbeFamily::Predicate,
-            "shipping(5000)",
-            Some("amount == 5000"),
-            Some("shipping"),
-            Some(&fact),
-        );
-        assert!(
-            matches!(shape, TargetAssertionShape::Observed { .. }),
-            "{shape:?}"
-        );
-        Ok(())
-    }
-
-    /// A fact that does not name exactly this comparison, or cannot bind the
-    /// observed call, leaves the fail-closed verdict in place.
-    #[test]
-    fn mismatched_input_facts_keep_the_packet_closed() -> Result<(), String> {
-        for (label, observed, discriminator, fact) in [
-            (
-                "other parameter",
-                "shipping(1000)",
-                "amount == 5000",
-                boundary_input_fact("total", 0, "5000", 5000),
-            ),
-            (
-                "other literal value",
-                "shipping(1000)",
-                "amount == 5000",
-                boundary_input_fact("amount", 0, "4000", 4000),
-            ),
-            (
-                "operand text differs from value",
-                "shipping(1000)",
-                "amount == 5000",
-                boundary_input_fact("amount", 0, "LIMIT", 5000),
-            ),
-            (
-                "other constant",
-                "discountedTotal(20000)",
-                "amount == DISCOUNT_THRESHOLD",
-                boundary_input_fact("amount", 0, "OTHER_LIMIT", 10000),
-            ),
-            (
-                "position beyond the observed arguments",
-                "shipping(1000)",
-                "amount == 5000",
-                boundary_input_fact("amount", 1, "5000", 5000),
-            ),
-            (
-                "spread argument",
-                "shipping(...orders)",
-                "amount == 5000",
-                boundary_input_fact("amount", 0, "5000", 5000),
-            ),
-            (
-                "length receiver",
-                "login('alice')",
-                "user.length == 3",
-                boundary_input_fact("user", 0, "3", 3),
-            ),
-            (
-                "escaped quote in another argument",
-                r#"apply("a\",b", 50)"#,
-                "amount == 100",
-                boundary_input_fact("amount", 1, "100", 100),
-            ),
-        ] {
-            let fact = parsed_fact(&fact)?;
-            let owner = observed.split('(').next();
-            let shape = typescript_target_assertion_shape_with_boundary_input(
-                &ProbeFamily::Predicate,
-                observed,
-                Some(discriminator),
-                owner,
-                Some(&fact),
-            );
-            assert!(
-                !matches!(shape, TargetAssertionShape::DerivedBoundary { .. }),
-                "{label}: {shape:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_or_duplicate_input_facts_are_ignored() {
-        for line in [
-            "typescript_boundary_input: parameter=amount;index=0;operand=5000",
-            "typescript_boundary_input: parameter=amount;index=x;operand=5000;value=5000",
-            "typescript_boundary_input: parameter=amount;index=0;operand=5000;value=5.5",
-            "typescript_boundary_input: parameter=a b;index=0;operand=5000;value=5000",
-            "typescript_boundary_input: parameter=amount;index=0;operand=5000;value=5000;extra=1",
-            "typescript_boundary_input: parameter=amount;parameter=total;index=0;operand=5000",
-        ] {
-            assert!(TypeScriptBoundaryInputFact::parse(line).is_none(), "{line}");
-        }
-        let mut finding = boundary_finding("shipping(1000)", "500", "amount == 5000");
-        finding
-            .evidence
-            .push(boundary_input_fact("amount", 0, "5000", 5000));
-        finding
-            .evidence
-            .push(boundary_input_fact("amount", 0, "5000", 5000));
-        assert!(typescript_boundary_input_fact(&finding).is_none());
-    }
-
-    fn boundary_parameters_fact(
-        parameter: &str,
-        index: usize,
-        operand: &str,
-        operand_index: usize,
-    ) -> String {
-        format!(
-            "typescript_boundary_parameters: parameter={parameter};index={index};operand={operand};operand_index={operand_index}"
-        )
-    }
-
-    fn parsed_parameters_fact(line: &str) -> Result<TypeScriptBoundaryParametersFact, String> {
-        TypeScriptBoundaryParametersFact::parse(line)
-            .ok_or_else(|| format!("parameters fact must parse: {line}"))
-    }
-
-    fn parameter_pair_shape(
-        observed: &str,
-        discriminator: &str,
-        fact: Option<&TypeScriptBoundaryParametersFact>,
-    ) -> TargetAssertionShape {
-        typescript_target_assertion_shape_with_boundary_facts(
-            &ProbeFamily::Predicate,
-            observed,
-            Some(discriminator),
-            Some("discount"),
-            None,
-            fact,
-        )
-    }
-
-    /// #4759 repro: `discount(50, 100)` cannot tell `>` from `>=` at
-    /// `amount == threshold`. Without the analysis-side parameter-pair fact
-    /// the packet fails closed; with it, the observed literals decide Misses
-    /// and the receiver takes the boundary's argument.
-    #[test]
-    fn missed_parameter_pair_boundary_derives_the_boundary_call() -> Result<(), String> {
-        let mut finding = boundary_finding("discount(50, 100)", "0", "amount == threshold");
-        finding.probe.owner = Some(SymbolId("typescript:src/pricing.ts::discount".to_string()));
-        let closed =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let closed_route = closed
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            closed_route.assertion_shape.as_deref(),
-            Some("expect(discount(/* boundary input for amount == threshold */)).toBe(expected)")
-        );
-        assert!(
-            closed_route
-                .stop_conditions
-                .iter()
-                .any(|stop| stop.starts_with("Do not reuse the observed call input")),
-            "{:?}",
-            closed_route.stop_conditions
-        );
-        assert!(validate_agent_gap_record_packet(&closed).is_err());
-
-        finding
-            .evidence
-            .push(boundary_parameters_fact("amount", 0, "threshold", 1));
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(discount(100, 100)).toBe(expected)")
-        );
-        assert!(
-            route.stop_conditions.iter().any(|stop| stop
-                .contains("The observed call `discount(50, 100)` is not shown to hit")
-                && stop.contains("derived from `threshold` = 100")),
-            "{:?}",
-            route.stop_conditions
-        );
-        validate_agent_gap_record_packet(&record)
-            .map_err(|error| format!("derived parameter boundary must be delegatable: {error}"))
-    }
-
-    #[test]
-    fn parameter_pair_fact_decides_hits_and_binds_either_operand_order() -> Result<(), String> {
-        let fact = parsed_parameters_fact(&boundary_parameters_fact("amount", 0, "threshold", 1))?;
-        let hits = parameter_pair_shape("discount(100, 100)", "amount == threshold", Some(&fact));
-        assert_eq!(
-            hits,
-            TargetAssertionShape::Observed {
-                shape: "expect(discount(100, 100)).toBe(expected)".to_string()
-            }
-        );
-        let separators =
-            parameter_pair_shape("discount(1_000, 1000)", "amount == threshold", Some(&fact));
-        assert!(
-            matches!(separators, TargetAssertionShape::Observed { .. }),
-            "{separators:?}"
-        );
-        // `threshold == amount` reads `threshold` as the receiver, so the
-        // derivation gives it the value bound to `amount`.
-        let reversed =
-            parameter_pair_shape("discount(50, 100)", "threshold == amount", Some(&fact));
-        assert_eq!(reversed.shape(), "expect(discount(50, 50)).toBe(expected)");
-        assert!(reversed.packet_ineligibility_reason().is_none());
-        Ok(())
-    }
-
-    /// A parameter-pair fact that does not name this comparison, or observed
-    /// arguments that are not both integer literals, keep the packet closed.
-    #[test]
-    fn unbound_parameter_pair_boundaries_keep_the_packet_closed() -> Result<(), String> {
-        let fact = parsed_parameters_fact(&boundary_parameters_fact("amount", 0, "threshold", 1))?;
-        let other = parsed_parameters_fact(&boundary_parameters_fact("amount", 0, "limit", 1))?;
-        for (label, observed, discriminator, fact) in [
-            ("no fact", "discount(50, 100)", "amount == threshold", None),
-            (
-                "other parameter",
-                "discount(50, 100)",
-                "amount == threshold",
-                Some(&other),
-            ),
-            (
-                "variable argument",
-                "discount(amount, 100)",
-                "amount == threshold",
-                Some(&fact),
-            ),
-            (
-                "float argument",
-                "discount(50.5, 100)",
-                "amount == threshold",
-                Some(&fact),
-            ),
-            (
-                "missing argument",
-                "discount(50)",
-                "amount == threshold",
-                Some(&fact),
-            ),
-            (
-                "spread argument",
-                "discount(...pair)",
-                "amount == threshold",
-                Some(&fact),
-            ),
-            (
-                "length receiver",
-                "discount(50, 100)",
-                "amount.length == threshold",
-                Some(&fact),
-            ),
-        ] {
-            let shape = parameter_pair_shape(observed, discriminator, fact);
-            assert!(
-                matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
-                "{label}: {shape:?}"
-            );
-            assert!(
-                shape.packet_ineligibility_reason().is_some(),
-                "{label}: {shape:?}"
-            );
-            assert!(shape.shape().contains("/* boundary input for "), "{label}");
-            // #11592: the remedy leads so the digest line budget cuts the
-            // cause, never the remedy.
-            let reason = shape.packet_ineligibility_reason().unwrap_or_default();
-            assert!(
-                reason.starts_with("derive an input where `"),
-                "{label}: {reason}"
-            );
-        }
-        Ok(())
-    }
-
-    /// #4759 review: a CONSTANT_CASE owner parameter (`LIMIT`) carries the
-    /// parameter-pair fact on the analysis side, but the constant-shaped
-    /// parse fallback closed the packet. When the fact names both comparison
-    /// sides, they are read as parameters; without a matching fact the
-    /// constant reading stays.
-    #[test]
-    fn parameter_pair_fact_reads_a_constant_shaped_owner_parameter() -> Result<(), String> {
-        let fact = parsed_parameters_fact(&boundary_parameters_fact("amount", 0, "LIMIT", 1))?;
-        // Without the fact, `LIMIT` parses as a constant and the packet
-        // fails closed on the unresolved constant.
-        let without = parameter_pair_shape("discount(50, 100)", "amount == LIMIT", None);
-        assert!(
-            matches!(without, TargetAssertionShape::UnresolvedBoundary { .. }),
-            "{without:?}"
-        );
-        // With the fact, both sides are parameters and the observed integer
-        // literals decide; a miss derives the boundary call.
-        let derived = parameter_pair_shape("discount(50, 100)", "amount == LIMIT", Some(&fact));
-        assert_eq!(derived.shape(), "expect(discount(100, 100)).toBe(expected)");
-        assert!(
-            derived.packet_ineligibility_reason().is_none(),
-            "{derived:?}"
-        );
-        let pair_parse = parse_static_comparison("amount == LIMIT", Some(&fact));
-        assert!(matches!(
-            pair_parse.map(|c| (c.receiver, c.boundary)),
-            Some((receiver, StaticBoundary::Parameter(name)))
-                if receiver == "amount" && name == "LIMIT"
-        ));
-        // A hit keeps the observed call.
-        let hits = parameter_pair_shape("discount(100, 100)", "amount == LIMIT", Some(&fact));
-        assert!(
-            matches!(hits, TargetAssertionShape::Observed { .. }),
-            "{hits:?}"
-        );
-        // The written order `LIMIT == amount` binds the same two positions.
-        let reversed = parameter_pair_shape("discount(50, 100)", "LIMIT == amount", Some(&fact));
-        assert_eq!(reversed.shape(), "expect(discount(50, 50)).toBe(expected)");
-        // A fact naming other parameters leaves the constant reading alone.
-        let other = parsed_parameters_fact(&boundary_parameters_fact("amount", 0, "ceiling", 1))?;
-        let mismatch = parameter_pair_shape("discount(50, 100)", "amount == LIMIT", Some(&other));
-        assert!(
-            matches!(mismatch, TargetAssertionShape::UnresolvedBoundary { .. }),
-            "{mismatch:?}"
-        );
-        Ok(())
-    }
-
-    /// Literal and constant sides keep their #4105/#4215 reading in either
-    /// order, and value keywords stay undecided, so the identifier reading
-    /// only takes comparisons the earlier rules left unparsed.
-    #[test]
-    fn identifier_boundary_reading_leaves_earlier_comparisons_alone() {
-        let constant_first = parse_static_comparison("LIMIT == amount", None);
-        assert!(matches!(
-            constant_first.map(|c| (c.receiver, c.boundary)),
-            Some((receiver, StaticBoundary::Constant(name))) if receiver == "amount" && name == "LIMIT"
-        ));
-        let literal_first = parse_static_comparison("5 == amount", None);
-        assert!(matches!(
-            literal_first.map(|c| c.boundary),
-            Some(StaticBoundary::Int(5))
-        ));
-        for keyword in [
-            "flag == true",
-            "value == null",
-            "value === undefined",
-            "ratio == NaN",
-        ] {
-            assert!(
-                parse_static_comparison(keyword, None).is_none(),
-                "{keyword}"
-            );
-            let shape = typescript_target_assertion_shape(
-                &ProbeFamily::Predicate,
-                "discount(1)",
-                Some(keyword),
-                Some("discount"),
-            );
-            assert!(
-                matches!(shape, TargetAssertionShape::Observed { .. }),
-                "{keyword}"
-            );
-        }
-    }
-
-    #[test]
-    fn malformed_parameter_pair_facts_do_not_parse() {
-        for line in [
-            "typescript_boundary_parameters: parameter=amount;index=0;operand=threshold",
-            "typescript_boundary_parameters: parameter=amount;index=0;operand=amount;operand_index=1",
-            "typescript_boundary_parameters: parameter=amount;index=1;operand=threshold;operand_index=1",
-            "typescript_boundary_parameters: parameter=amount;index=x;operand=threshold;operand_index=1",
-            "typescript_boundary_parameters: parameter=a b;index=0;operand=threshold;operand_index=1",
-            "typescript_boundary_parameters: parameter=amount;index=0;operand=100;operand_index=1",
-            "typescript_boundary_parameters: parameter=amount;index=0;index=0;operand=threshold",
-        ] {
-            assert!(
-                TypeScriptBoundaryParametersFact::parse(line).is_none(),
-                "{line}"
-            );
-        }
-        let mut finding = boundary_finding("discount(50, 100)", "0", "amount == threshold");
-        finding
-            .evidence
-            .push(boundary_parameters_fact("amount", 0, "threshold", 1));
-        finding
-            .evidence
-            .push(boundary_parameters_fact("amount", 0, "threshold", 1));
-        assert!(typescript_boundary_parameters_fact(&finding).is_none());
-    }
-}
+pub(crate) mod tests;

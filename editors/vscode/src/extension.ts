@@ -168,7 +168,13 @@ export async function startServerOnActivationIfAnalyzable(
   output: vscode.LogOutputChannel,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []
 ): Promise<void> {
-  if (!(await workspaceHasAnalyzableProject(folders))) {
+  const hasProject = await workspaceHasAnalyzableProject(folders, () => {
+    output.appendLine(
+      'ripr: found a nested TypeScript project. At this depth the marker alone does not enable TypeScript analysis. ' +
+      'If TypeScript is missing from ripr: Show Status, add "typescript" to [languages] enabled in the workspace root ripr.toml and run ripr: Restart Server.'
+    );
+  });
+  if (!hasProject) {
     output.appendLine(NO_ANALYZABLE_PROJECT_LOG);
     return;
   }

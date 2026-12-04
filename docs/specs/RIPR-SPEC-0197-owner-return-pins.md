@@ -2179,6 +2179,12 @@ never above `snapshot` / medium, read from its parsed shape, so a
 single-bracket, spaced (`expect! [[..]]`, `.assert_eq (..)`) or line-split
 call grades as the canonical spelling does. A weaker reading of the compared
 value (a tautology, a broad `is_err()`) is kept.
+In a file the parser rejects, the lexical fallback grades the same comparison
+`snapshot` / medium only when its original statement text, joined through a
+method rustfmt wraps onto the next line, parses as that method on a bracketed
+`expect!`/`expect_file!` receiver outside any closure; a row wholly inside a
+block comment or string literal opened on an earlier row starts no
+comparison (#7878).
 The oracle keeps RIPR-SPEC-0231's step-6 `snapshot` kind; as for the
 bool-owner pin, only its probe-relative strength rises once the pin admits
 it. `assert_debug_eq` (which compares the `Debug` text), a qualified
@@ -2312,8 +2318,14 @@ and only per pinned call:
    it inside a parenthesis, bracket or brace; each operand only one version
    holds must be an item 1 operand; the operands both versions keep are
    compared as text and never read, so they may be any expression. Retained
-   operands are compared as text with layout whitespace outside literals
-   ignored, and literal contents compared exactly. Fail open to today's
+   operands are compared as sequences of words, literals and punctuation
+   runs (#15149): whitespace is layout, so `a % 2` and `a%2` match, but it
+   still separates words, so `a as u8` (three words) and `aasu8` (one) do
+   not; adjacent punctuation is one run whatever the spacing inside it, so
+   `Vec<Vec<u8> >` and `Vec<Vec<u8>>` (and `> =` and `>=`) match, which keeps
+   a layout-only edit withheld; a `.` is always punctuation, so
+   `x.0.0` and `x.0 .0` match; and each literal is one entry compared
+   exactly, contents included. Fail open to today's
    reading: a rewritten operand, an unreadable argument, a
    call with no run, or any shape outside this one keeps its current
    result. This is a withholding rule only and admits no new pin.
@@ -3875,14 +3887,19 @@ assertions. This repair shares the existing callback without that larger migrati
   `layout_whitespace_cannot_invert_the_chain_direction`,
   `layout_whitespace_does_not_hide_a_retained_operand`,
   `a_char_literal_operator_is_not_an_arithmetic_split`,
-  `a_quote_char_literal_does_not_flip_the_literal_scan` and
-  `whitespace_inside_a_raw_string_with_an_inner_quote_is_content` (#15021);
+  `a_quote_char_literal_does_not_flip_the_literal_scan`,
+  `whitespace_inside_a_raw_string_with_an_inner_quote_is_content` (#15021),
+  `a_space_that_separates_words_is_part_of_the_retained_operand`,
+  `a_layout_only_generic_close_keeps_the_dropped_guard_read`,
+  `a_tuple_field_spacing_edit_keeps_the_dropped_guard_read` and
+  `operand_tokens_split_words_and_merge_punctuation_runs`;
   `crates/ripr/tests/short_circuit_or_tail.rs`
   `a_dropped_guard_no_pinned_call_makes_decide_stays_below_exposed`,
   `a_dropped_guard_a_pinned_call_makes_decide_keeps_its_exposure`,
   `an_added_guard_follows_the_same_agreement_rule`,
-  `the_substituted_rendered_call_withholds_exactly_like_the_direct_pin` and
-  `a_substituted_call_reads_the_tests_scope_not_a_same_named_helper_parameter`.
+  `the_substituted_rendered_call_withholds_exactly_like_the_direct_pin`,
+  `a_substituted_call_reads_the_tests_scope_not_a_same_named_helper_parameter` and
+  `a_word_merged_across_a_space_is_a_rewritten_operand_not_a_dropped_guard`.
   The corpus case is
   `benchmarks/stub_quality/cases/D_unsafe_const`. In the evidence-promotion
   honesty corpus (RIPR-SPEC-0108), `rust_guard_operand_dropped_agreement`
@@ -4360,6 +4377,25 @@ the owner-alone identity still verifies the test's imports and workspace crate
 names. Qualified paths retain the existing module, crate-alias and verified
 owner re-export reading; type paths and methods retain their separate handling.
 
+A path through another workspace member's re-export names the owner too
+(#15911). The shared call identity reads the library root of each member that
+the test's crate imports and that depends on the owner's library through
+exactly one `[dependencies]` name. Two top-level shapes count: `pub use
+owner_crate::module::owner;`, when `module` is the owner's own module, makes
+`member::owner(..)` and `use member::owner;` the owner; `pub use owner_crate;`
+or `pub use owner_crate as name;` makes `member::name` the owner's crate root
+wherever a crate name is read. The reading is one hop of bounded syntax and
+grants nothing when it cannot be that narrow: a root holding any glob `use`, an
+`extern crate` item, or a module or import that rebinds the dependency's name;
+a `cfg`-gated, `::`-anchored or restricted-visibility `use`; an item leaf that
+is renamed; a name more than one `use` binds; a glob import of the member in
+the test; and a re-export that reaches the owner through a second member. Those
+keep the earlier reading. In the test, a `mod` or rebinding of the member's name
+in any enclosing scope makes the path that module's, never the member's, and an
+imported path through a crate re-export names the owner only when the rest of
+the path is exactly the owner's module. A unit test inside the re-exporting
+package's own targets is not read through that package's library. Tests: `crates/ripr/tests/member_reexport_owner_call.rs`.
+
 Bare calls also consult memoized local pattern-binding facts at the captured
 call's file-absolute line. A local function pointer, closure, uninitialized
 binding later assigned a callable, or a loop/match/closure parameter cannot
@@ -4386,7 +4422,14 @@ three non-owner fixtures (`rust_nested_use_cfg`, `rust_nested_use_dependency_ali
 `weakly_exposed` (#14940). The fixtures use direct calls,
 not function values.
 
-Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. A re-export counts only from the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. For a qualified call, the re-export fallback reads only the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+
+For a bare call imported directly from another package's library, the import
+must reach the changed function. For example, `use pricing_core::sub::discount;`
+can reach the root function through `sub`'s `pub use super::discount;`.
+If `sub` exports `other as discount`, the same assertion supplies no boundary
+input for the changed function. Conditional alternatives leave the binding
+unresolved (#16561).
 
 `computed_input_parameters` uses the same admission for direct owner calls and
 helper-entry calls, and its entry-row precondition uses `chain_entry_rows`.

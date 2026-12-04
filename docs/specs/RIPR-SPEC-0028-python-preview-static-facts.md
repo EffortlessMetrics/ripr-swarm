@@ -417,8 +417,13 @@ directory pytest's prepend import mode puts ahead on `sys.path` for that test
 means a bare import of that name is not the owner's for that test (#13706). The
 directory set is the basedir of the test's directory (the first ancestor,
 inclusive, without an `__init__.py`), the same basedir for each `conftest.py`
-at or above the test, and the repository root; package directories themselves
-are not on `sys.path` and are not included.
+at or above the test, the same basedir for each directory above the test, up
+to and including its nearest project root, that holds a module pytest collects
+by default (`test_*.py`, `*_test.py`; a run that collects that directory
+inserts it, #14083), and the repository root; package directories themselves
+are not on `sys.path` and are not included. Collection order and a run of the
+test's subdirectory alone (which does not collect the modules above it) are not
+modeled, nor are sibling directories collected in the same run.
 Known limits of this pass: directories a pytest `pythonpath` setting
 (`pytest.ini`, `[tool.pytest.ini_options]`, `tox.ini`, `setup.cfg`) puts ahead on
 `sys.path` are not read, so a shadowing module reachable only through one is not
@@ -1430,6 +1435,49 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+A changed equality or inequality comparison (`n == 11` -> `n == 10`,
+`n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
+different witness: a strong related call counts only when the old and the new
+comparison give it different results, because an input that satisfies both, or
+neither, passes either way (#15287). An operand may be a slice of an owner
+parameter with integer-literal bounds and no step (`tag[:4]`, `name[-3:]`),
+read against a plain string-literal argument, a literal default or an
+unrebound test-module constant. When a slice bound and its compared literal
+move together (`tag[:4] != "musl"` -> `tag[:3] != "mus"`) no operand is
+shared, so the missing discriminator is the pair itself,
+`(tag[:3] == "mus") != (tag[:4] == "musl")`, and the reason lists the slice
+values the calls produced. The pair is also the discriminator whenever an
+operand is a slice, because two slices of one name are not independent
+(`tag[:4] == "mus"` holds only where `tag[:3] == "mus"` does). A slice result
+is read only when it is printable ASCII. A string with a backslash or quote,
+a stepped or computed slice, a parameter the owner rebinds on either side of
+the edit, and a call whose argument cannot be read leave the witness unknown,
+and a `!=` finding reads `weakly_exposed`; a call that takes only a literal
+default is read like any other. For `==`, a call whose old comparison cannot
+be read keeps the earlier reading, where placing the new equality is the
+witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
+edit that also changes the text around the comparison (`n != 11 and on` ->
+`n != 10 or on`) stay outside this gate.
+
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
@@ -2157,10 +2205,28 @@ When a side has no bracket evidence (the file does not lex, or there is no
 rebuilt old file), a string-to-string edit keeps the no-op reading. Comment and
 blank lines inside brackets stay no-ops.
 
+Any other changed non-blank line inside the bracket span of a multi-line
+`raise E(` takes the raise's error-path family too (#15246): a non-literal
+argument (an f-string, `"msg" % x`, a name), an argument line that closes the
+call and so does not lex on its own (`f"msg {x}")`), a nested container line,
+a `) from exc` line, or an argument replaced by a comment. Other statements'
+non-literal continuation lines are still classified alone. The joined
+statement goes through the ordinary shape rules, so a raise whose joined text
+holds ` if ... else ` still reads as a predicate. The `match=` message pin
+still reads only a plain literal on its own line, so a literal that closes the
+call (`"msg")`) is not pinned.
+
 Tests: `tests.rs::a_changed_message_string_on_a_continuation_line_gets_a_probe`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comma_is_an_error_path`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comment_is_an_error_path`,
 `tests.rs::a_bracketed_raise_message_is_not_credited_to_a_return_assertion`,
+`tests.rs::an_f_string_raise_argument_on_a_continuation_line_is_an_error_path_not_exposed`,
+`tests.rs::an_f_string_raise_argument_stays_weak_under_a_bare_pytest_raises`,
+`tests.rs::an_f_string_raise_argument_matches_the_one_line_verdict_under_a_match_pin`,
+`tests.rs::a_non_literal_percent_raise_argument_on_a_continuation_line_is_not_exposed`,
+`tests.rs::an_f_string_raise_argument_that_closes_the_call_is_an_error_path_not_exposed`,
+`tests.rs::a_raise_argument_replaced_by_a_comment_is_an_error_path_not_exposed`,
+`tests.rs::a_non_raise_continuation_argument_keeps_its_own_shape`,
 `tests.rs::an_unlexable_file_keeps_a_changed_bare_string_quiet`,
 `deleted_lines_tests.rs::deleted_string_argument_inside_brackets_is_base_side_evidence` and
 `deleted_lines_tests.rs::changed_string_argument_inside_brackets_gets_a_finding`.
