@@ -512,9 +512,10 @@ fn limited_journey_hidden_stub_candidates_preserve_currentness_and_window() {
     // #14233: the one candidate-current row sorts last in report order,
     // and the display window keeps it ahead of the non-candidate rows.
     assert!(
-        hidden_window(&rows.iter().collect::<Vec<_>>())
+        hidden_rows(&rows.iter().collect::<Vec<_>>())
             .iter()
-            .any(|finding| finding.id == "hidden:20"),
+            .flatten()
+            .any(|&index| index == 20),
         "the displayed Hidden: window keeps the candidate-current row"
     );
     // #14687: stub selection is decoupled from that priority window and
@@ -534,6 +535,13 @@ fn limited_journey_hidden_stub_candidates_preserve_currentness_and_window() {
             row.recommended_next_step = Some("inspect".to_string());
         }
     }
+    assert!(
+        !hidden_rows(&all_current.iter().collect::<Vec<_>>())
+            .iter()
+            .flatten()
+            .any(|&index| index == 7),
+        "the displayed window excludes the row without a recommended next step"
+    );
     let windowed = candidates(&all_current);
     assert_eq!(windowed.len(), 20, "{windowed:?}");
     assert!(

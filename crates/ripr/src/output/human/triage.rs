@@ -891,7 +891,8 @@ pub(crate) fn render_human_triage(
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
-        let listed = hidden_window(&triage.omitted);
+        let listed_rows = hidden_rows(&triage.omitted);
+        let mut row_classes = Vec::with_capacity(listed_rows.len());
         // #7643: when the omitted set mixes currentness categories, the
         // count line's clauses cannot be connected to individual bullets;
         // append each finding's category so the reader can tell an
@@ -913,7 +914,7 @@ pub(crate) fn render_human_triage(
         // #14308 item 3: a long reason the row above already printed is
         // written once; later rows say `same as above`.
         let mut last_reason: Option<String> = None;
-        for row_members in hidden_rows(&triage.omitted) {
+        for row_members in &listed_rows {
             // #14299: one row stands for every omitted finding that shares
             // file, owner, class, currentness and reason. Members that also
             // share line and kind keep the legacy row and its repeat count.
@@ -924,6 +925,7 @@ pub(crate) fn render_human_triage(
             let Some(finding) = members.first().copied() else {
                 continue;
             };
+            row_classes.push(&finding.class);
             let reason = hidden_finding_reason(finding);
             if let Some(row) = grouped_hidden_row(&output.root, &members, label_currentness) {
                 if let Some((prev, count, prev_reason)) = previous.take() {
@@ -995,15 +997,12 @@ pub(crate) fn render_human_triage(
         // #9373: gloss each class named by a listed row, once, in the plain
         // vocabulary, so a run with several classes needs no `human-full`
         // rerun to read them.
-        let mut listed_classes: Vec<&ExposureClass> = Vec::new();
-        for class in ExposureClass::ALL.iter() {
-            if listed.iter().any(|finding| finding.class == *class) {
-                listed_classes.push(class);
-            }
-        }
-        if !listed_classes.is_empty() {
+        if !row_classes.is_empty() {
             out.push_str("  Hidden classes:\n");
-            for class in listed_classes {
+            for class in ExposureClass::ALL
+                .iter()
+                .filter(|class| row_classes.contains(class))
+            {
                 out.push_str(&format!(
                     "    {} = {}\n",
                     class.plain_label_with_stage(),
@@ -1011,14 +1010,15 @@ pub(crate) fn render_human_triage(
                 ));
             }
         }
-        let remaining = triage.omitted.len() - listed.len();
+        let listed_count: usize = listed_rows.iter().map(Vec::len).sum();
+        let remaining = triage.omitted.len() - listed_count;
         if remaining > 0 {
             // The window above holds the highest-priority omitted findings,
             // so the remainder names its own class mix: the reader can see
             // whether anything beyond the window is still a gap.
             out.push_str(&format!(
                 "    - … and {remaining} more omitted finding(s): {}; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n",
-                unlisted_class_mix(&triage.omitted)
+                unlisted_class_mix(&triage.omitted, &listed_rows)
             ));
         }
     }
@@ -1031,22 +1031,6 @@ pub(crate) fn render_human_triage(
 /// this many rows the list discloses the remainder instead of printing every
 /// identity. A row may stand for several findings (#14299).
 const HIDDEN_FINDINGS_LISTED: usize = 20;
-
-/// The omitted findings the `Hidden:` list's rows stand for, in report order.
-/// See [`hidden_rows`] for grouping and the row window (#14233, #14299).
-fn hidden_window<'a>(omitted: &[&'a Finding]) -> Vec<&'a Finding> {
-    hidden_window_indices(omitted)
-        .into_iter()
-        .filter_map(|index| omitted.get(index).copied())
-        .collect()
-}
-
-/// Positions in `omitted` of the findings the listed rows stand for, ascending.
-fn hidden_window_indices(omitted: &[&Finding]) -> Vec<usize> {
-    let mut kept: Vec<usize> = hidden_rows(omitted).into_iter().flatten().collect();
-    kept.sort_unstable();
-    kept
-}
 
 /// #14299: the rows the `Hidden:` list prints, each a list of positions in
 /// `omitted` (ascending). Findings that share file, owner, class,
@@ -1221,9 +1205,9 @@ fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
 /// Class counts of the omitted findings outside the listed window, in the
 /// plain vocabulary and class order of the rows above. Membership is by
 /// position in `omitted`, so findings that share an id are still counted.
-fn unlisted_class_mix(omitted: &[&Finding]) -> String {
+fn unlisted_class_mix(omitted: &[&Finding], listed_rows: &[Vec<usize>]) -> String {
     let mut is_listed = vec![false; omitted.len()];
-    for index in hidden_window_indices(omitted) {
+    for &index in listed_rows.iter().flatten() {
         if let Some(slot) = is_listed.get_mut(index) {
             *slot = true;
         }
