@@ -6460,6 +6460,7 @@ id = "RIPR-SPEC-0049"
 name = "Editor setup status"
 spec = "docs/specs/RIPR-SPEC-0049-editor-setup-status.md"
 tests = [
+  "editors/vscode/test/suite/analyzable_workspace.test.ts::Activation server start gate",
   "editors/vscode/test/suite/command_title_contract.test.ts::in-product text names the refresh command by its palette title (#15094)",
   "editors/vscode/test/suite/command_title_contract.test.ts::the Commands list in docs/EDITOR_EXTENSION.md is the contributed titles, in both directions (#15094)",
   "editors/vscode/test/suite/command_title_contract.test.ts::the command table in docs/CONFIGURATION.md matches the manifest ids and titles (#15094)",
@@ -7997,11 +7998,11 @@ tests = [
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_future_limitation_kind_then_full_consumer_preserves_its_kind_and_detail",
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_exposed_finding_without_gap_then_public_packet_emits_explicit_null_witness",
   "crates/ripr/tests/diagnostic_witness_envelope.rs::given_public_packet_when_rendered_then_complete_wire_is_recorded",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_empty_limitations_when_roundtripped_then_omitted_array_is_restored",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_populated_limitations_when_roundtripped_then_every_row_is_retained",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_absent_or_null_optional_facts_then_both_decode_to_none",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_null_or_malformed_limitations_then_deserialization_still_refuses",
-  "crates/ripr/tests/diagnostic_witness_json.rs::given_optional_witness_facts_when_roundtripped_then_presence_and_values_survive",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_empty_limitations_when_roundtripped_then_omitted_array_is_restored",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_populated_limitations_when_roundtripped_then_every_row_is_retained",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_absent_or_null_optional_facts_then_both_decode_to_none",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_null_or_malformed_limitations_then_deserialization_still_refuses",
+  "crates/ripr/tests/diagnostic_witness_envelope.rs::given_optional_witness_facts_when_roundtripped_then_presence_and_values_survive",
   "crates/ripr/src/cli/commands/lsp_tests.rs::lsp_terminal_hint_is_written_only_for_terminal_stdin",
   "crates/ripr/src/cli/commands/lsp_tests.rs::lsp_terminal_hint_survives_an_unwritable_stderr",
   "crates/ripr/src/lsp/progress/tests.rs::terminal_cancellation_after_end_delivery_does_not_duplicate",
@@ -11333,6 +11334,7 @@ tests = [
   "crates/ripr/tests/pre_commit_hook_manifest.rs::commit_hook_entry_analyzes_the_first_commit_instead_of_refusing_an_unborn_head",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::unborn_head_keeps_other_bases_refused",
   "crates/ripr/tests/pre_commit_hook_manifest.rs::oversized_first_commit_refusal_names_the_hook_bypass_and_scoping",
+  "crates/ripr/tests/pre_commit_hook_manifest.rs::both_hooks_select_every_analyzable_language_through_one_or_list",
 ]
 fixtures = []
 code = [
@@ -19870,6 +19872,9 @@ tests = [
   "crates/ripr/src/analysis/facts/doctests/tests.rs::only_the_manifest_default_closure_counts_as_enabled",
   "crates/ripr/src/analysis/facts/doctests/tests.rs::gate_resolution_answers_only_provably_true",
   "crates/ripr/src/analysis/facts/doctests/tests.rs::the_feature_table_is_read_where_the_analyzed_sources_are_read",
+  "crates/ripr/src/analysis/facts/doctests/tests.rs::doc_examples_use_the_exact_package_at_the_analyzed_commit",
+  "crates/ripr/src/analysis/facts/doctests/tests.rs::unchanged_doctest_manifest_is_read_under_the_metadata_limit",
+  "crates/ripr/tests/cli_smoke/doctest_selected_package.rs::committed_doc_examples_keep_their_library_import_after_manifest_edits",
   "crates/ripr/src/analysis/facts/doctests/tests.rs::a_spaced_doc_attribute_before_the_run_is_a_shared_document",
   "crates/ripr/tests/doctest_owner_pins.rs::a_doc_example_exact_pin_through_the_crate_name_exposes_the_return",
   "crates/ripr/tests/doctest_owner_pins.rs::a_doc_example_bare_call_imported_from_the_crate_exposes_the_return",

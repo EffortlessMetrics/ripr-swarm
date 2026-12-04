@@ -67,7 +67,9 @@ jobs:
     name: macos-advisory-${{ matrix.check }}
     if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: macos-15
-    timeout-minutes: 40
+    # lib-build gets 60 minutes: since 30 Nov the cold library test build has
+    # run past 37 minutes on three of four nightlies (#8391).
+    timeout-minutes: ${{ matrix.check == 'lib-build' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,11 +114,13 @@ jobs:
           echo "${PIPESTATUS[0]}" > "$RUNNER_TEMP/macos-advisory/clippy.status"
           exit 0
 
-      # Same deadline as clippy. The one `rustc` needs about 14 GB on a 7 GB
-      # runner; observed builds took 24 to 36 minutes.
+      # 57 minutes, under the 60-minute lib-build job limit. The one `rustc`
+      # needs about 14 GB on a 7 GB runner; observed builds took 24 to 36
+      # minutes until late November, then ran past 37 minutes on the 30 Nov,
+      # 2 Dec and 3 Dec nightlies (the 1 Dec build took 35 minutes).
       - name: Build the library test executable (advisory outcome)
         if: matrix.check == 'lib-build'
-        timeout-minutes: 37
+        timeout-minutes: 57
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/macos-advisory" "$RUNNER_TEMP/macos-lib-binary"

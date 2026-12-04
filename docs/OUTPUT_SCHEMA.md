@@ -890,6 +890,9 @@ The published schema for this document is
 The `schema_version`, `tool`, `ripr_version`, `ripr_build_msrv`, `root`,
 `profile`, `status`, `checks[]`, `runtime_probes[]`, `languages`, and `binary`
 fields keep their `0.3` meanings; `0.4` is additive on top of them.
+An explicit empty `--root` is echoed as `""` when doctor exits 3 with a failed
+`root_directory` check. A passing report requires a nonempty root.
+
 Schema `0.4` adds the environment facts the human `ripr doctor` screen already
 printed and `--json` did not, as typed fields. Both surfaces read one probe per
 run, so a fact cannot be printed for a user and missing from the machine
@@ -20109,6 +20112,14 @@ rerun analysis, edit source, generate tests, call a provider, run mutation
 testing, or parse the diagnostic message. Stale, missing, disabled, or
 unvalidated gap artifacts fail closed to refresh-only actions.
 
+A `ripr.collectContext` call that names no `gap_ledger` also accepts the
+canonical gap id a finding diagnostic publishes as `data.diagnostic_id` (and
+`data.canonical_gap_id`) when the ledger does not hold it: the id resolves
+through the current snapshot to the one finding carrying it, and the result is
+that finding's context packet, the same one `{"finding_id": ...}` returns. An
+id that two findings share, or that no finding carries, is a `-32602` error
+that names `finding_id` as the route to retry with (#16984).
+
 The `command_specs` objects in the diagnostic example are abbreviated to show
 the projection shape; real emitted objects carry the complete `CommandSpec`
 fields described above. When present, `data.command_specs.verify` and `.receipt` are producer-owned
@@ -21417,7 +21428,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.237",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.238",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22221,7 +22232,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.237",
+      "schema_version": "1.238",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

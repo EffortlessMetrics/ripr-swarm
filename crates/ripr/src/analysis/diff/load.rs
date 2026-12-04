@@ -1104,17 +1104,35 @@ fn classify_git_root_probe(spawn: Result<bool, &str>) -> GitRootProbe {
     }
 }
 
+/// The command-line remedy for a root outside a Git work tree. `ripr lsp`
+/// has no `--root`; [`editor_root_remedies`] swaps it for the editor one.
+const CLI_NOT_A_WORK_TREE_REMEDY: &str =
+    "Run from inside a repository or pass `--root <path>` to one";
+const EDITOR_NOT_A_WORK_TREE_REMEDY: &str =
+    "Open a folder inside a Git repository as the editor workspace";
+/// The command-line remedy for a bare repository root.
+const CLI_BARE_WORK_TREE_REMEDY: &str = "then pass `--root <path>` to that work tree";
+const EDITOR_BARE_WORK_TREE_REMEDY: &str = "then open that work tree as the editor workspace";
+
 pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
     // The remedy leads and the root path trails: clients that bound this text
     // (the LSP `window/showMessage` warning keeps 240 characters) then shorten
     // the cause, never the remedy.
     format!(
-        "This root is not inside a Git work tree (the analysis did not run). Run from inside a \
-         repository or pass `--root <path>` to one; `{}` works without Git history. \
-         Root: `{}`",
+        "This root is not inside a Git work tree (the analysis did not run). \
+         {CLI_NOT_A_WORK_TREE_REMEDY}; `{}` works without Git history. Root: `{}`",
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
         root.display(),
     )
+}
+
+/// The language server takes its root from `initialize`, not `--root`
+/// (#16964): rewrite this module's root remedies for an editor reader.
+/// Other text, including the terminal pilot command, is unchanged.
+pub(crate) fn editor_root_remedies(message: &str) -> String {
+    message
+        .replace(CLI_NOT_A_WORK_TREE_REMEDY, EDITOR_NOT_A_WORK_TREE_REMEDY)
+        .replace(CLI_BARE_WORK_TREE_REMEDY, EDITOR_BARE_WORK_TREE_REMEDY)
 }
 
 /// The refusal for a bare repository: it is a repository, but it has no
@@ -1124,7 +1142,7 @@ pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         {}, then pass `--root <path>` to that work tree. Root: `{}`",
+         {}, {CLI_BARE_WORK_TREE_REMEDY}. Root: `{}`",
         crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
         root.display(),
     )
@@ -3174,13 +3192,8 @@ fn run_git_diff_bytes(
             format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
-    // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
-    // a dangling user orderfile otherwise aborts the diff before any
-    // analysis runs, and a live one only reorders output the parser does
-    // not need ordered. An empty value is NOT an off switch — git fails
-    // reading orderfile `''` — while /dev/null holds no patterns on any
-    // platform git runs (verified on git-for-Windows 2.47.1, which maps it
-    // to NUL; the hostile-config test pins the behavior everywhere it runs).
+    // The shared runner neutralizes ambient diff.orderFile with the
+    // platform's null device (#5325, #9375).
     // `diff.renames=true` pins git's own default (#14193). With an ambient
     // `diff.renames=false` a renamed and edited file arrives as a deletion
     // plus a whole new file, so every line of it is read as added and probed
@@ -3198,8 +3211,6 @@ fn run_git_diff_bytes(
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
-        "-c",
-        "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
         "-c",

@@ -2857,9 +2857,19 @@ fn check_findings_refuses_consumed_perl_packet() -> Result<(), String> {
         ));
     }
     let findings = run("check-findings-json")?;
-    if findings.status.success() || !findings.stdout.is_empty() {
-        return Err("unbound packet produced a findings artifact".to_string());
-    }
+    assert_eq!(findings.status.code(), Some(2));
+    let refusal: serde_json::Value =
+        serde_json::from_slice(&findings.stdout).map_err(|error| error.to_string())?;
+    assert_eq!(refusal["status"], "refused");
+    assert_eq!(refusal["analysis_scope"]["downstream_consumable"], false);
+    assert_eq!(refusal["error"]["code"], "analysis_failed");
+    assert_eq!(refusal["findings"], serde_json::json!([]));
+    assert!(refusal.get("artifact").is_none(), "{refusal}");
+    need(
+        refusal["error"]["message"].as_str().unwrap_or_default(),
+        "cannot bind the consumed Perl facts packet",
+        "packet refusal document",
+    )?;
     need(
         &String::from_utf8_lossy(&findings.stderr),
         "cannot bind the consumed Perl facts packet",

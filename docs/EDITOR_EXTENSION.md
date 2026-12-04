@@ -106,6 +106,18 @@ A project below the root also starts analysis when one of its files opens:
 `site-packages` and `__pycache__` are not searched, and the search stops after
 512 folders read. With no marker at either level the extension stays idle.
 
+Starting the server and enabling TypeScript are separate decisions. Without
+a root `ripr.toml`, a `tsconfig.json` or `jsconfig.json` alone can enable
+TypeScript at the root, in a direct child, or in an eligible package directly
+under the root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
+`packages/api/tsconfig.json` can enable TypeScript. A deeper marker such as
+`services/api/tsconfig.json` still starts the server. When such a marker
+triggers startup, the ripr output channel explains the marker depth limit. TypeScript source under
+`services/src/`, for example, can independently enable analysis.
+Check **ripr: Show Status** for the enabled languages. If TypeScript is
+missing, add `"typescript"` to `[languages] enabled` in the root `ripr.toml`
+and run **ripr: Restart Server**.
+
 When `ripr.server.version` is empty, the expected server version is the
 extension's own version from its manifest.
 
