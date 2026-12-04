@@ -1,6 +1,6 @@
 //! Parser-owned regex and JSX spans for the shared literal masker (#9936).
 
-use super::parse::{is_worker_failure, parse_on_worker};
+use super::parse::{is_worker_unavailable, parse_on_worker};
 use super::{GetSpan, Parser, SourceType};
 use oxc_ast::ast::{
     JSXAttributeItem, JSXAttributeValue, JSXClosingElement, JSXElement, JSXFragment,
@@ -134,9 +134,7 @@ fn parse_plan(
         })
     }) {
         Ok(plan) => Ok(plan),
-        Err(reason) if is_worker_failure(&reason) && !reason.contains("parse_worker_failed") => {
-            Err(())
-        }
+        Err(reason) if is_worker_unavailable(&reason) => Err(()),
         Err(_) => Ok(None),
     }
 }
@@ -165,15 +163,19 @@ fn plan_for_uncached(text: &str, source_type: Option<SourceType>) -> Result<Opti
     Ok(None)
 }
 
-/// Bytes of masked text the memo may hold before it is dropped whole. A plan
-/// is two bytes per source byte at most (its `blank` vector plus the key), so
-/// this bounds the memo to a few tens of MiB however many bodies are masked.
-const PLAN_MEMO_TEXT_BUDGET: usize = 8 * 1024 * 1024;
+/// Estimated bytes the memo may hold before it is dropped whole: each entry is
+/// charged its key text, its `blank` vector (one byte per source byte), its
+/// operand ends and a fixed per-entry overhead, so many tiny texts cannot
+/// grow it past the budget either.
+const PLAN_MEMO_TEXT_BUDGET: usize = 16 * 1024 * 1024;
+
+/// Fixed bytes charged per memo entry (String, Vec, set, `Arc` and hash slot).
+const PLAN_MEMO_ENTRY_OVERHEAD: usize = 160;
 
 #[derive(Default)]
 struct PlanMemo {
     by_source_type: Vec<(Option<SourceType>, HashMap<String, Arc<Option<Plan>>>)>,
-    text_bytes: usize,
+    charged_bytes: usize,
 }
 
 static PLAN_MEMO: Mutex<Option<PlanMemo>> = Mutex::new(None);
@@ -201,14 +203,19 @@ fn plan_for(text: &str, source_type: Option<SourceType>) -> Option<Arc<Option<Pl
         return Some(Arc::clone(hit));
     }
     let plan = Arc::new(plan_for_uncached(text, source_type).ok()?);
-    if text.len() <= PLAN_MEMO_TEXT_BUDGET / 8
+    if text.len() <= PLAN_MEMO_TEXT_BUDGET / 16
         && let Ok(mut guard) = PLAN_MEMO.lock()
     {
+        let charge = 2 * text.len()
+            + plan.as_ref().as_ref().map_or(0, |plan| {
+                plan.operand_ends.len() * std::mem::size_of::<usize>()
+            })
+            + PLAN_MEMO_ENTRY_OVERHEAD;
         let memo = guard.get_or_insert_with(PlanMemo::default);
-        if memo.text_bytes + text.len() > PLAN_MEMO_TEXT_BUDGET {
+        if memo.charged_bytes + charge > PLAN_MEMO_TEXT_BUDGET {
             *memo = PlanMemo::default();
         }
-        memo.text_bytes += text.len();
+        memo.charged_bytes += charge;
         let position = memo
             .by_source_type
             .iter()

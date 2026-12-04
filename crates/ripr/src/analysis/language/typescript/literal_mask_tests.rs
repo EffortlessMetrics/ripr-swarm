@@ -48,18 +48,11 @@ fn distinct_text_and_source_type_do_not_share_a_plan() {
         prepare("const label__distinct2 = `y`;\n", Some(SourceType::ts()));
     });
     assert!(other > 0, "different text parses on its own");
-    let masks_differ = {
-        let a = prepare(body, Some(SourceType::ts()));
-        let b = prepare(body, Some(SourceType::tsx()));
-        (a.code, b.code)
-    };
-    assert_eq!(
-        masks_differ,
-        {
-            let a = prepare(body, Some(SourceType::ts()));
-            let b = prepare(body, Some(SourceType::tsx()));
-            (a.code, b.code)
-        },
-        "memoized results equal the first computation"
-    );
+    for source_type in [SourceType::ts(), SourceType::tsx()] {
+        assert_eq!(
+            plan_for(body, Some(source_type)).as_deref(),
+            plan_for_uncached(body, Some(source_type)).ok().as_ref(),
+            "the memoized plan equals a fresh computation of the same key"
+        );
+    }
 }
