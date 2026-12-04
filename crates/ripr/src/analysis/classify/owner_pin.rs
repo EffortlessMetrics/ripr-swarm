@@ -18024,18 +18024,21 @@ pub(super) fn imported_enum_variant_value(
     if name.is_empty() || enum_name.is_empty() || PRELUDE_VALUES.contains(&name) {
         return false;
     }
+    // The answer follows the test's own module scope, so the memo is per test.
+    let test_key = format!("{}:{}-{}", test.name, test.start_line, test.end_line);
     index
         .call_identity_memos
-        .enum_variant_value(name, enum_name, test_file, || {
-            imported_enum_variant_value_uncached(name, enum_name, test_file, index)
+        .enum_variant_value(name, enum_name, &test.file, &test_key, || {
+            imported_enum_variant_value_uncached(name, enum_name, test, index, syntax)
         })
 }
 
 fn imported_enum_variant_value_uncached(
     name: &str,
     enum_name: &str,
-    test_file: &Path,
+    test: &TestSummary,
     index: &RustIndex,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     let declaring_path = index.call_identity_memos.sole_type_declarer(enum_name, || {
         let mut matching = index.files().iter().filter(|(_, facts)| {
