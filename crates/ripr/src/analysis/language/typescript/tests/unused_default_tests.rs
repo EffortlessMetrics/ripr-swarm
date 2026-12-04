@@ -608,6 +608,9 @@ fn a_method_default_every_call_fills_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// A labelled method case: source, removed line, added line, extra files.
+type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str)>);
+
 /// #16970 review: the method branch reads member calls on any receiver, so
 /// each shape that can still apply the default, or that the text scan
 /// cannot follow, keeps the verdict: a bare method reference, an omitting
@@ -663,7 +666,7 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
     let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
-    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 10] = [
+    let cases: [MethodCase<'_>; 10] = [
         (
             "method-generic-default-extends",
             &generic_extends,
