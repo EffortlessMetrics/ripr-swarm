@@ -159,7 +159,7 @@ pub(crate) fn check_distribution_contract() -> Result<(), String> {
         ));
     }
 
-    scan_workflow_npm_tags(Path::new(".github/workflows"), &mut violations);
+    scan_workflow_npm_tags(&workflow_scan_dir(), &mut violations);
 
     let python_manifest = read_required_file(PYTHON_MANIFEST_PATH, &mut violations);
     let python_readme = read_required_file(PYTHON_README_PATH, &mut violations);
@@ -302,6 +302,15 @@ fn evaluate_contract(
         &mut violations,
     );
     violations
+}
+
+/// Workflow scanning is anchored to the repository that built this xtask binary,
+/// not the caller's current directory.
+fn workflow_scan_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".github")
+        .join("workflows")
 }
 
 /// Scans every workflow under `dir` for unsafe npm publish/dist-tag commands.

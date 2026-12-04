@@ -64,6 +64,19 @@ pub(crate) fn whole_repo_pilot_command(root_arg: &str) -> String {
     format!("ripr pilot --root {root_arg}")
 }
 
+/// The staged-first-commit analysis command for an unborn `HEAD` (#16959),
+/// bound to an already shell-quoted root argument.
+pub(crate) fn unborn_first_commit_check_command(root_arg: &str) -> String {
+    format!("ripr check --root {root_arg} --base HEAD --worktree")
+}
+
+/// The one first-commit route for an unborn `HEAD` (#16959). `ripr check` has
+/// no base to diff until a commit exists, so doctor, check and pilot all print
+/// this same pair in this order, from the one `check_command`.
+pub(crate) fn unborn_first_commit_route(check_command: &str) -> String {
+    format!("analyze the staged first commit with `{check_command}`, or commit once first")
+}
+
 const TRANSITION_EVIDENCE_CURRENT: &str = "evidence_current";
 const TRANSITION_ATTEMPT_RESTARTED: &str = "attempt_restarted";
 const TRANSITION_PREREQUISITE_SATISFIED: &str = "prerequisite_satisfied";

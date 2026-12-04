@@ -151,6 +151,7 @@ fn output(findings: &[crate::domain::Finding]) -> Result<crate::app::CheckOutput
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -641,6 +642,96 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
             "the wire card must route all nine evidence families, got {}",
             references.len()
         ));
+    }
+    Ok(())
+}
+
+/// #16981: a snapshot analyzed against an explicit base (a `trunk`-only
+/// checkout has no default base) serves card CLI routes that replay that
+/// base, in the card and in `mcp_detail_routes`; a default-base snapshot
+/// keeps the short routes.
+#[test]
+fn card_cli_routes_carry_the_snapshot_explicit_base() -> Result<(), String> {
+    let entry = weakly_gripped_entry();
+    let canonical_id = repair_packet_eligibility(&entry)
+        .readiness
+        .canonical_gap_id
+        .clone()
+        .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
+    let mut finding = super::super::gaps::test_finding()?;
+    let gap = finding
+        .canonical_gap
+        .take()
+        .ok_or_else(|| "fixture finding lost its gap".to_string())?;
+    finding.canonical_gap = Some(FindingCanonicalGap {
+        id: canonical_id.clone(),
+        owner: entry.seam.owner().to_string(),
+        ..gap
+    });
+    let root = temp_root()?;
+    std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
+    let read = |base: Option<&str>| -> Result<Vec<String>, String> {
+        let mut session =
+            session_with_finding_and_binding(finding.clone(), binding_for(&entry, &canonical_id))?;
+        if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
+            snapshot.base = base.map(str::to_string);
+        }
+        let document = session
+            .repair_card_document(&canonical_id, None, Some(&root))
+            .map_err(|failure| failure.detail)?;
+        let mut routes = document
+            .pointer("/card/detail_references")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("card lost its detail references: {document}"))?
+            .iter()
+            .filter_map(|reference| reference.get("route").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        routes.extend(
+            document
+                .get("mcp_detail_routes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("CLI routes need MCP twins: {document}"))?
+                .iter()
+                .filter_map(|route| route.get("cli_route").and_then(Value::as_str))
+                .map(|route| format!("mcp:{route}")),
+        );
+        Ok(routes)
+    };
+    let named = read(Some("trunk"));
+    let default = read(None);
+    std::fs::remove_dir_all(&root).map_err(|error| format!("clean temp root: {error}"))?;
+    let (named, default) = (named?, default?);
+    for expected in [
+        "ripr explain --base trunk finding:test:1",
+        "ripr check --base trunk --json",
+        "mcp:ripr explain --base trunk finding:test:1",
+        "mcp:ripr check --base trunk --json",
+    ] {
+        if !named.iter().any(|route| route == expected) {
+            return Err(format!("explicit-base card lacks `{expected}`: {named:?}"));
+        }
+    }
+    if named
+        .iter()
+        .any(|route| route.ends_with("ripr check --json") || route.contains("ripr explain finding"))
+    {
+        return Err(format!(
+            "explicit-base card kept a base-less route: {named:?}"
+        ));
+    }
+    for expected in [
+        "ripr explain finding:test:1",
+        "ripr check --json",
+        "mcp:ripr explain finding:test:1",
+        "mcp:ripr check --json",
+    ] {
+        if !default.iter().any(|route| route == expected) {
+            return Err(format!("default-base card lacks `{expected}`: {default:?}"));
+        }
+    }
+    if default.iter().any(|route| route.contains("--base")) {
+        return Err(format!("default-base card invented a base: {default:?}"));
     }
     Ok(())
 }

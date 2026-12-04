@@ -577,7 +577,15 @@ pub(crate) fn render_human_triage(
             // RIPR-SPEC-0116: a working-tree read already includes staged
             // and unstaged tracked edits, so `--worktree` is no remedy there;
             // only untracked files (intent-to-add) or a new edit can add scope.
-            if let Some(base) = output.base.as_deref()
+            // #16956: an analysis root nested below the repository top level
+            // cannot see edits elsewhere; "make a change" would be wrong.
+            if let Some(changes) = output.outside_root_changes.as_ref() {
+                out.push_str(&format!(
+                    "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
+                    super::escape_terminal_display(&changes.summary()),
+                    super::escape_terminal_display(&changes.command())
+                ));
+            } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
                 out.push_str(&format!(
@@ -1457,6 +1465,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::SeamRouteUnavailable { .. }
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
+                | RepairRouteRefusal::UnbornHead { .. }
         )
     ) && !matches!(
         navigation.repair_route_refusal(),

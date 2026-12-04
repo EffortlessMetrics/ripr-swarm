@@ -10219,12 +10219,13 @@ JSON shape:
 ```
 
 `inputs.before_repository_head` and `inputs.after_repository_head` carry the
-repository head each compared snapshot reports (`artifact.repository.head`):
-`null` when an artifact carries no head (the `ripr pilot` snapshot shape).
-`inputs.head_match` is `true` when both artifacts carry a full head SHA and
-the heads are equal, `false` when both are present and differ, and `null`
-when the pair cannot be confirmed either way — `null` means "cannot
-confirm", never "confirmed equal". A `false` cross-head pair also carries the
+full commit SHA each snapshot reports at `head.commit` (check JSON) or
+`artifact.repository.head` (repo-exposure JSON). When both fields are present
+they must agree. An absent, malformed, or conflicting head yields `null` for
+that side and for `inputs.head_match`. The receipt and stderr disclose malformed
+or conflicting fields. Two unambiguous heads yield `true` for the same commit
+SHA or `false` for different SHAs. Agreement alone cannot establish repository
+identity or identical working trees. A `false` cross-head pair also carries the
 mismatch into the markdown receipt's Inputs head line and the review
 receipt's `reviewer_may_believe` section, so a JSON-consuming driver sees
 the mismatch in-band instead of only on stderr (#6031).
@@ -11099,7 +11100,8 @@ Success payload (200-level result object, no `protocol_version`,
 - `scope_disclosure` — #12416: for an empty-scope snapshot only
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
-  not-all-clear fact and cause wording as MCP's `empty_scope_hint` plus the
+  not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
+  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
   editor set-a-base recovery route (the `baseRef` initialization option;
   in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
   has no base key); `null` for a

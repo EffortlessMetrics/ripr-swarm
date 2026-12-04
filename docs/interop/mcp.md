@@ -166,7 +166,8 @@ it and never infers or widens the base.
 
 When a committed refresh analyzed nothing (`no_scope`, `no_changed_lines` or
 `no_behavioral_candidates` with zero items), `ripr_refresh` adds an
-`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213): the default base
+`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213; a deletion-only
+diff omits `pass_base`, see below): the default base
 may have resolved to the analyzed commit (detached HEAD, `origin/HEAD` at HEAD),
 and `base` or `source: "worktree"` widen the diff. The hint never changes the
 outcome kind and an empty result is not an all-clear. For a base-less
@@ -174,6 +175,11 @@ outcome kind and an empty result is not an all-clear. For a base-less
 `pass_base_last_commit`, which names `{"source": "committed", "base": "HEAD~1"}` as the retry when the
 change under review is the last commit (#13096); the server names it but never
 infers it.
+When that committed diff only deleted files (`no_scope`, at least one deleted
+file and no other file section, not even an added empty file), a base retry cannot help, so the hint
+carries `why` (the diff only deleted files, naming them with the same wording
+as the `ripr check` stderr note), `deleted_file_count` and `pass_source`, and
+omits `pass_base` and `pass_base_last_commit` (#16977).
 
 `ripr_refresh` is read-only with respect to source, but the shared analysis
 writes its warm cache under the root's `target/ripr/`. Cargo projects normally
@@ -761,9 +767,9 @@ including the older explicit `slim`, keeps the slim default. The tool
 descriptions were also cut to purpose, when to call, safety boundary and
 failure codes. Measured over stdio (whole `tools/list` response line):
 45,938 bytes before #13803 with schemas, 11,884 by default after it, and
-40,955 with `full`. With every tool argument described (#9360) and the later
-full-listing disclosures, they measure 12,075 and 42,266. With the schemas
-gone by default, each description names the failure codes an agent most needs before calling; the complete `code`
+40,955 with `full`. For the approximate cost of the current default listing, see the
+[agent quickstart](../AGENT_QUICKSTART.md). With the schemas gone by default,
+each description names the failure codes an agent most needs before calling; the complete `code`
 enum stays in the full listing's `outputSchema`. An unrecognized value
 (for example a misspelled `full`) is not diagnosed: it serves the slim
 listing, so a validating host should check that `outputSchema` is present.
@@ -1006,6 +1012,12 @@ the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
 `mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
 `canonical_id`, which carries finding-level evidence over MCP (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
+When the snapshot was refreshed with an explicit `base`, the `ripr explain`
+and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,
+`ripr check --base <base> --json`, the base quoted like every printed
+drill-in), so they replay that analysis in a checkout with no default base;
+a default-base snapshot keeps the short routes (#16981). Routes never enter
+the card's identity.
 
 ## Typed failures
 
