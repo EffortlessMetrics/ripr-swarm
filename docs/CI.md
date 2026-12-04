@@ -3715,7 +3715,7 @@ invocations (18 to 6) and preserves all 33 ordered listings. Native small-Cargo
 controls establish the three-to-one preparation reduction for two explicit
 integration targets, including missing-subject and compiler-failure refusals.
 These trace and native controls ran against earlier candidates of this change
-and were not re-measured on the merged implementation; they do not establish
+and were not re-measured on the current implementation; they do not establish
 Cargo or process execution of the current implementation, product compilation
 savings or complete-lane timing.
 
