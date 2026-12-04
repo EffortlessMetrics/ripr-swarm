@@ -198,10 +198,11 @@ public vocabulary, asset verification) that the v0.5.0 release surfaced.
 
 ## Local Gates
 
-Run from the repository root:
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone. Run the remaining gates from the repository root.
 
 ```bash
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -351,15 +352,38 @@ identity check; any other dirty record stays dirty
 
 The #1609-qualified producer (`release-negative-corpus` with the
 `--candidate-*` group, `candidate_harness/archive.rs`) packages from a publish
-stage of the admitted commit too (#15204), with `ripr` and its path
-dependencies (`ripr-contract`) in one multi-package `cargo package`. Its archive
-inventory accepts an ordinary entry only when it is the committed blob or, under
-`crates/ripr/src`, exactly the inline-test strip of that blob; it accepts a dirty
-Cargo VCS record only together with the marker naming the admitted commit and at
-least one stripped entry. The qualified `cargo install --offline` of the
-extracted crate still needs `ripr-contract` from a registry, so the real
-candidate cannot be installed by this producer before `ripr-contract` is
-published.
+stage of the admitted commit too (#15204), with `ripr` and its exact-version
+path dependencies (`ripr-contract`) in one multi-package `cargo package`. The
+product archive inventory accepts an ordinary entry only when it is the
+committed blob or, under `crates/ripr/src`, exactly the inline-test strip of
+that blob; it accepts a dirty Cargo VCS record only together with the marker
+naming the admitted commit and at least one stripped entry. A companion package
+outside that strip root carries no marker or strip evidence, but its ordinary
+entries must still be the committed blobs and its Cargo VCS record must name the
+same admitted commit. The qualified installer retains and revalidates both
+archives, extracts them under its owned boundary outside the checkout, and uses
+an owned Cargo `[patch.crates-io]` entry for the extracted packaged contract;
+it does not edit the extracted manifests, drop the lockfile, resolve a public
+registry version, or substitute the workspace sibling. Cargo compiler-artifact
+evidence must show the dependency built from that extracted manifest before the
+installed executable is attributed. The companion's direct or committed
+workspace-inherited version must equal the selected release, and its declared
+requirement must pin that exact version. Qualification custody renders both
+archive and inventory hashes with the installed executable and toolchain
+identity; both retained extractions are revalidated before installed or frozen
+reference execution (#16567). Each extraction retains its original canonical
+root and exact regular-file set and bytes. Only the parent directories required
+by those files are allowed: extra files, empty unlisted directories, symlinks,
+special entries and a relocated root or ancestor are refused. Both inventory
+receipt hashes are checked against the retained tar entries in the real pair
+fixture. Cargo's intermediate `build.build-dir` is explicitly pinned to the
+same owned target as `--target-dir` through the owned `--config` file, including
+when the environment sets `CARGO_BUILD_BUILD_DIR` elsewhere.
+
+The selected pair uses `ripr-contract` as an unconditional normal dependency;
+the installer requires one non-test library artifact per companion. Acceptance
+of future target-conditional or split-feature package graphs is outside this
+qualification claim, and the artifact checks may conservatively refuse them.
 
 From the stage the crate measured 7,384,939 bytes on 2026-11-19 (3,100,821
 bytes, about 29.6%, under the limit; 728 inline test modules, 19,361,471

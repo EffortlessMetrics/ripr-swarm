@@ -106,6 +106,7 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;
@@ -244,6 +245,7 @@ pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
+pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
 /// Re-export workspace discovery helpers for the output layer so it can
 /// detect TS-predominant workspaces without importing through analysis::workspace

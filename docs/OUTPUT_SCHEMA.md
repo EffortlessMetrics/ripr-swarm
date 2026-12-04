@@ -890,6 +890,9 @@ The published schema for this document is
 The `schema_version`, `tool`, `ripr_version`, `ripr_build_msrv`, `root`,
 `profile`, `status`, `checks[]`, `runtime_probes[]`, `languages`, and `binary`
 fields keep their `0.3` meanings; `0.4` is additive on top of them.
+An explicit empty `--root` is echoed as `""` when doctor exits 3 with a failed
+`root_directory` check. A passing report requires a nonempty root.
+
 Schema `0.4` adds the environment facts the human `ripr doctor` screen already
 printed and `--json` did not, as typed fields. Both surfaces read one probe per
 run, so a fact cannot be printed for a user and missing from the machine
@@ -1607,6 +1610,15 @@ admitted, a routed-only count is every changed file routed to that language, and
 count. `summary.changed_rust_files` stays Rust-adapter-only (#2103):
 preview-language files never inflate it, so it is `0` for a Python-only diff
 by design; read `changed_files_by_language` for other languages.
+
+`typescript_repo_scope_excluded_files` is an optional positive count in JSON
+rendered from the repo analysis API. It counts discovered TypeScript/JavaScript
+declarations, docs-site files and tool configs that the adapter excluded by role.
+Declaring an eligible docs-site file or tool config in
+`[languages.typescript] handwritten_files` removes it from that count.
+A missing field can mean zero exclusions or unavailable accounting, including
+truncated discovery. The separate `repo-exposure-json` CLI inventory reports
+TypeScript presence and its diff-first limitation.
 
 `summary.conflicting_expressions` (additive, no `schema_version` bump, #11554)
 counts changed expressions, keyed by file, line and expression text, that
@@ -6816,7 +6828,11 @@ Field contract:
   not a gate decision.
 - `inputs.root` - the analyzed workspace root as supplied to the command.
 - `inputs.mutation_calibration` - optional imported calibration report path;
-  `null` when not provided.
+  `null` when not provided. The file must be `ripr calibrate cargo-mutants`
+  JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
+  (or legacy `summary`) object. Any other file is refused with the
+  regenerate command instead of reporting `calibration.status: "loaded"`
+  (#16527).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),
@@ -11469,6 +11485,10 @@ Field contract:
   `gate evaluate` reads such records as non-blocking. Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
+  On the gap-ledger route, `unavailable_typescript_package_root` withholds
+  Verify when the recorded nested package cannot be resolved safely under
+  the selected root. The row retains its gap identity and directs the user
+  to restore the package directory under that root and regenerate the ledger.
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
@@ -19570,6 +19590,32 @@ and the cut seams do not count as analyzed, so the change is never read as
 completely classified. The field is omitted when the evidence pass was healthy
 or no supplement ran, so those summaries are unchanged.
 
+When the current change names Rust files but reverse-dependency package-scope
+expansion is limited or unavailable under the selected root, the run's
+ranking is incomplete, even when some gaps rank. `pilot-summary.json` carries
+additive top-level `analysis_status: "incomplete"` and `analysis_scope` object. The
+object records `selected_root` and `executed_root` (the same root: explicit
+roots are never silently widened), `limited_scope`, and `limitations[]`. Each
+limitation carries the producer-owned `kind`, `producer_stage`, `detail`,
+`recovery_kind` and `recovery`, plus `recovery_root`: the absolute verified Cargo
+ancestor path, or `null` when none applies or its path is not lossless UTF-8.
+`recovery_command` is either the verified root-correct
+`ripr pilot --root <ancestor> --out <ancestor>/target/ripr/pilot`
+invocation or `null` when no ancestor root is verified. Terminal, Markdown,
+JSON stdout and the saved summary carry the same incomplete status and
+producer limitation rather than a vacuous no-gap result. Incomplete scope sets
+`actionable_seams_total_is_lower_bound` and the human totals to a lower bound,
+including when some gaps still rank. It withholds `next.after_snapshot_command`
+and `next.outcome_command` as `null` and omits a before-snapshot command.
+Agent Status rechecks the structured recovery path as an absolute, strict Cargo
+ancestor inside the selected root's current Git work tree, then rebuilds the
+command through the shared shell-quoting owner. Missing, foreign, relative or
+unchanged-root facts keep an explicit incomplete warning and no next command;
+saved `recovery_command` text is not command authority. Both fields are
+omitted when the scope producer is complete, when the mode does not use
+package expansion, or when the change names no Rust files, so healthy schema
+`0.4` documents stay byte-identical.
+
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
 entries `repo-exposure.json` lists in `limitations[]` (`category`
@@ -19663,9 +19709,10 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, or when `declined_rust_files` is present (#9308); `false` when
-  no limit applied and the total is exact. The
-  Markdown summary says "at least N" in the same case.
+  may hold more, when `declined_rust_files` is present (#9308), or when
+  `analysis_status` is `incomplete` because package attribution is limited
+  (#16556); `false` when no such limitation applies and the total is exact.
+  Markdown and nonzero terminal totals say "at least N" in the same cases.
 - `seam_limit` — complete summaries only. `null` when no limit applied;
   otherwise `{"analyzed": <kept>, "total": <available>, "source":
   "default"|"configured"}`, where `source` names whether the cap is the
@@ -19736,9 +19783,11 @@ Field contract:
 - `language_routes` — additive; `null` only when not collected. `state` is
   `not_detected` (no TypeScript, JavaScript, Python or Perl files outside the
   default-ignored directories), `supplementary` (Rust seams exist; the ranking
-  stands and the terminal and Markdown are unchanged), or `required` (pilot's
-  Rust scan produced no seams, so an empty `top_actionable_seams` is not a clean
-  result for these languages). Each `routes[]` entry carries `language`,
+  and Rust repair route stand, while terminal and Markdown disclose the unrouted
+  languages as scope evidence rather than claiming whole-repository coverage),
+  or `required` (pilot's Rust scan produced no seams, so an empty
+  `top_actionable_seams` is not a clean result for these languages). Each
+  `routes[]` entry carries `language`,
   `file_count`, `language_status` (`preview` when this binary includes the
   adapter, otherwise `unavailable`), `enabled` (listed in the effective
   `[languages] enabled`; JavaScript follows `typescript`), `route`
@@ -19756,7 +19805,16 @@ Field contract:
   ripr adapter reads (Go, Java, C, shell and others); the empty ranking is then
   a non-claim, and no follow-up command applies. `unanalyzed_languages` —
   additive, present only when such source exists — lists `{language,
-  file_count}` per language name. `rust_excluded_from_scope` — additive,
+  file_count}` per language name. Those unsupported-language counts also bound
+  human scope when Rust seams exist; no new analysis route is implied.
+  `supplementary` describes the nonempty Rust inventory, even when all its
+  seams are strongly gripped and `top_actionable_seams` is empty. In that case
+  the human next step uses the existing language route after any actual
+  Rust/Python repair or Rust limitation recovery. The terminal identifies
+  `pilot-summary.json` as the scope/count artifact and the seam packet as the
+  ranked handoff. Markdown names absent or disabled Rust as a scan that did
+  not run, rather than converting it into a measured zero.
+  `rust_excluded_from_scope` — additive,
   present only when Rust files exist but Rust is not in the effective
   `[languages] enabled` set (#5205) — carries `{language: "rust",
   file_count, enabled: false, guidance}`; pilot bypasses the Rust inventory
@@ -21362,7 +21420,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.231",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.238",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22166,7 +22224,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.231",
+      "schema_version": "1.238",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

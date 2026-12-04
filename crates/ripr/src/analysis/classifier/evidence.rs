@@ -649,6 +649,13 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
+                integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
+                    && context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::owner_uses_rebound_integer_name(
+                            owner,
+                            context.index,
+                        )
+                    }),
                 owner: context.owner_fn,
                 literal_length_boundary: gathered.literal_length_boundary.as_ref(),
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
@@ -747,23 +754,16 @@ impl ClassifiedProbeEvidence {
             && context.workspace_complete
             && !owner_has_other_callers
             && !assertion_macros_rebound
-            && context.owner_sole_change.is_some()
+            && let Some(old) = context.owner_sole_change.as_deref()
             && let Some(owner) = context.owner_fn
-            && !context.related_tests.is_empty()
-            && context.related_tests.iter().all(|(test, reason)| {
-                *reason == RelationReason::DirectOwnerCall
-                    && crate::analysis::test_grip_evidence::changed_line_reached(
-                        owner,
-                        context.probe.location.line,
-                        test,
-                        context.index,
-                    ) == Some(false)
-            }) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                "Every related test calls the owner with arguments that select another branch than the changed line",
-            )
+            && let Some(reason) = crate::analysis::test_grip_evidence::skipped_branch_change(
+                owner,
+                context.probe,
+                old,
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, reason)
         } else {
             infect
         };
@@ -1166,12 +1166,12 @@ impl ClassifiedProbeEvidence {
         // RIPR-SPEC-0094 Part D: the state a deleted `self.callee(..)` writes,
         // established once per probe; `None` keeps the Part C reading.
         let effect_carrier = context.owner_fn.and_then(|owner| {
-            EffectStateCarrier::establish_with_names(
+            EffectStateCarrier::establish_with_methods(
                 context.probe,
                 owner,
                 context.index,
                 context.workspace_complete,
-                &proximity_reach.effect_method_names,
+                &proximity_reach.effect_methods,
             )
         });
         let package_defeats_by_file = FileDefeatMemo::default();
@@ -1872,6 +1872,14 @@ impl ClassifiedProbeEvidence {
                 test.calls
                     .iter()
                     .any(|call| expected_reaches_owner(None, call.name.as_str()))
+            },
+            &|test, assertion| {
+                crate::analysis::classify::compares_fresh_field_projection(
+                    context.probe,
+                    test,
+                    assertion,
+                    context.index,
+                )
             },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
@@ -3460,6 +3468,11 @@ fn forwarding_wrapper_invisibility(
     test_summaries: &[&TestSummary],
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
+    if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
+        || crate::analysis::classify::owner_uses_rebound_integer_name(wrapper, index)
+    {
+        return None;
+    }
     // Every related test must call the wrapper, and none may name the owner:
     // the fold reads only the wrapper's calls, so an owner call or a test
     // reaching through some other path would go unread.

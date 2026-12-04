@@ -6,8 +6,11 @@
 //! policy, the durable comment record that carries a packet, and a read-only
 //! verifier that re-fetches that record and emits a deterministic receipt.
 //!
-//! Nothing here binds a packet to a Git event, creates or pushes a ref, posts
-//! a comment, requests an environment or credential, or publishes.
+//! Event verification and exact annotated-tag preparation belong to the same
+//! owner. The live workflow adapter reads actual runner observations and an
+//! independent Actions attempt. The explicit start command records an admitted
+//! execution in the authorization issue. Channel dispatch and terminal
+//! recording belong to their respective execution owners.
 
 use std::path::{Path, PathBuf};
 
@@ -16,19 +19,29 @@ use crate::exact_schema_json::Value;
 mod authorizer_policy;
 mod event_commands;
 mod github_reader;
+pub(crate) use github_reader::{LiveReader, MilestoneStream, Unavailable};
+pub(crate) mod publication_inputs;
 mod release_authorization_consumption;
 mod release_authorization_event;
 mod release_authorization_packet;
 mod release_authorization_record;
 mod release_authorization_tag;
+mod workflow_observation;
 
 pub(crate) const USAGE: &str = "\
 cargo xtask release-authority render-packet --input <packet-draft.json> [--out <dir>]
 cargo xtask release-authority render-revocation --input <revocation-draft.json> [--out <dir>]
 cargo xtask release-authority render-consumption --input <consumption-draft.json> [--out <dir>]
+cargo xtask release-authority render-workflow-input-locator --input <workflow-input-locator.json> [--out <dir>]
+cargo xtask release-authority bootstrap-workflow --remote <remote> [--out <dir>]
 cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
-cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]";
+cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
+cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority verify-publication-route --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
 
 const DEFAULT_OUT: &str = "target/ripr/reports/release-authority";
 
@@ -37,9 +50,28 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((sub, rest)) if sub == "render-packet" => render_packet(rest),
         Some((sub, rest)) if sub == "render-revocation" => render_revocation(rest),
         Some((sub, rest)) if sub == "render-consumption" => render_consumption(rest),
+        Some((sub, rest)) if sub == "render-workflow-input-locator" => {
+            event_commands::render_workflow_input_locator(rest)
+        }
+        Some((sub, rest)) if sub == "bootstrap-workflow" => {
+            event_commands::bootstrap_workflow(rest)
+        }
         Some((sub, rest)) if sub == "verify-record" => verify_record(rest),
         Some((sub, rest)) if sub == "prepare-tag" => event_commands::prepare_tag(rest),
         Some((sub, rest)) if sub == "verify-event" => event_commands::verify_event(rest),
+        Some((sub, rest)) if sub == "verify-workflow" => event_commands::verify_workflow(rest),
+        Some((sub, rest)) if sub == "verify-ship-inputs" => {
+            event_commands::verify_ship_inputs(rest)
+        }
+        Some((sub, rest)) if sub == "verify-retained-inputs" => {
+            event_commands::verify_retained_inputs(rest)
+        }
+        Some((sub, rest)) if sub == "verify-publication-route" => {
+            event_commands::verify_publication_route(rest)
+        }
+        Some((sub, rest)) if sub == "record-publication-start" => {
+            event_commands::record_publication_start(rest)
+        }
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             Ok(())

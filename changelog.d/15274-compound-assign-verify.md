@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A changed Rust field write that makes a call, such as `self.balance += n;` becoming `self.balance += n.max(0);`, now reads `exposed` when a test pins the field after a call whose result the write moves (`deposit(3)` from 5, expecting 8). `ripr check --format agent` then ends with `verify=complete_with_limits` and names the removed line's `static_unknown` twin as the limit, instead of refusing with no way forward. A test whose expected value only restates the seeded field still reads `weakly_exposed` and keeps the refusal (#15274).

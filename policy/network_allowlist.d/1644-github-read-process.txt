@@ -1,0 +1,4 @@
+# ripr#1644: http.rs performs fixed-host gh api GET observations through the
+# existing owned bounded process helper. Paths come from the validated request;
+# JSON/assets have explicit output and wall-time bounds. No mutation is exposed.
+# gh is not a lexical network-scanner match; no unused exception is added.

@@ -51,6 +51,12 @@
 #[path = "lsp_lifecycle/gap_corpus_currentness.rs"]
 mod gap_corpus_currentness;
 
+#[path = "lsp_lifecycle/configuration_permutation.rs"]
+mod configuration_permutation;
+
+#[path = "common/printed_words.rs"]
+mod printed_words;
+
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -1726,10 +1732,13 @@ fn check_workspace_status_envelope(payload: &serde_json::Value, phase: &str) -> 
     Ok(())
 }
 
-fn write_compat_journey_receipt(receipt: &serde_json::Value) -> Result<PathBuf, String> {
+fn write_journey_receipt(
+    relative_path: &str,
+    receipt: &serde_json::Value,
+) -> Result<PathBuf, String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join(COMPAT_JOURNEY_RECEIPT);
+        .join(relative_path);
     let parent = path
         .parent()
         .ok_or_else(|| format!("receipt path has no parent: {}", path.display()))?;
@@ -1991,7 +2000,7 @@ fn compat_journey_collect_workspace_status_over_real_wire() -> Result<(), String
         },
         "limits_note": "Test-harness receipt under git-ignored target/; records harness identity, not a committed artifact.",
     });
-    let receipt_path = write_compat_journey_receipt(&receipt)?;
+    let receipt_path = write_journey_receipt(COMPAT_JOURNEY_RECEIPT, &receipt)?;
     println!(
         "compat journey receipt written to {}",
         receipt_path.display()
@@ -3230,6 +3239,25 @@ fn oversized_non_rust_diff_over_changed_line_budget_is_typed_limited() -> Result
     let (limited_status, limited_published) =
         open_save_and_read_terminal_status(&mut limited, &root_uri, &file_uri)?;
     assert_typed_limited_changed_line_budget(&limited_status, &limited_published, &file_uri)?;
+    let root_warning = limited_published.iter().any(|publication| {
+        publication
+            .pointer("/params/uri")
+            .and_then(serde_json::Value::as_str)
+            == Some(&root_uri)
+            && publication
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["code"] == "ripr-scope-diff-oversized" && item["severity"] == 2
+                    })
+                })
+    });
+    if !root_warning {
+        return Err(format!(
+            "expected the oversized-diff warning at {root_uri}: {limited_published:?}"
+        ));
+    }
     shutdown_exit_and_wait(&mut limited)?;
 
     let mut control = LspSession::spawn_with_env(&[("RIPR_MAX_DIFF_CHANGED_LINES", "1000")])?;
@@ -3710,17 +3738,16 @@ fn real_seam_start_prints_no_commit_during_a_merge() -> Result<(), String> {
     if start.get("command").is_some()
         || printed.contains("--literal-pathspecs commit")
         || !reason.contains(merge)
-        || !reason.contains(&format!(
-            "git -C {} status",
-            root.canonicalize()
-                .map_err(|err| err.to_string())?
-                .display()
-        ))
     {
         return Err(format!(
             "the inert start must name the merge, not a commit: {start}"
         ));
     }
+    let inspect = reason
+        .split_once("Inspect them with: ")
+        .map(|(_, command)| command)
+        .ok_or_else(|| format!("the inert start must name its inspect command: {start}"))?;
+    assert_merge_status_root(inspect, &root)?;
     let hover = session.request(
         "textDocument/hover",
         serde_json::json!({
@@ -3745,6 +3772,66 @@ fn real_seam_start_prints_no_commit_during_a_merge() -> Result<(), String> {
         || compat_git_stdout(&root, &["rev-parse", ":src/side.rs"])? != resolution
     {
         return Err("the editor must leave MERGE_HEAD and the staged resolution".to_string());
+    }
+    Ok(())
+}
+
+/// Compare the printed command's actual root, not its native display spelling.
+/// On Windows the LSP URI uses forward slashes and URI drive casing, while
+/// `canonicalize` returns the native verbatim path spelling.
+/// Decode using the shared test replay reader, then resolve both paths through
+/// the filesystem. An unrelated root or a command other than `git -C ROOT status`
+/// must still fail this oracle (#3922 / #15601).
+fn assert_merge_status_root(command: &str, root: &Path) -> Result<(), String> {
+    let words = printed_words::printed_words(command)?;
+    let [program, flag, printed_root, operation] = words.as_slice() else {
+        return Err(format!("expected exactly `git -C ROOT status`: {command}"));
+    };
+    if program != "git" || flag != "-C" || operation != "status" {
+        return Err(format!("expected exactly `git -C ROOT status`: {command}"));
+    }
+    let actual = fs::canonicalize(printed_root)
+        .map_err(|err| format!("canonicalize printed root {printed_root:?}: {err}"))?;
+    let expected = fs::canonicalize(root)
+        .map_err(|err| format!("canonicalize fixture root {}: {err}", root.display()))?;
+    if actual != expected {
+        return Err(format!(
+            "inspect command names {}, expected {}: {command}",
+            actual.display(),
+            expected.display()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn merge_status_root_oracle_keeps_root_and_read_only_command_binding() -> Result<(), String> {
+    let fixture = unique_compat_fixture_root("merge-status-répo with spaces")?;
+    let root = fixture.path.join("repo");
+    fs::create_dir_all(&root).map_err(|err| format!("create oracle root: {err}"))?;
+    let status = |path: &Path| {
+        let path = path.to_string_lossy();
+        let quoted = if cfg!(windows) {
+            format!("\"{path}\"")
+        } else {
+            format!("'{}'", path.replace('\'', "'\\''"))
+        };
+        format!("git -C {quoted} status")
+    };
+    let command = status(&root);
+    assert_merge_status_root(&command, &root)?;
+    let alias = root.join(".");
+    let same_root = status(&alias);
+    assert_merge_status_root(&same_root, &root)?;
+    for rejected in [
+        status(&fixture.path),
+        command.replace(" status", " commit"),
+        format!("{command} --porcelain"),
+        "git status".to_string(),
+    ] {
+        if assert_merge_status_root(&rejected, &root).is_ok() {
+            return Err(format!("the command/root oracle accepted {rejected:?}"));
+        }
     }
     Ok(())
 }
@@ -3991,6 +4078,50 @@ fn a_dirty_selected_test_file_names_its_commit_before_the_editor_start() -> Resu
 
     run_compat_git(&root, &["commit", "-q", "-am", "edit test"])?;
     expect_runnable_editor_start(&mut session, &uri, &diagnostic, "after the commit")?;
+    shutdown_exit_and_wait(&mut session)
+}
+
+/// An existing snapshot can outlive its readable Git premise.
+#[test]
+fn editor_start_requires_a_readable_premise() -> Result<(), String> {
+    let (_base, root) = boundary_change_fixture("repair-start-unreadable", true)?;
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD~1")?;
+    expect_runnable_editor_start(&mut session, &uri, &diagnostic, "clean")?;
+    let head = root.join(".git/HEAD");
+    let saved = fs::read(&head).map_err(|err| err.to_string())?;
+    fs::write(&head, "ref: refs/heads/unborn\n").map_err(|err| err.to_string())?;
+
+    let actions = session.request(
+        "textDocument/codeAction",
+        serde_json::json!({
+            "textDocument": {"uri": uri}, "range": diagnostic["range"],
+            "context": {"diagnostics": [diagnostic]},
+        }),
+    )?;
+    let actions = expect_result(&actions, "textDocument/codeAction")?
+        .as_array()
+        .ok_or("expected code actions")?;
+    let hover = seam_hover_text(&mut session, &uri, &diagnostic)?;
+    if actions
+        .iter()
+        .any(|action| action["title"] == "Start repair: copy repair command")
+        || !hover.contains("could not validate the prerequisites for the repair start")
+        || hover.contains("ripr agent repair ")
+    {
+        return Err(format!(
+            "unreadable premise: actions {actions:?}, hover {hover}"
+        ));
+    }
+    fs::write(head, saved).map_err(|err| err.to_string())?;
+    expect_runnable_editor_start(&mut session, &uri, &diagnostic, "restored")?;
+    touch_test_file(&root, "tests/discount.rs")?;
+    expect_commit_before_editor_start(
+        &mut session,
+        &uri,
+        &diagnostic,
+        "tests/discount.rs",
+        "dirty",
+    )?;
     shutdown_exit_and_wait(&mut session)
 }
 

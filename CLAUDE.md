@@ -482,10 +482,13 @@ unrelated processes. Report lock, timeout, runner or capacity failures as
 infrastructure state rather than source failure. Diagnose background work by
 its retained task/driver identity rather than a guessed process name.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Focused and fixed-candidate commands include, as appropriate:
 
 ```bash
-cargo fmt --check
 cargo xtask precommit
 cargo xtask check-pr
 cargo xtask fixtures

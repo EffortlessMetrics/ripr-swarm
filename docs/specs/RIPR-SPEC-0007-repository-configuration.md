@@ -36,9 +36,13 @@ The configuration layer should:
   stays inside the repository still loads (#14310, Unix);
 - reject malformed config with actionable errors;
 - reject unknown keys so typos do not silently change policy;
-- derive misplaced or retired-key recovery hints from the complete parser
-  reason, so comments, values, syntax failures, and quoted key prefixes cannot
-  fabricate or redirect the hint;
+- derive misplaced-key hints from the complete parser reason, and recognize
+  retired keys by their exact parsed table and key;
+- accept an explicitly registered old spelling from the first deprecated minor
+  release up to the retirement release, validate it as its replacement, and
+  warn with both paths and the retirement release. Reject both spellings in
+  one table. After retirement the old spelling is an error with migration
+  advice (#7453);
 - keep explicit CLI options ahead of repository config;
 - keep explicit LSP initialization options ahead of repository config;
 - allow repository config to set the default analysis mode;
@@ -941,7 +945,7 @@ not the symlink spelling.
   pins probe-cleanup failures being reported rather than ignored.
 - `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
   pins that a missing workspace root is never cache-probed.
-- `crates/ripr/src/analysis/seam_cache.rs::tests::production_entry_dirs_match_every_production_cache_constructor`
+- `crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::production_entry_dirs_match_every_production_cache_constructor`
   pins doctor's probe list to the production cache constructors,
   including their subdirectory flags.
 

@@ -1604,6 +1604,75 @@ fn check_at_a_standalone_nested_root_names_the_top_level_not_a_commit() -> Resul
     Ok(())
 }
 
+/// The installed Git's `(major, minor)` from `git --version`.
+fn git_version() -> Result<(u32, u32), String> {
+    let output = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let version = text
+        .split_whitespace()
+        .nth(2)
+        .ok_or_else(|| format!("unexpected git --version: {text:?}"))?;
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => Ok((major, minor)),
+        _ => Err(format!("unexpected git --version: {text:?}")),
+    }
+}
+
+/// #16653: under the reftable ref backend `CHERRY_PICK_HEAD`,
+/// `REVERT_HEAD` and `REBASE_HEAD` are refs inside the table, not files, so
+/// the file probe cannot tell whether a pick or revert is in progress and
+/// check and pilot print no path commit there. The control is the same
+/// repository before migration, which prints the commit. Git before 2.46
+/// cannot migrate a repository (`git refs migrate`), and 2.46 and 2.47
+/// refuse one with reflogs; there the test checks only the control and says
+/// so, and on 2.48 or later (the hosted runners) a failed migration fails
+/// the test.
+#[test]
+fn a_reftable_repository_prints_no_path_commit() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let commit = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+    let control = repo.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        control.contains(commit),
+        "control: the files backend prints the commit:\n{control}"
+    );
+    if let Err(error) = repo.git(&["refs", "migrate", "--ref-format=reftable"]) {
+        let version = git_version()?;
+        assert!(
+            version < (2, 48),
+            "git {version:?} must migrate to reftable: {error}"
+        );
+        eprintln!("git {version:?} cannot migrate to reftable; only the control ran");
+        return Ok(());
+    }
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", "--show-ref-format"])?.trim(),
+        "reftable",
+        "precondition: the refs live in reftable"
+    );
+    let check = repo.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && check.contains(
+                "no repair start offered: no commit ripr can print records your files as they are"
+            ),
+        "reftable: check prints no path commit:\n{check}"
+    );
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && json["next"]["repair_command"].is_null(),
+        "reftable: pilot prints no commit and no start: {json}"
+    );
+    Ok(())
+}
+
 /// #16440 / #16570: a path commit cannot run under every Git operation.
 /// Checked with git 2.43: during a merge or a cherry-pick Git refuses it
 /// ("cannot do a partial commit during a merge"), and during a conflicted
@@ -3468,6 +3537,56 @@ fn a_tracked_symlink_outside_the_diff_keeps_the_changed_constant_finding() -> Re
             && check.contains("no repair start offered: this finding has no gap ID"),
         "a directory symlink still refuses the reader scan:\n{check}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_declared_example_must_be_covered_for_a_sole_reader_repair() -> Result<(), String> {
+    for (path, source, qualifies) in [
+        (
+            "demo.txt",
+            "fn main() { println!(\"{}\", ar::GREETING); }",
+            false,
+        ),
+        ("demo.rs", "fn main() {}", true),
+    ] {
+        let manifest = format!("{CARGO_TOML}\n[[example]]\nname='demo'\npath='{path}'\n");
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_NEW,
+            CONST_TEST,
+            true,
+            &[("Cargo.toml", &manifest), (path, source)],
+        )?;
+        let cache = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let (status, check) = repo.ripr_status_env(
+            &["check", "--base", "HEAD~1", "--legend"],
+            &[("RIPR_CACHE_DIR", &cache.path().to_string_lossy())],
+        )?;
+        assert_eq!(status, Some(0), "{check}");
+        assert_eq!(
+            check.contains("probe:src_lib.rs:return_value:"),
+            qualifies,
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .any(|line| line.trim_start().starts_with("ripr repair ")),
+            qualifies,
+            "{check}"
+        );
+        if !qualifies {
+            assert!(
+                check.contains("no repair start offered: this finding has no gap ID"),
+                "{check}"
+            );
+        }
+        assert!(
+            repo.git_stdout(&["status", "--porcelain", "--ignored"])?
+                .is_empty()
+        );
+    }
     Ok(())
 }
 
