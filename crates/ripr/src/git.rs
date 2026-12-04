@@ -787,8 +787,9 @@ impl OutsideRootChanges {
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
-/// level: tracked worktree edits (`git status`) plus, with a `base`, committed
-/// changes against it (`git diff --name-only base...HEAD`). Two Git calls and
+/// level, from the source a default-scope check reads: tracked worktree edits
+/// (`git status`) when any tracked file is dirty, otherwise, with a `base`,
+/// committed changes against it (`git diff --name-only base...HEAD`). Two Git calls and
 /// the top-level probe; no tree walk. `None` when `root` is the top level,
 /// nothing changed outside it, or Git cannot answer (advisory only).
 pub(crate) fn outside_root_changes(
@@ -816,7 +817,11 @@ pub(crate) fn outside_root_changes(
     };
     let status = run(&["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
     let mut paths = paths_outside_prefix(&status, &prefix);
-    if let Some(base) = base.filter(|base| !base.starts_with('-')) {
+    // A default-scope check reads the working tree when any tracked file is
+    // dirty and `base...HEAD` only when none is (`select_live_diff_source`),
+    // so the top-level rerun sees one set or the other, never both.
+    let tree_is_dirty = status.split('\0').any(|entry| !entry.is_empty());
+    if let Some(base) = base.filter(|base| !tree_is_dirty && !base.starts_with('-')) {
         let range = format!("{base}...HEAD");
         if let Some(diff) = run(&["diff", "--no-relative", "--name-only", "-z", &range]) {
             let under = format!("{prefix}/");
