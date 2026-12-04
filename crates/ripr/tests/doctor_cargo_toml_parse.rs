@@ -4,22 +4,24 @@
 
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use tempfile::TempDir;
 
-fn temp_project(label: &str, manifest: &str) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!(
-        "ripr-doctor-cargo-toml-{label}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("src")).map_err(|err| err.to_string())?;
+/// A project in a temporary directory that is removed when the guard drops,
+/// including when an assertion unwinds.
+fn temp_project(manifest: &str) -> Result<TempDir, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("ripr doctor cargo toml ")
+        .tempdir()
+        .map_err(|err| err.to_string())?;
+    fs::create_dir_all(dir.path().join("src")).map_err(|err| err.to_string())?;
     fs::write(
-        dir.join("src/lib.rs"),
+        dir.path().join("src/lib.rs"),
         "pub fn f(a: i32) -> bool { a > 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    fs::write(dir.join("Cargo.toml"), manifest).map_err(|err| err.to_string())?;
+    fs::write(dir.path().join("Cargo.toml"), manifest).map_err(|err| err.to_string())?;
     Ok(dir)
 }
 
@@ -42,16 +44,13 @@ fn cargo_toml_check(root: &Path) -> Result<(i32, Value), String> {
 #[test]
 fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(), String> {
     // Control: a valid manifest still passes with the found-at evidence.
-    let valid = temp_project(
-        "valid",
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )?;
-    let (_, check) = cargo_toml_check(&valid)?;
+    let valid =
+        temp_project("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")?;
+    let (_, check) = cargo_toml_check(valid.path())?;
     assert_eq!(check["status"], "pass", "{check}");
     let evidence = check["evidence"].as_str().unwrap_or_default();
     assert!(evidence.starts_with("Cargo.toml found at"), "{evidence}");
     assert!(!evidence.contains("not valid TOML"), "{evidence}");
-    let _ = fs::remove_dir_all(&valid);
 
     // The reported shapes: garbage, and a truncated workspace member list.
     for (label, manifest, line) in [
@@ -68,8 +67,8 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
             "line 2",
         ),
     ] {
-        let root = temp_project(label, manifest)?;
-        let (code, check) = cargo_toml_check(&root)?;
+        let root = temp_project(manifest)?;
+        let (code, check) = cargo_toml_check(root.path())?;
         assert_eq!(check["status"], "fail", "{label}: {check}");
         assert_eq!(code, 3, "{label}: a failed check exits 3: {check}");
         let evidence = check["evidence"].as_str().unwrap_or_default();
@@ -83,13 +82,13 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
                 && evidence.contains("run `ripr doctor` again"),
             "{label}: fail evidence must name its fix: {evidence}"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     // A nested manifest (found below a root that has none) keeps the
     // "via ... root" wording of the passing check. It does not parse, so it
     // cannot be read as a workspace and is reported as a package root.
-    let nested = temp_project("nested", "")?;
+    let guard = temp_project("")?;
+    let nested = guard.path();
     fs::remove_file(nested.join("Cargo.toml")).map_err(|err| err.to_string())?;
     fs::create_dir_all(nested.join("rust")).map_err(|err| err.to_string())?;
     // Make the project its own (empty) Git top level, so the ancestor walk
@@ -103,13 +102,26 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
         "[workspace]\nmembers = [\"a\"\n",
     )
     .map_err(|err| err.to_string())?;
-    let (_, check) = cargo_toml_check(&nested)?;
+    let (_, check) = cargo_toml_check(nested)?;
     let evidence = check["evidence"].as_str().unwrap_or_default();
     assert_eq!(check["status"], "fail", "nested: {check}");
     assert!(
         evidence.contains("via") && evidence.contains("is not valid TOML (line 2)"),
         "nested: {evidence}"
     );
-    let _ = fs::remove_dir_all(&nested);
+    // The Cargo diagnostic names the nested manifest, quoted because the
+    // temporary directory name has spaces (POSIX quoting checked exactly).
+    let manifest = nested.join("rust").join("Cargo.toml");
+    assert!(
+        evidence.contains("`cargo metadata --no-deps --manifest-path "),
+        "nested: {evidence}"
+    );
+    if cfg!(unix) {
+        let quoted = format!("'{}'", manifest.display());
+        assert!(
+            evidence.contains(&format!("--manifest-path {quoted}`")),
+            "nested: {evidence}"
+        );
+    }
     Ok(())
 }

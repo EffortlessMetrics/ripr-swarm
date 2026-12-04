@@ -2085,12 +2085,18 @@ fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<Strin
             .count()
             + 1
     });
+    // Bound to the located manifest: from the selected root, a bare
+    // `cargo metadata` does not look down into a nested manifest.
+    let metadata = format!(
+        "cargo metadata --no-deps --manifest-path {}",
+        crate::agent::loop_commands::shell_arg(&manifest.to_string_lossy())
+    );
     let (location, target) = match line {
         Some(line) => (format!(" (line {line})"), "at that line"),
         None => (String::new(), "in that file"),
     };
     Some(format!(
-        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `cargo metadata --no-deps` for Cargo's own error), then run `ripr doctor` again"
+        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `{metadata}` for Cargo's own error), then run `ripr doctor` again"
     ))
 }
 
