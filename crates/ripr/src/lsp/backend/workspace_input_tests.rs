@@ -661,6 +661,8 @@ fn nested_or_sibling_ledger_and_head_paths_are_not_diagnostics_inputs() {
             .join("reports")
             .join("gap-decision-ledger.json"),
         root.join("sub").join(".git").join("HEAD"),
+        root.join(".git/worktrees/sibling/reftable/tables.list"),
+        root.join(".git/reftable/tables.list"),
         reports.join("repo-exposure.json"),
         reports.join("swarm-attempt-ledger.json"),
         reports.join("actionable-gaps.json"),

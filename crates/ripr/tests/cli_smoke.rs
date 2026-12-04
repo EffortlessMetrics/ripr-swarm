@@ -70,6 +70,9 @@ mod diff_selection;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/discarded_matches.rs"]
 mod discarded_matches;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/doctest_selected_package.rs"]
+mod doctest_selected_package;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -182,6 +185,9 @@ mod receipt_recovery_root;
 mod receipt_write_containment;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/related_test_miss.rs"]
+mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
@@ -3183,7 +3189,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
     let second_id = "probe:src_lib.rs:side_effect:3ceb2918";
     let gap_id = "gap:rust:src/lib.rs:add:call_deletion:call_deletion:v.push_x*1";
 
-    for command in ["explain", "context"] {
+    for (command, use_at) in [("explain", false), ("explain", true), ("context", true)] {
         for (selector, success_id) in [
             ("src/lib.rs:3", None),
             (gap_id, Some(first_id)),
@@ -3194,7 +3200,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
             let mut args = vec![
                 command, "--root", &root_arg, "--diff", &diff_arg, "--mode", "draft",
             ];
-            if command == "context" {
+            if use_at {
                 args.push("--at");
             }
             args.push(selector);
@@ -3250,6 +3256,55 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn finding_selector_flags_refuse_duplicates_and_typos() -> Result<(), Box<dyn std::error::Error>> {
+    for (args, expected) in [
+        (
+            &["explain", "first", "--at", "second"][..],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "second"],
+            "unknown explain argument \"second\"",
+        ),
+        (
+            &["context", "--at", "first", "--at", "second"],
+            "takes one finding selector",
+        ),
+        (
+            &["context", "--finding", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--att", "first"],
+            "unknown explain argument \"--att\". Did you mean `--at`?",
+        ),
+        (
+            &["explain", "--at", "first", "--fromm"],
+            "unknown explain argument \"--fromm\". Did you mean `--from`?",
+        ),
+        (
+            &["context", "--att", "first"],
+            "unknown context argument \"--att\". Did you mean `--at`?",
+        ),
+        (&["explain", "--at"], "missing value for --at"),
+        (&["explain", "--at", "--fromm"], "missing value for --at"),
+    ] {
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), None, args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{args:?}: {output:?}"
+        );
     }
     Ok(())
 }
@@ -6507,21 +6562,19 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
         "check waited: the hang ran to its end instead of being cut by the timeout"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("git_invocation_timeout") {
-        return Err(format!("stderr must keep the timeout prose: {stderr}"));
-    }
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
-        return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
-        ));
-    }
-    if !message.contains("1000ms") {
-        return Err(format!(
-            "the timeout must name the caller-supplied 1s deadline, got: {message}"
-        ));
+    // Every Git command stalls. A timeout on another object would otherwise
+    // satisfy the same refusal family, repair route, and one-second deadline.
+    let expected =
+        format!(" show {tree}:ripr.toml exceeded the 1000ms deadline (process terminated)");
+    for (surface, diagnostic) in [("stderr", stderr.as_ref()), ("envelope", message)] {
+        if !diagnostic.contains("git_invocation_timeout") || !diagnostic.contains(&expected) {
+            return Err(format!(
+                "{surface} must identify the timed-out candidate config read {expected:?}, got: {diagnostic}"
+            ));
+        }
     }
     ignore_remove_dir_all(&root);
     ignore_remove_dir_all(&shim_dir);
@@ -18732,6 +18785,22 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn init_agents_writes_language_appropriate_instructions() -> Result<(), String> {
+    let text = std::fs::read_to_string(workspace_root().join("docs/AGENT_QUICKSTART.md"))
+        .map_err(|e| e.to_string())?;
+    let summary = text
+        .split("\n## ")
+        .find(|section| section.lines().next() == Some("Python and TypeScript repos"))
+        .ok_or("missing preview-language summary")?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for route in [
+        "If it prints a `ripr agent repair --gap-id ...` start, run that exact command",
+        "If the start is absent or refused, use the manual loop",
+    ] {
+        assert!(summary.contains(route), "preview summary lost {route:?}");
+    }
+
     let cases: [(&str, &str, &[&str], &[&str]); 3] = [
         (
             "pyproject.toml",
