@@ -1229,7 +1229,16 @@ impl Number for u128 {{ {assignment}
                             .text
                             .contains("let mut buf: <u128 as Number>::r#Buffer =")
                 );
-                assert!(stub.fill_ins.iter().any(|line| line == "ripr: write the value `score` should return for these inputs before the predicate change"));
+                // The inputs are not written for this boundary, so the label names
+                // the condition (#16390) and then the pre-change value contract.
+                let expected = format!(
+                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                );
+                assert!(
+                    stub.fill_ins.iter().any(|line| line.as_str() == expected),
+                    "fill-ins: {:?}",
+                    stub.fill_ins
+                );
             } else {
                 assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported));
             }
@@ -1256,9 +1265,11 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
             .contains("let actual = <u128 as Number>::score(subject);")
     );
     assert!(!stub.text.contains(">::Buffer"));
+    // No input is written for this boundary: the label names the condition
+    // (#16390) and then the pre-change value contract.
     assert!(
         stub.text
-            .contains("for these inputs before the predicate change")
+            .contains("when self != 0 before the predicate change")
     );
     Ok(())
 }
