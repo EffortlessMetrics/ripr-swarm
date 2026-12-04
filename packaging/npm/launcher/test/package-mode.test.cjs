@@ -53,7 +53,7 @@ function analysisResult(results, version) {
   assert.match(refresh.snapshot.snapshot_id, /^snapshot:sha256:[a-f0-9]{64}$/);
   assert.equal(list.schema_version, "ripr-mcp-gap-list-v5");
   assert.equal(list.snapshot_id, refresh.snapshot.snapshot_id);
-  assert.ok(list.items.some((item) => item.language === "rust" && item.file === "./src/lib.rs" &&
+  assert.ok(list.items.some((item) => item.language === "rust" && item.file === "src/lib.rs" &&
     item.canonical_id === FIXTURE_GAP), "gap list must contain the fixture's changed Rust function");
   return list;
 }
