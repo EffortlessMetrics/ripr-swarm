@@ -2674,7 +2674,7 @@
           "const": true
         },
         "test_runner_cache_guidance": {
-          "description": "Present only for a TypeScript test-runner cache caveat.",
+          "description": "Present only for a TypeScript test-runner cache caveat, which only the gap-bound `--gap-id` start emits; that route's stdout is not covered by repair_start (#17044).",
           "type": "string",
           "minLength": 1
         },
