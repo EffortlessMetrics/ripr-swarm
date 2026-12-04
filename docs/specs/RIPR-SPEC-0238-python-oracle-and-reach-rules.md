@@ -295,7 +295,12 @@ one changed raise only (#12952); the general class-only table row stays weak.
    module nor the owner's own scope binds, so `str()` of the exception is its
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
-   message wrapped in text the pattern matches. One pattern that matches exactly one of the two
+   message wrapped in text the pattern matches (the owner must be a
+   module-level or class-level `def`; any other owner fails open). A wrapper
+   outside the owner (a calling function or a decorator that re-raises the
+   message with a prefix) is not read, so a pattern on that wrapped text can
+   still read as matching neither; that residual is a missed credit, never a
+   false one. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
    `str(exc.value)`, an f-string message, an exception class change and a
    matches-neither pattern under any other raised class fail open and keep

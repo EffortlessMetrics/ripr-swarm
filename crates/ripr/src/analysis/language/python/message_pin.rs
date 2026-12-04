@@ -219,32 +219,22 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
         return false;
     };
     let text = SourceText::new(source);
-    let is_owner = |stmt: &Stmt| match stmt {
-        Stmt::FunctionDef(function) => {
-            function.name.as_str() == owner.name
-                && line_for_range_start(&text, function.range) == owner.start_line
-        }
-        Stmt::AsyncFunctionDef(function) => {
-            function.name.as_str() == owner.name
-                && line_for_range_start(&text, function.range) == owner.start_line
-        }
-        _ => false,
+    // The same owner lookup as `owner_scope_leaves_unbound`, which
+    // `builtin_str_is_message` already requires: a module-level or class-level
+    // `def`.
+    let is_owner = |function: &ast::StmtFunctionDef| {
+        function.name.as_str() == owner.name
+            && line_for_range_start(&text, function.range) == owner.start_line
     };
-    let body = module.body.iter().find_map(|stmt| {
-        let found = if is_owner(stmt) {
-            Some(stmt)
-        } else if let Stmt::ClassDef(class) = stmt {
-            class.body.iter().find(|inner| is_owner(inner))
-        } else {
-            None
-        };
-        found.and_then(|stmt| match stmt {
-            Stmt::FunctionDef(function) => Some(function.body.as_slice()),
-            Stmt::AsyncFunctionDef(function) => Some(function.body.as_slice()),
+    let function = module.body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
+            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
             _ => None,
-        })
+        }),
+        _ => None,
     });
-    let Some(body) = body else {
+    let Some(body) = function.map(|function| function.body.as_slice()) else {
         return false;
     };
     let mut raises = 0_usize;

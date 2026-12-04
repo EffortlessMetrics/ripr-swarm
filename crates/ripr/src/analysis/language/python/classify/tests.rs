@@ -4809,33 +4809,37 @@ fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Resu
         "lone raise: {finding:?}"
     );
 
-    let wrapped = "def check(x):\n    try:\n        if x < 0:\n            raise ValueError(\"negative value: must be at most zero\")\n        if x > 9:\n            raise ValueError(\"too large\")\n    except ValueError as error:\n        raise ValueError(f\"check: {error}\")\n    return x\n";
-    let file = Path::new("src/subject.py");
-    let owners = extract_owners(file, wrapped);
-    let tests_text = sibling_tests(
-        "ValueError",
-        &[("check. negative value. must be at least", -1)],
-    );
-    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
-    let finding = classify_change_with_source(
-        file,
-        4,
-        &format!("    {CHECK_NEW_LINE}"),
-        Some(&format!("    {CHECK_OLD_LINE}")),
-        &owners,
-        &tests,
-        Some(wrapped),
-    )
-    .ok_or_else(|| "wrapped raise: message change must produce a finding".to_string())?;
-    assert!(
-        missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_none(),
-        "wrapped raise: {finding:?}"
-    );
-    assert_eq!(
-        finding.class,
-        ExposureClass::Exposed,
-        "wrapped raise: {finding:?}"
-    );
+    let try_wrapped = "def check(x):\n    try:\n        if x < 0:\n            raise ValueError(\"negative value: must be at most zero\")\n        if x > 9:\n            raise ValueError(\"too large\")\n    except ValueError as error:\n        raise ValueError(f\"check: {error}\")\n    return x\n";
+    let with_wrapped = "def check(x):\n    with prefixed_errors(\"check\"):\n        if x < 0:\n            raise ValueError(\"negative value: must be at most zero\")\n        if x > 9:\n            raise ValueError(\"too large\")\n    return x\n";
+    for (shape, source) in [("try", try_wrapped), ("with", with_wrapped)] {
+        let file = Path::new("src/subject.py");
+        let owners = extract_owners(file, source);
+        let tests_text = sibling_tests(
+            "ValueError",
+            &[("check. negative value. must be at least", -1)],
+        );
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+        let finding = classify_change_with_source(
+            file,
+            4,
+            &format!("    {CHECK_NEW_LINE}"),
+            Some(&format!("    {CHECK_OLD_LINE}")),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| format!("{shape}-wrapped raise: message change must produce a finding"))?;
+        assert!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_none(),
+            "{shape}-wrapped raise: {finding:?}"
+        );
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{shape}-wrapped raise: {finding:?}"
+        );
+    }
     Ok(())
 }
 
