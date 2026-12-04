@@ -2,8 +2,8 @@
 //! what the per-call reading answered (#11738).
 
 use super::{
-    FOLD_PLAN_READS, RangeTail, Value, declared_integer_range, fold_block, fold_function_value,
-    tokenize,
+    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, declared_integer_range,
+    fold_block, fold_function_value, tokenize,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo;
@@ -85,6 +85,9 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
     let masked =
         crate::analysis::extract::mask_comments_and_strings(&block.syntax().text().to_string());
     let tokens = tokenize(&masked)?;
+    if !admits_width_sensitive_reads(&tokens, fold_range) {
+        return None;
+    }
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
     fold_block(&tokens, &environment, fold_range, uniform, &declared)
 }
@@ -123,6 +126,8 @@ const BODIES: &[&str] = &[
     "fn negate(a: i32) -> i64 { -a as i64 }",
     "fn truncate(a: u32) -> u8 { a as u8 }",
     "fn chain(a: u32) -> u8 { a as u16 as u8 }",
+    "fn negate_narrow(a: i32) -> u8 { -a as u8 }",
+    "fn guarded_cast(a: i32) -> i64 { if a > 5 { a as i64 } else { 0 } }",
     "fn literal_cast(a: u32) -> u8 { 300 as u8 + a }",
     "fn broken(x: u32) -> u32 { x + }",
     "struct NotAFunction;",

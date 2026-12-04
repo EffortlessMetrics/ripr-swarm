@@ -48,7 +48,7 @@ const FIELD_PARAMETER_PREFIX: &str = "ripr_receiver_field_";
 
 /// What every parameter generated for a record parameter's field starts
 /// with; refused in an owner that already spells it, like the receiver's.
-const RECORD_PARAMETER_PREFIX: &str = "ripr_record_field_";
+pub(super) const RECORD_PARAMETER_PREFIX: &str = "ripr_record_field_";
 
 /// One record parameter the free form reads through its fields (#14840).
 #[derive(Clone, Debug, PartialEq, Eq)]

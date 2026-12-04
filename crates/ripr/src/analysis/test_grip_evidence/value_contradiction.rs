@@ -2244,7 +2244,11 @@ impl FoldPlan {
                     &block.syntax().text().to_string(),
                 );
                 suffixed_literal = has_suffixed_decimal_literal(&masked);
-                FoldPlanBlock::Tokens(tokenize(&masked)?)
+                let tokens = tokenize(&masked)?;
+                if !admits_width_sensitive_reads(&tokens, fold_range) {
+                    return None;
+                }
+                FoldPlanBlock::Tokens(tokens)
             }
         };
         Some(Self {
@@ -2686,6 +2690,49 @@ fn declared_integer_range(ty: &str) -> Option<(i128, i128)> {
         "i64" => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
         _ => None,
     }
+}
+
+/// #14840: whether a block holding a cast or a record field read may be
+/// folded. Either is read only when the block is one tail expression of
+/// names, integer literals, casts, parentheses, unary minus and `+ - * / %`
+/// under a recognized return width. Rust converts no integer implicitly, so
+/// every arithmetic result there outside a cast operand has the return type,
+/// and checking it against the return width is exact. Anywhere else (a
+/// condition, a comparison, a method argument) an intermediate may have a
+/// narrower type than the fold checks: a field's declared type is not seen,
+/// and a parameter beside a cast may differ from the return type. A block
+/// with neither keeps every reading it had.
+fn admits_width_sensitive_reads(tokens: &[Token], fold_range: Option<(i128, i128)>) -> bool {
+    let sensitive = tokens.iter().any(|token| {
+        matches!(token, Token::Ident(name)
+            if name == "as" || name.starts_with(owner_fold::RECORD_PARAMETER_PREFIX))
+    });
+    if !sensitive {
+        return true;
+    }
+    let [Token::Symbol("{"), inner @ .., Token::Symbol("}")] = tokens else {
+        return false;
+    };
+    fold_range.is_some()
+        && inner.iter().all(|token| match token {
+            Token::Int(_) => true,
+            Token::Ident(name) => !matches!(
+                name.as_str(),
+                "if" | "else"
+                    | "let"
+                    | "return"
+                    | "match"
+                    | "loop"
+                    | "while"
+                    | "for"
+                    | "true"
+                    | "false"
+                    | "break"
+                    | "continue"
+                    | "unsafe"
+            ),
+            Token::Symbol(symbol) => matches!(*symbol, "+" | "-" | "*" | "/" | "%" | "(" | ")"),
+        })
 }
 
 /// `value` reduced into `low..=high` modulo the range's size: the two's
@@ -3294,21 +3341,36 @@ impl<'a> Parser<'a> {
     /// value is held to its own type. The cast wraps
     /// to the target's width as Rust's integer `as` does.
     fn parse_cast(&mut self) -> Option<Value> {
-        let start = self.position;
-        let value = self.parse_unary()?;
-        if self.peek_ident() != Some("as") {
-            return Some(value);
+        // The operand is read at its own declared width before any result
+        // width applies: `-a as u8` negates in `a`'s type.
+        if let Some(widths) = self.widths {
+            let (negated, name_at) = match self.tokens.get(self.position) {
+                Some(Token::Symbol("-")) => (true, self.position + 1),
+                _ => (false, self.position),
+            };
+            if let (Some(Token::Ident(name)), Some(Token::Ident(next))) =
+                (self.tokens.get(name_at), self.tokens.get(name_at + 1))
+                && next == "as"
+                && let Some(&(low, high)) = widths.get(name)
+            {
+                let value = *self.environment.get(name)?;
+                let value = if negated { value.checked_neg()? } else { value };
+                self.position = name_at + 1;
+                return self.apply_casts(value, low, high);
+            }
         }
-        let Value::Int(mut value) = value else {
+        let value = self.parse_unary()?;
+        if self.peek_ident() == Some("as") {
             return None;
-        };
-        let widths = self.widths?;
-        let operand = match &self.tokens[start..self.position] {
-            [Token::Ident(name)] => name,
-            [Token::Symbol("-"), Token::Ident(name)] => name,
-            _ => return None,
-        };
-        let (mut low, mut high) = *widths.get(operand)?;
+        }
+        Some(value)
+    }
+
+    /// Apply the `as` chain at the cursor to `value`, whose type has the
+    /// range `low..=high`. Each step's operand must fit its type (a negation
+    /// of the minimum overflows), and the last target must be the width
+    /// later results are checked against.
+    fn apply_casts(&mut self, mut value: i128, mut low: i128, mut high: i128) -> Option<Value> {
         while self.peek_ident() == Some("as") {
             if !(low..=high).contains(&value) {
                 return None;

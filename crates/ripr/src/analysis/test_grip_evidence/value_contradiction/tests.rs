@@ -1049,6 +1049,10 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
         ("fn f(a: u32) -> u8 { a as u16 as u8 }", 65_836, Some(44)),
         ("fn f(a: i32) -> u8 { a as u8 }", -1, Some(255)),
         ("fn f(a: u32) -> i8 { a as i8 }", 200, Some(-56)),
+        // The negation runs in the operand's own type, then the cast wraps.
+        ("fn f(a: i32) -> u8 { -a as u8 }", 7, Some(249)),
+        ("fn f(a: i32) -> u8 { -a as u8 }", -7, Some(7)),
+        ("fn f(a: i32) -> u8 { -a as u8 }", 0, Some(0)),
     ];
     for (body, argument, expected) in folds {
         assert_eq!(
@@ -1074,6 +1078,13 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
             10,
         ),
         ("fn f(a: u32) -> bool { a as u8 + 250 > 300 }", 10),
+        // A cast beside a condition: `a + 1` there runs in `i32`, which the
+        // fold would check against the `i64` return width.
+        (
+            "fn f(a: i32) -> i64 { if a > 5 { a as i64 } else { 0 } }",
+            6,
+        ),
+        ("fn f(a: i32) -> u8 { -a as u8 }", i128::from(i32::MIN)),
         // An undeclared or unrecognized width, or a non-integer target.
         ("fn f(a: Count) -> u8 { a as u8 }", 1),
         ("fn f(a: u32) -> usize { a as usize }", 1),
@@ -1106,6 +1117,14 @@ fn a_cast_or_record_field_change_no_asserted_input_separates_is_invisible() -> R
     assert!(invisible(record, "-p.x * 1", "p.x * 1", at_zero)?);
     assert!(!invisible(record, "-p.x * 1", "p.x * 1", at_two)?);
     assert!(!invisible(record, "-p.x * 1", "p.x * 1", unspelled)?);
+    // Arithmetic whose type the fold cannot check stays unread: `a + 1` in
+    // `i32` beside an `i64` cast, and `p.x + 250` in the field's own type.
+    let guarded = "pub fn owner(a: i32) -> i64 {\n    if a > 5 { a as i64 } else { 0 }\n}";
+    let at_max = "#[test]\nfn t() {\n    assert_eq!(owner(2147483647), 2147483647);\n}";
+    assert!(!invisible(guarded, "if a + 1 > 5", "if a > 5", at_max)?);
+    let field = "pub struct P {\n    pub x: u8,\n}\n\npub fn owner(p: P) -> i32 {\n    if p.x > 5 { 1 } else { 0 }\n}";
+    let at_ten = "#[test]\nfn t() {\n    assert_eq!(owner(P { x: 10 }), 1);\n}";
+    assert!(!invisible(field, "if p.x + 250 > 5", "if p.x > 5", at_ten)?);
     Ok(())
 }
 
