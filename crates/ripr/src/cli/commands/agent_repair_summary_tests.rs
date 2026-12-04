@@ -129,9 +129,7 @@ fn repair_summary_forwards_the_receipt_owned_next_step_for_a_non_advisory_receip
 
 #[test]
 fn repair_summary_is_empty_when_the_receipt_lacks_movement() {
-    assert!(
-        repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None, None).is_empty()
-    );
+    assert!(repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None, None).is_empty());
     assert!(repair_receipt_summary_lines("not json", None, None).is_empty());
 }
 
