@@ -615,9 +615,12 @@ Exit status:
 "#;
 pub(super) const EXPLAIN_HELP: &str = r#"Print why ripr flagged a specific change.
 
-Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] <finding-id|file:line>
+Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] [--at] <finding-id|file:line>
 
 Options:
+  --at <finding-id|file:line>
+               Pass the finding selector positionally or with --at. Use one
+               finding id from `ripr check --json` or one changed `file:line`.
   --root PATH  Workspace root. Defaults to the current directory, then
                walks up to the enclosing workspace or package, or the git
                top level; `--root .` pins this directory. A member-relative
@@ -702,7 +705,7 @@ Options:
                Required. The finding to describe: an id from
                `ripr check --json`, or a changed `file:line`.
   --finding ID
-               Same as --at.
+               Same as --at. Pass the selector only once.
   --format FORMAT
                JSON presentation: json (default) or json-compact.
   --max-related-tests N
