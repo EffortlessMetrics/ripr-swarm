@@ -624,6 +624,11 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
             "f()",
         ),
         ("own-parameter-default", "a: number = a", "f()"),
+        (
+            "nested-binding-default",
+            "a: { x: number[] } = { x: [b] }, b: number = 1",
+            "f()",
+        ),
     ];
     let mut credited_wrongly = Vec::new();
     for (label, params, call) in refused {

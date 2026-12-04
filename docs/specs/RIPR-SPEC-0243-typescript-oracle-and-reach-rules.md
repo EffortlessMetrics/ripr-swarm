@@ -3658,9 +3658,10 @@ keys); do not take the next number.
   type assertions and parentheses are looked through, and an identifier
   read in its temporal dead zone is not modelled), and every earlier
   parameter binds a plain identifier with no default or a default of that
-  kind that names no binding (a destructured earlier parameter, an earlier
-  `a = boom()`, or an earlier `a = b` read before `b` is bound may throw
-  before the changed default is read), the new default
+  kind that reads no binding when evaluated (a destructured earlier
+  parameter, an earlier `a = boom()`, or an earlier `a = b` read before
+  `b` is bound may throw before the changed default is read), the new
+  default
   applies on each call read: infection reads `yes`
   (`default_applied`) instead of `infection_unknown` (`default_parameter`).
   The class stays as the ladder read it; no value is evaluated, so an exact
