@@ -157,9 +157,11 @@ fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
             found.text
         ));
     }
-    if found.class == "infection_unknown" {
+    // Default application is infection evidence only: it grants no
+    // discrimination credit, so the class stays weakly exposed.
+    if found.class != "weakly_exposed" {
         return Err(format!(
-            "omitting call must not read unknown: {}",
+            "omitting call must read weakly_exposed: {}",
             found.text
         ));
     }
@@ -169,7 +171,7 @@ fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
 #[test]
 fn a_bare_call_that_omits_the_changed_default_also_infects() -> Result<(), String> {
     let found = finding_for("omit-bare", "  f(2);")?;
-    if found.class == "infection_unknown"
+    if found.class != "weakly_exposed"
         || !found
             .text
             .contains("typescript_infection: yes (default_applied)")
@@ -278,8 +280,5 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
         (1, OLD_LINE),
         "f",
     )?;
-    if found.text.contains("default_applied") {
-        return Err(format!("a mixed test must not infect: {}", found.text));
-    }
-    Ok(())
+    assert_unknown(&found, "alias-mixed")
 }
