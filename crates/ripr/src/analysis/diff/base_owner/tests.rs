@@ -1256,6 +1256,13 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     assert!(serial.retargeted && serial.binds_sysroot, "fixture premise");
     assert!(!serial.gated.is_empty() && !serial.macro_scopes.is_empty());
     assert!(!serial.gated_files.is_empty() && !serial.concat_shadowed.is_empty());
+    // Fields from several files at once, so a field the merge dropped would
+    // fail here even though serial and parallel share the merge.
+    for name in ["plain", "gated", "moved", "inner", "f1", "f2", "f3"] {
+        assert!(serial.declared.contains(name), "declared {name}");
+    }
+    assert!(serial.modules.contains("inline") && serial.modules.contains("f3"));
+    assert!(!serial.retarget_targets.is_empty() || serial.retarget_opaque);
     assert_eq!(serial, parallel);
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
