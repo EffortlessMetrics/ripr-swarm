@@ -4851,22 +4851,72 @@ fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -
     // a pattern that matches neither raw message tell the edit apart. The
     // control without the rebinding stays weak, so the rebinding is what keeps
     // the credit.
-    let header = "import unittest\nimport src.subject as subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return \"tag: \" + super().__str__()\n\nclass T(unittest.TestCase):\n    def test_negative(self):\n        self.assertRaises(ValueError, lambda: check(-1))\n\n    def test_tagged(self):\n";
+    let imports = "import unittest\nfrom unittest.mock import patch\nimport src.subject as subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return \"tag: \" + super().__str__()\n\n";
+    let class_head = "class T(unittest.TestCase):\n    def test_negative(self):\n        self.assertRaises(ValueError, lambda: check(-1))\n\n";
+    let setup = "    def setUp(self):\n        subject.ValueError = TaggedError\n\n";
+    let test_head = "    def test_tagged(self):\n";
+    let patched_head =
+        "    @patch(\"src.subject.ValueError\", TaggedError)\n    def test_tagged(self):\n";
     let assertion = "        self.assertRaisesRegex(ValueError, \"tag: negative value: must be at most\", lambda: check(-1))\n";
-    for (rebinding, class) in [
-        ("", ExposureClass::WeaklyExposed),
+    let module_level = "subject.ValueError = TaggedError\n\n";
+    let in_body = "        subject.ValueError = TaggedError\n";
+    let by_setattr = "        setattr(subject, \"ValueError\", TaggedError)\n";
+    let by_keyword =
+        "        with patch.multiple(subject, ValueError=TaggedError):\n            pass\n";
+    for (shape, tests, class) in [
         (
-            "        subject.ValueError = TaggedError\n",
+            "no rebinding",
+            format!("{imports}{class_head}{test_head}{assertion}"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "module level",
+            format!("{imports}{module_level}{class_head}{test_head}{assertion}"),
             ExposureClass::Exposed,
         ),
         (
-            "        setattr(subject, \"ValueError\", TaggedError)\n",
+            "setUp",
+            format!("{imports}{class_head}{setup}{test_head}{assertion}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "test body",
+            format!("{imports}{class_head}{test_head}{in_body}{assertion}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "setattr",
+            format!("{imports}{class_head}{test_head}{by_setattr}{assertion}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "patch decorator",
+            format!("{imports}{class_head}{patched_head}{assertion}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "keyword",
+            format!("{imports}{class_head}{test_head}{by_keyword}{assertion}"),
             ExposureClass::Exposed,
         ),
     ] {
-        let tests = format!("{header}{rebinding}{assertion}");
         let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
-        assert_eq!(finding.class, class, "{tests}: {finding:?}");
+        let message_gap =
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"");
+        if class == ExposureClass::WeaklyExposed {
+            assert_eq!(finding.class, class, "{shape}: {tests}: {finding:?}");
+            assert!(message_gap.is_some(), "{shape}: {finding:?}");
+        } else {
+            // The rebinding keeps the message credit. A module-level
+            // statement may also make another rule decline to classify, so
+            // only the message gap's absence is pinned there.
+            assert!(message_gap.is_none(), "{shape}: {tests}: {finding:?}");
+            assert_ne!(
+                finding.class,
+                ExposureClass::WeaklyExposed,
+                "{shape}: {tests}: {finding:?}"
+            );
+        }
     }
     Ok(())
 }

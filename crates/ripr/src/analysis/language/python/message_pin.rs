@@ -206,33 +206,50 @@ fn builtin_str_is_message(
         && owner_scope_leaves_unbound(Some(source), owner, &[exception])
 }
 
-/// Whether any related test (its body or a fixture it requests) may rebind
-/// `exception` where the owner looks it up: an attribute spelling such as
-/// `subject.ValueError = Tagged` or `builtins.ValueError`, or the name as a
-/// string, as `setattr` / `monkeypatch.setattr` / `patch("mod.ValueError")`
-/// spell it. A rebound class may give `str()` other text than the message, so
-/// a pattern matching neither raw message can still tell the edit apart
-/// (#16972 review). Rebinding in `setUp` or at the test module's top level is
-/// not read here; that residual is a missed credit, never a false one.
+/// Whether any related test may rebind `exception` where the owner looks it
+/// up. The test's file assigning the attribute anywhere (top level, `setUp`,
+/// the body: `subject.ValueError = Tagged`), or naming a dynamic namespace
+/// writer (`setattr`, `sys.modules`), comes from the shared rebinding facts
+/// ([`PythonTestRebinding::assigns_attribute`]). The test body and its
+/// requested fixtures are also read for the name after a `.` or as a string
+/// (`monkeypatch.setattr(subject, "ValueError", ...)`,
+/// `patch("mod.ValueError")`). A rebound class may give `str()` other text
+/// than the message, so a pattern matching neither raw message can still tell
+/// the edit apart (#16972 review).
+///
+/// [`PythonTestRebinding::assigns_attribute`]: super::module_constants::PythonTestRebinding::assigns_attribute
 fn related_tests_may_rebind(
     related_candidates: &[PythonRelatedCandidate<'_>],
     exception: &str,
 ) -> bool {
     related_candidates.iter().any(|candidate| {
-        std::iter::once(candidate.test.body_text.as_str())
-            .chain(
-                candidate
-                    .test
-                    .fixture_defs
-                    .iter()
-                    .map(|def| def.body_text.as_str()),
-            )
-            .any(|text| text_may_rebind(text, exception))
+        candidate
+            .test
+            .constant_rebinding
+            .assigns_attribute(exception)
+            // `@patch("mod.ValueError", ...)` / `@patch.object(...)`: only
+            // the decorator's name is kept, so any patch decorator fails open.
+            || candidate
+                .test
+                .decorators
+                .iter()
+                .any(|decorator| decorator.split('.').any(|part| part == "patch"))
+            || std::iter::once(candidate.test.body_text.as_str())
+                .chain(
+                    candidate
+                        .test
+                        .fixture_defs
+                        .iter()
+                        .map(|def| def.body_text.as_str()),
+                )
+                .any(|text| text_may_rebind(text, exception))
     })
 }
 
-/// Whether `text` spells `exception` after a `.` or inside a string literal
-/// (`"ValueError"`, `'mod.ValueError'`), each as a whole name.
+/// Whether `text` spells `exception` after a `.`, as a whole string literal
+/// or the dotted tail of one (`"ValueError"`, `'mod.ValueError'`), or as a
+/// keyword argument (`patch.multiple(subject, ValueError=Tagged)`), each as a
+/// whole name.
 fn text_may_rebind(text: &str, exception: &str) -> bool {
     let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
     text.match_indices(exception).any(|(start, _)| {
@@ -241,9 +258,12 @@ fn text_may_rebind(text: &str, exception: &str) -> bool {
         if after.is_some_and(is_name) {
             return false;
         }
+        let rest = text[start + exception.len()..].trim_start();
+        let keyword = rest.starts_with('=') && !rest.starts_with("==");
         match before {
             Some('.') => true,
             Some('"' | '\'') => matches!(after, Some('"' | '\'')),
+            Some('(' | ',' | ' ') => keyword,
             _ => false,
         }
     })

@@ -297,11 +297,17 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a
    module-level or class-level `def`; any other owner fails open), and only
-   when no related test body or requested fixture spells the class after a
-   `.` or as a string (`subject.ValueError = Tagged`, `setattr(subject,
-   "ValueError", ...)`, `patch("mod.ValueError")`), since a rebound class can
-   give `str()` other text. Rebinding in `setUp` or at the test module's top
-   level is not read. A wrapper
+   when no related test may rebind the class, since a rebound class can give
+   `str()` other text: its file assigns that attribute anywhere (top level,
+   `setUp` or the test, `subject.ValueError = Tagged`) or names a dynamic
+   namespace writer (`setattr`, `sys.modules`); the test carries a `patch`
+   decorator; or its body or a requested fixture spells the class after a
+   `.`, as a whole string literal or its dotted tail
+   (`monkeypatch.setattr(subject, "ValueError", ...)`,
+   `patch("mod.ValueError")`) or as a keyword argument
+   (`patch.multiple(subject, ValueError=...)`). An autouse or `conftest.py`
+   fixture the test does not request, a class decorator and a computed name
+   are not read. A wrapper
    outside the owner (a calling function or a decorator that re-raises the
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual is a missed credit, never a
