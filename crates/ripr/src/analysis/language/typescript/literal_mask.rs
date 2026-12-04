@@ -172,9 +172,12 @@ const PLAN_MEMO_TEXT_BUDGET: usize = 16 * 1024 * 1024;
 /// Fixed bytes charged per memo entry (String, Vec, set, `Arc` and hash slot).
 const PLAN_MEMO_ENTRY_OVERHEAD: usize = 160;
 
+/// Memoized plans of one source type, keyed by exact text.
+type PlansByText = HashMap<String, Arc<Option<Plan>>>;
+
 #[derive(Default)]
 struct PlanMemo {
-    by_source_type: Vec<(Option<SourceType>, HashMap<String, Arc<Option<Plan>>>)>,
+    by_source_type: Vec<(Option<SourceType>, PlansByText)>,
     charged_bytes: usize,
 }
 
