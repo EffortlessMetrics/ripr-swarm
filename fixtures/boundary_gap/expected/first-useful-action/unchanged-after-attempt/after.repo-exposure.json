@@ -20,7 +20,7 @@
       "worktree": "dirty"
     },
     "canonicalization": "raw_json_placeholder_v1",
-    "content_sha256": "sha256:b2374d66ff1968318eb1688a0810c881d9f88f707b2ed11713962a7a4cd41367",
+    "content_sha256": "sha256:6cf237b01b0cd510eb0607a5e21187aa13355341c6a86e9930503fbbe37c23dd",
     "kind": "repo_exposure",
     "producer": {
       "tool": "ripr",
@@ -960,7 +960,7 @@
       "analyzed_production_files": [
         "src/lib.rs"
       ],
-      "cache_schema_version": "1.234",
+      "cache_schema_version": "1.239",
       "files_content_hash": "16ab297ea99e68bf",
       "scope": "rust_workspace"
     },

@@ -764,6 +764,10 @@ The following report commands are advisory and do not independently block a
 merge: `cargo xtask pr-triage-report`, `cargo xtask metrics`,
 `cargo xtask check-pr-shape`, and `cargo xtask module-health`.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 ```bash
 cargo xtask shape
 cargo xtask fix-pr
@@ -775,7 +779,6 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -786,7 +789,7 @@ cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy
 cargo xtask check-covered-by
-cargo xtask check-executable-files
+cargo policy check-executable-files # run from the workspace root
 cargo xtask check-workflows
 cargo xtask check-spec-format
 cargo xtask check-fixture-contracts

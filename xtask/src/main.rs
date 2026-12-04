@@ -625,7 +625,7 @@ fn ci_fast_with_envs(envs: &[(&str, &str)]) -> Result<(), String> {
 }
 
 /// The `cargo xtask` gate commands `precommit()` runs, in run order (the
-/// leading `cargo fmt --check` is not an xtask command and stays out). The
+/// leading bounded rustfmt check runs internally and stays out). The
 /// command-catalog CI drift check expands an enforced `cargo xtask precommit`
 /// workflow invocation into these gates (issue #2258), so the routed-rust
 /// lanes can invoke the shared table once instead of enumerating each gate.
@@ -934,7 +934,7 @@ fn check_fast_in(repository_root: &Path) -> Result<(), String> {
     }
 
     let body = format!(
-        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: not run by check-fast (neither workspace nor impacted-package tests); an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
+        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: see Ran for targeted contract cases. Workspace and impacted-package suites are outside this command; an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
         selection.diagnostic(),
         ran.iter()
             .map(|g| format!("- {g}"))
@@ -966,6 +966,13 @@ fn check_fast_gates(
     child_diagnostics: &mut Vec<run::CommandDiagnostic>,
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
+    if check_fast_cli::selects_docs_history(changed) {
+        check_fast_cli::docs_history(child_diagnostics)?;
+        ran.push(check_fast_cli::DOCS_GATE);
+    } else {
+        skipped
+            .push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
+    }
     // Always run: these are cheap and catch cross-cutting drift.
     workspace_format::run(workspace_format::FormatStep {
         check: true,
@@ -990,10 +997,10 @@ fn check_fast_gates(
     // #8631: keep the existing cross-file help/parser validator in the
     // focused path, before the broader compilation-bearing Rust gates.
     if categories.cli_help {
-        check_fast_cli::run(child_diagnostics)?;
-        ran.push(check_fast_cli::GATE);
+        check_fast_cli::cli_help(child_diagnostics)?;
+        ran.push(check_fast_cli::CLI_GATE);
     } else {
-        skipped.push(check_fast_cli::GATE);
+        skipped.push(check_fast_cli::CLI_GATE);
     }
 
     // Conditional gates based on changed file categories.
@@ -6000,7 +6007,7 @@ fn receipts_report_markdown(
 }
 
 fn precommit_report_body() -> String {
-    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
+    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- Workspace formatting checked in bounded `rustfmt --check` batches.\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
 }
 
 /// Compose the check-pr report for either terminal state (#3036). One
@@ -7320,6 +7327,16 @@ fn validate_trace_behavior(
         }
     };
 
+    if let Some(spec) = behavior.spec.as_deref().filter(|_| spec_status.is_some()) {
+        validate_semantic_intent(
+            behavior,
+            id,
+            &read_text_lossy(Path::new(spec))?,
+            violations,
+            advisories,
+        );
+    }
+
     validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
     validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
     validate_trace_paths(id, "code", &behavior.code, violations, advisories);
@@ -7357,12 +7374,144 @@ fn validate_trace_behavior(
     Ok(())
 }
 
-fn has_explicit_planned_test_mapping(text: &str) -> bool {
-    let mut in_mapping = false;
-    let mut planned_list = false;
+/// Match registration rows to the declared controls in the spec's acceptance section.
+/// The stable identity is the behavior ID plus the HTML anchor, independent of its path.
+fn validate_semantic_intent(
+    behavior: &TraceBehavior,
+    id: &str,
+    spec: &str,
+    violations: &mut Vec<String>,
+    advisories: &mut Vec<String>,
+) {
+    // Pilot membership is independent of authored anchors: removing every anchor
+    // and mapping must not silently return a migrated spec to legacy validation.
+    let pilot = matches!(id, "RIPR-SPEC-0395" | "RIPR-SPEC-0397");
+    if !pilot
+        && !spec.contains("<a id=\"intent-")
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+    let mut expected = BTreeSet::new();
+    let mut preceding_anchor = false;
+    for line in visible_spec_lines(spec)
+        .skip_while(|line| line.trim_end() != "## Acceptance Examples")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter(|line| !line.trim().is_empty())
+    {
+        // Up to three leading spaces are allowed on Markdown list markers and
+        // ATX headings. Four spaces (or a leading tab) can introduce code.
+        let start = line.trim_start_matches(' ');
+        if line.len() - start.len() > 3 || start.starts_with('\t') {
+            preceding_anchor = false;
+            continue;
+        }
+        let list_item = acceptance_list_item(start);
+        let example = list_item.unwrap_or(start);
+        let marker = example
+            .strip_prefix("<a id=\"")
+            .and_then(|tail| tail.split_once("\"></a>"))
+            .filter(|(anchor, _)| anchor.starts_with("intent-"));
+        if pilot
+            && ((list_item.is_some() && marker.is_none())
+                || (start.starts_with("### ") && !preceding_anchor))
+        {
+            violations.push(format!(
+                "{id} acceptance example is missing its semantic anchor: {line}"
+            ));
+        }
+        preceding_anchor =
+            list_item.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
+        if let Some((anchor, _)) = marker
+            && !expected.insert(anchor.to_owned())
+        {
+            violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
+        }
+    }
+    if !pilot
+        && expected.is_empty()
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+
+    if expected.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration has no acceptance anchors"
+        ));
+    }
+    let mut registered = BTreeSet::new();
+    let mut planned_rows = Vec::new();
+    for row in &behavior.semantic_intent {
+        let (anchor, state) = row.split_once(' ').unwrap_or((row, ""));
+        if !expected.contains(anchor) {
+            violations.push(format!("{id} stale semantic intent {anchor}"));
+        }
+        if !registered.insert(anchor) {
+            violations.push(format!("{id} duplicate semantic intent {anchor}"));
+        }
+        let intended = if anchor.starts_with("intent-non-claim-") {
+            "not_proven"
+        } else if anchor.starts_with("intent-not-applicable-") {
+            "not_applicable"
+        } else if anchor.starts_with("intent-positive-") || anchor.starts_with("intent-negative-") {
+            "planned_fixture"
+        } else {
+            violations.push(format!("{id} invalid semantic control {anchor}"));
+            continue;
+        };
+        if state != intended {
+            violations.push(format!("{id} {anchor}: expected {intended}, found {state}"));
+        } else {
+            planned_rows.push(format!("{id} #{anchor} {state}"));
+        }
+    }
+    planned_rows.sort();
+    advisories.extend(planned_rows);
+    for anchor in expected
+        .iter()
+        .filter(|anchor| !registered.contains(anchor.as_str()))
+    {
+        violations.push(format!("{id} missing semantic intent {anchor}"));
+    }
+    if !behavior.fixtures.is_empty() || !behavior.code.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration cannot claim implemented fixtures or code"
+        ));
+    }
+    let tests: BTreeSet<_> = behavior.tests.iter().collect();
+    let format_only: BTreeSet<_> = behavior.spec_format_only.iter().collect();
+    if tests != format_only {
+        violations.push(format!(
+            "{id} spec-only tests must be explicitly classified spec_format_only"
+        ));
+    }
+    for reference in format_only {
+        advisories.push(format!("{id} {reference} spec_format_only"));
+    }
+}
+
+fn acceptance_list_item(line: &str) -> Option<&str> {
+    let rest = if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        rest
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        line[digits..].strip_prefix(['.', ')'])?
+    };
+    rest.starts_with([' ', '\t'])
+        .then(|| rest.trim_start_matches([' ', '\t']))
+}
+
+fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
-    for line in text.lines() {
+    text.lines().filter_map(move |line| {
         let fence_text = line.trim_start_matches(' ');
         let fence_indent = line.len() - fence_text.len();
         if let Some((delimiter, length)) = fence {
@@ -7375,7 +7524,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
             {
                 fence = None;
             }
-            continue;
+            return None;
         }
         if !comment
             && fence_indent <= 3
@@ -7390,7 +7539,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 delimiter,
                 fence_text.chars().take_while(|ch| *ch == delimiter).count(),
             ));
-            continue;
+            return None;
         }
         let mut visible = String::new();
         let mut remainder = line;
@@ -7410,6 +7559,14 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 break;
             }
         }
+        Some(visible)
+    })
+}
+
+fn has_explicit_planned_test_mapping(text: &str) -> bool {
+    let mut in_mapping = false;
+    let mut planned_list = false;
+    for visible in visible_spec_lines(text) {
         let trimmed = visible.trim();
         if trimmed.is_empty() {
             continue;
@@ -7716,6 +7873,8 @@ fn load_traceability_behaviors(
         base.code.extend(extend.code);
         base.outputs.extend(extend.outputs);
         base.metrics.extend(extend.metrics);
+        base.semantic_intent.extend(extend.semantic_intent);
+        base.spec_format_only.extend(extend.spec_format_only);
     }
     Ok((merged, violations))
 }
@@ -7857,6 +8016,8 @@ fn assign_trace_array(
         "code" => behavior.code = values,
         "outputs" => behavior.outputs = values,
         "metrics" => behavior.metrics = values,
+        "semantic_intent" => behavior.semantic_intent = values,
+        "spec_format_only" => behavior.spec_format_only = values,
         _ => violations.push(format!(
             "traceability line {line_number} uses unsupported array field `{key}`"
         )),
@@ -22981,6 +23142,14 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
+    ) {
+        return Some(
+            "#13906: runner-provided stdlib Python freezes the existing native CLI and validates current source, Cargo artifact identity and private bytes for closed guide-help probes without another Cargo producer. The Rust-owned ripr_help_process_contract target executes the isolated Git/Cargo controls; package and portable proof retain normal Cargo.",
         );
     }
     if matches!(
