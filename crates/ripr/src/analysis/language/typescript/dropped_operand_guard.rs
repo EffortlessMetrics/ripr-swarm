@@ -33,7 +33,7 @@ impl DroppedBooleanOperand {
             ("disjunct", "the other operands are false and it is true")
         };
         format!(
-            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result.",
+            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression of literals, parameters, arithmetic, comparisons and boolean operators, so other cases still read `weakly_exposed`.",
             self.operator, self.operand, self.operand
         )
     }
@@ -57,39 +57,51 @@ pub(crate) fn ts_dropped_boolean_operand(
     };
     let long_chars: Vec<char> = long.chars().collect();
     let short_chars: Vec<char> = short.chars().collect();
+    let removed_len = long_chars.len() - short_chars.len();
+    if removed_len == 0 {
+        return None;
+    }
     let prefix = long_chars
         .iter()
         .zip(&short_chars)
         .take_while(|(a, b)| a == b)
         .count();
-    let suffix = long_chars[prefix..]
+    let suffix = long_chars
         .iter()
         .rev()
-        .zip(short_chars[prefix..].iter().rev())
+        .zip(short_chars.iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    if prefix + suffix != short_chars.len() {
+    // Every split `long = short[..at] + removed + short[at..]` is a candidate:
+    // a dropped operand that shares text with its neighbour (`x > 0 && x < 10`
+    // against `x < 10`, `user && user.admin` against `user.admin`) only lines
+    // up with `&& operand` / `operand &&` at one of them, not at the greedy
+    // longest prefix.
+    let first = short_chars.len().saturating_sub(suffix);
+    if first > prefix {
         return None;
     }
-    let before: String = long_chars[..prefix].iter().collect();
-    let removed: String = long_chars[prefix..long_chars.len() - suffix]
-        .iter()
-        .collect();
-    let after: String = long_chars[long_chars.len() - suffix..].iter().collect();
-    // The removed span must not cut a literal or comment: masking the whole
-    // long line and the span alone must agree on the span's characters.
     let masked_long: Vec<char> = ts_mask_literals_and_comments(long).chars().collect();
-    if masked_long.len() != long_chars.len()
-        || masked_long[prefix..long_chars.len() - suffix]
-            .iter()
-            .collect::<String>()
-            != ts_mask_literals_and_comments(&removed)
-    {
+    if masked_long.len() != long_chars.len() {
         return None;
     }
-    trailing_operand(&before, &removed, &after)
-        .or_else(|| leading_operand(&before, &removed, &after))
-        .filter(|found| names_something(&found.operand))
+    (first..=prefix).find_map(|at| {
+        let end = at + removed_len;
+        let before: String = long_chars[..at].iter().collect();
+        let removed: String = long_chars[at..end].iter().collect();
+        let after: String = long_chars[end..].iter().collect();
+        // The removed span must not cut a literal or comment: masking the
+        // whole long line and the span alone must agree on the span's
+        // characters.
+        if masked_long[at..end].iter().collect::<String>()
+            != ts_mask_literals_and_comments(&removed)
+        {
+            return None;
+        }
+        trailing_operand(&before, &removed, &after)
+            .or_else(|| leading_operand(&before, &removed, &after))
+            .filter(|found| names_something(&found.operand))
+    })
 }
 
 /// `left && operand` with ` && operand` removed.
@@ -150,6 +162,11 @@ fn is_single_operand(operand: &str) -> bool {
                 depth = outer;
             }
             _ if depth > 0 => {}
+            // `?.` chains a member; `?.5` is a conditional on a number.
+            '?' if next == Some('.')
+                && !masked
+                    .get(index + 2)
+                    .is_some_and(|after| after.is_ascii_digit()) => {}
             '?' | ':' | ',' | ';' => return false,
             '&' if next == Some('&') => return false,
             '|' if next == Some('|') => return false,

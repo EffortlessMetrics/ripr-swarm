@@ -31,6 +31,27 @@ fn dropped_boolean_operand_reads_both_directions_and_positions() {
         ("if (a && b) {", "if (a) {", Some(("&&", "b"))),
         ("return f(a && b);", "return f(a);", Some(("&&", "b"))),
         ("return !(a && b);", "return !(b);", Some(("&&", "a"))),
+        // A dropped operand that shares text with its neighbour.
+        (
+            "return x > 0 && x < 10;",
+            "return x < 10;",
+            Some(("&&", "x > 0")),
+        ),
+        (
+            "return user && user.admin;",
+            "return user.admin;",
+            Some(("&&", "user")),
+        ),
+        (
+            "return v != null && v.length > 0;",
+            "return v.length > 0;",
+            Some(("&&", "v != null")),
+        ),
+        ("return x.ok && x;", "return x;", Some(("&&", "x.ok"))),
+        // Optional chaining is a member read, not a conditional.
+        ("return a && b?.c;", "return a;", Some(("&&", "b?.c"))),
+        ("return a?.b && c;", "return c;", Some(("&&", "a?.b"))),
+        ("return a && b?.5:1;", "return a;", None),
         // Literal operands are the same for every input.
         ("return a && true;", "return a;", None),
         ("return a || 'x';", "return a;", None),

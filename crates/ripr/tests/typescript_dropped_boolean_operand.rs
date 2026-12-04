@@ -247,3 +247,25 @@ fn a_dropped_disjunct_keeps_credit_only_with_a_deciding_literal_input() -> Resul
         ],
     )
 }
+
+#[test]
+fn a_dropped_operand_sharing_text_with_its_neighbour_is_read() -> Result<(), String> {
+    // `on && only` against `only`: the dropped conjunct and the kept one
+    // share the `on` text, so the change only lines up with `operand && `
+    // at a split shorter than the longest common prefix.
+    assert_rows(
+        "ok",
+        "export function ok(on: boolean, only: boolean): boolean {\n  return only;\n}\n",
+        (2, "  return on && only;"),
+        "only adds or drops the `&&` conjunct `on`",
+        &[
+            // `ok(false, true)` is false before and true after.
+            ("deciding", &[("ok(false, true)", "false")], "exposed"),
+            (
+                "undecided",
+                &[("ok(true, true)", "true"), ("ok(true, false)", "false")],
+                "weakly_exposed",
+            ),
+        ],
+    )
+}

@@ -23,7 +23,10 @@ Start here:
   Missing check: The change to `isTyped` only adds or drops the `&&` conjunct `!(p instanceof
     DataView)`, and no related test is shown to pass an input on which it decides the result (where
     the other operands are true and it is false); an exact assertion on any other input passes on
-    both versions. Add a case whose input makes `!(p instanceof DataView)` decide the result
+    both versions. Add a case whose input makes `!(p instanceof DataView)` decide the result. The
+    credit is only read from owner calls with literal arguments on a returned expression of
+    literals, parameters, arithmetic, comparisons and boolean operators, so other cases still read
+    `weakly_exposed`
   Related test: tests/is.test.ts:4 typed
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; exercise the changed branch with an input that flips it. No

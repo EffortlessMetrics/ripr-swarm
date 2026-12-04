@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::the_issue_shape_reads_weak_in_both_directions",
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_conjunct_keeps_credit_only_with_a_deciding_literal_input",
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_disjunct_keeps_credit_only_with_a_deciding_literal_input",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_operand_sharing_text_with_its_neighbour_is_read",
 ]
 fixtures = [
   "fixtures/typescript_vitest_dropped_conjunct_undecided",
