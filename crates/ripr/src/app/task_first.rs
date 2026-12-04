@@ -3243,9 +3243,12 @@ fn gap_bound_route(
     }
     let uncommitted_files =
         uncommitted_production_files(&output.root, &record).map_err(|_error| {
-            GapRouteUnavailable {
-                reason: "could not validate the prerequisites for the repair start",
-            }
+            super::navigation::RepairRouteRefusal::unreadable_premise(
+                &output.root,
+                GapRouteUnavailable {
+                    reason: "could not validate the prerequisites for the repair start",
+                },
+            )
         })?;
     let repair_base = if uncommitted_files.is_empty() {
         base
@@ -3688,9 +3691,12 @@ fn repair_route_lookup(
     let Ok(uncommitted_files) =
         seam_start_uncommitted_files(root, uncommitted_target.as_deref(), entry)
     else {
-        return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
-            reason: "could not validate the prerequisites for the repair start",
-        });
+        return CheckRepairRoute::Refused(RepairRouteRefusal::unreadable_premise(
+            root,
+            RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "could not validate the prerequisites for the repair start",
+            },
+        ));
     };
     if let Some(reason) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable { reason });
