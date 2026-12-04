@@ -1142,6 +1142,9 @@ pub(crate) struct TypeScriptAssertion {
     pub(crate) error_payload: Option<TypeScriptErrorPayload>,
     /// The `expect(<expr>)` argument as source text (RIPR-SPEC-0085 §PR5).
     pub(crate) observed_expression: Option<String>,
+    /// Byte offset of the selected actual argument in the original test file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_start: Option<u32>,
     /// The matcher argument as source text when it is a concrete literal
     /// (RIPR-SPEC-0085 §PR5). `None` for dynamic/non-literal arguments.
     pub(crate) expected_value_or_variant: Option<String>,

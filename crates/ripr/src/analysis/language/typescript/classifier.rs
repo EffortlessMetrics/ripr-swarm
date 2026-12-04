@@ -9694,6 +9694,7 @@ pub(crate) fn classify_change_with_alias_state(
         owners,
         &context,
         all_tests,
+        None,
         workspace_root,
         reexport_index,
         alias_map,
@@ -10007,6 +10008,7 @@ pub(crate) fn classify_resolved_owner(
     owners: &[TypeScriptOwner],
     context: &OwnerLineContext<'_>,
     all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
     workspace_root: Option<&Path>,
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
@@ -10279,6 +10281,8 @@ pub(crate) fn classify_resolved_owner(
     // redundant evidence.
     let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
         owner,
+        reexport_index,
+        sources,
         alias_map,
         workspace_root,
         &probe_shape.family,

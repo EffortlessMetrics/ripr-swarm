@@ -240,6 +240,43 @@ fn single_evidence_line<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f st
     Some(first)
 }
 
+fn typescript_owner_name(finding: &Finding) -> Option<&str> {
+    finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|sym| sym.0.rsplit("::").next())
+        .or_else(|| evidence_value(finding, "owner: "))
+}
+
+fn repair_callable(finding: &Finding) -> Option<&str> {
+    let mut aliases = finding
+        .evidence
+        .iter()
+        .filter_map(|line| line.strip_prefix("typescript_repair_callable: "));
+    let alias = aliases.next();
+    if aliases.next().is_some() {
+        return None;
+    }
+    alias.or_else(|| typescript_owner_name(finding))
+}
+
+/// The proof is retained in persisted findings. Its callable and original
+/// oracle are also the public owner (or alias) and oracle evidence fields.
+pub(super) fn selected_call_witness(finding: &Finding) -> Option<&str> {
+    let line = single_evidence_line(finding, "typescript_repair_witness: ")?;
+    let (target, expression) = line
+        .strip_prefix("typescript_repair_witness: ")?
+        .split_once(" = ")?;
+    (Some(target) == repair_callable(finding)
+        && Some(expression) == single_evidence_value(finding, "typescript_oracle_observed: "))
+    .then_some(line)
+}
+
+fn single_evidence_value<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f str> {
+    single_evidence_line(finding, prefix)?.strip_prefix(prefix)
+}
+
 impl TargetAssertionShape {
     fn shape(&self) -> &str {
         match self {
@@ -758,10 +795,11 @@ fn call_callee_is_owner(callee: &str, owner_name: Option<&str>) -> bool {
     let Some(owner) = owner_name.map(str::trim).filter(|o| !o.is_empty()) else {
         return false;
     };
-    callee
-        .rsplit('.')
-        .next()
-        .is_some_and(|short| short == owner)
+    callee == owner
+        || callee
+            .rsplit('.')
+            .next()
+            .is_some_and(|short| short == owner)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1498,15 +1536,28 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .missing_discriminators
         .first()
         .map(|d| d.value.clone());
-    let owner_name = finding
-        .probe
-        .owner
-        .as_ref()
-        .and_then(|sym| sym.0.rsplit("::").next())
-        .or_else(|| evidence_value(finding, "owner: "))
-        .map(ToString::to_string);
-    let callable =
-        evidence_value(finding, "typescript_repair_callable: ").or(owner_name.as_deref());
+    let owner_name = typescript_owner_name(finding).map(str::to_owned);
+    let callable = repair_callable(finding);
+    let original = single_evidence_value(finding, "typescript_oracle_observed: ")?;
+    let witnessed = selected_call_witness(finding).is_some();
+    let observed = match single_evidence_value(finding, "typescript_repair_observed_call: ") {
+        Some(projected) => {
+            let call = parse_static_call_expression(projected)?;
+            if !witnessed || Some(call.callee.as_str()) != callable {
+                return None;
+            }
+            projected
+        }
+        None => {
+            if witnessed
+                && parse_static_call_expression(original)
+                    .is_some_and(|call| Some(call.callee.as_str()) != callable)
+            {
+                return None;
+            }
+            original
+        }
+    };
     let route_kind = typescript_route_kind_for(&finding.probe.family);
     // Target shape + static reachability of the observed call input against
     // the named discriminator boundary (#4105): a packet must not present a
@@ -1515,16 +1566,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // assertion.
     let boundary_input = typescript_boundary_input_fact(finding);
     let boundary_parameters = typescript_boundary_parameters_fact(finding);
-    let target_shape = evidence_value(finding, "typescript_oracle_observed: ").map(|observed| {
-        typescript_target_assertion_shape_with_boundary_facts(
-            &finding.probe.family,
-            observed,
-            missing_discriminator.as_deref(),
-            callable,
-            boundary_input.as_ref(),
-            boundary_parameters.as_ref(),
-        )
-    });
+    let target_shape = typescript_target_assertion_shape_with_boundary_facts(
+        &finding.probe.family,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+        boundary_input.as_ref(),
+        boundary_parameters.as_ref(),
+    );
     // #7514: a strong assertion rejected by the effect observation guard has
     // no confirmed static link to the effect. Do not offer its borrowed shape
     // as a ready repair. Keep weaker-oracle strengthening and
@@ -1550,20 +1599,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let assertion_shape = if bare_variant_shape.is_some() {
         bare_variant_shape.filter(|_| !unconfirmed_effect)
     } else {
-        target_shape
-            .as_ref()
-            .filter(|_| !unconfirmed_effect)
-            .map(|shape| shape.shape().to_string())
+        (!unconfirmed_effect).then(|| target_shape.shape().to_string())
     };
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
         "Stop if the verification command cannot run from this workspace.".to_string(),
     ];
-    if let Some(boundary_stop) = target_shape
-        .as_ref()
-        .and_then(TargetAssertionShape::boundary_stop_condition)
-    {
+    if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
     }
     if bare_variant.is_some() {
@@ -1619,10 +1662,19 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape
-            .as_ref()
-            .and_then(TargetAssertionShape::packet_ineligibility_reason)
+        target_shape.packet_ineligibility_reason()
     };
+    // A value-only assertion such as expect(result) introduces no callable.
+    // Any eligible route that does introduce or borrow a call must carry the
+    // declaration proof for this precise oracle and callable.
+    if target_ineligibility.is_none()
+        && !witnessed
+        && !(is_plain_identifier(original)
+            && finding.probe.family != ProbeFamily::ErrorPath
+            && matches!(target_shape, TargetAssertionShape::Observed { .. }))
+    {
+        return None;
+    }
     let mut projection_eligibility = BTreeMap::new();
     projection_eligibility.insert(
         "agent_packet".to_string(),
@@ -1938,6 +1990,7 @@ pub(crate) mod tests {
                 "typescript_package_confidence: high".to_string(),
                 "typescript_verify_command: jest tests/discount.test.ts".to_string(),
                 "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+                "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
                 "typescript_oracle_expected: 90".to_string(),
                 "typescript_oracle_confidence: high".to_string(),
                 "typescript_oracle_evidence_ref: tests/discount.test.ts:5".to_string(),
@@ -1991,6 +2044,32 @@ pub(crate) mod tests {
     /// #5531: the capability table has no repo-mode `repair_routing` cell for
     /// TypeScript or JavaScript, so a repo-scoped finding projects no gap
     /// record even though the identical diff-scoped finding does.
+    #[test]
+    fn packet_call_requires_a_unique_witness_for_the_selected_expression_and_callable() {
+        let mut finding = complete_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_repair_witness: "));
+        for proof in [
+            None,
+            Some("another = applyDiscount(100, 100)"),
+            Some("applyDiscount = applyDiscount(50, 100)"),
+        ] {
+            let mut input = finding.clone();
+            if let Some(proof) = proof {
+                input
+                    .evidence
+                    .push(format!("typescript_repair_witness: {proof}"));
+            }
+            assert!(typescript_gap_record_for(&input).is_none(), "{proof:?}");
+        }
+        let mut duplicate = complete_finding();
+        duplicate
+            .evidence
+            .push("typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".into());
+        assert!(typescript_gap_record_for(&duplicate).is_none());
+    }
+
     #[test]
     fn repo_scoped_finding_projects_no_gap_record() {
         for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
@@ -2254,6 +2333,7 @@ pub(crate) mod tests {
     fn bare_throw_finding(discriminator: &str) -> Finding {
         let mut finding = complete_finding();
         finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.owner = Some(SymbolId("typescript:src/parse.ts::parse".to_string()));
         finding.evidence.retain(|line| {
             !line.starts_with("typescript_oracle_expected:")
                 && !line.starts_with("typescript_boundary_parameters: ")
@@ -2261,6 +2341,9 @@ pub(crate) mod tests {
         for line in finding.evidence.iter_mut() {
             if line.starts_with("typescript_oracle_observed: ") {
                 *line = "typescript_oracle_observed: () => parse('abcdefghijklmnop')".to_string();
+            } else if line.starts_with("typescript_repair_witness: ") {
+                *line = "typescript_repair_witness: parse = () => parse('abcdefghijklmnop')"
+                    .to_string();
             } else if line.starts_with("missing_discriminator: ") {
                 *line = format!("missing_discriminator: {discriminator}");
             }
@@ -2684,9 +2767,16 @@ pub(crate) mod tests {
     fn boundary_finding(observed: &str, expected: &str, discriminator: &str) -> Finding {
         let mut finding = complete_finding();
         finding.id = "probe:src_auth.ts:typescript_preview:23e9836b".to_string();
-        finding
-            .evidence
-            .retain(|line| !line.starts_with("typescript_boundary_parameters: "));
+        finding.evidence.retain(|line| {
+            !line.starts_with("typescript_boundary_parameters: ")
+                && !line.starts_with("typescript_repair_witness: ")
+        });
+        if let Some(subject) = parse_static_call_expression(observed) {
+            finding.evidence.push(format!(
+                "typescript_repair_witness: {} = {observed}",
+                subject.callee
+            ));
+        }
         finding.probe.owner = Some(SymbolId("typescript:src/auth.ts::login".to_string()));
         for line in finding.evidence.iter_mut() {
             if line.starts_with("typescript_oracle_observed: ") {
@@ -2804,27 +2894,11 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A callee that does not resolve to the owner is never judged.
     #[test]
-    fn non_owner_callee_is_not_judged_for_reachability() -> Result<(), String> {
+    fn a_different_selected_callee_cannot_supply_the_packet() {
         let finding =
             boundary_finding("helper('alice')", "'session-for-alice'", "user.length == 3");
-        let record =
-            typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-        let route = record
-            .repair_route
-            .as_ref()
-            .ok_or_else(|| "repair route must be present".to_string())?;
-        assert_eq!(
-            route.assertion_shape.as_deref(),
-            Some("expect(helper('alice')).toBe(expected)")
-        );
-        if let Err(error) = validate_agent_gap_record_packet(&record) {
-            return Err(format!(
-                "a non-owner callee must not be judged for reachability; got: {error}"
-            ));
-        }
-        Ok(())
+        assert!(typescript_gap_record_for(&finding).is_none());
     }
 
     #[test]

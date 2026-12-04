@@ -257,17 +257,23 @@ pub(crate) fn preview_actionability_json_value(actionability: &PreviewActionabil
 }
 
 pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec<String> {
-    let Some(actionability) = preview_actionability_for(finding) else {
-        return finding.evidence.clone();
+    // The public report already names the verified callable and prints the
+    // original oracle expression. Keep a distinct projected call visible.
+    let witness = super::typescript_packet_projection::selected_call_witness(finding);
+    let public_lines = finding
+        .evidence
+        .iter()
+        .filter(|line| Some(line.as_str()) != witness);
+    let Some(actionability) =
+        preview_actionability_for(finding).filter(|row| row.repair_packet_ready)
+    else {
+        return public_lines.cloned().collect();
     };
-    if !actionability.repair_packet_ready {
-        return finding.evidence.clone();
-    }
 
     let projected_lines = actionable_evidence_lines(&actionability);
     let mut evidence = Vec::with_capacity(finding.evidence.len() + projected_lines.len());
     let mut inserted = false;
-    for line in &finding.evidence {
+    for line in public_lines {
         if is_preview_actionability_evidence_line(line) {
             if !inserted {
                 evidence.extend(projected_lines.iter().cloned());

@@ -408,6 +408,13 @@ fn extract_tests_expanding_suite_factories(
     if tests.is_empty() {
         return extract_tests_expanding_suite_factories(file, source, false);
     }
+    // Factory expansion may append source and helper inlining may shift it.
+    // Only offsets within the identical original prefix are call-site evidence.
+    let original_prefix = source
+        .bytes()
+        .zip(expansion.source.bytes())
+        .take_while(|(original, expanded)| original == expanded)
+        .count();
     for test in &mut tests {
         // Assertion lines stay offsets from the test line: the classifier
         // indexes `body_text` by `assertion.line - test.line`. A rendered
@@ -418,6 +425,11 @@ fn extract_tests_expanding_suite_factories(
         test.line = reported_start;
         for assertion in &mut test.assertions {
             assertion.line = reported_start + assertion.line.saturating_sub(expanded_start);
+            assertion.observed_start = assertion.observed_start.filter(|start| {
+                (*start as usize)
+                    .saturating_add(assertion.observed_expression.as_deref().map_or(0, str::len))
+                    <= original_prefix
+            });
         }
     }
     // The disclosure was found on an appended line the file does not have.
@@ -2301,6 +2313,117 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
         }
     }
     pairs
+}
+
+/// Verify exceptional file-wide uses of a namespace for the selected repair.
+/// A sibling declaration is not a value read. A bare framework spy calls
+/// through and discards its handle. Captured handles, chains and other
+/// escapes cannot establish that the changed function still runs.
+pub(super) fn namespace_repair_member_in_file(
+    file: &Path,
+    source: &str,
+    import: &TypeScriptImport,
+    member: &str,
+) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    use std::collections::HashSet;
+
+    #[derive(Default)]
+    struct Uses {
+        reads: HashSet<u32>,
+        allowed: HashSet<u32>,
+    }
+    struct Calls<'s> {
+        local: &'s str,
+        member: &'s str,
+        framework: &'s str,
+        namespace: Uses,
+        provider: Uses,
+        provider_bindings: usize,
+        saw_spy: bool,
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.name == self.local {
+                self.namespace.reads.insert(id.span.start);
+            }
+            if id.name == self.framework {
+                self.provider.reads.insert(id.span.start);
+            }
+        }
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.provider_bindings += usize::from(id.name == self.framework);
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(access) = &call.callee
+                && !access.optional
+                && !call.optional
+                && let Expression::Identifier(receiver) = &access.object
+            {
+                if receiver.name == self.local && access.property.name == self.member {
+                    self.namespace.allowed.insert(receiver.span.start);
+                }
+                if receiver.name == self.framework && access.property.name == "spyOn" {
+                    self.provider.allowed.insert(receiver.span.start);
+                }
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_expression_statement(&mut self, stmt: &oxc_ast::ast::ExpressionStatement<'a>) {
+            if let Expression::CallExpression(call) = &stmt.expression
+                && !call.optional
+                && call.type_arguments.is_none()
+                && let Expression::StaticMemberExpression(access) = &call.callee
+                && !access.optional
+                && access.property.name == "spyOn"
+                && matches!(&access.object, Expression::Identifier(id) if id.name == self.framework)
+                && let [Argument::Identifier(target), Argument::StringLiteral(key)] =
+                    call.arguments.as_slice()
+                && target.name == self.local
+                && key.value == self.member
+            {
+                self.namespace.allowed.insert(target.span.start);
+                self.saw_spy = true;
+            }
+            walk::walk_expression_statement(self, stmt);
+        }
+    }
+    let local = import.local.clone();
+    let member = member.to_owned();
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() || file_is_opaque(source) {
+            return false;
+        }
+        let imports = extract_imports_for_test_file(&parsed.program.body);
+        [("vi", "vitest"), ("jest", "@jest/globals")]
+            .iter()
+            .any(|&(framework, module)| {
+                let mut calls = Calls {
+                    local: &local,
+                    member: &member,
+                    framework,
+                    namespace: Uses::default(),
+                    provider: Uses::default(),
+                    provider_bindings: 0,
+                    saw_spy: false,
+                };
+                calls.visit_program(&parsed.program);
+                let trusted_provider = calls.provider_bindings == 0
+                    || (calls.provider_bindings == 1
+                        && imports.iter().any(|import| {
+                            import.local == framework
+                                && import.imported.as_deref() == Some(framework)
+                                && import.source == module
+                                && !import.namespace
+                        }));
+                !calls.namespace.reads.is_empty()
+                    && calls.namespace.reads == calls.namespace.allowed
+                    && (!calls.saw_spy
+                        || (trusted_provider && calls.provider.reads == calls.provider.allowed))
+            })
+    })
+    .unwrap_or(false)
 }
 
 /// Top-level mock factories (`function f() { return { ... }; }` or
