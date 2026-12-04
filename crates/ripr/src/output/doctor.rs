@@ -2086,10 +2086,14 @@ fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<Strin
             + 1
     });
     // Bound to the located manifest: from the selected root, a bare
-    // `cargo metadata` does not look down into a nested manifest.
+    // `cargo metadata` does not look down into a nested manifest. The path is
+    // made absolute like every other printed command root, so it still names
+    // this manifest when pasted from another directory.
     let metadata = format!(
         "cargo metadata --no-deps --manifest-path {}",
-        crate::agent::loop_commands::shell_arg(&manifest.to_string_lossy())
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &manifest.to_string_lossy()
+        ))
     );
     let (location, target) = match line {
         Some(line) => (format!(" (line {line})"), "at that line"),

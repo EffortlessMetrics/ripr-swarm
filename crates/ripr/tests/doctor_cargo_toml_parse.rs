@@ -26,11 +26,18 @@ fn temp_project(manifest: &str) -> Result<TempDir, String> {
 }
 
 fn cargo_toml_check(root: &Path) -> Result<(i32, Value), String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(["doctor", "--json", "--root"])
-        .arg(root)
-        .output()
-        .map_err(|err| err.to_string())?;
+    cargo_toml_check_from(root, None)
+}
+
+/// Run doctor with `--root` as given, optionally from another directory so a
+/// relative root can be passed.
+fn cargo_toml_check_from(root: &Path, cwd: Option<&Path>) -> Result<(i32, Value), String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.args(["doctor", "--json", "--root"]).arg(root);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let output = command.output().map_err(|err| err.to_string())?;
     let document: Value = serde_json::from_slice(&output.stdout)
         .map_err(|err| format!("doctor --json stdout is not JSON: {err}: {output:?}"))?;
     let check = document["checks"]
@@ -121,6 +128,22 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
         assert!(
             evidence.contains(&format!("--manifest-path {quoted}`")),
             "nested: {evidence}"
+        );
+
+        // A relative `--root` still prints the absolute manifest path, so the
+        // hint names this manifest wherever it is pasted.
+        let parent = nested
+            .parent()
+            .ok_or_else(|| format!("temp dir has no parent: {}", nested.display()))?;
+        let name = nested
+            .file_name()
+            .ok_or_else(|| format!("temp dir has no name: {}", nested.display()))?;
+        let (_, check) = cargo_toml_check_from(Path::new(name), Some(parent))?;
+        let evidence = check["evidence"].as_str().unwrap_or_default();
+        assert_eq!(check["status"], "fail", "relative root: {check}");
+        assert!(
+            evidence.contains(&format!("--manifest-path {quoted}`")),
+            "relative root must print the absolute manifest path: {evidence}"
         );
     }
     Ok(())
