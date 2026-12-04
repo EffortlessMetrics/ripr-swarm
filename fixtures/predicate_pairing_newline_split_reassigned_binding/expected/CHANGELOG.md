@@ -451,3 +451,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (36)
+
+Reason:
+RIPR-SPEC-0094:owner-value-masked-guidance
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

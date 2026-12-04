@@ -5732,7 +5732,7 @@ fn discriminate_evidence(
     let kind_matches = best_kind_matches.unwrap_or(false);
     let mut summary = if best_owner_value_masked {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (the assertion discards or masks the owner's returned value)",
+            "Strongest oracle for seam kind `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
@@ -6231,6 +6231,11 @@ pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bo
 
 /// #15071: the existing boolean-tail pin selects both repo seams. Branch
 /// predicates in other return shapes retain their own oracle admission.
+/// Note the seam discriminate summary carries when the strongest oracle's
+/// owner value is masked (#15071); guidance recognises the state by it.
+pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
+    "the assertion discards or masks the owner's returned value";
+
 fn owner_value_is_masked(
     oracle: &OracleFact,
     test: &TestSummary,

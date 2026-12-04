@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_owner_value_masked_tuple_projection (7)
+
+Reason:
+RIPR-SPEC-0094:owner-value-masked-guidance
+
+Command:
+`cargo xtask goldens bless rust_predicate_owner_value_masked_tuple_projection --reason "..."`
+
+Updated:
+- `expected/human.txt`

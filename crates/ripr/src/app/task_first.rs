@@ -805,14 +805,29 @@ pub(super) fn is_boundary_value_discriminator(item: &str) -> bool {
     crate::analysis::repair_route::is_boundary_value_discriminator_evidence(item)
 }
 
+/// Weak-oracle wording for a related test whose assertion does not compare the
+/// owner call's own value (#15071): the value is replaced, aliased, projected
+/// or discarded before the comparison, so rewriting the same assertion form
+/// would not change what ripr can see.
+const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ.";
+
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
 pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
     let test = crate::analysis::repair_route::boundary_observed_weak_oracle_test(entry)?;
+    // #15071: when the discriminate stage is weak because the owner's value
+    // is replaced, aliased or reduced before the comparison, the generic
+    // "write an exact-value assertion" advice repeats an assertion the test
+    // may already have. Name the actual gap through the same owner.
+    let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
+        OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
+    } else {
+        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
+    };
     Some(format!(
         "{} Related test: {}:{} {}",
-        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP,
+        step,
         crate::analysis::stable_path_text(&test.file),
         test.line,
         test.test_name
