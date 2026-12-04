@@ -2574,7 +2574,7 @@ mod tests {
         replay(&fixture, &envelopes, None)
             .map_err(|error| format!("truncated record must not block the retry: {error}"))?;
         if records_dir.join("truncated.json").exists() {
-            return Err("truncated record survived the retry".to_string());
+            return Err("truncated record remained after the retry".to_string());
         }
         Ok(())
     }
