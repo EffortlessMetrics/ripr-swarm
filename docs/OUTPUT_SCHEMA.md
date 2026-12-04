@@ -3010,6 +3010,14 @@ The evidence-first fields are additive in schema `0.2`:
   assertion than the strength-only pick, which can be equally strong).
   `oracle_alignment` keeps what the selected assertions show.
 
+  When family selection replaces `alignment_reason` with one of those two
+  values, the additive optional `superseded_alignment_reason` (#6910; absent
+  otherwise, no `schema_version` bump) retains the strength-only
+  `alignment_reason` that would have surfaced before the override, for example
+  `strong_oracle_observes_different_sink`, so the passed-over decision stays
+  inspectable. It is omitted when the strength-only reason was
+  `no_strong_oracle` or one of the two override values.
+
   An `orthogonal` card is delegated to an agent packet only when its finding's
   `evidence` carries `python_owner_result_field_unread: <binding>.<field>
   (<test>)` for the card's selected test and `self.<field>` discriminator
