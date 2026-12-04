@@ -90,6 +90,13 @@ fn owner_finding(
         .arg(root.join("change.diff"))
         .output()
         .map_err(|error| format!("{label}: run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label}: ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
     let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
         format!(
             "{label}: check output is not JSON ({error}): {}",
@@ -268,4 +275,46 @@ fn a_dropped_operand_sharing_text_with_its_neighbour_is_read() -> Result<(), Str
             ),
         ],
     )
+}
+
+#[test]
+fn a_parameter_rebound_on_the_declaration_line_is_no_witness() -> Result<(), String> {
+    // `paid = true;` after the opening brace makes `canShip(true, false)`
+    // and `canShip(false, false)` read the same value on both versions'
+    // returned expression, so the literal arguments are not what it reads.
+    let found = owner_finding(
+        "declaration-write",
+        "export function canShip(paid: boolean, inStock: boolean): boolean { paid = true;\n  return paid;\n}\n",
+        (2, "  return paid && inStock;"),
+        "canShip",
+        &test_file("canShip", &[("canShip(true, false)", "false")]),
+    )?;
+    if found.class == "exposed" {
+        return Err(format!(
+            "a rebound parameter credited the literal call: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_import_of_the_owner_name_is_no_witness() -> Result<(), String> {
+    // The owner is imported as `real`; the bare `canShip` comes from another
+    // module, so its deciding literal call says nothing about the owner.
+    let test = "import { expect, test } from 'vitest';\nimport { canShip as real } from '../src/lib';\nimport { canShip } from '../src/other';\ntest('case', () => {\n  expect(real(true, true)).toBe(true);\n  expect(canShip(true, false)).toBe(false);\n});\n";
+    let found = owner_finding(
+        "unrelated-import",
+        "export function canShip(paid: boolean, inStock: boolean): boolean {\n  return paid;\n}\n",
+        (2, "  return paid && inStock;"),
+        "canShip",
+        test,
+    )?;
+    if found.class == "exposed" {
+        return Err(format!(
+            "an unrelated `canShip` call credited the owner: {}",
+            found.text
+        ));
+    }
+    Ok(())
 }

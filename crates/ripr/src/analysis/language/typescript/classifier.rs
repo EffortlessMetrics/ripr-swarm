@@ -13208,6 +13208,26 @@ fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text
     if !runs_every_call {
         return false;
     }
+    // A statement after the opening brace on the declaration line may
+    // rebind a parameter (`function f(a, b) { a = false;`), so the call
+    // arguments would not be the values the returned expression reads.
+    // `evaluable_return_lines` skips that line; check it here.
+    if context.line > owner.start_line {
+        let Some(lines) = owner_source_lines(owner, context.workspace_root) else {
+            return false;
+        };
+        let declaration = lines
+            .first()
+            .and_then(|line| line.split_once('{'))
+            .map_or("", |(_, rest)| rest);
+        if owner
+            .params
+            .iter()
+            .any(|param| identifier_written_in(declaration, param))
+        {
+            return false;
+        }
+    }
     context
         .candidates
         .iter()
@@ -13222,8 +13242,23 @@ fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text
                 context.alias_map,
                 context.workspace_root,
             );
-            let names =
-                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+            // The owner's bare name counts only when no import binds it to
+            // something else (`import { f as real } from owner` beside
+            // `import { f } from other`), as in the snapshot subject check.
+            let bare_is_unrelated = owner_name_shadowed_by_unrelated_import(
+                candidate.test,
+                owner,
+                context.alias_map,
+                context.workspace_root,
+            );
+            let names: Vec<&str> =
+                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root)
+                    .into_iter()
+                    .filter(|name| !(bare_is_unrelated && *name == owner.name.as_str()))
+                    .filter(|name| {
+                        !local_identifier_declared_in_test_body(&candidate.test.body_text, name)
+                    })
+                    .collect();
             candidate.test.assertions.iter().any(|assertion| {
                 assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                     && matches!(

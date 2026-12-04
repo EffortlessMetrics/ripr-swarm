@@ -282,7 +282,11 @@ fn opens_operand(before: &str) -> bool {
 /// The text after a leading operand starts an operand.
 fn starts_operand(after: &str) -> bool {
     after.trim_start().chars().next().is_some_and(|c| {
-        c.is_alphanumeric() || matches!(c, '_' | '$' | '(' | '[' | '"' | '\'' | '`' | '!')
+        c.is_alphanumeric()
+            || matches!(
+                c,
+                '_' | '$' | '(' | '[' | '"' | '\'' | '`' | '!' | '-' | '+' | '~'
+            )
     })
 }
 

@@ -56,6 +56,12 @@ fn dropped_boolean_operand_reads_both_directions_and_positions() {
         // `&&` binds tighter than `||`, so these regroup.
         ("return a || b && c;", "return a && c;", None),
         ("return x && a || b;", "return x && b;", None),
+        // A kept operand may start with a unary operator.
+        (
+            "return enabled && -value > 0;",
+            "return -value > 0;",
+            Some(("&&", "enabled")),
+        ),
         // Literal operands are the same for every input.
         ("return a && true;", "return a;", None),
         ("return a || 'x';", "return a;", None),

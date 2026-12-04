@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_conjunct_keeps_credit_only_with_a_deciding_literal_input",
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_disjunct_keeps_credit_only_with_a_deciding_literal_input",
   "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_operand_sharing_text_with_its_neighbour_is_read",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_parameter_rebound_on_the_declaration_line_is_no_witness",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::an_unrelated_import_of_the_owner_name_is_no_witness",
 ]
 fixtures = [
   "fixtures/typescript_vitest_dropped_conjunct_undecided",
