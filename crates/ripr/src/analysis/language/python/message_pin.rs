@@ -246,24 +246,37 @@ fn related_tests_may_rebind(
     })
 }
 
-/// Whether `text` spells `exception` after a `.`, as a whole string literal
-/// or the dotted tail of one (`"ValueError"`, `'mod.ValueError'`), or as a
-/// keyword argument (`patch.multiple(subject, ValueError=Tagged)`), each as a
-/// whole name.
+/// Whether `text` writes `exception` as a binding: an attribute assignment
+/// (`subject.ValueError = Tagged`), or, on a line that calls a namespace
+/// writer (`setattr`, `patch`, `__dict__`, `vars(`, `sys.modules`), the name
+/// as a whole string literal or its dotted tail (`"ValueError"`,
+/// `'mod.ValueError'`), an attribute (`patch.object(subject.ValueError, ..)`)
+/// or a keyword argument (`patch.multiple(subject, ValueError=Tagged)`). A
+/// plain read (`alias = builtins.ValueError`) or a regex literal
+/// (`assertRaisesRegex(ValueError, "ValueError", ...)`) is not a write.
 fn text_may_rebind(text: &str, exception: &str) -> bool {
     let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
     text.match_indices(exception).any(|(start, _)| {
+        let end = start + exception.len();
         let before = text[..start].chars().next_back();
-        let after = text[start + exception.len()..].chars().next();
-        if after.is_some_and(is_name) {
+        let after = text[end..].chars().next();
+        if after.is_some_and(is_name) || before.is_some_and(is_name) {
             return false;
         }
-        let rest = text[start + exception.len()..].trim_start();
-        let keyword = rest.starts_with('=') && !rest.starts_with("==");
+        let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+        let line_end = text[end..]
+            .find('\n')
+            .map_or(text.len(), |index| end + index);
+        let line = &text[line_start..line_end];
+        let writer_line = ["setattr", "patch", "__dict__", "vars(", "sys.modules"]
+            .iter()
+            .any(|writer| line.contains(writer));
+        let rest = text[end..line_end].trim_start();
+        let assigned = rest.starts_with('=') && !rest.starts_with("==");
         match before {
-            Some('.') => true,
-            Some('"' | '\'') => matches!(after, Some('"' | '\'')),
-            Some('(' | ',' | ' ') => keyword,
+            Some('.') => assigned || writer_line,
+            Some('"' | '\'') => writer_line && matches!(after, Some('"' | '\'')),
+            Some('(' | ',' | ' ') => writer_line && assigned,
             _ => false,
         }
     })
