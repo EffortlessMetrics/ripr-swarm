@@ -26,7 +26,7 @@ Start here:
     both versions. Add a case whose input makes `!(p instanceof DataView)` decide the result. The
     credit is only read from owner calls with literal arguments on a returned expression the literal
     evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators
-    and a few `Math` helpers), so other cases still read `weakly_exposed`
+    and a few `Math` helpers), so other cases are not credited
   Related test: tests/is.test.ts:4 typed
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; exercise the changed branch with an input that flips it. No

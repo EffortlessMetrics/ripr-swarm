@@ -33,7 +33,7 @@ impl DroppedBooleanOperand {
             ("disjunct", "the other operands are false and it is true")
         };
         format!(
-            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases still read `weakly_exposed`.",
+            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited.",
             self.operator, self.operand, self.operand
         )
     }
