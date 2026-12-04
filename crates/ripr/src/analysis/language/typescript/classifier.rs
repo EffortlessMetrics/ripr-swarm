@@ -12472,13 +12472,21 @@ fn ts_related_default_calls<'a>(
 /// passes the position (even `undefined`, which this reader does not
 /// interpret), spreads an argument, or any shape the call reader cannot
 /// place keeps the `infection_unknown` verdict.
+///
+/// An undercount here is false credit (a passed argument read as omitted),
+/// and the text call reader can undercount when it takes a division `/` for
+/// a regex opener that swallows later commas (`f(i! / 2, 3, j! / 4)`). So
+/// any argument text holding a `/` keeps the unknown verdict: losing credit
+/// on `f(a / b)` is cheaper than crediting a call that fills the default.
 fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
     let Some(found) = ts_related_default_calls(context) else {
         return false;
     };
     found.calls.iter().all(|arguments| {
         arguments.len() <= found.change.index
-            && arguments.iter().all(|argument| !argument.contains("..."))
+            && arguments
+                .iter()
+                .all(|argument| !argument.contains("...") && !argument.contains('/'))
     })
 }
 

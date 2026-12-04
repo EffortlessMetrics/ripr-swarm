@@ -215,6 +215,10 @@ fn division_after_a_postfix_update_does_not_hide_a_passed_argument() -> Result<(
             "postfix-dec",
             "  let i = 1, j = 2;\n  expect(f(i-- / 2, 3, j / 4)).toBe(6);",
         ),
+        (
+            "non-null",
+            "  let i: any = 1, j: any = 2;\n  expect(f(i! / 2, 3, j! / 4)).toBe(6);",
+        ),
     ] {
         let found = finding_for(label, body)?;
         if found.text.contains("default_applied") {
