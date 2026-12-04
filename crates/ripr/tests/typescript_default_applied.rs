@@ -293,3 +293,100 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn a_filled_call_through_another_route_to_the_owner_is_a_mixed_test() -> Result<(), String> {
+    // Each case omits `n` in `f(2)` but also fills it through a route the
+    // call reader does not follow: a spaced namespace subscript, or a name
+    // another workspace module re-exports or rebinds (#17004 review).
+    let cases: [(&str, &str, Option<(&str, &str)>, &str); 4] = [
+        (
+            "ns-subscript-space",
+            "import { f } from '../src/lib';\nimport * as m from '../src/lib';",
+            None,
+            "m [ 'f' ](2, 3)",
+        ),
+        (
+            "ns-subscript-inner-space",
+            "import { f } from '../src/lib';\nimport * as m from '../src/lib';",
+            None,
+            "m[ \"f\" ](2, 3)",
+        ),
+        (
+            "renaming-reexport",
+            "import { f } from '../src/lib';\nimport { g } from '../src/ren';",
+            Some(("src/ren.ts", "export { f as g } from './lib';\n")),
+            "g(2, 3)",
+        ),
+        (
+            "rebinding-module",
+            "import { f } from '../src/lib';\nimport { g } from '../src/ren';",
+            Some((
+                "src/ren.ts",
+                "import { f } from './lib';\nexport const g = f;\n",
+            )),
+            "g(2, 3)",
+        ),
+    ];
+    for (label, imports, extra, call) in cases {
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\n{imports}\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n  expect({call}).toBe(6);\n}});\n"
+        );
+        let mut files = vec![("src/lib.ts", OWNER), ("tests/lib.test.ts", test.as_str())];
+        if let Some(file) = extra {
+            files.push(file);
+        }
+        let found = owner_finding(label, &files, "src/lib.ts", (1, OLD_LINE), "f")?;
+        if found.text.contains("default_applied") {
+            return Err(format!(
+                "{label}: a filled route must not infect: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_namespace_default_member_that_passes_the_argument_is_a_mixed_test() -> Result<(), String> {
+    // A default-exported owner is reachable as `lib.default`, which the call
+    // reader does not follow, so `f(2); lib.default(2, 3);` must not credit
+    // the default. The control without the namespace call proves the
+    // default-export fixture reaches the rule (#17004 review).
+    const DEFAULT_OWNER: &str =
+        "export default function f(x: number, n: number = 4): number {\n  return x * n;\n}\n";
+    const DEFAULT_OLD_LINE: &str = "export default function f(x: number, n: number = 3): number {";
+    let run = |label: &str, extra: &str| {
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport f, * as lib from '../src/lib';\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n{extra}}});\n"
+        );
+        owner_finding(
+            label,
+            &[
+                ("src/lib.ts", DEFAULT_OWNER),
+                ("tests/lib.test.ts", test.as_str()),
+            ],
+            "src/lib.ts",
+            (1, DEFAULT_OLD_LINE),
+            "f",
+        )
+    };
+    let control = run("ns-default-control", "")?;
+    if !control
+        .text
+        .contains("typescript_infection: yes (default_applied)")
+    {
+        return Err(format!(
+            "control: an omitting default-import call must infect: {}",
+            control.text
+        ));
+    }
+    let mixed = run("ns-default-mixed", "  expect(lib.default(2, 3)).toBe(6);\n")?;
+    if mixed.text.contains("default_applied") {
+        return Err(format!(
+            "lib.default(2, 3) fills the argument and must not infect: {}",
+            mixed.text
+        ));
+    }
+    Ok(())
+}

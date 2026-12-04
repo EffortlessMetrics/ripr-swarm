@@ -10,6 +10,8 @@ tests = [
   "crates/ripr/tests/typescript_default_applied.rs::division_in_an_argument_cannot_earn_default_not_applied_credit",
   "crates/ripr/tests/typescript_default_applied.rs::a_nested_template_argument_keeps_infection_unknown",
   "crates/ripr/tests/typescript_default_applied.rs::a_second_import_name_that_passes_the_argument_is_a_mixed_test",
+  "crates/ripr/tests/typescript_default_applied.rs::a_filled_call_through_another_route_to_the_owner_is_a_mixed_test",
+  "crates/ripr/tests/typescript_default_applied.rs::a_namespace_default_member_that_passes_the_argument_is_a_mixed_test",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",

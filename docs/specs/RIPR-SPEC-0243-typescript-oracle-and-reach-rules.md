@@ -3625,13 +3625,20 @@ keys); do not take the next number.
   under every local the test binds to the owner, so `f(2); g(2, 3)` with
   `import { f, f as g }` is a mixed test, and any other import of the owner
   that the test body mentions but that was not read as a call name (such as
-  `g (2, 3)` with a space before the paren) refuses both rules. Because the text argument reader
+  `g (2, 3)` with a space before the paren) refuses both rules, as does a
+  mentioned import from any other workspace module (a renaming re-export
+  or `export const g = f` can reach the owner) and a string subscript
+  of the owner's name (`m [ 'f' ](...)`). A namespace import of the
+  owner's module may appear only as `lib.f`; any other use, such as
+  `lib.default(2, 3)` for a default-exported owner, refuses both rules.
+  Because the text argument reader
   can mistake a division for a regex or mispair a nested template, a related
   call with any `/` or backtick in its arguments refuses both default rules
   (this one and #15393) rather than risk a shifted argument position.
   `crates/ripr/tests/typescript_default_applied.rs` pins the omitting call,
   the bare call, the filled call, the ambiguous-argument controls, and the
-  division, non-null, nested-template and second-import-name controls.
+  division, non-null, nested-template, second-import-name, other-route and
+  namespace-default controls.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with

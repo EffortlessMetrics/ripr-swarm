@@ -6642,6 +6642,23 @@ fn import_source_resolution(
     }
 }
 
+/// Whether `import` names a workspace module other than the owner's: it
+/// resolves to another module, or it is a relative specifier that does not
+/// resolve. A package import (`vitest`) is neither.
+pub(crate) fn import_names_other_workspace_module(
+    import: &TypeScriptImport,
+    test_file: &Path,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    match import_source_resolution(test_file, &import.source, owner, alias_map, workspace_root) {
+        ImportSourceResolution::OwnerModule => false,
+        ImportSourceResolution::OtherModule => true,
+        ImportSourceResolution::Unresolved => import.source.starts_with('.'),
+    }
+}
+
 pub(crate) fn owner_name_shadowed_by_unrelated_import(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,

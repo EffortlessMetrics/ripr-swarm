@@ -12394,6 +12394,17 @@ fn ts_calls_at_code_references(text: &str, masked: &str, name: &str) -> Option<V
 /// default parameter they are read against and the test files they come
 /// from. `None` on any relation, shadowing, computed reference or call the
 /// argument reader cannot place, so both default rules fail closed alike.
+/// Whether `body` subscripts anything with the string `name`, allowing
+/// whitespace inside the brackets: `m [ 'f' ](2, 3)` calls the owner through
+/// a namespace the identifier scan cannot see once strings are masked.
+fn ts_bracket_string_mentions(body: &str, name: &str) -> bool {
+    ['\'', '"', '`'].iter().any(|quote| {
+        let needle = format!("{quote}{name}{quote}");
+        body.match_indices(&needle)
+            .any(|(idx, _)| body[..idx].trim_end().ends_with('['))
+    })
+}
+
 /// Whether `name` occurs in `masked` as a whole identifier.
 fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
@@ -12404,6 +12415,31 @@ fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
                     .chars()
                     .next()
                     .is_some_and(is_ident)
+        })
+}
+
+/// Whether every whole-identifier mention of the namespace `receiver` in
+/// `masked` reads exactly `receiver.member` (or `receiver?.member`). Any
+/// other member (`lib.default`), subscript, destructuring or bare use
+/// reaches the module in a way the call reader does not follow.
+fn ts_namespace_only_reads_member(masked: &str, receiver: &str, member: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    !receiver.is_empty()
+        && masked.match_indices(receiver).all(|(idx, _)| {
+            if masked[..idx].chars().next_back().is_some_and(is_ident) {
+                return true;
+            }
+            let after = &masked[idx + receiver.len()..];
+            if after.chars().next().is_some_and(is_ident) {
+                return true;
+            }
+            let after = after.trim_start();
+            let Some(rest) = after.strip_prefix("?.").or_else(|| after.strip_prefix('.')) else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            rest.strip_prefix(member)
+                .is_some_and(|tail| !tail.chars().next().is_some_and(is_ident))
         })
 }
 
@@ -12474,19 +12510,40 @@ fn ts_related_default_calls<'a>(
         if ['\'', '"', '`']
             .iter()
             .any(|quote| body.contains(&format!("[{quote}{}{quote}]", owner.name)))
+            || ts_bracket_string_mentions(body, &owner.name)
         {
             return None;
         }
         let masked_body = ts_mask_literals_and_comments(body);
+        // A namespace import of the owner's module reaches the owner only
+        // as `lib.f`; `lib.default(2, 3)` for a default-exported owner, a
+        // subscript or a destructuring is a call the reader does not see,
+        // so any other use of the namespace refuses (#14817 review).
+        if owner_namespace_receivers(test, owner, context.alias_map, context.workspace_root)
+            .iter()
+            .any(|receiver| !ts_namespace_only_reads_member(&masked_body, receiver, &owner.name))
+        {
+            return None;
+        }
         // The binding intake above only keeps an import whose local is
         // written `name(` with no space, so `g (2, 3)` under
         // `import { f as g }` would drop out and its filled call go unread.
         // Any other import of the owner's name (or of `default` for a
         // default-exported owner) that the body mentions refuses instead.
+        // A binding from another workspace module can reach the owner too
+        // (`export { f as g } from './lib'`, `export const g = f`), and its
+        // calls are not read here, so mentioning one refuses as well.
         if test.imports_in_file.iter().any(|import| {
             let binds_owner = import.imported.as_deref() == Some(owner.name.as_str())
                 || (owner.exported_as_default && import.imported.as_deref() == Some("default"));
-            binds_owner
+            let other_module = import_names_other_workspace_module(
+                import,
+                &test.file,
+                owner,
+                context.alias_map,
+                context.workspace_root,
+            );
+            (binds_owner || other_module)
                 && !names.contains(&import.local.as_str())
                 && ts_mentions_identifier(&masked_body, &import.local)
         }) {
