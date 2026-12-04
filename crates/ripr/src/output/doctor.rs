@@ -2065,41 +2065,39 @@ fn cargo_toml_manifest(found: &CargoTomlFound) -> &Path {
 /// metadata reader as the workspace probe.
 fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<String> {
     let manifest = cargo_toml_manifest(found);
-    let shown = match found {
-        CargoTomlFound::AtSelectedRoot(_) => human_path(manifest),
-        _ => human_path(&path_under_root(root, manifest)),
-    };
+    // The same "found at ... via ... root" wording the passing check uses.
+    let found_at = cargo_toml_evidence(root, found);
     let contents = match crate::bounded_input::read_metadata_toml(manifest) {
         Ok(contents) => contents,
         Err(error) => {
             return Some(format!(
-                "Cargo.toml found at {shown} but could not be read: {error}; check permissions, then run `ripr doctor` again"
+                "{found_at} but it could not be read: {error}; make it a readable UTF-8 file (check permissions, encoding and size), then run `ripr doctor` again"
             ));
         }
     };
     let error = toml::from_str::<toml::Value>(&contents).err()?;
     let cause = error.message().trim().replace('\n', " ");
-    let location = error
-        .span()
-        .map(|span| {
-            let line = contents
-                .bytes()
-                .take(span.start)
-                .filter(|byte| *byte == b'\n')
-                .count()
-                + 1;
-            format!(" (line {line})")
-        })
-        .unwrap_or_default();
+    let line = error.span().map(|span| {
+        contents
+            .bytes()
+            .take(span.start)
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
+    });
+    let (location, target) = match line {
+        Some(line) => (format!(" (line {line})"), "at that line"),
+        None => (String::new(), "in that file"),
+    };
     Some(format!(
-        "Cargo.toml found at {shown} but it is not valid TOML{location}: {cause}; correct the TOML at that line (run `cargo metadata --no-deps` for Cargo's own error), then run `ripr doctor` again"
+        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `cargo metadata --no-deps` for Cargo's own error), then run `ripr doctor` again"
     ))
 }
 
-fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
+fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     match found {
         CargoTomlFound::AtSelectedRoot(manifest) => {
-            format!("Cargo.toml found at {}", human_path(&manifest))
+            format!("Cargo.toml found at {}", human_path(manifest))
         }
         CargoTomlFound::Ancestor {
             manifest,
@@ -2109,11 +2107,11 @@ fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
             manifest,
             workspace,
         } => {
-            let kind = if workspace { "workspace" } else { "package" };
+            let kind = if *workspace { "workspace" } else { "package" };
             let project = manifest.parent().unwrap_or(root);
             format!(
                 "Cargo.toml found at {} via {kind} root {}",
-                human_path(&path_under_root(root, &manifest)),
+                human_path(&path_under_root(root, manifest)),
                 human_path(&path_under_root(root, project))
             )
         }
@@ -2166,7 +2164,7 @@ fn evaluate_doctor_core_with_probe_for_profile(
             None => report.add_check(
                 "cargo_toml",
                 DoctorStatus::Pass,
-                Some(cargo_toml_evidence(root, found)),
+                Some(cargo_toml_evidence(root, &found)),
             ),
         }
     } else {

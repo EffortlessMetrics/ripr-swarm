@@ -56,6 +56,12 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
     // The reported shapes: garbage, and a truncated workspace member list.
     for (label, manifest, line) in [
         ("garbage", "[[[ not toml\n", "line 1"),
+        // CRLF endings and multi-byte text before the error keep the count.
+        (
+            "crlf",
+            "# caf\u{e9} \u{1f600}\r\n[package]\r\nname = \"demo\"\r\nversion = \r\n",
+            "line 4",
+        ),
         (
             "truncated",
             "[workspace]\nmembers = [\"a\", \"b\"\n",
@@ -79,5 +85,30 @@ fn doctor_fails_an_unparseable_cargo_toml_and_passes_a_valid_one() -> Result<(),
         );
         let _ = fs::remove_dir_all(&root);
     }
+
+    // A nested workspace manifest (found below a root that has none) keeps
+    // the "via workspace root" wording of the passing check.
+    let nested = temp_project("nested", "")?;
+    fs::remove_file(nested.join("Cargo.toml")).map_err(|err| err.to_string())?;
+    fs::create_dir_all(nested.join("rust")).map_err(|err| err.to_string())?;
+    // Make the project its own (empty) Git top level, so the ancestor walk
+    // stops there instead of crediting a Cargo.toml above the temp dir.
+    for dir in [".git/objects", ".git/refs/heads"] {
+        fs::create_dir_all(nested.join(dir)).map_err(|err| err.to_string())?;
+    }
+    fs::write(nested.join(".git/HEAD"), "ref: refs/heads/main\n").map_err(|err| err.to_string())?;
+    fs::write(
+        nested.join("rust/Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let (_, check) = cargo_toml_check(&nested)?;
+    let evidence = check["evidence"].as_str().unwrap_or_default();
+    assert_eq!(check["status"], "fail", "nested: {check}");
+    assert!(
+        evidence.contains("via") && evidence.contains("is not valid TOML (line 2)"),
+        "nested: {evidence}"
+    );
+    let _ = fs::remove_dir_all(&nested);
     Ok(())
 }
