@@ -166,7 +166,9 @@ pub(super) fn git_in_root_prefix(root: &Path) -> String {
     } else {
         format!(
             "git -C {} ",
-            crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(root))
+            crate::agent::loop_commands::shell_arg(
+                &crate::agent::loop_commands::root_path_display(root)
+            )
         )
     }
 }
