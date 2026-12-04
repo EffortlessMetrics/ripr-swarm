@@ -478,3 +478,65 @@ fn the_pairing_guard_reads_activation_from_before_the_arm_downgrade() {
     let before_unknown = BeforeArmActivation::snapshot(&unknown, &[]);
     assert!(!before_unknown.pairing_guard_input(&unknown, &[]));
 }
+
+/// #16942: `tests` plus a second test, under `attribute`, whose only call
+/// selects the arm under test.
+fn with_selecting_test(tests: &str, attribute: &str, call: &str) -> String {
+    format!("{tests}\n#[test]\n{attribute}fn selects() {{\n    {call}\n}}\n")
+}
+
+#[test]
+fn an_ignored_test_credits_no_emptiness_arm() -> Result<(), String> {
+    let call = "assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);";
+    let base = cmp_pre_tests(CMP_PRE_BODY);
+    // A default `cargo test` never runs an `#[ignore]`d test.
+    for attribute in [
+        "#[ignore]\n",
+        "#[ignore = \"slow\"]\n",
+        "#[cfg_attr(not(feature = \"slow\"), ignore)]\n",
+        // A comment in the head is whitespace to Rust.
+        "#[cfg_attr /* slow */ (not(feature = \"slow\"), ignore)]\n",
+    ] {
+        let tests = with_selecting_test(&base, attribute, call);
+        let (full, compact, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Unknown,
+                "{attribute}: {evidence:?}"
+            );
+        }
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{attribute}");
+    }
+    // The same test without the attribute, or under an unrelated `cfg_attr`,
+    // selects the arm.
+    for attribute in [
+        "",
+        "#[cfg_attr(test, doc = \"selects the equal arm\")]\n",
+        // `ignore` inside a string introduces nothing.
+        "#[cfg_attr(test, doc = \"do not ignore\")]\n",
+        // A known-false predicate never introduces `ignore`.
+        "#[cfg_attr(any(), ignore)]\n",
+    ] {
+        let tests = with_selecting_test(&base, attribute, call);
+        let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+        assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{attribute}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_ignored_test_credits_no_shared_reading_arm() -> Result<(), String> {
+    let call = "assert_eq!(price_cents(Size::Medium), 450);";
+    let base = price_tests("    assert_eq!(price_cents(Size::Small), 300);");
+    let tests = with_selecting_test(&base, "#[ignore]\n", call);
+    let (full, compact, class) = return_evidence(PRICES, &tests, "450")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    let tests = with_selecting_test(&base, "", call);
+    let (_, _, class) = return_evidence(PRICES, &tests, "450")?;
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    Ok(())
+}
