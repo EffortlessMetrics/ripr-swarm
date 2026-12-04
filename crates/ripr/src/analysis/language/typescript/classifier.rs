@@ -12549,6 +12549,52 @@ fn ts_related_default_calls<'a>(
         }) {
             return None;
         }
+        // The owner's own module can export it again under another name
+        // (`export { f as multiply }`, `export const h = f`, a separate
+        // `export default f`). An import of such a name resolves to the
+        // owner's module but is not read as a call name, so mentioning one
+        // refuses (#17004 review). A loader in the body (`require(...)`,
+        // `import(...)`) reaches modules this reader does not follow.
+        if masked_body.contains("require(") || masked_body.contains("import(") {
+            return None;
+        }
+        let mut owner_module_lines: Option<Vec<String>> = None;
+        for import in &test.imports_in_file {
+            let Some(imported) = import.imported.as_deref() else {
+                continue;
+            };
+            if imported == owner.name
+                || names.contains(&import.local.as_str())
+                || !ts_mentions_identifier(&masked_body, &import.local)
+                || !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    context.alias_map,
+                    context.workspace_root,
+                )
+            {
+                continue;
+            }
+            if owner_module_lines.is_none() {
+                let text =
+                    std::fs::read_to_string(context.workspace_root?.join(&owner.file)).ok()?;
+                owner_module_lines = Some(
+                    ts_mask_literals_and_comments(&text)
+                        .lines()
+                        .filter(|line| word_occurrences(line, &owner.name) > 0)
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
+            if owner_module_lines.as_deref().is_some_and(|lines| {
+                lines
+                    .iter()
+                    .any(|line| word_occurrences(line, imported) > 0)
+            }) {
+                return None;
+            }
+        }
         let mut calls = 0usize;
         for name in names {
             if local_identifier_declared_in_test_body(body, name)

@@ -294,12 +294,46 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
     Ok(())
 }
 
+/// A label, the test's import lines, an extra workspace file, and the
+/// filled call.
+type RouteCase = (
+    &'static str,
+    &'static str,
+    Option<(&'static str, &'static str)>,
+    &'static str,
+);
+
 #[test]
 fn a_filled_call_through_another_route_to_the_owner_is_a_mixed_test() -> Result<(), String> {
     // Each case omits `n` in `f(2)` but also fills it through a route the
-    // call reader does not follow: a spaced namespace subscript, or a name
-    // another workspace module re-exports or rebinds (#17004 review).
-    let cases: [(&str, &str, Option<(&str, &str)>, &str); 4] = [
+    // call reader does not follow: an alias the owner's own module exports,
+    // a body-local loader, a spaced namespace subscript, or a name another
+    // workspace module re-exports or rebinds (#17004 review).
+    let cases: [RouteCase; 7] = [
+        (
+            "same-module-alias-export",
+            "import { f, multiply } from '../src/lib';",
+            Some((
+                "src/lib.ts",
+                "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\nexport { f as multiply };\n",
+            )),
+            "multiply(2, 3)",
+        ),
+        (
+            "same-module-const-rebind",
+            "import { f, h } from '../src/lib';",
+            Some((
+                "src/lib.ts",
+                "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\nexport const h = f;\n",
+            )),
+            "h(2, 3)",
+        ),
+        (
+            "body-require",
+            "import { f } from '../src/lib';",
+            None,
+            "require('../src/lib').f(2, 3)",
+        ),
         (
             "ns-subscript-space",
             "import { f } from '../src/lib';\nimport * as m from '../src/lib';",
@@ -329,14 +363,29 @@ fn a_filled_call_through_another_route_to_the_owner_is_a_mixed_test() -> Result<
         ),
     ];
     for (label, imports, extra, call) in cases {
-        let test = format!(
-            "import {{ expect, test }} from 'vitest';\n{imports}\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n  expect({call}).toBe(6);\n}});\n"
-        );
-        let mut files = vec![("src/lib.ts", OWNER), ("tests/lib.test.ts", test.as_str())];
-        if let Some(file) = extra {
-            files.push(file);
+        let run = |label: &str, filled: &str| {
+            let test = format!(
+                "import {{ expect, test }} from 'vitest';\n{imports}\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n{filled}}});\n"
+            );
+            let mut files = vec![("src/lib.ts", OWNER), ("tests/lib.test.ts", test.as_str())];
+            if let Some(file) = extra {
+                files.push(file);
+            }
+            owner_finding(label, &files, "src/lib.ts", (1, OLD_LINE), "f")
+        };
+        // Control: the same imports and files without the filled call still
+        // earn the default, so the refusal below is the filled route's doing.
+        let control = run(&format!("{label}-control"), "")?;
+        if !control
+            .text
+            .contains("typescript_infection: yes (default_applied)")
+        {
+            return Err(format!(
+                "{label} control: the omitting call alone must infect: {}",
+                control.text
+            ));
         }
-        let found = owner_finding(label, &files, "src/lib.ts", (1, OLD_LINE), "f")?;
+        let found = run(label, &format!("  expect({call}).toBe(6);\n"))?;
         if found.text.contains("default_applied") {
             return Err(format!(
                 "{label}: a filled route must not infect: {}",
