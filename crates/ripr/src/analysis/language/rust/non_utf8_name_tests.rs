@@ -382,37 +382,53 @@ fn absent_raw_name_does_not_withhold_a_present_lossy_twin() -> Result<(), String
 /// message is bounded, and the cut name carries a digest of its raw bytes.
 #[test]
 fn long_non_utf8_name_keeps_the_recovery_inside_the_contract_cap() -> Result<(), String> {
-    let fixture = Fixture::new("long")?;
-    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
-    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
-    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
-    let mut name = b"src/".to_vec();
-    name.extend(std::iter::repeat_n(b'x', 159));
-    name.extend_from_slice(b"\xff.rs");
-    fixture.write(&raw(&name), DISCOUNT_SOURCE)?;
-    let quoted = format!("src/{}\\377.rs", "x".repeat(159));
-    let diff_text = format!(
-        "{}{}",
-        predicate_change("a/src/used.rs", "b/src/used.rs"),
-        predicate_change(&format!("\"a/{quoted}\""), &format!("\"b/{quoted}\""))
-    );
-    let (changed, result) = analyze(&fixture, &diff_text)?;
-    assert!(
-        changed
-            .iter()
-            .any(|file| file.path.as_os_str().as_bytes() == name.as_slice())
-    );
+    // 159 is the reported overflow shape; three 120-character directory
+    // levels force a cut (one component stays under the OS name limit).
+    let deep = ["x".repeat(120), "x".repeat(120), "x".repeat(120)].join("/");
+    for body in ["x".repeat(159), deep] {
+        let fixture = Fixture::new(&format!("long{}", body.len()))?;
+        fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+        fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+        fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+        if let Some((dirs, _)) = body.rsplit_once('/') {
+            fs::create_dir_all(fixture.0.join("src").join(dirs))
+                .map_err(|error| error.to_string())?;
+        }
+        let mut name = format!("src/{body}").into_bytes();
+        name.extend_from_slice(b"\xff.rs");
+        fixture.write(&raw(&name), DISCOUNT_SOURCE)?;
+        let quoted = format!("src/{body}\\377.rs");
+        let diff_text = format!(
+            "{}{}",
+            predicate_change("a/src/used.rs", "b/src/used.rs"),
+            predicate_change(&format!("\"a/{quoted}\""), &format!("\"b/{quoted}\""))
+        );
+        let (changed, result) = analyze(&fixture, &diff_text)?;
+        assert!(
+            changed
+                .iter()
+                .any(|file| file.path.as_os_str().as_bytes() == name.as_slice())
+        );
 
-    let named = non_utf8_named(&result);
-    assert_eq!(named.len(), 1, "{:?}", result.limitations);
-    let recovery = &named[0].recovery.detail;
-    assert!(
-        recovery.chars().count() <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
-        "{} chars: {recovery}",
-        recovery.chars().count()
-    );
-    assert!(recovery.contains("[name sha256 "), "{recovery}");
-    assert!(recovery.contains("src/xxxx"), "{recovery}");
+        let named = non_utf8_named(&result);
+        assert_eq!(named.len(), 1, "{body}: {:?}", result.limitations);
+        let recovery = &named[0].recovery.detail;
+        assert!(
+            recovery.chars().count()
+                <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+            "{body}: {} chars: {recovery}",
+            recovery.chars().count()
+        );
+        assert!(recovery.contains("src/xxxx"), "{recovery}");
+        // A name that fits is shown whole; a cut one carries its digest.
+        let whole = format!("src/{body}%FF.rs");
+        if !body.contains('/') {
+            assert!(recovery.contains(&whole), "{recovery}");
+        } else {
+            assert!(!recovery.contains(&whole), "{recovery}");
+            assert!(recovery.contains("[name sha256 "), "{recovery}");
+        }
+    }
     Ok(())
 }
 
