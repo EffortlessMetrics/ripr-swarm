@@ -1256,8 +1256,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     assert!(serial.retargeted && serial.binds_sysroot, "fixture premise");
     assert!(!serial.gated.is_empty() && !serial.macro_scopes.is_empty());
     assert!(!serial.gated_files.is_empty() && !serial.concat_shadowed.is_empty());
-    // Fields from several files at once, so a field the merge dropped would
-    // fail here even though serial and parallel share the merge.
+    // Fields from several files at once, so dropping one of these fields from
+    // the merge fails here even though serial and parallel share the merge.
+    // The exhaustive destructure in `merge_declaring` guards the rest.
     for name in ["plain", "gated", "moved", "inner", "f1", "f2", "f3"] {
         assert!(serial.declared.contains(name), "declared {name}");
     }
