@@ -628,8 +628,8 @@ type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str
 /// argument reader splits (`new Map<string, number>()`), a quoted
 /// destructuring alias or variable key, a receiver that is not an owner
 /// instance (`[new Cursor()].at(0)`, a reassigned, destructured, chained,
-/// factory-built or shadowing local, a shadowed class name, a non-ASCII
-/// name the identifier reader does not take), an omitting
+/// factory-built or shadowing local, a shadowed or import-renamed class
+/// name, a construction cast on the next line), an omitting
 /// optional-chain call, another workspace
 /// file naming the method, and an omitting static call.
 #[test]
@@ -722,13 +722,57 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     let shadowing_parameter = with_line("[other].forEach(c => c.inc(1));");
     let chained = filled.replacen("new Counter();", "new Counter().clone();", 1);
     let factory = filled.replacen("new Counter();", "newCounter();", 1);
-    let non_ascii =
-        filled
-            .replacen("const c = ", "const café = ", 1)
-            .replacen("c.inc(1)", "café.inc(1)", 1);
     let non_ascii_title = with_line("données('inc', 1);");
-    let class_shadow = "import { it, expect } from 'vitest';\n\nit('counts', () => {\n  const Counter = other;\n  expect(Counter.inc(1)).toBe(1);\n});\n";
-    let cases: [MethodCase<'_>; 23] = [
+    let class_shadow = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  const Counter = other;\n  expect(Counter.inc(1)).toBe(1);\n});\n";
+    let shadowed_construction = filled.replacen(
+        "  const c = new Counter();",
+        "  const Counter = Other;\n  const c = new Counter();",
+        1,
+    );
+    let renamed_import = filled.replacen(
+        "import { Counter } from '../src/def';",
+        "import { Counter as Real } from '../src/def';\nimport { Other as Counter } from '../src/other';",
+        1,
+    );
+    let as_cast = filled.replacen("new Counter();", "new Counter()\n    as Other;", 1);
+    let typed_shadow = "import { it, expect } from 'vitest';\nimport { Cursor } from '../src/def';\n\nit('reads', () => {\n  const c = new Cursor();\n  {\n    const c: number[] = [17];\n    expect(c.at(0)).toBe(17);\n  }\n});\n";
+    let newline_chain = filled.replacen("new Counter();", "new Counter()\n    .clone();", 1);
+    let cases: [MethodCase<'_>; 27] = [
+        (
+            "method-shadowed-class-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &shadowed_construction)],
+        ),
+        (
+            "method-renamed-class-import",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &renamed_import)],
+        ),
+        (
+            "method-newline-as-cast",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &as_cast)],
+        ),
+        (
+            "method-typed-shadowing-declaration",
+            cursor,
+            cursor_old,
+            cursor_new,
+            vec![("tests/def.test.ts", typed_shadow)],
+        ),
+        (
+            "method-newline-chained-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &newline_chain)],
+        ),
         (
             "method-destructured-receiver",
             COUNTER,
@@ -756,13 +800,6 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
             COUNTER_OLD,
             COUNTER_NEW,
             vec![("tests/def.test.ts", &factory)],
-        ),
-        (
-            "method-non-ascii-receiver",
-            COUNTER,
-            COUNTER_OLD,
-            COUNTER_NEW,
-            vec![("tests/def.test.ts", &non_ascii)],
         ),
         (
             "method-non-ascii-title-callee",
@@ -918,8 +955,8 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
 }
 
 /// #16970 review: a filled optional-chain call, a filled static call, a
-/// typed binding, a fresh `new Counter().inc(1)` and test titles naming the
-/// method are read like an instance call, so the default never applies.
+/// typed binding, a non-ASCII local, a fresh `new Counter().inc(1)` and test
+/// titles naming the method are read like an instance call, so the default never applies.
 #[test]
 fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String> {
     let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
@@ -933,7 +970,15 @@ fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String
         "  expect(c.inc(1)).toBe(1);\n  expect(c).toBeDefined();",
         1,
     );
-    let cases: [(&str, &str, &str, &str, &str); 4] = [
+    let non_ascii = counter_test("café.inc(1)", "1").replacen("const c = ", "const café = ", 1);
+    let cases: [(&str, &str, &str, &str, &str); 5] = [
+        (
+            "method-non-ascii-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &non_ascii,
+        ),
         (
             "method-expect-receiver",
             COUNTER,

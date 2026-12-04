@@ -12460,7 +12460,7 @@ fn ts_construction_end(text: &str, class_name: &str) -> Option<usize> {
 fn ts_trailing_identifier_start(text: &str) -> usize {
     text.char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$'))
+        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
         .map_or(0, |(at, ch)| at + ch.len_utf8())
 }
 
@@ -12479,7 +12479,36 @@ fn ts_method_receivers_are_owner_instances(
     let Some(class_name) = class_name.filter(|class| !class.is_empty()) else {
         return false;
     };
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    // The class name must mean the owner's class everywhere in the body:
+    // each mention constructs it (`new Counter(`), reads a static member
+    // (`Counter.x`) or annotates a typed declaration (`c: Counter =`). Any
+    // other mention (`const Counter = other`, `Counter => ...`,
+    // `{ Other: Counter }`) may shadow it.
+    let class_unshadowed = body.match_indices(class_name).all(|(at, _)| {
+        let before = &body[..at];
+        let after = &body[at + class_name.len()..];
+        if before.chars().next_back().is_some_and(is_ident)
+            || after.chars().next().is_some_and(is_ident)
+        {
+            return true;
+        }
+        let lead = before.trim_end();
+        let trail = after.trim_start();
+        let constructed = lead
+            .strip_suffix("new")
+            .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
+            && before.ends_with(char::is_whitespace);
+        let member = trail.starts_with('.') && !trail.starts_with("..") && !lead.ends_with('.');
+        let annotation = lead.ends_with(':')
+            && trail
+                .strip_prefix('=')
+                .is_some_and(|value| !value.starts_with('=') && !value.starts_with('>'));
+        constructed || member || annotation
+    });
+    if !class_unshadowed {
+        return false;
+    }
     // Whether `ident` is declared once as `new ClassName(...)` and every
     // other mention only reads a member or is passed to `expect`.
     let bound_to_owner = |ident: &str| {
@@ -12528,8 +12557,21 @@ fn ts_method_receivers_are_owner_instances(
             let Some(end) = ts_construction_end(value, class_name) else {
                 return false;
             };
-            let tail = value[end..].trim_start_matches([' ', '\t']);
-            if !(tail.is_empty() || tail.starts_with(';') || tail.starts_with('\n')) {
+            // The statement must end at the construction: `;`, a block end,
+            // or a new line that starts a new statement (not `.clone()`).
+            let raw_tail = &value[end..];
+            let tail = raw_tail.trim_start();
+            let line_break = raw_tail[..raw_tail.len() - tail.len()].contains('\n');
+            let ends = tail.is_empty()
+                || tail.starts_with(';')
+                || tail.starts_with('}')
+                || line_break
+                    && tail.chars().next().is_some_and(is_ident)
+                    && !["as", "satisfies", "instanceof", "in"].iter().any(|word| {
+                        tail.strip_prefix(word)
+                            .is_some_and(|rest| !rest.chars().next().is_some_and(is_ident))
+                    });
+            if !ends {
                 return false;
             }
             declarations += 1;
@@ -12569,13 +12611,7 @@ fn ts_method_receivers_are_owner_instances(
         if ident.is_empty() || receiver[..start].trim_end().ends_with('.') {
             return false;
         }
-        if ident == class_name {
-            // A local that shadows the class name is not the class.
-            return !["const", "let", "var", "class", "function", "import"]
-                .iter()
-                .any(|keyword| body.contains(&format!("{keyword} {class_name}")));
-        }
-        bound_to_owner(ident)
+        ident == class_name || bound_to_owner(ident)
     })
 }
 
@@ -12820,6 +12856,18 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             if text.contains("require(")
                 || text.contains("import(")
                 || ts_names_by_quoted_key(text, &owner.name)
+            {
+                return None;
+            }
+            // An import that binds another value under the class name
+            // (`import { Other as Counter }`, `import * as Counter`) makes
+            // `new Counter()` some other class (#16970 review).
+            if method_owner
+                && let Some(class_name) = owner.class_name.as_deref()
+                && text.lines().any(|line| {
+                    line.trim_start().starts_with("import")
+                        && line.contains(&format!("as {class_name}"))
+                })
             {
                 return None;
             }
