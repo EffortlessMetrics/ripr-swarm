@@ -169,7 +169,11 @@ fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
 #[test]
 fn a_bare_call_that_omits_the_changed_default_also_infects() -> Result<(), String> {
     let found = finding_for("omit-bare", "  f(2);")?;
-    if found.class == "infection_unknown" && !found.text.contains("default_applied") {
+    if found.class == "infection_unknown"
+        || !found
+            .text
+            .contains("typescript_infection: yes (default_applied)")
+    {
         return Err(format!("expected infection yes: {}", found.text));
     }
     Ok(())
@@ -227,6 +231,55 @@ fn division_after_a_postfix_update_does_not_hide_a_passed_argument() -> Result<(
                 found.text
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn division_in_an_argument_cannot_earn_default_not_applied_credit() -> Result<(), String> {
+    // The real arguments are `i! / 2`, `undefined`, `j! / 4`, `5`, so the
+    // changed default at index 1 applies. A reader that opens a regex at the
+    // first `/` sees two arguments and puts `5` at index 1, which would read
+    // as "every call fills the default".
+    let owner = "export function f(x: number, n: number = 4, m: number = 0, k: number = 0): number {\n  return x * n + m + k;\n}\n";
+    let old = "export function f(x: number, n: number = 3, m: number = 0, k: number = 0): number {";
+    let test = "import { expect, test } from 'vitest';\nimport { f } from '../src/lib';\ntest('case', () => {\n  let i: any = 1, j: any = 2;\n  expect(f(i! / 2, undefined, j! / 4, 5)).toBe(5);\n});\n";
+    let found = owner_finding(
+        "non-null-unused",
+        &[("src/lib.ts", owner), ("tests/lib.test.ts", test)],
+        "src/lib.ts",
+        (1, old),
+        "f",
+    )?;
+    if found.text.contains("default_not_applied") || found.text.contains("default_applied") {
+        return Err(format!(
+            "a call that leaves the default to apply must not earn default credit: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_nested_template_argument_keeps_infection_unknown() -> Result<(), String> {
+    // `f(`${`)`}`, 3)` fills `n`; the flat quote reader pairs the inner
+    // backtick with the outer one and stops at the inner `)`.
+    let found = finding_for("template", "  expect(f(`${`)`}` as any, 3)).toBe(6);")?;
+    assert_unknown(&found, "template")
+}
+
+#[test]
+fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(), String> {
+    let test = "import { expect, test } from 'vitest';\nimport { f, f as g } from '../src/lib';\ntest('case', () => {\n  expect(f(2)).toBe(8);\n  expect(g(2, 3)).toBe(6);\n});\n";
+    let found = owner_finding(
+        "alias-mixed",
+        &[("src/lib.ts", OWNER), ("tests/lib.test.ts", test)],
+        "src/lib.ts",
+        (1, OLD_LINE),
+        "f",
+    )?;
+    if found.text.contains("default_applied") {
+        return Err(format!("a mixed test must not infect: {}", found.text));
     }
     Ok(())
 }

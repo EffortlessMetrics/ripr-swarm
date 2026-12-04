@@ -3621,9 +3621,15 @@ keys); do not take the next number.
   assertion is not credited as discriminating the old and new default. A
   call that passes the position (including `undefined` or an identifier),
   any spread argument, a mix of omitting and passing calls, or any related
-  call the reader cannot place keeps `infection_unknown`.
+  call the reader cannot place keeps `infection_unknown`. Calls are read
+  under every local the test binds to the owner, so `f(2); g(2, 3)` with
+  `import { f, f as g }` is a mixed test. Because the text argument reader
+  can mistake a division for a regex or mispair a nested template, a related
+  call with any `/` or backtick in its arguments refuses both default rules
+  (this one and #15393) rather than risk a shifted argument position.
   `crates/ripr/tests/typescript_default_applied.rs` pins the omitting call,
-  the bare call, the filled call and the ambiguous-argument controls.
+  the bare call, the filled call, the ambiguous-argument controls, and the
+  division, non-null, nested-template and second-import-name controls.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with

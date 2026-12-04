@@ -6,6 +6,10 @@ tests = [
   "crates/ripr/tests/typescript_default_applied.rs::a_bare_call_that_omits_the_changed_default_also_infects",
   "crates/ripr/tests/typescript_default_applied.rs::a_call_that_passes_the_argument_is_not_credited_for_the_default",
   "crates/ripr/tests/typescript_default_applied.rs::an_ambiguous_argument_keeps_infection_unknown",
+  "crates/ripr/tests/typescript_default_applied.rs::division_after_a_postfix_update_does_not_hide_a_passed_argument",
+  "crates/ripr/tests/typescript_default_applied.rs::division_in_an_argument_cannot_earn_default_not_applied_credit",
+  "crates/ripr/tests/typescript_default_applied.rs::a_nested_template_argument_keeps_infection_unknown",
+  "crates/ripr/tests/typescript_default_applied.rs::a_second_import_name_that_passes_the_argument_is_a_mixed_test",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",

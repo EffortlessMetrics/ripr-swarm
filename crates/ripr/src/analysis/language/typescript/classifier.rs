@@ -7763,6 +7763,9 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
     let mut skip_next = false;
     let mut previous = '\0';
     let mut last_significant = '\0';
+    // The significant character before `last_significant`, so the second
+    // `+` of `++` can see what preceded the first.
+    let mut before_update = '\0';
     let mut current = String::new();
     let mut arguments = Vec::new();
     for (index, &ch) in chars.iter().enumerate() {
@@ -7869,11 +7872,16 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             // A postfix `i++` / `i--` ends an operand, so a following `/`
             // divides: `f(i++ / 2, 3, j / 4)` has three arguments, not a
             // regex `/ 2, 3, j /` swallowing two commas (#14817 review).
-            last_significant = if matches!(ch, '+' | '-') && previous == ch {
-                ')'
-            } else {
-                ch
-            };
+            // Likewise a non-null assertion `x!` / `f()!` / `a[0]!` ends an
+            // operand, so `i! / 2` divides.
+            // A prefix `++/re/` keeps the regex: the update is postfix only
+            // when an operand end precedes it.
+            let postfix_update =
+                matches!(ch, '+' | '-') && previous == ch && !regex_can_start(before_update);
+            let non_null = ch == '!'
+                && (previous.is_ascii_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']'));
+            before_update = last_significant;
+            last_significant = if postfix_update || non_null { ')' } else { ch };
         }
         previous = ch;
     }
@@ -12425,8 +12433,24 @@ fn ts_related_default_calls<'a>(
             return None;
         }
         let test = candidate.test;
-        let names =
-            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        // Every local the test binds to the owner, whatever relation was
+        // selected: `import { f, f as g }` with `f(2); g(2, 3);` is a mixed
+        // test, and reading only `f` would credit it (#14817 review).
+        let mut names: Vec<&str> = vec![owner.name.as_str()];
+        names.extend(import_alias_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        names.extend(default_import_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        names.sort_unstable();
+        names.dedup();
         let receivers = unshadowed_owner_namespace_receivers(
             test,
             owner,
@@ -12449,6 +12473,19 @@ fn ts_related_default_calls<'a>(
                 return None;
             }
             for arguments in ts_calls_at_code_references(body, &masked_body, name)? {
+                // The text call reader can take a division `/` for a regex
+                // opener that swallows later commas (`f(i! / 2, 3, j! / 4)`),
+                // shifting which argument sits at the changed position. Both
+                // default rules read positions, so any `/` refuses here.
+                // A template literal can nest another template inside
+                // `${...}`, which the reader's flat quote tracking cannot
+                // pair, so a backtick refuses too.
+                if arguments
+                    .iter()
+                    .any(|argument| argument.contains('/') || argument.contains('`'))
+                {
+                    return None;
+                }
                 calls += 1;
                 all_calls.push(arguments);
             }
@@ -12471,22 +12508,16 @@ fn ts_related_default_calls<'a>(
 /// candidates are read: an omitting call is itself the witness. A call that
 /// passes the position (even `undefined`, which this reader does not
 /// interpret), spreads an argument, or any shape the call reader cannot
-/// place keeps the `infection_unknown` verdict.
-///
-/// An undercount here is false credit (a passed argument read as omitted),
-/// and the text call reader can undercount when it takes a division `/` for
-/// a regex opener that swallows later commas (`f(i! / 2, 3, j! / 4)`). So
-/// any argument text holding a `/` keeps the unknown verdict: losing credit
-/// on `f(a / b)` is cheaper than crediting a call that fills the default.
+/// place keeps the `infection_unknown` verdict. A call whose argument text
+/// holds a `/` is refused by `ts_related_default_calls`, since an undercount
+/// would read a passed argument as omitted.
 fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
     let Some(found) = ts_related_default_calls(context) else {
         return false;
     };
     found.calls.iter().all(|arguments| {
         arguments.len() <= found.change.index
-            && arguments
-                .iter()
-                .all(|argument| !argument.contains("...") && !argument.contains('/'))
+            && arguments.iter().all(|argument| !argument.contains("..."))
     })
 }
 
