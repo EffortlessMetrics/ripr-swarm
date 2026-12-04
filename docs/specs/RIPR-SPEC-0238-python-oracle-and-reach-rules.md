@@ -296,7 +296,12 @@ one changed raise only (#12952); the general class-only table row stays weak.
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a
-   module-level or class-level `def`; any other owner fails open). A wrapper
+   module-level or class-level `def`; any other owner fails open), and only
+   when no related test body or requested fixture spells the class after a
+   `.` or as a string (`subject.ValueError = Tagged`, `setattr(subject,
+   "ValueError", ...)`, `patch("mod.ValueError")`), since a rebound class can
+   give `str()` other text. Rebinding in `setUp` or at the test module's top
+   level is not read. A wrapper
    outside the owner (a calling function or a decorator that re-raises the
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual is a missed credit, never a

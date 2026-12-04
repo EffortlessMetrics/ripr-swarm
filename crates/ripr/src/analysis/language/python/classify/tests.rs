@@ -4843,6 +4843,34 @@ fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Resu
     Ok(())
 }
 
+#[test]
+fn sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class() -> Result<(), String>
+{
+    // A related test that rebinds the raised class where the owner looks it
+    // up (`subject.ValueError = TaggedError` with a custom `__str__`) can make
+    // a pattern that matches neither raw message tell the edit apart. The
+    // control without the rebinding stays weak, so the rebinding is what keeps
+    // the credit.
+    let header = "import unittest\nimport src.subject as subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return \"tag: \" + super().__str__()\n\nclass T(unittest.TestCase):\n    def test_negative(self):\n        self.assertRaises(ValueError, lambda: check(-1))\n\n    def test_tagged(self):\n";
+    let assertion = "        self.assertRaisesRegex(ValueError, \"tag: negative value: must be at most\", lambda: check(-1))\n";
+    for (rebinding, class) in [
+        ("", ExposureClass::WeaklyExposed),
+        (
+            "        subject.ValueError = TaggedError\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "        setattr(subject, \"ValueError\", TaggedError)\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let tests = format!("{header}{rebinding}{assertion}");
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert_eq!(finding.class, class, "{tests}: {finding:?}");
+    }
+    Ok(())
+}
+
 // #9185 two-step form: `msg = "..."` then `raise Exc(msg)` (the attrs
 // `default_if_none` shape). The changed line is a plain assignment.
 const LOCAL_OLD_LINE: &str = "        msg = \"negative value: must be at least zero\"";

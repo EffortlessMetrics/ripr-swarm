@@ -137,6 +137,7 @@ pub(super) fn python_message_pin_gap(
                     if *message_is_str.get_or_insert_with(|| {
                         builtin_str_is_message(owner, owner_source, &new_exception)
                             && owner_raises_unwrapped_siblings(owner, owner_source)
+                            && !related_tests_may_rebind(related_candidates, &new_exception)
                     }) =>
                 {
                     &mut neither
@@ -203,6 +204,49 @@ fn builtin_str_is_message(
     };
     ModuleBindingFacts::of(source, &module.body).unbound(exception)
         && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+}
+
+/// Whether any related test (its body or a fixture it requests) may rebind
+/// `exception` where the owner looks it up: an attribute spelling such as
+/// `subject.ValueError = Tagged` or `builtins.ValueError`, or the name as a
+/// string, as `setattr` / `monkeypatch.setattr` / `patch("mod.ValueError")`
+/// spell it. A rebound class may give `str()` other text than the message, so
+/// a pattern matching neither raw message can still tell the edit apart
+/// (#16972 review). Rebinding in `setUp` or at the test module's top level is
+/// not read here; that residual is a missed credit, never a false one.
+fn related_tests_may_rebind(
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    exception: &str,
+) -> bool {
+    related_candidates.iter().any(|candidate| {
+        std::iter::once(candidate.test.body_text.as_str())
+            .chain(
+                candidate
+                    .test
+                    .fixture_defs
+                    .iter()
+                    .map(|def| def.body_text.as_str()),
+            )
+            .any(|text| text_may_rebind(text, exception))
+    })
+}
+
+/// Whether `text` spells `exception` after a `.` or inside a string literal
+/// (`"ValueError"`, `'mod.ValueError'`), each as a whole name.
+fn text_may_rebind(text: &str, exception: &str) -> bool {
+    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(exception).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + exception.len()..].chars().next();
+        if after.is_some_and(is_name) {
+            return false;
+        }
+        match before {
+            Some('.') => true,
+            Some('"' | '\'') => matches!(after, Some('"' | '\'')),
+            _ => false,
+        }
+    })
 }
 
 /// Whether the owner's own body (not a nested `def` or `class`) holds at
