@@ -1652,6 +1652,22 @@ impl AnalysisSnapshot {
             .find(|finding| finding.id == finding_id)
     }
 
+    /// The finding whose published canonical gap id is `gap_id`: the id a
+    /// finding diagnostic carries as `data.diagnostic_id` and
+    /// `data.canonical_gap_id` (#16984). Only an unambiguous match resolves;
+    /// two findings sharing the id resolve to neither, so the caller must
+    /// name one by `finding_id`.
+    pub(super) fn finding_by_canonical_gap_id(&self, gap_id: &str) -> Option<&Finding> {
+        let mut matches = self.findings.iter().filter(|finding| {
+            finding
+                .canonical_gap
+                .as_ref()
+                .is_some_and(|gap| gap.id == gap_id)
+        });
+        let finding = matches.next()?;
+        matches.next().is_none().then_some(finding)
+    }
+
     pub(super) fn finding_for_diagnostic(&self, diagnostic: &Diagnostic) -> Option<&Finding> {
         let finding_id = diagnostic
             .data
