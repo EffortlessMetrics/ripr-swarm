@@ -12386,15 +12386,26 @@ const TS_IMPLICITLY_CALLED_METHODS: &[&str] = &[
     "next",
     "return",
     "throw",
+    // Stream sources, sinks and transformers: a host calls these on an
+    // object passed to `new ReadableStream(c)` and the like.
+    "start",
+    "pull",
+    "cancel",
+    "write",
+    "close",
+    "abort",
+    "transform",
+    "flush",
 ];
 
-/// `true` when `text` names `name` by a quoted computed key
-/// (`m['pick']`, `this[ "inc" ]`), ignoring whitespace inside the brackets.
+/// `true` when `text` holds a string literal that is exactly `name`
+/// (`m['pick']()`, `this[ "inc" ]()`, `const { 'inc': f } = c`,
+/// `const k = 'inc'; c[k]()`): the owner can be reached under a key the
+/// masked text scan cannot see (#16970 review).
 fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
-    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
     ['\'', '"', '`']
         .iter()
-        .any(|quote| compact.contains(&format!("[{quote}{name}{quote}]")))
+        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
 }
 
 /// `true` when the declaration of class `class_name` in `source` has an
@@ -12459,10 +12470,17 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         context.old_line_text?,
     )?;
     let fills = |arguments: &[String]| {
+        // The text argument reader splits type arguments at their comma
+        // (`new Map<string, number>()` reads as two arguments), shifting
+        // which argument sits at the changed position, so any `<` or `>`
+        // refuses (#16970 review).
         arguments
             .iter()
-            .take(change.index + 1)
-            .all(|argument| !argument.trim_start().starts_with("..."))
+            .all(|argument| !argument.contains('<') && !argument.contains('>'))
+            && arguments
+                .iter()
+                .take(change.index + 1)
+                .all(|argument| !argument.trim_start().starts_with("..."))
             && arguments
                 .get(change.index)
                 .is_some_and(|argument| argument_is_definitely_defined(argument))

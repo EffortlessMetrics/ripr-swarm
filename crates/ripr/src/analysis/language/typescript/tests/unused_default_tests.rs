@@ -247,7 +247,15 @@ fn a_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
     let barrel_loader = "const m = require('./index');\nexport const runAll = () => Object.values(m).map((f: any) => f('y'));\n";
     let split_require = "const m = require(\n  './def',\n);\nexport const runAll = () => Object.values(m).forEach((f) => f('y'));\n";
     let commonjs = "const m = require('./def');\nexport const runAll = () => Object.values(m).forEach((f) => f('y'));\n";
-    let cases: [Case<'_>; 11] = [
+    // #17019: a key held in a variable reaches the owner unseen.
+    let variable_key =
+        computed.replacen("  m['pick']('y');", "  const k = 'pick';\n  m[k]('y');", 1);
+    let cases: [Case<'_>; 12] = [
+        (
+            "default-variable-key",
+            PICK,
+            vec![("tests/def.test.ts", &variable_key)],
+        ),
         (
             "default-recursive",
             &recursive,
@@ -616,7 +624,9 @@ type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str
 /// cannot follow, keeps the verdict: a bare method reference, an omitting
 /// `this.inc()` or computed `this['inc']()` / `this[ 'inc' ]()` in the owner
 /// module, a class with an `extends` clause, an implicitly called method
-/// name (`toString`), an omitting optional-chain call, another workspace
+/// name (`toString`, a stream's `start`), a call whose type arguments the
+/// argument reader splits (`new Map<string, number>()`), a quoted
+/// destructuring alias or variable key, an omitting optional-chain call, another workspace
 /// file naming the method, and an omitting static call.
 #[test]
 fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
@@ -666,7 +676,57 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
     let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
-    let cases: [MethodCase<'_>; 10] = [
+    let read = "export class Counter {\n  n = 0;\n  read(m: Map<string, number>, k: number, limit: number = 1) { return limit; }\n}\n";
+    let read_old = "  read(m: Map<string, number>, k: number, limit: number = 1) { return limit; }";
+    let read_new = "  read(m: Map<string, number>, k: number, limit: number = 2) { return limit; }";
+    let generic_omitted = counter_test("c.read(new Map<string, number>(), 7)", "1");
+    let quoted_destructure = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  const { 'inc': r } = c;\n  r.call(c);",
+        1,
+    );
+    let variable_key = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  const k = 'inc';\n  c[k]();",
+        1,
+    );
+    let stream = COUNTER.replace("inc(by", "start(by");
+    let stream_old = COUNTER_OLD.replacen("inc(by", "start(by", 1);
+    let stream_new = COUNTER_NEW.replacen("inc(by", "start(by", 1);
+    let stream_test = counter_test("c.start(1)", "1").replacen(
+        "  expect(c.start(1)).toBe(1);",
+        "  expect(c.start(1)).toBe(1);\n  new ReadableStream(c as any);",
+        1,
+    );
+    let cases: [MethodCase<'_>; 14] = [
+        (
+            "method-generic-type-argument",
+            read,
+            read_old,
+            read_new,
+            vec![("tests/def.test.ts", &generic_omitted)],
+        ),
+        (
+            "method-quoted-destructure",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &quoted_destructure)],
+        ),
+        (
+            "method-variable-key",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &variable_key)],
+        ),
+        (
+            "method-stream-host-callback",
+            &stream,
+            &stream_old,
+            &stream_new,
+            vec![("tests/def.test.ts", &stream_test)],
+        ),
         (
             "method-generic-default-extends",
             &generic_extends,

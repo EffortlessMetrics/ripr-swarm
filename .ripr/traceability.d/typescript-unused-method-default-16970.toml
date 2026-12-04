@@ -12,4 +12,6 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs::every_reference_is_a_call_on_any_receiver",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_names_by_quoted_key",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_owner_class_extends",
 ]

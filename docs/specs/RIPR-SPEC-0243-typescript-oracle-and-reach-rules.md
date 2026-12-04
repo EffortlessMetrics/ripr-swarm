@@ -3617,14 +3617,20 @@ keys); do not take the next number.
   the owner's module counts as a call whose arguments must fill the
   position; a reference that is not a call (`arr.map(c.inc)`,
   `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
-  workspace file naming the method. A computed string key naming the owner
-  (`this['inc']()`, whitespace inside the brackets ignored) in the owner's
-  module keeps the verdict, for functions and methods alike. A method whose
+  workspace file naming the method. A string literal that is exactly the
+  owner's name (`this['inc']()`, `this[ 'inc' ]()`, `const { 'inc': f } = c`,
+  `const k = 'inc'; c[k]()`) in a related test body, a related test file or
+  the owner's module keeps the verdict, for functions and methods alike
+  (#17019). A call whose argument text holds `<` or `>` keeps the verdict,
+  since the text argument reader splits type arguments at their comma
+  (`new Map<string, number>()`) and would misplace the changed position. A method whose
   class has an `extends` clause (or whose class declaration is not found)
   keeps the verdict, since a base class, often a library's, may call it
   where no workspace file names it, and so does a method the runtime calls
   implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
-  `handleEvent`, and the iterator protocol's `next`, `return`, `throw`).
+  `handleEvent`, the iterator protocol's `next`, `return`, `throw`, and the
+  stream source, sink and transformer hooks `start`, `pull`, `cancel`,
+  `write`, `close`, `abort`, `transform`, `flush`).
   An owner module the workspace scan skipped, or one that is also a related
   test file, keeps the verdict. Getters, setters, constructors and
   replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
