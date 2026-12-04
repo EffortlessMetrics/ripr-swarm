@@ -164,3 +164,61 @@ fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(),
     );
     Ok(())
 }
+
+/// A non-UTF-8 changed file that is absent from the worktree (deleted or not
+/// checked out) keeps only the absent-file limitation: its name never reached
+/// the adapter's lossy keys, and "rename the file" is wrong advice for a file
+/// that is not there. The absent set is keyed by lossy text, so the exclusion
+/// must compare through the same key.
+#[test]
+fn absent_non_utf8_changed_file_keeps_only_the_absent_limitation() -> Result<(), String> {
+    let fixture = Fixture::new("absent")?;
+    fixture.write(
+        Path::new("Cargo.toml"),
+        "[package]\nname='shop'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+    // Fixture construction: the non-UTF-8 file is in the diff but not on disk.
+    let bad = PathBuf::from(OsStr::from_bytes(b"src/bad\xff.rs"));
+    assert!(!fixture.0.join(&bad).exists());
+    let diff_text = format!(
+        "{}{}",
+        predicate_change("a/src/used.rs", "b/src/used.rs"),
+        predicate_change("\"a/src/bad\\377.rs\"", "\"b/src/bad\\377.rs\"")
+    );
+    let changed = diff::parse_unified_diff(&diff_text);
+    assert!(
+        changed
+            .iter()
+            .any(|file| file.path.as_os_str().as_bytes() == b"src/bad\xff.rs")
+    );
+
+    let result = RustAdapter.analyze_diff(
+        &draft_options(&fixture.0),
+        &OraclePolicy::default(),
+        &changed,
+    )?;
+
+    let non_utf8_named = result
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("not valid UTF-8"))
+        })
+        .count();
+    assert_eq!(non_utf8_named, 0, "{:?}", result.limitations);
+    let absent = result
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind
+                == crate::analysis_outcome::AnalysisLimitationKind::ChangedFileAbsentFromWorktree
+        })
+        .count();
+    assert_eq!(absent, 1, "{:?}", result.limitations);
+    Ok(())
+}

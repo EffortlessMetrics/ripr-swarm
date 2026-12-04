@@ -3949,9 +3949,9 @@ impl RustAdapter {
                     }),
                 )?)
                 .chain(non_utf8_name_limitations(
-                    non_utf8_changed_rust_paths
-                        .iter()
-                        .filter(|path| !absent_changed_files.contains(*path)),
+                    non_utf8_changed_rust_paths.iter().filter(|path| {
+                        !absent_changed_set.contains(&workspace::normalize_path(path))
+                    }),
                 )?)
                 .chain(unresolved_route_limitations(
                     files_with_findings.iter().filter_map(|path| {
