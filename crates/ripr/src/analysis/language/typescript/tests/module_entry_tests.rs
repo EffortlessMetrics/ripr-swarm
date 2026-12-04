@@ -311,7 +311,9 @@ fn factory_product_reaches_only_what_the_returned_function_calls() {
 #[test]
 fn a_factory_returning_a_generator_gives_its_product_no_call_edge() {
     let generator = "function helper(x: number): number {\n  return x * 2;\n}\nfunction build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const stream = build();\n";
-    let plain = generator.replace("function* (x", "function (x");
+    let plain = generator
+        .replace("function* (x", "function (x")
+        .replace("yield helper(x)", "return helper(x)");
     assert!(entry_names(generator, "helper").is_empty());
     assert_eq!(entry_names(&plain, "helper"), ["stream"]);
 }
@@ -323,7 +325,9 @@ fn an_exported_factory_returning_a_generator_does_not_run_its_body() {
     // body out of the factory's own calls.
     let generator = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const arrow = () => function* (x: number) {\n  yield helper(x);\n};\n";
     assert!(entry_names(generator, "helper").is_empty());
-    let plain = generator.replace("function* (x", "function (x");
+    let plain = generator
+        .replace("function* (x", "function (x")
+        .replace("yield helper(x)", "return helper(x)");
     assert!(
         !entry_names(&plain, "helper")
             .iter()
