@@ -3618,12 +3618,18 @@ keys); do not take the next number.
   position; a reference that is not a call (`arr.map(c.inc)`,
   `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
   workspace file naming the method. A computed string key naming the owner
-  (`this['inc']()`) in the owner's module keeps the verdict, for functions
-  and methods alike. Getters, setters, constructors and
+  (`this['inc']()`, whitespace inside the brackets ignored) in the owner's
+  module keeps the verdict, for functions and methods alike. A method whose
+  class has an `extends` clause (or whose class declaration is not found)
+  keeps the verdict, since a base class, often a library's, may call it
+  where no workspace file names it, and so does a method the runtime calls
+  implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
+  `handleEvent`). Getters, setters, constructors and
   replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
   pins the production path with its omitted and `undefined` controls;
   `a_method_caller_the_scan_cannot_resolve_keeps_the_verdict` pins a bare
-  reference, an omitting or computed `this` call, an omitting optional-chain
+  reference, an omitting or computed `this` call, an `extends` clause, an
+  implicitly called name, an omitting optional-chain
   call, another file naming the method and an omitting static call, and
   `a_filled_optional_or_static_method_call_is_not_exposed` the filled
   optional-chain and static calls; the

@@ -611,9 +611,10 @@ fn a_method_default_every_call_fills_is_not_exposed() -> Result<(), String> {
 /// #16970 review: the method branch reads member calls on any receiver, so
 /// each shape that can still apply the default, or that the text scan
 /// cannot follow, keeps the verdict: a bare method reference, an omitting
-/// `this.inc()` or computed `this['inc']()` in the owner module, an
-/// omitting optional-chain call, another workspace file naming the method,
-/// and an omitting static call.
+/// `this.inc()` or computed `this['inc']()` / `this[ 'inc' ]()` in the owner
+/// module, a class with an `extends` clause, an implicitly called method
+/// name (`toString`), an omitting optional-chain call, another workspace
+/// file naming the method, and an omitting static call.
 #[test]
 fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
     let filled = counter_test("c.inc(1)", "1");
@@ -632,6 +633,21 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
         "\n  twice() { this['inc'](); return this.n; }\n}\n",
         1,
     );
+    let spaced_this = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this[ 'inc' ](); return this.n; }\n}\n",
+        1,
+    );
+    let extends_base = COUNTER.replacen(
+        "export class Counter {",
+        "export class Counter extends Base {",
+        1,
+    );
+    let extends_base = format!("{extends_base}class Base {{}}\n");
+    let protocol = COUNTER.replace("inc(by", "toString(by");
+    let protocol_old = COUNTER_OLD.replacen("inc(by", "toString(by", 1);
+    let protocol_new = COUNTER_NEW.replacen("inc(by", "toString(by", 1);
+    let protocol_test = counter_test("c.toString(1)", "'1'");
     let optional_omitted = counter_test("c?.inc(1)", "1").replacen(
         "  expect(c?.inc(1)).toBe(1);",
         "  expect(c?.inc(1)).toBe(1);\n  c?.inc();",
@@ -641,7 +657,28 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
     let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
-    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 6] = [
+    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 9] = [
+        (
+            "method-spaced-computed-this",
+            &spaced_this,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-class-extends",
+            &extends_base,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-implicitly-called",
+            &protocol,
+            &protocol_old,
+            &protocol_new,
+            vec![("tests/def.test.ts", &protocol_test)],
+        ),
         (
             "method-bare-reference",
             COUNTER,

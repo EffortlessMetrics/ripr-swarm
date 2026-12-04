@@ -12374,6 +12374,54 @@ fn ts_calls_at_code_references(text: &str, masked: &str, name: &str) -> Option<V
     Some(calls)
 }
 
+/// Method names the language or a host calls implicitly, with arguments
+/// no text scan of the workspace sees (#16970 review).
+const TS_IMPLICITLY_CALLED_METHODS: &[&str] = &[
+    "toString",
+    "valueOf",
+    "toJSON",
+    "then",
+    "toLocaleString",
+    "handleEvent",
+];
+
+/// `true` when `text` names `name` by a quoted computed key
+/// (`m['pick']`, `this[ "inc" ]`), ignoring whitespace inside the brackets.
+fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    ['\'', '"', '`']
+        .iter()
+        .any(|quote| compact.contains(&format!("[{quote}{name}{quote}]")))
+}
+
+/// `true` when the declaration of class `class_name` in `source` has an
+/// `extends` clause, or the class cannot be found: a base class (often a
+/// library's) may call the method where no workspace file names it.
+fn ts_owner_class_extends(source: &str, class_name: Option<&str>) -> bool {
+    let Some(class_name) = class_name.filter(|name| !name.is_empty()) else {
+        return true;
+    };
+    let masked = ts_mask_literals_and_comments(source);
+    let needle = format!("class {class_name}");
+    let mut found = false;
+    for (idx, _) in masked.match_indices(&needle) {
+        let after = &masked[idx + needle.len()..];
+        if after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+        {
+            continue;
+        }
+        found = true;
+        let heading = after.split('{').next().unwrap_or_default();
+        if word_occurrences(heading, "extends") > 0 {
+            return true;
+        }
+    }
+    !found
+}
+
 fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefault> {
     use super::unused_default_guard::{argument_is_definitely_defined, changed_default_parameter};
     let owner = context.owner;
@@ -12406,6 +12454,11 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
     // reference that is not a call (`arr.map(c.inc)`) still refuses.
     let method_owner = matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
         && owner.method_kind == TypeScriptMethodKind::Ordinary;
+    // A method the runtime calls with no argument the text scan sees
+    // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
+    if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
+        return None;
+    }
     let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
         if method_owner {
             every_reference_is_a_call_on_any_receiver(masked, name)
@@ -12445,10 +12498,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             context.workspace_root,
         );
         let body = test.body_text.as_str();
-        if ['\'', '"', '`']
-            .iter()
-            .any(|quote| body.contains(&format!("[{quote}{}{quote}]", owner.name)))
-        {
+        if ts_names_by_quoted_key(body, &owner.name) {
             return None;
         }
         let masked_body = ts_mask_literals_and_comments(body);
@@ -12540,9 +12590,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             // where this text scan cannot follow it.
             if text.contains("require(")
                 || text.contains("import(")
-                || ['\'', '"', '`']
-                    .iter()
-                    .any(|quote| text.contains(&format!("[{quote}{}{quote}]", owner.name)))
+                || ts_names_by_quoted_key(text, &owner.name)
             {
                 return None;
             }
@@ -12565,10 +12613,12 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             }
             // A computed key (`this['inc']()`, `m['pick']()`) calls the owner
             // where the masked text scan cannot see it (#16970 review).
-            if ['\'', '"', '`']
-                .iter()
-                .any(|quote| text.contains(&format!("[{quote}{}{quote}]", owner.name)))
-            {
+            if ts_names_by_quoted_key(text, &owner.name) {
+                return None;
+            }
+            // A base class, often a library's, may call the method as
+            // `this.run()` where no workspace file names it (#16970 review).
+            if method_owner && ts_owner_class_extends(text, owner.class_name.as_deref()) {
                 return None;
             }
             // Blank only the declaration line, which names the owner once;
