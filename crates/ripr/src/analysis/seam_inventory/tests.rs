@@ -6462,6 +6462,9 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
+type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
+
 /// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
 /// `bulk` one-seam functions, plus an optional production file the parser
 /// declines. `None` when an explicit limit override is set (it would change
@@ -6470,7 +6473,7 @@ fn bound_seams_limit_fact_for(
     name: &str,
     bulk: usize,
     declined: bool,
-) -> Result<Option<Option<Result<Option<SeamLimitInfo>, String>>>, String> {
+) -> Result<Option<BoundSeamsLimitFact>, String> {
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
         return Ok(None);
     }
