@@ -11,6 +11,8 @@ use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFramework, PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
+pub(super) const UNRESOLVED_CASE_ID: &str = "pytest.param id not established at collection";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum DeclarationSite {
     Function,
@@ -982,12 +984,19 @@ pub(super) fn apply_module_controls(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
+    unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports))
         .collect();
+    if unresolved_case_id {
+        controls.push(PythonActivationControl {
+            name: UNRESOLVED_CASE_ID.to_string(),
+            site: DeclarationSite::Module,
+        });
+    }
     controls.extend(test_switch_control(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
