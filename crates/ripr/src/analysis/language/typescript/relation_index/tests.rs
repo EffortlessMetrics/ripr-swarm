@@ -13,6 +13,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         body_text: body.to_string(),
         reach_body_text: None,
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         imports_in_file: imports.into(),
         unstable_member_roots_in_file: Default::default(),

@@ -215,6 +215,9 @@ pub(crate) struct TypeScriptTest {
     /// file. Used only to map relative named or namespace imports back to a
     /// source owner before considering alias calls related.
     pub(crate) imports_in_file: Shared<TypeScriptImport>,
+    /// Explicitly erased import locals cannot supply a callable for repair.
+    #[serde(default)]
+    pub(crate) type_only_import_locals: Shared<String>,
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
@@ -580,6 +583,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
     for test in tests {
         test.mocks_in_file.share_with(&previous.mocks_in_file);
         test.imports_in_file.share_with(&previous.imports_in_file);
+        test.type_only_import_locals
+            .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
         test.identity_helpers_in_file
