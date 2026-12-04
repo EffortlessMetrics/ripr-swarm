@@ -865,7 +865,7 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             InitNextStep::NoGit
         };
         println!("{}", init_next_step_line(next, &doctor, &check));
-        // #16959: the unborn-HEAD runnable check is the staged-first-commit
+        // #16959: the unborn-HEAD runnable check is the first-commit `--worktree`
         // form the Next line names; a bare `ripr check` refuses there.
         let first_commit_check = init_first_commit_check(&check);
         let commands: &[&String] = match next {
@@ -903,7 +903,7 @@ enum InitNextStep {
     GitMissing,
 }
 
-/// The staged-first-commit check for an unborn `HEAD` (#16959), bound to the
+/// The first-commit `--worktree` check for an unborn `HEAD` (#16959), bound to the
 /// root `check` (`ripr check` or `ripr check --root <quoted root>`) carries.
 fn init_first_commit_check(check: &str) -> String {
     let root = check.strip_prefix("ripr check --root ").unwrap_or(".");
