@@ -377,3 +377,151 @@ fn absent_raw_name_does_not_withhold_a_present_lossy_twin() -> Result<(), String
     assert!(absent[0].recovery.detail.contains("src/bad%FF.rs"));
     Ok(())
 }
+
+/// A long raw name still yields a recovery inside the contract cap: the whole
+/// message is bounded, and the cut name carries a digest of its raw bytes.
+#[test]
+fn long_non_utf8_name_keeps_the_recovery_inside_the_contract_cap() -> Result<(), String> {
+    let fixture = Fixture::new("long")?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+    let mut name = b"src/".to_vec();
+    name.extend(std::iter::repeat_n(b'x', 159));
+    name.extend_from_slice(b"\xff.rs");
+    fixture.write(&raw(&name), DISCOUNT_SOURCE)?;
+    let quoted = format!("src/{}\\377.rs", "x".repeat(159));
+    let diff_text = format!(
+        "{}{}",
+        predicate_change("a/src/used.rs", "b/src/used.rs"),
+        predicate_change(&format!("\"a/{quoted}\""), &format!("\"b/{quoted}\""))
+    );
+    let (changed, result) = analyze(&fixture, &diff_text)?;
+    assert!(
+        changed
+            .iter()
+            .any(|file| file.path.as_os_str().as_bytes() == name.as_slice())
+    );
+
+    let named = non_utf8_named(&result);
+    assert_eq!(named.len(), 1, "{:?}", result.limitations);
+    let recovery = &named[0].recovery.detail;
+    assert!(
+        recovery.chars().count() <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+        "{} chars: {recovery}",
+        recovery.chars().count()
+    );
+    assert!(recovery.contains("[name sha256 "), "{recovery}");
+    assert!(recovery.contains("src/xxxx"), "{recovery}");
+    Ok(())
+}
+
+/// Two absent raw names whose escaped spellings would otherwise read alike
+/// (a literal backslash against a separator, and two long names differing
+/// only past the cut) stay two distinct records.
+#[test]
+fn distinct_raw_names_keep_distinct_disclosures() -> Result<(), String> {
+    let fixture = Fixture::new("distinct")?;
+    fixture.write(Path::new("Cargo.toml"), CARGO_TOML)?;
+    fixture.write(Path::new("src/lib.rs"), "pub mod used;\n")?;
+    fixture.write(Path::new("src/used.rs"), DISCOUNT_SOURCE)?;
+    let long = "y".repeat(400);
+    let quoted = [
+        "src/a\\\\b\\377.rs".to_string(),
+        "src/a/b\\377.rs".to_string(),
+        format!("src/{long}1\\377.rs"),
+        format!("src/{long}2\\377.rs"),
+    ];
+    let mut diff_text = predicate_change("a/src/used.rs", "b/src/used.rs");
+    for path in &quoted {
+        diff_text.push_str(&predicate_change(
+            &format!("\"a/{path}\""),
+            &format!("\"b/{path}\""),
+        ));
+    }
+    let (changed, result) = analyze(&fixture, &diff_text)?;
+    // Fixture construction: the backslash stays a literal byte, so the first
+    // two names are distinct raw paths, and none of the four is on disk.
+    let raw_names = changed
+        .iter()
+        .map(|file| file.path.as_os_str().as_bytes().to_vec())
+        .filter(|bytes| bytes.contains(&0xff))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(raw_names.len(), 4, "{raw_names:?}");
+    assert!(raw_names.contains(b"src/a\\b\xff.rs".as_slice()));
+    assert!(raw_names.contains(b"src/a/b\xff.rs".as_slice()));
+
+    let absent = of_kind(
+        &result,
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+    );
+    let recoveries = absent
+        .iter()
+        .map(|limitation| limitation.recovery.detail.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(absent.len(), 4, "{:?}", result.limitations);
+    assert_eq!(recoveries.len(), 4, "{recoveries:?}");
+    assert!(
+        recoveries
+            .iter()
+            .any(|text| text.contains("src/a%5Cb%FF.rs"))
+    );
+    assert!(recoveries.iter().any(|text| text.contains("src/a/b%FF.rs")));
+    assert!(recoveries.iter().all(|text| text.chars().count()
+        <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS));
+    Ok(())
+}
+
+/// Under a crate subroot the diff names repository-relative paths; presence
+/// of a raw name is decided by its raw components, never by its U+FFFD twin,
+/// in both directions.
+#[test]
+fn crate_subroot_presence_uses_the_raw_name() -> Result<(), String> {
+    for raw_present in [true, false] {
+        let fixture = Fixture::new(if raw_present { "sub-raw" } else { "sub-twin" })?;
+        let crate_root = fixture.0.join("crates/shop");
+        fs::create_dir_all(crate_root.join("src")).map_err(|error| error.to_string())?;
+        fixture.write(Path::new("crates/shop/Cargo.toml"), CARGO_TOML)?;
+        fixture.write(Path::new("crates/shop/src/lib.rs"), "pub mod used;\n")?;
+        fixture.write(Path::new("crates/shop/src/used.rs"), DISCOUNT_SOURCE)?;
+        let present = if raw_present {
+            raw(b"crates/shop/src/bad\xff.rs")
+        } else {
+            PathBuf::from("crates/shop/src/bad\u{FFFD}.rs")
+        };
+        fixture.write(&present, DISCOUNT_SOURCE)?;
+        assert_eq!(
+            fixture.0.join(raw(b"crates/shop/src/bad\xff.rs")).is_file(),
+            raw_present
+        );
+        let diff_text = format!(
+            "{}{}",
+            predicate_change("a/crates/shop/src/used.rs", "b/crates/shop/src/used.rs"),
+            predicate_change(
+                "\"a/crates/shop/src/bad\\377.rs\"",
+                "\"b/crates/shop/src/bad\\377.rs\""
+            )
+        );
+        let changed = diff::parse_unified_diff(&diff_text);
+        let result = RustAdapter.analyze_diff(
+            &draft_options(&crate_root),
+            &OraclePolicy::default(),
+            &changed,
+        )?;
+
+        let named = non_utf8_named(&result);
+        let absent = of_kind(
+            &result,
+            AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+        );
+        if raw_present {
+            assert_eq!(named.len(), 1, "{:?}", result.limitations);
+            assert!(absent.is_empty(), "{:?}", result.limitations);
+        } else {
+            assert!(named.is_empty(), "{:?}", result.limitations);
+            assert_eq!(absent.len(), 1, "{:?}", result.limitations);
+            assert!(absent[0].recovery.detail.contains("bad%FF.rs"));
+        }
+    }
+    Ok(())
+}

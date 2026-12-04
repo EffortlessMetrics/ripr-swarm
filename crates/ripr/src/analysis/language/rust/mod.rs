@@ -4120,61 +4120,85 @@ fn non_utf8_name_limitations<'a>(
 ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
     use crate::analysis_outcome::{
         AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
-        AnalysisStage,
+        AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
     };
+    const ESCAPES: &str =
+        "each invalid byte shown as %XX, a literal % as %25 and a literal backslash as %5C";
     paths
         .map(|(path, present)| {
-            let named = bounded_display_text(&crate::analysis::stable_display_path_text(path), 160);
             // No `path` field: every other limitation producer spells a UTF-8
             // name as plain text, so `src/bad%FF.rs` there is an ordinary file
             // literally named that, and the shared absent-file producer's
             // lossy spelling `src/bad\u{FFFD}.rs` is a UTF-8 name too. Either
             // spelling in the same field would make two files
-            // indistinguishable; the escaped name stays in the recovery prose,
-            // which says how it was escaped.
-            let escaped = "shown with each invalid byte as %XX and a literal % as %25";
-            if present {
-                AnalysisLimitation::new(
+            // indistinguishable; the escaped name stays in the recovery prose.
+            let (kind, recovery_kind, template, detail) = if present {
+                (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::InspectFailure,
-                        format!(
-                            "The changed Rust file {named} has a name that is not valid UTF-8 \
-                             ({escaped}), so no `mod`, `#[path]` or Cargo target can compile it \
-                             and its change was not analyzed. Rename the file to a UTF-8 name, \
-                             then re-run: `git mv` and commit the rename for a tracked file, or a \
-                             plain filesystem rename for an untracked one."
-                        ),
-                    )?,
-                )
-                .with_affected_items(1)?
-                .with_detail(
+                    AnalysisRecoveryKind::InspectFailure,
+                    "The changed Rust file {name} has a name that is not valid UTF-8 \
+                     ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
+                     and its change was not analyzed. Rename the file to a UTF-8 name and \
+                     re-run (`git mv` and commit for a tracked file).",
                     "This changed Rust file's name is not valid UTF-8, so no Cargo target \
                      can compile it and its change seeds no finding; it was not analyzed.",
                 )
             } else {
-                AnalysisLimitation::new(
+                (
                     AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
-                        format!(
-                            "The changed Rust file {named} (its name is not valid UTF-8, \
-                             {escaped}) is not a regular file in the working tree. Check it out \
-                             or restore it, then re-run the analysis."
-                        ),
-                    )?,
-                )
-                .with_affected_items(1)?
-                .with_detail(
+                    AnalysisRecoveryKind::Retry,
+                    "The changed Rust file {name} (its name is not valid UTF-8; \
+                     {escapes}) is not a regular file in the working tree. Check it out \
+                     or restore it, then re-run the analysis.",
                     "changed file is absent from the working tree or is not a discoverable \
                      regular source file (sparse checkout, local delete, or symlink); probes \
                      for this file were withheld",
                 )
-            }
+            };
+            let frame = template.replace("{escapes}", ESCAPES);
+            // Bound the whole message, not just the name: the name gets what
+            // the fixed frame leaves under the contract cap.
+            let room = MAX_ANALYSIS_LIMITATION_DETAIL_CHARS
+                .saturating_sub(frame.chars().count() - "{name}".len());
+            let name = non_utf8_disclosure_name(path, room);
+            AnalysisLimitation::new(
+                kind,
+                AnalysisStage::LanguageAdapter,
+                AnalysisRecovery::new(recovery_kind, frame.replace("{name}", &name))?,
+            )
+            .with_affected_items(1)?
+            .with_detail(detail)
         })
         .collect()
+}
+
+/// The injective escaped name of a non-UTF-8 path, at most `max_chars`
+/// characters. A name that does not fit is cut and tagged with a digest of
+/// its raw bytes, so two long names that differ only past the cut still read
+/// as two files (#17008).
+fn non_utf8_disclosure_name(path: &std::path::Path, max_chars: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let full = crate::terminal_text::prose_path_text(&crate::analysis::stable_path_text(path));
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let tag = format!(
+        "… [name sha256 {}]",
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let kept = max_chars.saturating_sub(tag.chars().count());
+    let shown = full.chars().take(kept).collect::<String>();
+    // A cut must not leave half of an escape behind.
+    let shown = match shown.rfind(['%', '\\']) {
+        Some(at) if shown.len() - at < 3 => shown[..at].to_string(),
+        _ => shown,
+    };
+    format!("{shown}{tag}")
 }
 
 /// Outcome of classifying one seeded probe on the classify pool (#11116).
