@@ -215,7 +215,8 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         if shard == 1 {
             first_dir = Some(dir.clone());
             if options.all_features
-                && let Some(status) = read_named(&dir, "doctest.status", &tag, &mut problems)
+                && let Some(status) =
+                    read_named(&dir, "doctest.status", STATUS_BYTES, &tag, &mut problems)
                 && status.trim() != "0"
             {
                 problems.push(format!("{tag}: doctest status is `{}`", status.trim()));
