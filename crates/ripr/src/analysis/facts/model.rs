@@ -160,7 +160,7 @@ impl WorkspaceRootAuthority {
     ) -> bool {
         let fingerprint = match pass {
             Some(pass) => pass.fingerprint_for(self, path),
-            None => filesystem_fingerprint(&self.root, path, observed),
+            None => filesystem_fingerprint(&self.root, path, observed, true),
         };
         if let Ok(cache) = self.current_files.lock()
             && let Some((cached_fingerprint, valid)) = cache.get(path)
@@ -231,10 +231,13 @@ impl EvidencePassFilesystemCurrentness {
             return cached.clone();
         }
         let fingerprint = match self.observed.lock() {
-            Ok(mut observed) => filesystem_fingerprint(&authority.root, path, &mut observed),
-            Err(_) => {
-                filesystem_fingerprint(&authority.root, path, &mut ObservedEntries::default())
-            }
+            Ok(mut observed) => filesystem_fingerprint(&authority.root, path, &mut observed, false),
+            Err(_) => filesystem_fingerprint(
+                &authority.root,
+                path,
+                &mut ObservedEntries::default(),
+                false,
+            ),
         };
         if let Ok(mut map) = self.initial_fingerprints.lock() {
             map.entry(path.to_path_buf())
@@ -254,7 +257,7 @@ impl EvidencePassFilesystemCurrentness {
         drop(initial);
         let mut observed = ObservedEntries::default();
         for path in paths {
-            let after = filesystem_fingerprint(&authority.root, &path, &mut observed);
+            let after = filesystem_fingerprint(&authority.root, &path, &mut observed, false);
             let Ok(map) = self.initial_fingerprints.lock() else {
                 return false;
             };
@@ -285,7 +288,19 @@ struct ObservedEntries {
     root_ancestors: Option<(String, bool)>,
 }
 
-fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedEntries) -> String {
+/// `ancestor_entries` records the entries above `root` so an unchanged chain can
+/// skip `canonicalize`. A pass-scoped capture (#4292) passes `false`: those
+/// entries sit outside the workspace and their ctime moves whenever an unrelated
+/// sibling is created or removed beside the root (parallel fixture workspaces,
+/// editor temp files), which spuriously failed the terminal recapture and
+/// withdrew repair targets. The resolved path still joins the fingerprint, so a
+/// retargeted or renamed ancestor still changes it.
+fn filesystem_fingerprint(
+    root: &Path,
+    relative: &Path,
+    observed: &mut ObservedEntries,
+    ancestor_entries: bool,
+) -> String {
     let mut fingerprint = String::new();
     let source = root.join(relative);
     append_metadata_fingerprint(&mut fingerprint, &source);
@@ -312,7 +327,10 @@ fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedE
     // Where the path resolves, through every symlink in the chain: a link
     // retargeted further along (`a -> b`, `b` moved outside the root) leaves
     // the source entry and the followed file unchanged (#5478).
-    match resolves_to_itself(root, relative, plain, observed) {
+    match ancestor_entries
+        .then(|| resolves_to_itself(root, relative, plain, observed))
+        .flatten()
+    {
         Some(ancestors) => {
             fingerprint.push_str("=>itself;");
             fingerprint.push_str(ancestors);

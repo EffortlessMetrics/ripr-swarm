@@ -1467,7 +1467,7 @@ fn root_ancestor_rename_changes_the_fingerprint() -> Result<(), Box<dyn std::err
     )?;
     let root = root.canonicalize()?;
     let relative = Path::new("pkg/src/lib.rs");
-    let before = filesystem_fingerprint(&root, relative, &mut ObservedEntries::default());
+    let before = filesystem_fingerprint(&root, relative, &mut ObservedEntries::default(), true);
     assert!(
         before.contains("=>itself;"),
         "fixture must take the no-symlink path"
@@ -1478,9 +1478,66 @@ fn root_ancestor_rename_changes_the_fingerprint() -> Result<(), Box<dyn std::err
     let away = base.join("away");
     std::fs::rename(&outer, &away)?;
     std::fs::rename(&away, &outer)?;
-    let after = filesystem_fingerprint(&root, relative, &mut ObservedEntries::default());
+    let after = filesystem_fingerprint(&root, relative, &mut ObservedEntries::default(), true);
 
     assert_ne!(before, after);
+    Ok(())
+}
+
+/// #4292: the pass-scoped capture must not read ctime of entries above the
+/// workspace root. A sibling created and removed beside an ancestor (parallel
+/// fixture workspaces) left the terminal recapture unequal and withdrew repair
+/// targets from unchanged workspaces. A change inside the root still differs.
+#[cfg(unix)]
+#[test]
+fn pass_scoped_fingerprint_ignores_sibling_churn_above_the_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct FixtureCleanup(PathBuf);
+    impl Drop for FixtureCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!(
+        "ripr-authority-pass-sibling-churn-{}-{stamp}",
+        std::process::id()
+    ));
+    let _cleanup = FixtureCleanup(base.clone());
+    let root = base.join("outer").join("root");
+    std::fs::create_dir_all(root.join("pkg/src"))?;
+    std::fs::write(root.join("pkg/Cargo.toml"), "[package]\nname = \"pkg\"\n")?;
+    std::fs::write(
+        root.join("pkg/src/lib.rs"),
+        "pub fn source() -> i32 { 1 }\n",
+    )?;
+    let root = root.canonicalize()?;
+    let relative = Path::new("pkg/src/lib.rs");
+    let capture = |root: &Path| {
+        filesystem_fingerprint(root, relative, &mut ObservedEntries::default(), false)
+    };
+    let before = capture(&root);
+    assert!(
+        !before.contains("=>itself;"),
+        "the pass capture records the resolved path, not ancestor entry ctimes"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let outer = base.join("outer");
+    std::fs::create_dir(outer.join("sibling"))?;
+    std::fs::create_dir(base.join("sibling"))?;
+    std::fs::remove_dir(outer.join("sibling"))?;
+    std::fs::remove_dir(base.join("sibling"))?;
+    assert_eq!(before, capture(&root), "sibling churn above the root");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        root.join("pkg/src/lib.rs"),
+        "pub fn source() -> i32 { 2 }\n",
+    )?;
+    assert_ne!(before, capture(&root), "a source edit inside the root");
     Ok(())
 }
 
