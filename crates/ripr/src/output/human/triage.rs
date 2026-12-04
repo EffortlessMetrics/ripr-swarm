@@ -577,7 +577,15 @@ pub(crate) fn render_human_triage(
             // RIPR-SPEC-0116: a working-tree read already includes staged
             // and unstaged tracked edits, so `--worktree` is no remedy there;
             // only untracked files (intent-to-add) or a new edit can add scope.
-            if let Some(base) = output.base.as_deref()
+            // #16956: an analysis root nested below the repository top level
+            // cannot see edits elsewhere; "make a change" would be wrong.
+            if let Some(changes) = output.outside_root_changes.as_ref() {
+                out.push_str(&format!(
+                    "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
+                    super::escape_terminal_display(&changes.summary()),
+                    super::escape_terminal_display(&changes.command())
+                ));
+            } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
                 out.push_str(&format!(
@@ -1457,6 +1465,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::SeamRouteUnavailable { .. }
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
+                | RepairRouteRefusal::UnbornHead { .. }
         )
     ) && !matches!(
         navigation.repair_route_refusal(),
@@ -1697,7 +1706,7 @@ pub(crate) fn canonical_next_action_for_triage(
         check_scope_route: (check_case_for_triage(triage, output)
             == NextActionCheckCase::ScopeMissing
             && last_commit_retry_applies(output))
-        .then(|| last_commit_retry_command(output, None)),
+        .then(|| last_commit_retry_command(output, false, None)),
         doctor_recovery: None,
         pilot_delegation: None,
         alternatives,
@@ -1730,12 +1739,20 @@ pub(crate) fn last_commit_retry_applies(output: &CheckOutput) -> bool {
 
 /// The `ripr check` rerun for [`last_commit_retry_applies`], rooted like the
 /// restart route, with ` --format <format>` appended when one is given.
-pub(crate) fn last_commit_retry_command(output: &CheckOutput, format: Option<&str>) -> String {
+/// `committed` pins the retry to committed history with `--committed`: an
+/// explicit `--base` alone reads a dirty working tree instead, so a caller
+/// whose own run was a pinned committed read must carry the mode (#16522).
+pub(crate) fn last_commit_retry_command(
+    output: &CheckOutput,
+    committed: bool,
+    format: Option<&str>,
+) -> String {
     let mut command = format!(
-        "ripr check --root {} --base HEAD~1",
+        "ripr check --root {}{} --base HEAD~1",
         shell_arg(&crate::agent::loop_commands::root_display(
             &output.root.display().to_string()
-        ))
+        )),
+        if committed { " --committed" } else { "" }
     );
     if let Some(format) = format {
         command.push_str(&format!(" --format {format}"));

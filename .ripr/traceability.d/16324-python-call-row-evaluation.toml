@@ -1,0 +1,24 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_a_bound_sibling_argument",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_an_established_case_id",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::unread_sibling_cannot_credit_the_generic_return_oracle",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::helper_class_case_id_controls_module_collection",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::unread_method_and_name_only_calls_withhold_oracle_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/call_failure.rs",
+  "crates/ripr/src/analysis/language/python/parametrize.rs",
+]
+fixtures = [
+  "fixtures/python_boundary_unbound_argument",
+  "fixtures/python_boundary_unresolved_case_id",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_boundary_unbound_argument",
+  "fixtures/python_boundary_unresolved_case_id",
+]
