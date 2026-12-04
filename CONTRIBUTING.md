@@ -790,6 +790,7 @@ cargo xtask check-no-panic-family
 cargo xtask check-file-policy
 cargo xtask check-covered-by
 cargo policy check-executable-files # run from the workspace root
+cargo policy check-positioning-language # advisory copy check
 cargo xtask check-workflows
 cargo xtask check-spec-format
 cargo xtask check-fixture-contracts
