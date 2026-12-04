@@ -141,7 +141,7 @@ const RUST_DIFF_MODE_BOUNDARY: &str = "Advisory and never mixed with the Rust sp
 const VALIDATE_STRYKER_USAGE: &str =
     "usage: cargo xtask mutation-spot-check --validate-stryker-report <mutation.json>";
 const REDERIVE_USAGE: &str = "usage: cargo xtask mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>]";
-const USAGE: &str = "usage: cargo xtask mutation-spot-check [--repo <name>=<checkout> [--repo ...]] [--mutants-out <name>=<mutants.out dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--committed-language <language>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>]
+const USAGE: &str = "usage: cargo xtask mutation-spot-check [--repo <name>=<checkout> [--repo ...]] [--mutants-out <name>=<mutants.out dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>]
   TypeScript (real Stryker outcomes, synthetic-diff verdict join): --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>]
   Python (real cosmic-ray outcomes, same join): --repo <name>=<checkout> --cosmic-ray-dump <name>=<cosmic-ray dump output> [--cosmic-ray-version <v>] [--max-mutants <n>]
   Python (real mutmut outcomes, same join): --repo <name>=<checkout> --mutmut-dump <name>=<mutmut show JSONL> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>]
@@ -348,9 +348,6 @@ struct Options {
     cosmic_ray_version: Option<String>,
     /// Selected repositories that produced no scoreable run, with the reason.
     limitations: BTreeMap<String, String>,
-    /// Languages whose evidence in this receipt is explicitly promoted from an
-    /// Actions artifact to the committed public-proof snapshot.
-    committed_languages: BTreeSet<String>,
     /// Repos scored from a `mutmut show` dump (Python).
     mutmut_dumps: BTreeMap<String, PathBuf>,
     /// The mutmut version that produced the dumps; a dump does not say.
@@ -377,7 +374,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         cosmic_ray_dumps: BTreeMap::new(),
         cosmic_ray_version: None,
         limitations: BTreeMap::new(),
-        committed_languages: BTreeSet::new(),
         mutmut_dumps: BTreeMap::new(),
         mutmut_version: None,
         mutmut_test_args: BTreeMap::new(),
@@ -466,10 +462,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 }
             }
             "--committed-language" => {
-                index += 1;
-                options
-                    .committed_languages
-                    .insert(parse_evidence_language(required_arg(args, index, flag)?)?.to_string());
+                return Err(format!(
+                    "--committed-language promotes recorded evidence and is only valid with --rederive-summaries; a fresh run is always artifact_only; {REDERIVE_USAGE}"
+                ));
             }
             "--mutmut-version" => {
                 index += 1;
@@ -1638,7 +1633,8 @@ fn build_report(all_repos: &[RepoRun], examples: usize, analyzer: &str) -> Value
 
 /// Publication state belongs to this receipt, not to the analyzer. Fresh runs
 /// are artifact-only until a reviewer explicitly promotes their language with
-/// `--committed-language` during the public-proof refresh.
+/// `--committed-language` with `--rederive-summaries` during the public-proof
+/// refresh.
 fn apply_language_evidence(report: &mut Value, committed_languages: &BTreeSet<String>) {
     let states = RECALL_LANGUAGES
         .iter()
@@ -1652,6 +1648,22 @@ fn apply_language_evidence(report: &mut Value, committed_languages: &BTreeSet<St
         })
         .collect::<serde_json::Map<_, _>>();
     report["language_evidence"] = Value::Object(states);
+}
+
+/// Languages a receipt already records as `committed` that the supplied set
+/// would silently demote to `artifact_only`.
+fn demoted_committed_languages(
+    report: &Value,
+    committed_languages: &BTreeSet<String>,
+) -> Vec<String> {
+    RECALL_LANGUAGES
+        .iter()
+        .filter(|language| {
+            report["language_evidence"][**language].as_str() == Some("committed")
+                && !committed_languages.contains(**language)
+        })
+        .map(|language| (*language).to_string())
+        .collect()
 }
 
 fn apply_corpus_envelope(report: &mut Value) {
@@ -1679,7 +1691,7 @@ fn apply_run_envelope(report: &mut Value, options: &Options) {
             .collect::<Vec<_>>()
     );
     apply_corpus_envelope(report);
-    apply_language_evidence(report, &options.committed_languages);
+    apply_language_evidence(report, &BTreeSet::new());
 }
 
 fn apply_recorded_envelope(report: &mut Value, committed_languages: &BTreeSet<String>) {
@@ -2339,6 +2351,14 @@ fn rederive_summaries(path: &Path, committed_languages: &BTreeSet<String>) -> Re
     // none is fabricated here, and recorded genre tables stay untouched.
     if let Some(by_language) = recorded_genre_outcomes_by_language(&report) {
         report["genre_outcomes_by_language"] = by_language;
+    }
+    let demoted = demoted_committed_languages(&report, committed_languages);
+    if !demoted.is_empty() {
+        eprintln!(
+            "warning: {} records `committed` for {} but --committed-language was not repeated; it is now `artifact_only`. Repeat --committed-language for each language to keep it committed.",
+            path.display(),
+            demoted.join(", ")
+        );
     }
     apply_recorded_envelope(&mut report, committed_languages);
     let json_text = serde_json::to_string_pretty(&report)
@@ -3433,25 +3453,20 @@ mod tests {
                 .map(|value| value.to_string())
                 .collect::<Vec<_>>()
         };
-        let options = parse_options(&strings(&[
-            "--limitation",
-            "ufo=invalid_stryker_report",
-            "--committed-language",
-            "rust",
-        ]))?;
+        let options = parse_options(&strings(&["--limitation", "ufo=invalid_stryker_report"]))?;
         let mut report = build_report(&[], 5, TEST_ANALYZER);
         apply_run_envelope(&mut report, &options);
         assert_eq!(report["corpus"]["selected"], 1);
         assert_eq!(report["corpus"]["scored"], 0);
         assert_eq!(report["limitations"][0]["name"], "ufo");
         assert_eq!(report["limitations"][0]["reason"], "invalid_stryker_report");
-        assert_eq!(report["language_evidence"]["rust"], "committed");
-        assert_eq!(report["language_evidence"]["python"], "artifact_only");
-        assert_eq!(report["language_evidence"]["typescript"], "artifact_only");
+        for language in RECALL_LANGUAGES {
+            assert_eq!(report["language_evidence"][*language], "artifact_only");
+        }
         let markdown = spot_check_markdown(&report);
         assert!(markdown.contains("Scored 0 of 1 selected repositories"));
         assert!(markdown.contains("ufo"));
-        assert!(markdown.contains("rust committed"));
+        assert!(!markdown.contains("rust committed"));
 
         let options = parse_options(&strings(&[
             "--repo",
@@ -3474,6 +3489,13 @@ mod tests {
             ]),
             strings(&["--limitation", "glob=not_a_reason"]),
             strings(&["--committed-language", "javascript"]),
+            // Fresh scoring can never emit a committed label.
+            strings(&[
+                "--limitation",
+                "ufo=invalid_stryker_report",
+                "--committed-language",
+                "rust",
+            ]),
         ] {
             assert!(parse_options(&bad).is_err(), "{bad:?} should be refused");
         }
@@ -3491,6 +3513,22 @@ mod tests {
         assert_eq!(report["limitations"][0]["name"], "glob");
         assert_eq!(report["language_evidence"]["rust"], "committed");
         assert_eq!(report["language_evidence"]["typescript"], "artifact_only");
+    }
+
+    #[test]
+    fn rederive_without_flag_reports_the_demoted_committed_languages() {
+        let report = json!({"language_evidence": {"rust": "committed", "python": "artifact_only", "typescript": "committed"}});
+        let keep = BTreeSet::from(["rust".to_string()]);
+        assert_eq!(
+            demoted_committed_languages(&report, &keep),
+            vec!["typescript"]
+        );
+        assert_eq!(
+            demoted_committed_languages(&report, &BTreeSet::new()),
+            vec!["rust", "typescript"]
+        );
+        let all = BTreeSet::from(["rust".to_string(), "typescript".to_string()]);
+        assert!(demoted_committed_languages(&report, &all).is_empty());
     }
 
     #[test]
