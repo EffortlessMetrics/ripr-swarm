@@ -93,6 +93,8 @@ pub(super) enum PythonRelationKind {
     /// The test passes the owner, a click command, to `CliRunner.invoke`
     /// (#9226). Reach evidence only; the command's output is not credited.
     CliRunnerInvoke,
+    /// A direct owner call has an explicit sibling argument the reader cannot establish.
+    UnreadCallArguments,
     ActivationLimited,
 }
 
@@ -119,7 +121,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
             Self::CliRunnerInvoke => 2,
-            Self::ActivationLimited => 0,
+            Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
 
@@ -165,6 +167,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => "route_helper_call",
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
+            Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
     }

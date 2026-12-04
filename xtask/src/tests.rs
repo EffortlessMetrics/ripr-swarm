@@ -11728,7 +11728,12 @@ fn critic_flags_golden_changes_without_blessing_reason() {
 fn precommit_report_points_to_review_ready_gate() {
     let body = precommit_report_body();
 
-    assert!(body.contains("cargo fmt --check"));
+    assert!(
+        body.lines()
+            .any(|line| line
+                == "- Workspace formatting checked in bounded `rustfmt --check` batches.")
+    );
+    assert!(!body.lines().any(|line| line == "- `cargo fmt --check`"));
     assert!(body.contains("cargo xtask check-pr"));
 }
 
@@ -31447,6 +31452,20 @@ fn commands_report_json_and_markdown_are_structured() -> Result<(), String> {
     assert!(markdown.contains("# ripr command mutability catalog"));
     assert!(markdown.contains("Status: pass"));
     assert!(markdown.contains("| `check-pr` | `non_mutating_check` |"));
+    let json_notes = value["commands"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["command"] == "precommit"))
+        .and_then(|row| row["notes"].as_str())
+        .ok_or("missing precommit notes in JSON catalog")?;
+    let markdown_row = markdown
+        .lines()
+        .find(|line| line.starts_with("| `precommit` |"))
+        .ok_or("missing precommit row in Markdown catalog")?;
+    let help = help_message(&["precommit".to_string()])?;
+    for row in [json_notes, markdown_row, help.as_str()] {
+        assert!(row.contains("bounded rustfmt batches on native Windows"));
+        assert!(row.contains("On Unix, cargo fmt --check"));
+    }
     Ok(())
 }
 

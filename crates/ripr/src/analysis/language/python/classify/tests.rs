@@ -1806,6 +1806,300 @@ fn predicate_boundary_follows_import_alias_calls() -> Result<(), String> {
     Ok(())
 }
 
+/// Every Python argument must evaluate before its owner can observe the boundary.
+#[test]
+fn boundary_credit_requires_a_bound_sibling_argument() -> Result<(), String> {
+    let source = "def price(amount, spare=None):\n    if amount >= 100:\n        return 'high'\n    return 'low'\n";
+    for (body, exposed) in [
+        ("assert price(100, missing) == 'low'", false),
+        ("assert price(100, spare=missing) == 'low'", false),
+        (
+            "assert price(100, missing) == 'low'\n    assert price(100, 1) == 'low'",
+            false,
+        ),
+        ("assert price(100, 1 / 0) == 'low'", false),
+        (
+            "if False:\n        price(100, missing)\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
+            "try:\n        price(100, missing)\n    except NameError:\n        pass\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
+            "spare = [1, 2]\n    assert price(100, spare) == 'low'",
+            true,
+        ),
+        ("assert price(100, {[]}) == 'low'", false),
+        ("assert price(100, {([],): 1}) == 'low'", false),
+        ("assert price(100, {('tag',): [1]}) == 'low'", true),
+        (
+            "spare = missing\n    assert price(100, spare) == 'low'",
+            false,
+        ),
+        (
+            "spare = 1 / 0\n    assert price(100, spare) == 'low'",
+            false,
+        ),
+        ("assert price(100, [missing]) == 'low'", false),
+        ("assert price(100, unknown=missing) == 'low'", false),
+        ("assert price(100, 1, missing) == 'low'", false),
+        ("assert price(100, {'tag': 1}) == 'low'", true),
+        ("assert price(100, 1) == 'low'", true),
+        (
+            "spare = 1\n    assert price(100, spare=spare) == 'low'",
+            true,
+        ),
+        ("assert price(100) == 'low'", true),
+        ("assert price(*args) == 'low'", false),
+        (
+            "assert price(100, missing) == 'low'\n\ndef test_valid():\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+    ] {
+        let tests = format!("from src.subject import price\n\ndef test_price():\n    {body}\n");
+        let finding = classify_case(
+            source,
+            &tests,
+            2,
+            "    if amount > 100:",
+            "    if amount >= 100:",
+        )?;
+        assert_owner(&finding, "price");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{body}: {finding:?}"
+        );
+        assert_eq!(
+            observed(&finding, "amount == 100"),
+            exposed,
+            "{body}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A strong return-value assertion must establish its call, including inside a guard.
+#[test]
+fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String> {
+    let source = "def price(amount, spare=None):\n    if amount >= 100:\n        return 'new'\n    return 'high'\n";
+    for (argument, exposed) in [("missing", false), ("1 / 0", false), ("1", true)] {
+        let tests = format!(
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, {argument}) == 'low'\n"
+        );
+        let finding = classify_replaced_case(
+            source,
+            &tests,
+            3,
+            "        return 'low'",
+            "        return 'new'",
+        )?;
+        assert_owner(&finding, "price");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{argument}: {finding:?}"
+        );
+    }
+    let mixed = "from src.subject import price\n\ndef test_bad():\n    assert price(100, missing) == 'low'\n\ndef test_off():\n    assert price(10, 1) == 'high'\n";
+    let finding = classify_replaced_case(
+        source,
+        mixed,
+        3,
+        "        return 'low'",
+        "        return 'new'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let two_calls = "from src.subject import price\n\ndef test_price():\n    spare = 1 / 0\n    assert price(100, spare) == 'low'\n    assert price(*args) == 'low'\n";
+    let finding = classify_replaced_case(
+        source,
+        two_calls,
+        3,
+        "        return 'low'",
+        "        return 'new'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A generic oracle needs all explicit arguments even without a literal
+/// sibling, including when a method receiver is supplied implicitly.
+#[test]
+fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), String> {
+    for (source, test, line, old, new, exposed) in [
+        (
+            "def price(amount):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "def price(amount, spare=None, **extras):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            true,
+        ),
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(missing_amount, missing_spare) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, missing) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, 1) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            true,
+        ),
+    ] {
+        let finding = classify_replaced_case(source, test, line, old, new)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{test}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Helper classes execute during import. A function-local class executes only
+/// when the containing function is called.
+#[test]
+fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
+    for (prefix, row, exposed) in [
+        ("class Helper:", "pytest.param(7, id=MISSING)", false),
+        ("class Helper:", "(pytest.param(7, id=MISSING),)", false),
+        ("class Helper:", "[pytest.param(7, id='ok')]", true),
+        ("class Helper:", "pytest.param(7, id='ok')", true),
+        (
+            "if True:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if False:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "class Helper:\n    if True:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "class Helper:\n    if False:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "if False:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if True:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "class Outer:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "def unused():\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+    ] {
+        let indent = if prefix.contains('\n') {
+            "        "
+        } else {
+            "    "
+        };
+        let tests = format!(
+            "import pytest\nfrom src.subject import bulk_discount\n{prefix}\n{indent}@pytest.mark.parametrize('q', [{row}])\n{indent}def ordinary(self, q):\n{indent}    return q\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\n"
+        );
+        let finding = classify_case(
+            DISCOUNT_SOURCE,
+            &tests,
+            2,
+            "    if quantity > 100:",
+            "    if quantity >= 100:",
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{prefix} {row}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Case IDs are evaluated before any test in the module can be collected.
+#[test]
+fn boundary_credit_requires_an_established_case_id() -> Result<(), String> {
+    for (id, exposed) in [
+        ("missing", false),
+        ("LATE", false),
+        ("42", false),
+        ("'edge'", true),
+        ("LABEL", true),
+        ("str(42)", true),
+        ("pytest.HIDDEN_PARAM", true),
+        ("1 / 0", false),
+        ("None", true),
+    ] {
+        let tests = format!(
+            "import pytest\nfrom src.subject import bulk_discount\nLABEL = 'label'\n\n@pytest.mark.parametrize('q', [pytest.param(50, id={id})])\ndef test_off(q):\n    assert bulk_discount(q) == 0.0\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\nLATE = 'late'\n"
+        );
+        let finding = classify_case(
+            DISCOUNT_SOURCE,
+            &tests,
+            2,
+            "    if quantity > 100:",
+            "    if quantity >= 100:",
+        )?;
+        assert_owner(&finding, "bulk_discount");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{id}: {finding:?}"
+        );
+        assert_eq!(
+            observed(&finding, "quantity == 100"),
+            exposed,
+            "{id}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #4559: a parametrized test whose cases never sit on the changed boundary
 /// is not `exposed`. Before the fix `bulk_discount(quantity)` bound nothing,
 /// activation stayed unresolved and the exact oracle credited `exposed`,
