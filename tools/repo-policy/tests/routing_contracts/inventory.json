@@ -141,8 +141,18 @@
   },
   {
     "old_binary": "docs_only_routing",
+    "old_case": "extension_blobless_history_preserves_selection_and_fresh_prefix_settlement",
+    "new_case": "docs_only_routing::extension_blobless_history_preserves_selection_and_fresh_prefix_settlement"
+  },
+  {
+    "old_binary": "docs_only_routing",
     "old_case": "extension_e2e_verdict_passes_only_for_a_succeeded_selected_run_or_an_unselected_skip",
     "new_case": "docs_only_routing::extension_e2e_verdict_passes_only_for_a_succeeded_selected_run_or_an_unselected_skip"
+  },
+  {
+    "old_binary": "docs_only_routing",
+    "old_case": "extension_history_misses_retain_full_checkout_and_conservative_selection",
+    "new_case": "docs_only_routing::extension_history_misses_retain_full_checkout_and_conservative_selection"
   },
   {
     "old_binary": "docs_only_routing",

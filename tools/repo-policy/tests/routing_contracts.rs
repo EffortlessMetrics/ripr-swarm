@@ -26,7 +26,7 @@ mod conservation {
             assert_eq!(mapped, format!("{binary}::{case}"));
             assert!(new.insert(mapped.to_owned()), "duplicate mapped case");
         }
-        assert_eq!(new.len(), 46);
+        assert_eq!(new.len(), 48);
         Ok(new)
     }
 
