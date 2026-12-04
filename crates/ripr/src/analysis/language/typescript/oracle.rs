@@ -4391,10 +4391,13 @@ fn repair_call_binding(
     use oxc_ast_visit::{Visit, walk};
     use oxc_span::Span;
 
+    /// One observed call: its bound name, its span and its argument reads.
+    type CallMatch = (String, Span, Vec<(String, Span)>);
+
     struct Calls<'s> {
         source: &'s str,
         observed: &'s str,
-        matches: Vec<(String, Span, Vec<(String, Span)>)>,
+        matches: Vec<CallMatch>,
         erased: &'s std::collections::BTreeSet<String>,
         owner_names: &'s std::collections::BTreeSet<String>,
     }
