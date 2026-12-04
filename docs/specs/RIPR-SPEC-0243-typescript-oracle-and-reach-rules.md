@@ -3615,7 +3615,7 @@ keys); do not take the next number.
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
   position) and no argument of any such call is a spread, the new default
-  applies on each call the tests make: infection reads `yes`
+  applies on each call read: infection reads `yes`
   (`default_applied`) instead of `infection_unknown` (`default_parameter`).
   The class stays as the ladder read it; no value is evaluated, so an exact
   assertion is not credited as discriminating the old and new default. A
@@ -3635,9 +3635,12 @@ keys); do not take the next number.
   `lib.default(2, 3)` for a default-exported owner, refuses both rules.
   Requiring every read call to omit is stricter than infection needs: one
   observed call that omits the argument already applies the new default.
-  An imported name that the owner's own module binds to the owner
-  (`export { f as multiply }`, `export const h = f`) and any `require(` or
-  `import(` in the test body refuse as well. This rule reads the test body
+  An imported name that the owner's own module binds to the owner (an
+  `f as multiply` specifier of any `export { ... }` clause, grouped, split
+  or across lines; `h = f`; `export default f`) and any `require(` or
+  `import(` in the test body refuse as well; another export of that module
+  (`add`) does not. An owner module whose code holds a unicode escape
+  refuses any such unread import. This rule reads the test body
   only, with no workspace scan, so a filling call it cannot see (an
   unresolved package-style import that re-exports the owner, or a helper
   outside the test body) can leave a mixed test credited; that is still a

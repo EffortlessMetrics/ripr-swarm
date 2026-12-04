@@ -439,3 +439,73 @@ fn a_namespace_default_member_that_passes_the_argument_is_a_mixed_test() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), String> {
+    // The owner module's other bindings decide whether a second imported
+    // name reaches the owner: `multiply` re-exports `f`, `add` does not,
+    // whether the export clause is grouped, split or spread over lines
+    // (#17004 review).
+    const BODY: &str = "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    let run = |label: &str, exports: &str, import: &str, second: &str| {
+        let owner = format!("{BODY}{exports}");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ f, {import} }} from '../src/lib';\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n  expect({second}).toBe(6);\n}});\n"
+        );
+        owner_finding(
+            label,
+            &[
+                ("src/lib.ts", owner.as_str()),
+                ("tests/lib.test.ts", test.as_str()),
+            ],
+            "src/lib.ts",
+            (1, OLD_LINE),
+            "f",
+        )
+    };
+    let credited = "typescript_infection: yes (default_applied)";
+    let unrelated: [(&str, &str); 3] = [
+        (
+            "grouped-unrelated",
+            "export { f as multiply, add as plus };\n",
+        ),
+        (
+            "split-unrelated",
+            "export { f as multiply };\nexport { add as plus };\n",
+        ),
+        (
+            "unicode-string-unrelated",
+            "export { f as multiply };\nexport const label = \"\\u0041\";\n",
+        ),
+    ];
+    for (label, exports) in unrelated {
+        let found = run(label, exports, "add", "add(2, 4)")?;
+        if !found.text.contains(credited) {
+            return Err(format!(
+                "{label}: an unrelated export must keep the omitted-default reading: {}",
+                found.text
+            ));
+        }
+    }
+    let aliased: [(&str, &str); 3] = [
+        ("grouped-alias", "export { f as multiply, add };\n"),
+        (
+            "split-alias",
+            "export { add };\nexport { f as multiply };\n",
+        ),
+        (
+            "multiline-alias",
+            "export {\n  add,\n  f as\n  multiply\n};\n",
+        ),
+    ];
+    for (label, exports) in aliased {
+        let found = run(label, exports, "multiply", "multiply(2, 3)")?;
+        if found.text.contains("default_applied") {
+            return Err(format!(
+                "{label}: multiply(2, 3) fills the argument through the owner's alias and must not infect: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}

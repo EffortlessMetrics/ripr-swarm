@@ -11125,15 +11125,16 @@ pub(crate) fn classify_resolved_owner(
             && weak
             && ts_default_applied(&post_ladder_context)
         {
-            // #14817: every related call omits the changed default, so the
-            // new default runs on each call the tests make: infection is
-            // `yes`. The class stays as the ladder read it; no value is
+            // #14817: every related call this rule reads omits the changed
+            // default, so the new default runs on those calls: infection is
+            // `yes`. A filling call the body-only reader cannot see would
+            // not undo that. The class stays as the ladder read it; no value is
             // evaluated, so an exact assertion is not credited as
             // discriminating the old and new default.
             infection = Some(TsInfectionVerdict {
                 state: StageState::Yes,
                 shape: "default_applied",
-                summary: "Every related call omits the changed default parameter, so the new default applies on each call the tests make.".to_string(),
+                summary: "Every related test call ripr read omits the changed default parameter, so the new default applies on those calls.".to_string(),
             });
         } else if let Some(shape) =
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
@@ -12418,6 +12419,83 @@ fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
         })
 }
 
+/// The other names the owner's own module binds to the owner: each
+/// `owner as alias` specifier of an `export { ... }` clause (grouped or
+/// split, on one line or several), `alias = owner` with nothing after the
+/// owner name, and `default` for `export default owner`. `None` when the
+/// module's code (outside literals and comments) holds a unicode escape,
+/// which could spell the owner's name where this text scan cannot see it.
+fn ts_owner_module_aliases(text: &str, owner: &str) -> Option<Vec<String>> {
+    let masked = ts_mask_literals_and_comments(text);
+    // Literal and comment text is masked, so an escape inside a string
+    // does not count; an escape in code could spell any identifier.
+    if masked.contains("\\u") {
+        return None;
+    }
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let mut aliases = Vec::new();
+    let mut rest = masked.as_str();
+    while let Some(at) = rest.find("export") {
+        let after = &rest[at + "export".len()..];
+        let boundary = !rest[..at].chars().next_back().is_some_and(is_ident)
+            && !after.chars().next().is_some_and(is_ident);
+        let clause = after.trim_start();
+        if boundary && let Some(inner) = clause.strip_prefix('{') {
+            let inner = inner.split('}').next().unwrap_or_default();
+            for specifier in inner.split(',') {
+                let mut words = specifier.split_whitespace();
+                if let (Some(local), Some("as"), Some(alias), None) =
+                    (words.next(), words.next(), words.next(), words.next())
+                    && local == owner
+                {
+                    aliases.push(alias.to_string());
+                }
+            }
+        } else if boundary
+            && let Some(value) = clause.strip_prefix("default")
+            && value
+                .trim_start()
+                .strip_prefix(owner)
+                .is_some_and(|tail| !tail.chars().next().is_some_and(is_ident))
+        {
+            aliases.push("default".to_string());
+        }
+        rest = after;
+    }
+    // `const h = f;`, `h = f`, or `export const h = f`: the owner name is
+    // the whole right-hand side.
+    for (index, _) in masked.match_indices('=') {
+        let before = masked[..index].trim_end();
+        let after = &masked[index + 1..];
+        if before.ends_with([
+            '=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '?',
+        ]) || after.starts_with(['=', '>'])
+        {
+            continue;
+        }
+        let value = after.trim_start();
+        let Some(tail) = value.strip_prefix(owner) else {
+            continue;
+        };
+        let tail = tail.trim_start();
+        if !(tail.is_empty() || tail.starts_with([';', ',', ')', '}'])) {
+            continue;
+        }
+        let name: String = before
+            .chars()
+            .rev()
+            .take_while(|ch| is_ident(*ch))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !name.is_empty() {
+            aliases.push(name);
+        }
+    }
+    Some(aliases)
+}
+
 /// Whether every whole-identifier mention of the namespace `receiver` in
 /// `masked` reads exactly `receiver.member` (or `receiver?.member`). Any
 /// other member (`lib.default`), subscript, destructuring or bare use
@@ -12558,7 +12636,7 @@ fn ts_related_default_calls<'a>(
         if masked_body.contains("require(") || masked_body.contains("import(") {
             return None;
         }
-        let mut owner_module_lines: Option<Vec<String>> = None;
+        let mut owner_aliases: Option<Option<Vec<String>>> = None;
         for import in &test.imports_in_file {
             let Some(imported) = import.imported.as_deref() else {
                 continue;
@@ -12576,23 +12654,16 @@ fn ts_related_default_calls<'a>(
             {
                 continue;
             }
-            if owner_module_lines.is_none() {
+            let aliases = owner_aliases.get_or_insert_with(|| {
                 let text =
                     std::fs::read_to_string(context.workspace_root?.join(&owner.file)).ok()?;
-                owner_module_lines = Some(
-                    ts_mask_literals_and_comments(&text)
-                        .lines()
-                        .filter(|line| word_occurrences(line, &owner.name) > 0)
-                        .map(str::to_string)
-                        .collect(),
-                );
-            }
-            if owner_module_lines.as_deref().is_some_and(|lines| {
-                lines
-                    .iter()
-                    .any(|line| word_occurrences(line, imported) > 0)
-            }) {
-                return None;
+                ts_owner_module_aliases(&text, &owner.name)
+            });
+            // An unreadable owner module or one this scan cannot read
+            // (a unicode escape) could bind any name to the owner.
+            match aliases {
+                Some(aliases) if !aliases.iter().any(|alias| alias == imported) => {}
+                _ => return None,
             }
         }
         let mut calls = 0usize;
@@ -12634,7 +12705,7 @@ fn ts_related_default_calls<'a>(
 
 /// #14817: whether the edit changes only one default parameter value of
 /// the owner and every related call omits that argument with no spread, so
-/// the new default applies on each call the tests make. Only the related
+/// the new default applies on each call read here. Only the related
 /// candidates are read: an omitting call is itself the witness. A call that
 /// passes the position (even `undefined`, which this reader does not
 /// interpret), spreads an argument, or any shape the call reader cannot
