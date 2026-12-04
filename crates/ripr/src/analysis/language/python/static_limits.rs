@@ -30,6 +30,9 @@ use super::{
 use crate::domain::{OracleStrength, OwnerKind, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
 
+pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
+    "static_limit missing_import_graph: changed line uses an imported name";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PythonStaticLimit {
     pub(super) kind: StaticLimitKind,
@@ -279,6 +282,20 @@ pub(super) fn static_limit_for_focused_change(
                 .map(|decorator| (candidate.test, decorator))
         })
     {
+        if decorator == super::test_activation::UNRESOLVED_CASE_ID {
+            return Some(PythonStaticLimit {
+                kind: StaticLimitKind::UnsupportedSyntax,
+                evidence: format!(
+                    "static_limit unsupported_syntax: a pytest.param ID in the module of `{}` is not established at collection",
+                    test.qualified_name
+                ),
+                missing: [
+                    crate::domain::PYTHON_CASE_ID_LIMIT.0,
+                    crate::domain::PYTHON_CASE_ID_LIMIT.1,
+                ]
+                .join(" "),
+            });
+        }
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DecoratorIndirection,
             evidence: format!(
@@ -435,9 +452,8 @@ pub(super) fn static_limit_for_focused_change(
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::MissingImportGraph,
-            evidence: "static_limit missing_import_graph: changed line calls an imported symbol"
-                .to_string(),
-            missing: "Static limit `missing_import_graph`: the changed line calls an imported symbol; the Python preview adapter does not build an import graph or resolve imported implementation semantics.".to_string(),
+            evidence: IMPORTED_NAME_LIMIT_EVIDENCE.to_string(),
+            missing: "Static limit `missing_import_graph`: the changed line uses an imported name. The Python preview adapter does not build an import graph or resolve imported implementation semantics.".to_string(),
         });
     }
     if let Some(limit) = super::range_activation::changed_range_limit(
@@ -2058,6 +2074,23 @@ pub(super) fn heuristic_only_relation_limit(
             .any(|candidate| candidate.relation.uses_oracle())
     {
         return None;
+    }
+    if related_candidates
+        .iter()
+        .any(|candidate| candidate.relation == PythonRelationKind::UnreadCallArguments)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: arguments to `{}` are not established before the call",
+                owner.name
+            ),
+            missing: [
+                crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0,
+                crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1,
+            ]
+            .join(" "),
+        });
     }
     if let Some(class) = dunder_method_class(owner)
         && related_candidates

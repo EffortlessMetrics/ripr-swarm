@@ -549,9 +549,9 @@ client supports:
   (#16645 review). Only an observation that offers neither a commit nor a
   start is reused, for one second per root and seam. The checks run per
   request, not from the snapshot, so a commit re-enables the start without a
-  refresh; an
-  unreadable premise keeps the legacy enabled start. When no enabled start
-  exists, the VS Code "Start Current Repair" command asks the server for code
+  refresh. If the checks cannot run, the editor omits the start action and
+  the hover explains that the prerequisites could not be validated (#16655).
+  When no enabled start exists, the VS Code "Start Current Repair" command asks the server for code
   actions directly (because `vscode.executeCodeActionProvider` drops
   `CodeAction.disabled`) and shows the inert start's reason before falling
   back to any other action, or instead of the refresh hint. When the

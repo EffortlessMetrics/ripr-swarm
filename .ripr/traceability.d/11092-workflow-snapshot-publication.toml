@@ -24,7 +24,7 @@ tests = [
   "crates/ripr/src/edit_cage/binding_omission_tests.rs::non_owned_cache_file_remains_bound",
   "crates/ripr/src/edit_cage/binding_omission_tests.rs::selected_manifest_exception_never_spreads_to_sibling_eligibility_classes",
   "crates/ripr/tests/installed_python_typescript_journeys.rs::finished_attempt_keeps_non_owned_operational_directory_bytes_bound",
-  "crates/ripr/src/cli/mod.rs::tests::repair_workflow_lock_survives_workflow_cleanup",
+  "crates/ripr/src/cli/tests.rs::repair_workflow_lock_survives_workflow_cleanup",
   "crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::tracking_refuses_unknown_backup_without_touching_either_file",
   "crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::tracking_preserves_backup_when_another_writer_changes_projection",
   "crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::later_conflict_preserves_every_previously_validated_backup",

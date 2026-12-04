@@ -412,6 +412,7 @@ fn reveal_evidence_with_expression(
         arm_selector,
         None,
         &|_| false,
+        &|_, _| false,
     );
     (
         outcome.observe,
@@ -469,6 +470,7 @@ pub(in crate::analysis) fn reveal_outcome(
     arm_selector: Option<&ArmSelector>,
     diff_touched: Option<&super::DiffTouchedTests>,
     calls_owner_caller: &dyn Fn(&TestSummary) -> bool,
+    fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
 ) -> RevealOutcome {
     if related_tests.is_empty() {
         return RevealOutcome {
@@ -501,6 +503,7 @@ pub(in crate::analysis) fn reveal_outcome(
         cross_package_name_defeats,
         return_admission,
         arm_selector,
+        fresh_field_projection,
     );
     let complete_proximity_oracles_only = only_proximity_oracles(&analysis.related);
     let owner_calls = owner_call_demoted_rows(probe, related_tests);
@@ -2340,6 +2343,7 @@ fn analyze_related_assertions(
     cross_package_name_defeats: &dyn Fn(&TestSummary, &str) -> bool,
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
+    fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
 ) -> RevealAssertionAnalysis {
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
@@ -2799,6 +2803,7 @@ fn analyze_related_assertions(
         // whose tests never reach the owner keeps saying so.
         let constant_only_assertion = |assertion: &OracleFact| {
             super::literal_assertion::is_unconditional_literal_only_assertion(test, assertion)
+                || fresh_field_projection(test, assertion)
                 || credits_oracle
                     && !name_only(*reason)
                     && !is_proximity_only(*reason)
@@ -4104,6 +4109,9 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+#[cfg(any(test, kani))]
+mod cap_contract;
+
 #[cfg(kani)]
 mod kani_proofs;
 
@@ -4571,6 +4579,10 @@ fn block_comment_end(text: &str, start: usize) -> usize {
 /// of the text with no value, so downstream structural scans fail closed
 /// instead of reading past it.
 pub(super) fn lex_strings(text: &str) -> Vec<(usize, usize, Option<String>)> {
+    // Every string spelling has an opening double quote, even if unterminated.
+    if !text.contains('"') {
+        return Vec::new();
+    }
     let mut literals = Vec::new();
     let mut index = 0usize;
     let bytes = text.as_bytes();
