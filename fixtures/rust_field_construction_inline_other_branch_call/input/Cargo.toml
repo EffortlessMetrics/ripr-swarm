@@ -1,0 +1,4 @@
+[package]
+name = "rust_field_construction_inline_other_branch_call_fixture"
+version = "0.0.0"
+edition = "2024"

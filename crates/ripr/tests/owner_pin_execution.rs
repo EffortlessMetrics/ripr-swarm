@@ -33,8 +33,12 @@ mod effect_assertion_sweep;
 mod effect_assertions;
 #[path = "owner_pin_execution/function_pointer.rs"]
 mod function_pointer;
+#[path = "owner_pin_execution/non_empty_array_loop.rs"]
+mod non_empty_array_loop;
 #[path = "owner_pin_execution/path_value.rs"]
 mod path_value;
+#[path = "owner_pin_execution/propagated_helper_try.rs"]
+mod propagated_helper_try;
 
 #[path = "owner_pin_execution/matches_panic.rs"]
 mod matches_panic;
@@ -367,7 +371,7 @@ fn empty_macro_arguments_cannot_activate_a_real_far_oracle() -> Result<(), Strin
             assert!(
                 finding["ripr"]["infect"]["summary"]
                     .as_str()
-                    .is_some_and(|s| s.contains("equality-boundary discriminator is missing"))
+                    .is_some_and(|s| s.contains("equality-boundary check is missing"))
             );
         }
         observations.push(finding.clone());
@@ -596,7 +600,9 @@ fn owner_pin_shared_admission_keeps_credit_on_one_admitted_oracle() -> Result<()
         (
             "let input = 4;\nlet _later = || assert_eq!(weight(input), 12);\nassert_eq!(2 + 2, 4);",
             false,
-            "strong",
+            // #14968: a literal-only assertion reads no value, so it supplies
+            // no oracle strength either.
+            "none",
         ),
         (
             "let input = 4;\nlet _later = || assert_eq!(weight(input), 12);\nassert!(weight(input) > 0);",
@@ -1509,13 +1515,27 @@ fn wrapper_argument_admission_matches_runtime() -> Result<(), String> {
     let test_file = "use super::*;\n#[test]\nfn checks() {\n    assert_eq!(weight(4), 12);\n}\n";
     let define = "macro_rules! define { ($name:ident ! ($($rest:tt)*)) => { macro_rules! $name { ($a:expr, $b:expr) => {{ let _ = (&$a, &$b); }}; } $($rest)* }; }";
     let wrap = "macro_rules! wrap { ($($tokens:tt)*) => { $($tokens)* }; }";
-    for (case, items, module, exposed, runtime_catches) in [
+    // httparse's `req!` shape (#14761): the wrapper forwards to its own
+    // second arm and asserts in its body, and a plain test sits between two
+    // of its calls. Its expansion binds nothing, so the plain test's
+    // `assert_eq!` is the standard one.
+    let recursive = "#[cfg(test)]\nmod tests {\n    use super::*;\n    macro_rules! case {\n        ($name:ident, $check:expr) => { case! { $name, $check, 1 } };\n        ($name:ident, $check:expr, $want:expr) => {\n            #[test]\n            fn $name() { assert_eq!($want, 1); $check; }\n        };\n    }\n    case! { first, assert_eq!(1, 1) }\n    #[test]\n    fn checks() {\n        assert_eq!(weight(4), 12);\n    }\n    case! { second, assert_eq!(2, 2) }\n}\n";
+    for (case, items, module, exposed, runtime_catches, tests) in [
         (
             "pass_through",
             format!("{wrap}\nfn _uses() {{ wrap!(assert_eq!(1, 1)); }}\n{inline_tests}"),
             None,
             false,
             true,
+            1,
+        ),
+        (
+            "recursive_asserting_wrapper",
+            recursive.to_string(),
+            None,
+            true,
+            true,
+            3,
         ),
         (
             "shadow_and_test_module_from_one_expansion",
@@ -1523,6 +1543,7 @@ fn wrapper_argument_admission_matches_runtime() -> Result<(), String> {
             Some(("tests.rs", test_file)),
             false,
             false,
+            1,
         ),
         (
             "no_implicit_prelude_hidden_in_arguments",
@@ -1532,6 +1553,7 @@ fn wrapper_argument_admission_matches_runtime() -> Result<(), String> {
             Some(("tests.rs", test_file)),
             false,
             false,
+            1,
         ),
     ] {
         let source = format!("{production}\n{items}\n");
@@ -1577,7 +1599,7 @@ fn wrapper_argument_admission_matches_runtime() -> Result<(), String> {
                 &runtime_source,
                 &modules,
                 &format!("wrapper runtime: {case}, wrong={wrong}"),
-                1,
+                tests,
                 wrong && runtime_catches,
             )?;
         }
@@ -2353,6 +2375,16 @@ fn bool_owner_assert_pin_matched_static_and_runtime_controls() -> Result<(), Str
             "let_bound_results",
             "let hit = gate(10);\n        let miss = gate(9);\n        assert!(hit);\n        assert!(!miss);",
             true,
+        ),
+        (
+            "let_bound_results_named_in_messages",
+            "let hit = gate(10);\n        let miss = gate(9);\n        assert!(hit, \"{}\", hit);\n        assert!(!miss, \"{}\", miss);",
+            true,
+        ),
+        (
+            "let_bound_far_results_named_in_messages",
+            "let hit = gate(50);\n        let miss = gate(3);\n        assert!(hit, \"{}\", hit);\n        assert!(!miss, \"{}\", miss);",
+            false,
         ),
         (
             "shadowed_owner",
@@ -3419,21 +3451,67 @@ fn constant_row_table_pairs_each_row_with_its_boundary_input() -> Result<(), Str
 
 /// #7175/#7117: identical assertion tokens can name a test-local trait or
 /// the production trait. Keep literal runtime truth outside the analyzed root,
-/// and graduate all three compiled shapes into the independent honesty gate.
+/// and graduate compiled shapes into the independent honesty gate.
+fn load_honesty_corpus_cases(fixtures: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let corpus_path = fixtures.join("evidence-promotion-honesty-corpus/corpus.json");
+    let corpus_text = std::fs::read_to_string(&corpus_path).map_err(|error| error.to_string())?;
+    let mut corpus: serde_json::Value =
+        serde_json::from_str(&corpus_text).map_err(|error| error.to_string())?;
+    let cases = corpus
+        .get_mut("cases")
+        .and_then(|value| value.as_array_mut())
+        .ok_or("missing honesty cases")?;
+    let cases_dir = fixtures.join("evidence-promotion-honesty-corpus/cases");
+    if cases_dir.is_dir() {
+        let mut files = std::fs::read_dir(&cases_dir)
+            .map_err(|error| error.to_string())?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect::<Vec<_>>();
+        files.sort();
+        let mut seen = cases
+            .iter()
+            .filter_map(|case| case["id"].as_str().map(str::to_string))
+            .collect::<std::collections::BTreeSet<_>>();
+        for file in files {
+            let case_text = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            let case: serde_json::Value =
+                serde_json::from_str(&case_text).map_err(|error| error.to_string())?;
+            let id = case["id"]
+                .as_str()
+                .ok_or_else(|| format!("{} missing id", file.display()))?;
+            if seen.insert(id.to_string()) {
+                cases.push(case);
+            }
+        }
+    }
+    Ok(cases.clone())
+}
+
 #[test]
 fn trait_shadow_corpus_matches_compiled_owner_dispatch() -> Result<(), String> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-    let corpus: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(fixtures.join("evidence-promotion-honesty-corpus/corpus.json"))
-            .map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let cases = corpus["cases"].as_array().ok_or("missing honesty cases")?;
+    let cases = load_honesty_corpus_cases(&fixtures)?;
 
-    for (shape, shadow, test_file, line, name) in [
-        ("impl", true, "src/lib.rs", 28, "render_is_empty"),
-        ("impl", false, "src/lib.rs", 18, "render_is_empty"),
+    for (prefix, shape, shadow, test_file, line, name) in [
         (
+            "rust_trait",
+            "impl",
+            true,
+            "src/lib.rs",
+            28,
+            "render_is_empty",
+        ),
+        (
+            "rust_trait",
+            "impl",
+            false,
+            "src/lib.rs",
+            18,
+            "render_is_empty",
+        ),
+        (
+            "rust_trait",
             "parent",
             true,
             "src/helpers/render_tests.rs",
@@ -3441,17 +3519,50 @@ fn trait_shadow_corpus_matches_compiled_owner_dispatch() -> Result<(), String> {
             "render_is_empty",
         ),
         (
+            "rust_trait",
             "parent",
             false,
             "src/helpers/render_tests.rs",
             4,
             "render_is_empty",
         ),
-        ("default", true, "src/lib.rs", 35, "advances"),
-        ("default", false, "src/lib.rs", 22, "advances"),
+        ("rust_trait", "default", true, "src/lib.rs", 35, "advances"),
+        ("rust_trait", "default", false, "src/lib.rs", 22, "advances"),
+        (
+            "rust_f64_trait",
+            "impl",
+            true,
+            "src/lib.rs",
+            24,
+            "render_is_empty",
+        ),
+        (
+            "rust_f64_trait",
+            "impl",
+            false,
+            "src/lib.rs",
+            16,
+            "render_is_empty",
+        ),
+        (
+            "rust_f64_trait",
+            "parent",
+            true,
+            "src/helpers/render_tests.rs",
+            4,
+            "render_is_empty",
+        ),
+        (
+            "rust_f64_trait",
+            "parent",
+            false,
+            "src/helpers/render_tests.rs",
+            4,
+            "render_is_empty",
+        ),
     ] {
         let fixture_name = format!(
-            "rust_trait_{shape}_{}",
+            "{prefix}_{shape}_{}",
             if shadow { "shadow" } else { "import" }
         );
         let registered = cases

@@ -124,6 +124,7 @@ fn sample_finding() -> Finding {
         id: "probe:src_lib_rs:9:error_path".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:9:error_path".to_string()),
             location: SourceLocation::new("src/lib.rs", 9, 1),
             owner: Some(SymbolId("crate::sample".to_string())),
@@ -164,6 +165,7 @@ fn sample_finding() -> Finding {
         alignment_reason: None,
         superseded_alignment_reason: None,
         source_currentness: ripr::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

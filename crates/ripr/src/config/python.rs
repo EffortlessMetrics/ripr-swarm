@@ -73,6 +73,7 @@ pub(crate) fn is_python_excluded_dir_everywhere(name: &str) -> bool {
 /// (`ExcludedEnvironment`) instead of silently vanishing from the run
 /// accounting. Environment, cache, and build subtrees are pruned at
 /// directory granularity and contribute no file count.
+#[cfg(any(test, feature = "lang-python"))]
 pub(crate) fn is_python_dir_pruned_from_repo_discovery(name: &str) -> bool {
     PYTHON_EXCLUDED_DIRS.contains(&name)
 }
@@ -124,6 +125,7 @@ pub(crate) fn is_declared_handwritten_python_path(declared: &[String], path: &Pa
 /// pruning an excluded-name directory: a declared hand-written file keeps
 /// its ancestor directories reachable so the file can be read and indexed
 /// (#7386).
+#[cfg(any(test, feature = "lang-python"))]
 pub(crate) fn declared_python_handwritten_under(declared: &[String], dir: &Path) -> bool {
     let mut prefix = crate::output::path::path_identity_key_on(dir, cfg!(windows), false);
     if !prefix.is_empty() && !prefix.ends_with('/') {
@@ -136,9 +138,66 @@ pub(crate) fn detect_python_project(root: &Path) -> bool {
     PYTHON_PROJECT_MARKERS
         .iter()
         .any(|marker| root.join(marker).is_file())
+        || root_contains_detectable_python(root)
         || PYTHON_SOURCE_DIR_MARKERS
             .iter()
-            .any(|marker| dir_contains_python_source(&root.join(marker)))
+            .any(|marker| dir_contains_python_source(&root.join(marker), true))
+}
+
+/// Project-marker files that make a nested directory a Python package root.
+/// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
+/// `noxfile.py` appear in docs and tooling directories that are not packages.
+const NESTED_PYTHON_PACKAGE_MARKERS: &[&str] =
+    &["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"];
+const NESTED_PYTHON_PACKAGE_MAX_DEPTH: usize = 3;
+const NESTED_PYTHON_PACKAGE_MAX_REPORTED: usize = 8;
+
+/// Python package roots below `root` (monorepo layout), as sorted
+/// root-relative paths. Bounded by depth and count; environment, cache and
+/// build directories are skipped, and a package root is not descended into.
+/// Empty when `root` itself is already a Python project, so the hint never
+/// competes with root detection. Presence-only: no file content is read.
+pub(super) fn nested_python_package_roots(root: &Path) -> Vec<std::path::PathBuf> {
+    if detect_python_project(root) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    collect_nested_python_roots(root, Path::new(""), 1, &mut found);
+    found.sort();
+    found.truncate(NESTED_PYTHON_PACKAGE_MAX_REPORTED);
+    found
+}
+
+fn collect_nested_python_roots(
+    base: &Path,
+    relative: &Path,
+    depth: usize,
+    found: &mut Vec<std::path::PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(base.join(relative)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !file_type.is_dir() || name.starts_with('.') || is_python_excluded_dir_everywhere(name) {
+            continue;
+        }
+        let child = relative.join(name);
+        if NESTED_PYTHON_PACKAGE_MARKERS
+            .iter()
+            .any(|marker| base.join(&child).join(marker).is_file())
+        {
+            found.push(child);
+        } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
+            collect_nested_python_roots(base, &child, depth + 1, found);
+        }
+    }
 }
 
 /// Canonical root project-marker file name for a candidate name. Marker
@@ -168,7 +227,7 @@ pub(crate) fn is_detectable_python_source_name(name: &str) -> bool {
 /// exactly as `detect_python_project` consumes it. Presence-only: the bound
 /// value is this boolean, never a per-file enumeration.
 pub(crate) fn source_dir_contains_detectable_python(root: &Path, marker: &str) -> bool {
-    dir_contains_python_source(&root.join(marker))
+    dir_contains_python_source(&root.join(marker), true)
 }
 
 fn canonical_marker_name<'a>(candidates: &[&'a str], name: &str) -> Option<&'a str> {
@@ -193,7 +252,13 @@ fn canonical_marker_name_on<'a>(
     })
 }
 
-fn dir_contains_python_source(dir: &Path) -> bool {
+/// Presence of regular, non-generated Python source directly at the root.
+/// Reuses the project walk without descending into arbitrary child trees.
+pub(crate) fn root_contains_detectable_python(root: &Path) -> bool {
+    dir_contains_python_source(root, false)
+}
+
+fn dir_contains_python_source(dir: &Path, recursive: bool) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -206,11 +271,11 @@ fn dir_contains_python_source(dir: &Path) -> bool {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if file_type.is_dir() {
+        if recursive && file_type.is_dir() {
             if is_python_excluded_dir_everywhere(name) {
                 continue;
             }
-            if dir_contains_python_source(&path) {
+            if dir_contains_python_source(&path, true) {
                 return true;
             }
         } else if file_type.is_file() && is_detectable_python_source_path(&path, name) {
@@ -272,285 +337,4 @@ pub(crate) fn is_detectable_generated_python_path(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slash_separated_handwritten_python_path_is_still_admitted() {
-        let declared = ["a/b.py".to_string()];
-        assert!(is_declared_handwritten_python_path(
-            &declared,
-            Path::new("a/b.py")
-        ));
-        assert!(declared_python_handwritten_under(
-            &["pkg/gen/x.py".to_string()],
-            Path::new("pkg/gen")
-        ));
-        assert!(!is_declared_handwritten_python_path(
-            &["A/B.py".to_string()],
-            Path::new("a/b.py")
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_literal_backslash_python_path_is_not_rewritten_to_slash() {
-        let declared = ["a/b.py".to_string()];
-        assert!(
-            !is_declared_handwritten_python_path(&declared, Path::new("a\\b.py")),
-            "Unix `\\` is a filename byte, so `a\\b.py` must not match stored `a/b.py`"
-        );
-        assert!(
-            !declared_python_handwritten_under(
-                &["pkg/gen/x.py".to_string()],
-                Path::new("pkg\\gen")
-            ),
-            "Unix `pkg\\gen` is not a prefix of stored `pkg/gen/x.py`"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_backslash_python_path_matches_slash_declaration() {
-        assert!(is_declared_handwritten_python_path(
-            &["a/b.py".to_string()],
-            Path::new("a\\b.py")
-        ));
-        assert!(declared_python_handwritten_under(
-            &["pkg/gen/x.py".to_string()],
-            Path::new("pkg\\gen")
-        ));
-    }
-
-    #[test]
-    fn non_utf8_python_path_is_never_admitted_as_handwritten() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            let name = std::ffi::OsString::from_wide(&[
-                0x0061, 0x005C, 0xD800, 0x0062, 0x002E, 0x0070, 0x0079,
-            ]);
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            let path = Path::new(&name);
-            let lossy = path.to_string_lossy().replace('\\', "/");
-            assert!(!is_declared_handwritten_python_path(&[lossy], path));
-            assert!(!declared_python_handwritten_under(
-                &["a/b.py".to_string()],
-                path
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::OsStr::from_bytes(b"a/\xFFb.py");
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            let path = Path::new(name);
-            let lossy = path.to_string_lossy().replace('\\', "/");
-            assert!(
-                !is_declared_handwritten_python_path(&[lossy], path),
-                "lossy U+FFFD spelling must not admit a non-UTF-8 candidate"
-            );
-            assert!(!declared_python_handwritten_under(
-                &["a/b.py".to_string()],
-                path
-            ));
-        }
-    }
-
-    #[test]
-    fn marker_names_follow_explicit_host_case_rule() {
-        assert_eq!(
-            canonical_marker_name_on(PYTHON_SOURCE_DIR_MARKERS, "SRC", true),
-            Some("src")
-        );
-        assert_eq!(
-            canonical_marker_name_on(PYTHON_SOURCE_DIR_MARKERS, "SRC", false),
-            None
-        );
-        assert_eq!(
-            canonical_marker_name_on(PYTHON_SOURCE_DIR_MARKERS, "src", false),
-            Some("src")
-        );
-        assert_eq!(
-            canonical_marker_name_on(PYTHON_SOURCE_DIR_MARKERS, "other", true),
-            None
-        );
-    }
-
-    fn unique_test_root(label: &str) -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!(
-            "ripr-config-python-{label}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    #[test]
-    fn generated_name_families_and_near_misses_match_exactly() {
-        for name in [
-            "schema_pb2.py",
-            "schema_pb2_grpc.py",
-            "client.generated.py",
-            "client_generated.py",
-            "generated_client.py",
-            // The historical prefix matches whatever follows it, even a
-            // non-.py tail.
-            "generated_client.txt",
-        ] {
-            assert!(
-                is_detectable_generated_python_name(name),
-                "{name} is a generated family"
-            );
-        }
-        for name in [
-            // No leading underscore on the protobuf suffix.
-            "pb2.py",
-            "pb2_grpc.py",
-            // `.generated.py` needs the leading dot; `_generated.py` needs
-            // the leading underscore.
-            "generated.py",
-            "mygenerated_thing.py",
-            // The prefix is `generated_`, not a `generated` substring.
-            "regenerated_client.py",
-            // Suffixes must terminate the name.
-            "client_generated.py.bak",
-            "client.generated.py.orig",
-        ] {
-            assert!(
-                !is_detectable_generated_python_name(name),
-                "{name} is a near-miss, not a generated family"
-            );
-        }
-    }
-
-    #[test]
-    fn path_authority_treats_non_utf8_names_as_not_generated() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            // "gen" + unpaired surrogate + "d_pb2.py": not valid UTF-16
-            // text, so `to_str` fails.
-            let name = std::ffi::OsString::from_wide(&[
-                0x0067, 0x0065, 0x006E, 0xD800, 0x0064, 0x005F, 0x0070, 0x0062, 0x0032, 0x002E,
-                0x0070, 0x0079,
-            ]);
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            assert!(!is_detectable_generated_python_path(Path::new(&name)));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::OsStr::from_bytes(b"gen\xFFd_pb2.py");
-            assert!(name.to_str().is_none(), "premise: the name is not UTF-8");
-            assert!(!is_detectable_generated_python_path(Path::new(name)));
-        }
-    }
-
-    #[test]
-    fn excluded_dir_predicates_split_the_vendor_accounting() {
-        for dir in PYTHON_EXCLUDED_DIRS {
-            assert!(
-                is_python_excluded_dir_everywhere(dir),
-                "{dir} is excluded from every surface"
-            );
-            assert!(
-                is_python_dir_pruned_from_repo_discovery(dir),
-                "{dir} is pruned from the repo discovery walk"
-            );
-        }
-        assert!(is_python_excluded_dir_everywhere(PYTHON_VENDOR_DIR));
-        assert!(!is_python_dir_pruned_from_repo_discovery(PYTHON_VENDOR_DIR));
-        // Ordinary project directories are neither.
-        for dir in ["src", "tests", "pkg"] {
-            assert!(!is_python_excluded_dir_everywhere(dir));
-            assert!(!is_python_dir_pruned_from_repo_discovery(dir));
-        }
-    }
-
-    #[test]
-    fn excluded_path_authority_matches_any_path_component() {
-        for path in [
-            "vendor/dep.py",
-            "src/vendor/dep.py",
-            ".venv/x.py",
-            "nested/.venv/x.py",
-            "dist/pkg/mod.py",
-            "build/obj/mod.py",
-            "__pycache__/mod.py",
-        ] {
-            assert!(
-                is_detectable_excluded_python_path(Path::new(path)),
-                "{path} lies under an excluded component"
-            );
-        }
-        for path in [
-            // Ordinary project paths are not excluded.
-            "src/mod.py",
-            "tests/test_mod.py",
-            // Near-misses are exact-component, not substring: `vendored`,
-            // `environment`, and `envs` are not the `vendor` / `env`
-            // families.
-            "vendored/mod.py",
-            "environment/mod.py",
-            "src/envs/mod.py",
-        ] {
-            assert!(
-                !is_detectable_excluded_python_path(Path::new(path)),
-                "{path} has no excluded component"
-            );
-        }
-    }
-
-    #[test]
-    fn vendor_python_does_not_enable_project_detection() -> Result<(), String> {
-        let root = unique_test_root("vendor-detection");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        let write = |rel: &str| -> Result<(), String> {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().ok_or("no parent")?)
-                .map_err(|err| format!("create parent: {err}"))?;
-            std::fs::write(&path, "VALUE = 1\n").map_err(|err| format!("write: {err}"))
-        };
-        write("vendor/dep.py")?;
-        write("src/vendor/dep.py")?;
-        assert!(
-            !detect_python_project(&root),
-            "vendored Python under src must not enable project detection"
-        );
-        write("src/app.py")?;
-        assert!(
-            detect_python_project(&root),
-            "non-vendored source still enables detection (harness sanity)"
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn excluded_directories_are_pruned_from_project_detection_traversal() -> Result<(), String> {
-        let root = unique_test_root("detection-traversal");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        let write = |rel: &str| -> Result<(), String> {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().ok_or("no parent")?)
-                .map_err(|err| format!("create parent: {err}"))?;
-            std::fs::write(&path, "VALUE = 1\n").map_err(|err| format!("write: {err}"))?;
-            Ok(())
-        };
-        for dir in PYTHON_EXCLUDED_DIRS {
-            write(&format!("src/{dir}/hidden.py"))?;
-        }
-        write("src/vendor/hidden.py")?;
-        assert!(
-            !detect_python_project(&root),
-            "no excluded subtree may enable detection"
-        );
-        write("src/visible.py")?;
-        assert!(detect_python_project(&root));
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-}
+mod tests;

@@ -1,0 +1,4 @@
+[package]
+name = "rust_return_value_field_read_through_alias_fixture"
+version = "0.0.0"
+edition = "2024"
