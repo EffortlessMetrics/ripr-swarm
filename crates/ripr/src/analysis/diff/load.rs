@@ -2450,7 +2450,7 @@ fn missing_ref_repair(
                      `{upstream}` is a branch on origin, this shallow clone tracks a single \
                      branch and never fetched it: widen it with `{prefix}remote set-branches \
                      origin \"*\"`, then fetch the missing history with `{prefix}fetch \
-                     --unshallow origin`"
+                     --unshallow origin` and rerun with `{flag} origin/{upstream}`"
                 );
             }
             return format!("No ref named `{missing_ref}` exists here; did you mean `{near}`");
@@ -2463,7 +2463,9 @@ fn missing_ref_repair(
                 "No ref named `{missing_ref}` exists here (check the spelling). If it is a branch \
                  on origin, this shallow clone tracks a single branch and never fetched it: widen \
                  it with `{prefix}remote set-branches origin \"*\"`, then fetch the missing \
-                 history with `{prefix}fetch --unshallow origin`"
+                 history with `{prefix}fetch --unshallow origin` and rerun with `{flag} \
+                 origin/{missing_ref}` (the fetch creates the remote-tracking ref, not a local \
+                 branch)"
             );
         }
         if needs_a_branch && origin_tracks_a_single_branch(root, git_timeout) {

@@ -1952,6 +1952,7 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
             && err.contains("If `fea` is a branch on origin")
             && err.contains("git -C ")
             && err.contains("fetch --unshallow origin")
+            && err.contains("rerun with `--base origin/fea`")
             && matches!((mean_at, widen_at), (Some(m), Some(w)) if m < w),
         "a close typo leads with a did-you-mean, then the conditional widening, got: {err}"
     );
@@ -1979,6 +1980,12 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
             && !err.contains("did you mean `treetag`"),
         "a present ref is not suggested as its own spelling, got: {err}"
     );
+    // Nor is a commitless ref offered as the correction for a near name.
+    let err = load_diff(&dir, Some("treeta"), None, None).expect_err("`treeta` matches nothing");
+    assert!(
+        err.contains("No ref named `treeta`") && !err.contains("did you mean"),
+        "a ref that names no commit is never suggested, got: {err}"
+    );
     let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
     assert!(
         err.starts_with("the base `nope` does not resolve")
@@ -1989,11 +1996,25 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
             && !err.contains("did you mean"),
         "a name with no close match says so before the widening, got: {err}"
     );
+    // The widening creates `origin/main`, never a local `main`, so the
+    // advice names the remote-tracking rerun.
+    let err = load_diff(&dir, Some("main"), None, None).expect_err("`main` was never fetched");
+    assert!(
+        err.contains("No ref named `main`") && err.contains("rerun with `--base origin/main`"),
+        "a plain upstream branch name gets the remote-tracking rerun, got: {err}"
+    );
     let err = load_diff(&dir, Some("origin/main"), None, None).expect_err("never fetched");
     assert!(
         err.contains(WIDEN_ORIGIN_COMMAND) && !err.contains("No ref named"),
         "a plausible upstream ref keeps the widening advice, got: {err}"
     );
+    // Following the printed widening makes the named rerun base resolve.
+    run_git_checked(&dir, &["remote", "set-branches", "origin", "*"])?;
+    run_git_checked(&dir, &["fetch", "-q", "--unshallow", "origin"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "-q", "origin/main^{commit}"],
+    )?;
     for path in [&origin, &dir] {
         ignore_remove_dir_all(path);
     }

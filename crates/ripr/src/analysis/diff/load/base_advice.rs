@@ -221,7 +221,7 @@ pub(super) fn near_miss_ref(
         &[
             "for-each-ref",
             &count,
-            "--format=%(refname)",
+            "--format=%(refname) %(objecttype) %(*objecttype)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
@@ -233,7 +233,15 @@ pub(super) fn near_miss_ref(
     let text = String::from_utf8_lossy(&output.stdout);
     let names: Vec<&str> = text
         .lines()
-        .filter_map(|full| {
+        .filter_map(|line| {
+            // Only a ref that peels to a commit can be a working base: a
+            // tag on a tree or blob is never offered as the correction.
+            let mut fields = line.split(' ');
+            let full = fields.next()?;
+            let peels_to_commit = fields.any(|kind| kind == "commit");
+            if !peels_to_commit {
+                return None;
+            }
             full.strip_prefix("refs/heads/")
                 .or_else(|| full.strip_prefix("refs/tags/"))
                 .or_else(|| full.strip_prefix("refs/remotes/"))
