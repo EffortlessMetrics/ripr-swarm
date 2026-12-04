@@ -3714,7 +3714,10 @@ An earlier retained allowlist command trace removes twelve redundant preparation
 invocations (18 to 6) and preserves all 33 ordered listings. Native small-Cargo
 controls establish the three-to-one preparation reduction for two explicit
 integration targets, including missing-subject and compiler-failure refusals.
-They do not establish product compilation savings or complete-lane timing.
+These trace and native controls ran against earlier candidates of this change
+and were not re-measured on the merged implementation; they do not establish
+Cargo or process execution of the current implementation, product compilation
+savings or complete-lane timing.
 
 Explicit-library follow-through also reuses a library-only selector when that
 library target is in the combined build. A native library/binary/integration-test
