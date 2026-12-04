@@ -70,6 +70,11 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         .ret_type()
         .and_then(|ret| declared_integer_range(&ret.syntax().text().to_string()));
     let block = function.body()?;
+    let declared: BTreeMap<String, (i128, i128)> = names
+        .iter()
+        .zip(&widths)
+        .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
+        .collect();
     let environment: BTreeMap<String, i128> =
         names.into_iter().zip(arguments.iter().copied()).collect();
     if let Some(tail) = RangeTail::of_block(&block) {
@@ -81,7 +86,7 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         crate::analysis::extract::mask_comments_and_strings(&block.syntax().text().to_string());
     let tokens = tokenize(&masked)?;
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
-    fold_block(&tokens, &environment, fold_range, uniform)
+    fold_block(&tokens, &environment, fold_range, uniform, &declared)
 }
 
 const BODIES: &[&str] = &[
@@ -115,6 +120,10 @@ const BODIES: &[&str] = &[
     "fn within(x: u32) -> bool { (3..=9).contains(&x) }",
     "fn bucket(x: u32) -> u32 { match x { 0 => 10, 1..=9 => 20, 10 | 11 => 30, _ => 40 } }",
     "fn narrow(n: u32) -> u8 { (0..n).count() as u8 }",
+    "fn negate(a: i32) -> i64 { -a as i64 }",
+    "fn truncate(a: u32) -> u8 { a as u8 }",
+    "fn chain(a: u32) -> u8 { a as u16 as u8 }",
+    "fn literal_cast(a: u32) -> u8 { 300 as u8 + a }",
     "fn broken(x: u32) -> u32 { x + }",
     "struct NotAFunction;",
     "",

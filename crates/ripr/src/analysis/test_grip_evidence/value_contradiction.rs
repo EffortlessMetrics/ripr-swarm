@@ -608,17 +608,17 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             let Some((receiver, call_arguments)) = read else {
                 return false;
             };
-            let environment = BTreeMap::new();
-            let mut values = Vec::with_capacity(call_arguments.len());
-            for argument in &call_arguments {
-                let Some(value) = fold_expression(argument, &environment) else {
-                    return false;
-                };
-                values.push(value);
-            }
+            // #14840: each version flattens a record literal argument into
+            // the fields it reads.
+            let (Some(current_values), Some(baseline_values)) = (
+                current_fold.call_values(&call_arguments),
+                baseline_fold.call_values(&call_arguments),
+            ) else {
+                return false;
+            };
             match (
-                current_fold.at(receiver.as_ref(), &values),
-                baseline_fold.at(receiver.as_ref(), &values),
+                current_fold.at(receiver.as_ref(), &current_values),
+                baseline_fold.at(receiver.as_ref(), &baseline_values),
             ) {
                 // A bare boolean result stays unread here, as before; a
                 // peeled boolean payload is read only under its parameters'
@@ -746,22 +746,24 @@ pub(in crate::analysis) fn owner_change_visibility(
                 }
                 None => (None, owner_call_arguments(called, &owner.name)?),
             };
-            let environment = BTreeMap::new();
-            let mut values = Vec::with_capacity(arguments.len());
-            for argument in &arguments {
-                values.push(fold_expression(argument, &environment)?);
-            }
-            let changed = current_fold.at(receiver.as_ref(), &values)?;
-            let unchanged = baseline_fold.at(receiver.as_ref(), &values)?;
+            let changed =
+                current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
+            let unchanged =
+                baseline_fold.at(receiver.as_ref(), &baseline_fold.call_values(&arguments)?)?;
             let call = operand.trim().to_string();
             Some(if changed == unchanged {
                 CallReading::Agrees(call)
             } else {
                 // Only a bare call's scalar is read as separating. A
-                // receiver call or a tuple that differs stays unread, so the
-                // #15272 readings grant nothing.
+                // receiver call, a record argument (#14840) or a tuple that
+                // differs stays unread, so the #15272 readings grant nothing.
                 match (changed, &receiver) {
-                    (Folded::Scalar(changed), None) => CallReading::Separates(call, changed),
+                    (Folded::Scalar(changed), None)
+                        if !current_fold.has_record_parameters()
+                            && !baseline_fold.has_record_parameters() =>
+                    {
+                        CallReading::Separates(call, changed)
+                    }
                     _ => return None,
                 }
             })
@@ -1600,10 +1602,13 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
         .into_iter()
         .collect();
     let has_receiver = current.has_receiver();
-    let parameters = fields.len() + current.parameters();
+    // #14840: a record parameter's fields are inputs too, flattened the
+    // same way in both versions or not compared at all.
+    let parameters = fields.len() + current.flat_parameters();
     if parameters == 0
         || parameters > SEPARATION_MAX_PARAMETERS
         || has_receiver != baseline.has_receiver()
+        || !current.same_record_layout(baseline)
     {
         return false;
     }
@@ -2296,7 +2301,13 @@ impl FoldPlan {
                 let uniform = self
                     .fold_range
                     .filter(|range| self.widths.iter().all(|width| *width == Some(*range)));
-                fold_block(tokens, &environment, range, uniform)
+                let widths: BTreeMap<String, (i128, i128)> = self
+                    .names
+                    .iter()
+                    .zip(&self.widths)
+                    .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
+                    .collect();
+                fold_block(tokens, &environment, range, uniform, &widths)
             }
         }
     }
@@ -2677,6 +2688,14 @@ fn declared_integer_range(ty: &str) -> Option<(i128, i128)> {
     }
 }
 
+/// `value` reduced into `low..=high` modulo the range's size: the two's
+/// complement truncation an integer `as` cast performs. Every recognized
+/// range is at most 64 bits wide, so the arithmetic cannot overflow.
+fn wrap_to_width(value: i128, low: i128, high: i128) -> i128 {
+    let size = high - low + 1;
+    (value - low).rem_euclid(size) + low
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Int(i128),
@@ -2879,6 +2898,10 @@ struct Parser<'a> {
     /// stands for only then: a comparison or a differently typed parameter
     /// can hold a value of another width.
     uniform: Option<(i128, i128)>,
+    /// #14840: each owner parameter's declared integer width, read only to
+    /// evaluate an `as` cast of that parameter. `None` outside an owner
+    /// fold, where no cast is evaluated.
+    widths: Option<&'a BTreeMap<String, (i128, i128)>>,
 }
 
 impl<'a> Parser<'a> {
@@ -3228,7 +3251,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_multiplicative(&mut self) -> Option<Value> {
-        let mut left = self.parse_unary()?;
+        let mut left = self.parse_cast()?;
         loop {
             let op = match self.peek_symbol() {
                 Some("*") => "*",
@@ -3237,7 +3260,7 @@ impl<'a> Parser<'a> {
                 _ => return Some(left),
             };
             self.position += 1;
-            let right = self.parse_unary()?;
+            let right = self.parse_cast()?;
             let Value::Int(left_value) = left else {
                 return None;
             };
@@ -3256,6 +3279,52 @@ impl<'a> Parser<'a> {
                 })?,
             );
         }
+    }
+
+    /// #14840: a unary operand, optionally cast `as` a recognized integer
+    /// type (`-a as i64`, `a as u16 as u8`). `as` binds tighter than `*` and
+    /// looser than unary `-`. A cast is evaluated only where its operand's
+    /// own type is known exactly: a parameter of declared width, that
+    /// parameter negated, or an earlier cast in the same chain. Any other
+    /// operand (a literal, whose type is inferred; a parenthesized
+    /// expression, whose intermediates may overflow a narrower type than the
+    /// fold checks) leaves the fold unevaluated. The chain's last target must
+    /// be the width every later result is checked against (the return type's,
+    /// or a guarded boolean fold's operand width), so arithmetic on the cast
+    /// value is held to its own type. The cast wraps
+    /// to the target's width as Rust's integer `as` does.
+    fn parse_cast(&mut self) -> Option<Value> {
+        let start = self.position;
+        let value = self.parse_unary()?;
+        if self.peek_ident() != Some("as") {
+            return Some(value);
+        }
+        let Value::Int(mut value) = value else {
+            return None;
+        };
+        let widths = self.widths?;
+        let operand = match &self.tokens[start..self.position] {
+            [Token::Ident(name)] => name,
+            [Token::Symbol("-"), Token::Ident(name)] => name,
+            _ => return None,
+        };
+        let (mut low, mut high) = *widths.get(operand)?;
+        while self.peek_ident() == Some("as") {
+            if !(low..=high).contains(&value) {
+                return None;
+            }
+            self.position += 1;
+            let Some(Token::Ident(target)) = self.tokens.get(self.position) else {
+                return None;
+            };
+            (low, high) = declared_integer_range(target)?;
+            self.position += 1;
+            value = wrap_to_width(value, low, high);
+        }
+        if self.range != Some((low, high)) {
+            return None;
+        }
+        Some(Value::Int(value))
     }
 
     fn parse_unary(&mut self) -> Option<Value> {
@@ -3449,6 +3518,7 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         bools: None,
         range: None,
         uniform: None,
+        widths: None,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -3862,6 +3932,7 @@ fn fold_typed(
         bools: Some(bools),
         range,
         uniform: None,
+        widths: None,
     };
     let value = parser.parse_expression()?;
     (parser.position == tokens.len()).then_some(value)
@@ -4056,6 +4127,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         bools: None,
         range: None,
         uniform: None,
+        widths: None,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4072,6 +4144,7 @@ fn fold_block(
     environment: &BTreeMap<String, i128>,
     range: Option<(i128, i128)>,
     uniform: Option<(i128, i128)>,
+    widths: &BTreeMap<String, (i128, i128)>,
 ) -> Option<Value> {
     let mut parser = Parser {
         tokens,
@@ -4080,6 +4153,7 @@ fn fold_block(
         bools: None,
         range,
         uniform,
+        widths: Some(widths),
     };
     let value = parser.parse_block_value()?;
     if parser.position != tokens.len() {

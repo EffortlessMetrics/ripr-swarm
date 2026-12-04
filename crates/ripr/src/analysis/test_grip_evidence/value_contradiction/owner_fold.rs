@@ -8,10 +8,16 @@
 //! - a tuple tail (`(a, a >= 0)`), compared whole (`pair(5) == (5, true)`).
 //!
 //! Both are read by rewriting the owner text into free functions the scalar
-//! fold already evaluates: `self.field` becomes a parameter, and a tuple tail
-//! becomes one function per component. Nothing here evaluates anything new.
+//! fold already evaluates: `self.field` or `p.field` becomes a parameter, and
+//! a tuple tail becomes one function per component. Nothing here evaluates
+//! anything new.
 //!
-//! Both readings support "the versions agree at this call" and "the versions
+//! - #14840: a free function reading named fields of a record parameter
+//!   (`p.x * 2`), called with a record literal the test spells
+//!   (`scale(P { x: 0 })`); each field read becomes a parameter, as a
+//!   receiver's does.
+//!
+//! The readings support "the versions agree at this call" and "the versions
 //! differ somewhere". Neither supports "this exact assertion separates them":
 //! the callers leave a differing receiver call or tuple unread, so the
 //! readings can withhold credit and cannot grant it.
@@ -23,7 +29,7 @@ use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextRange,
-    ast::{self, HasArgList, HasGenericArgs},
+    ast::{self, HasArgList, HasGenericArgs, HasName},
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +45,23 @@ pub(super) enum Folded {
 /// What every generated field parameter starts with. An owner that already
 /// spells it is not read: its own name could take a field's place.
 const FIELD_PARAMETER_PREFIX: &str = "ripr_receiver_field_";
+
+/// What every parameter generated for a record parameter's field starts
+/// with; refused in an owner that already spells it, like the receiver's.
+const RECORD_PARAMETER_PREFIX: &str = "ripr_record_field_";
+
+/// One record parameter the free form reads through its fields (#14840).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecordParameter {
+    /// The parameter's position among the owner's own parameters.
+    index: usize,
+    /// The record type the parameter declares (`P` in `p: P` or `p: &P`).
+    type_name: String,
+    /// Whether the parameter takes the record by shared reference.
+    by_reference: bool,
+    /// The fields the body reads, sorted; each is one free parameter.
+    fields: Vec<String>,
+}
 
 /// The parameter a receiver field becomes in the free form.
 fn field_parameter(field: &str) -> String {
@@ -62,6 +85,8 @@ pub(super) struct OwnerFold {
     receiver_fields: Option<Vec<String>>,
     /// The owner's own parameter count, the receiver aside.
     parameters: usize,
+    /// The record parameters read through their fields, by position.
+    records: Vec<RecordParameter>,
     /// One free function per component of a tuple tail, read on first use,
     /// with the operand width a `bool` component's fold is held to.
     components: OnceCell<Option<Vec<TupleComponent>>>,
@@ -84,11 +109,17 @@ impl OwnerFold {
             .find_map(ast::Fn::cast)?;
         let param_list = function.param_list()?;
         let parameters = param_list.params().count();
+        if body.contains(RECORD_PARAMETER_PREFIX) {
+            return None;
+        }
+        let mut edits: Vec<(TextRange, String)> = Vec::new();
+        let records = record_parameters(&function, &param_list, &mut edits);
         let Some(receiver) = param_list.self_param() else {
             return Some(Self {
-                text: body.to_string(),
+                text: apply_edits(body, edits)?,
                 receiver_fields: None,
                 parameters,
+                records,
                 components: OnceCell::new(),
                 operand_range: None,
             });
@@ -104,7 +135,6 @@ impl OwnerFold {
             return None;
         }
         let mut fields = BTreeSet::new();
-        let mut edits: Vec<(TextRange, String)> = Vec::new();
         let receiver_range = receiver.syntax().text_range();
         for token in function
             .syntax()
@@ -152,6 +182,7 @@ impl OwnerFold {
             text: apply_edits(body, edits)?,
             receiver_fields: Some(fields),
             parameters,
+            records,
             components: OnceCell::new(),
             operand_range: None,
         })
@@ -212,9 +243,226 @@ impl OwnerFold {
         self.receiver_fields.is_some()
     }
 
-    pub(super) fn parameters(&self) -> usize {
+    /// The free form's own parameter count: each record parameter counts
+    /// once per field it reads. [`Self::at`] takes this many arguments.
+    pub(super) fn flat_parameters(&self) -> usize {
         self.parameters
+            + self
+                .records
+                .iter()
+                .map(|record| record.fields.len())
+                .sum::<usize>()
+            - self.records.len()
     }
+
+    /// Whether a record parameter is read through its fields. A call that
+    /// spells one is read only to withhold credit (#14840).
+    pub(super) fn has_record_parameters(&self) -> bool {
+        !self.records.is_empty()
+    }
+
+    /// Whether `other` reads the same record parameters through the same
+    /// fields, so one flattened argument list means the same to both.
+    pub(super) fn same_record_layout(&self, other: &Self) -> bool {
+        self.records == other.records
+    }
+
+    /// The flattened arguments [`Self::at`] takes for a call spelling
+    /// `arguments`: each folds as an integer, except a record parameter's,
+    /// which must be a literal of its type (`P { x: 0 }`, or `&P { x: 0 }`
+    /// for a reference) spelling every field the body reads as an integer
+    /// the fold reads. `None` for any other argument.
+    pub(super) fn call_values(&self, arguments: &[String]) -> Option<Vec<i128>> {
+        if arguments.len() != self.parameters {
+            return None;
+        }
+        let environment = BTreeMap::new();
+        let mut values = Vec::with_capacity(self.flat_parameters());
+        for (index, argument) in arguments.iter().enumerate() {
+            match self.records.iter().find(|record| record.index == index) {
+                None => values.push(fold_expression(argument, &environment)?),
+                Some(record) => {
+                    let spelled = record_argument_fields(argument, record)?;
+                    for field in &record.fields {
+                        values.push(*spelled.get(field)?);
+                    }
+                }
+            }
+        }
+        Some(values)
+    }
+}
+
+/// #14840: the parameters `function` reads only through named fields
+/// (`p.x`), each declared as one plain record type by value or by shared
+/// reference and bound by a plain name no other pattern in the body
+/// rebinds. Each field read and the parameter itself get an edit into
+/// `edits`; any other parameter is left as it is.
+fn record_parameters(
+    function: &ast::Fn,
+    param_list: &ast::ParamList,
+    edits: &mut Vec<(TextRange, String)>,
+) -> Vec<RecordParameter> {
+    let mut records = Vec::new();
+    let Some(body) = function.body() else {
+        return records;
+    };
+    for (index, param) in param_list.params().enumerate() {
+        let Some(ast::Pat::IdentPat(ident)) = param.pat() else {
+            continue;
+        };
+        if ident.mut_token().is_some() || ident.ref_token().is_some() || ident.pat().is_some() {
+            continue;
+        }
+        let Some(name) = ident.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let (path, by_reference) = match param.ty() {
+            Some(ast::Type::PathType(path)) => (path, false),
+            Some(ast::Type::RefType(reference)) if reference.mut_token().is_none() => {
+                match reference.ty() {
+                    Some(ast::Type::PathType(path)) => (path, true),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let Some(path) = path.path() else {
+            continue;
+        };
+        let Some(segment) = path.segment() else {
+            continue;
+        };
+        if path.qualifier().is_some() || segment.generic_arg_list().is_some() {
+            continue;
+        }
+        let type_name = segment.syntax().text().to_string();
+        // Another binding of the same name (`let p = ..`, a closure's `|p|`)
+        // would make a later `p.x` read something else.
+        if body
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .any(|other| {
+                other
+                    .name()
+                    .is_some_and(|other| other.text() == name.as_str())
+            })
+        {
+            continue;
+        }
+        let mut reads = Vec::new();
+        let mut fields = BTreeSet::new();
+        let mut plain = true;
+        for path_expr in body.syntax().descendants().filter_map(ast::PathExpr::cast) {
+            let Some(used) = path_expr.path() else {
+                continue;
+            };
+            if used.qualifier().is_some() || used.syntax().text() != name.as_str() {
+                continue;
+            }
+            let field = path_expr
+                .syntax()
+                .parent()
+                .and_then(ast::FieldExpr::cast)
+                .and_then(|field| Some((field.name_ref()?, field)));
+            let Some((field_name, field)) = field else {
+                plain = false;
+                break;
+            };
+            let field_name = field_name.syntax().text().to_string();
+            if field_name.parse::<u64>().is_ok() {
+                plain = false;
+                break;
+            }
+            let key = field_key(&field_name).to_string();
+            reads.push((
+                field.syntax().text_range(),
+                record_field_parameter(index, &key),
+            ));
+            fields.insert(key);
+        }
+        if !plain || fields.is_empty() {
+            continue;
+        }
+        let fields: Vec<String> = fields.into_iter().collect();
+        edits.extend(reads);
+        edits.push((
+            param.syntax().text_range(),
+            fields
+                .iter()
+                .map(|field| format!("{}: _", record_field_parameter(index, field)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+        records.push(RecordParameter {
+            index,
+            type_name,
+            by_reference,
+            fields,
+        });
+    }
+    records
+}
+
+/// The parameter a record parameter's field becomes in the free form,
+/// named by the parameter's position: a field name never starts with a
+/// digit, so `p_x.y` and `p.x_y` cannot both become one name.
+fn record_field_parameter(index: usize, field: &str) -> String {
+    format!("{RECORD_PARAMETER_PREFIX}{index}_{field}")
+}
+
+/// The integer fields `argument` spells when it is a record literal of
+/// `record`'s type, borrowed exactly when the parameter is a reference.
+fn record_argument_fields(
+    argument: &str,
+    record: &RecordParameter,
+) -> Option<BTreeMap<String, i128>> {
+    let wrapped = format!("fn ripr_operand() {{ let _ = {argument}\n; }}");
+    let parse = parse_clean_source_file_memoized(&wrapped)?;
+    let initializer = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    let literal = match (strip_parens(initializer)?, record.by_reference) {
+        (ast::Expr::RefExpr(reference), true) if reference.mut_token().is_none() => {
+            strip_parens(reference.expr()?)?
+        }
+        (ast::Expr::RefExpr(_), _) | (_, true) => return None,
+        (literal, false) => literal,
+    };
+    let ast::Expr::RecordExpr(literal) = literal else {
+        return None;
+    };
+    record_literal_fields(&literal, &record.type_name)
+}
+
+/// The integer field values a record literal of `type_name` spells, keyed
+/// without a raw `r#` prefix. `None` for another type, a field spelled twice
+/// or a field value the fold does not read (a shorthand reads a binding).
+/// A field the literal leaves to a functional update (`..rest`) is simply
+/// not spelled.
+fn record_literal_fields(
+    record: &ast::RecordExpr,
+    type_name: &str,
+) -> Option<BTreeMap<String, i128>> {
+    let path = record.path()?;
+    if path.qualifier().is_some() || path.segment()?.syntax().text() != type_name {
+        return None;
+    }
+    let list = record.record_expr_field_list()?;
+    let environment = BTreeMap::new();
+    let mut fields = BTreeMap::new();
+    for field in list.fields() {
+        let name = field_key(&field.name_ref()?.syntax().text().to_string()).to_string();
+        let value = fold_expression(&field.expr()?.syntax().text().to_string(), &environment)?;
+        if fields.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
 }
 
 /// `text` with each range replaced; `None` when two ranges overlap.
@@ -330,24 +578,10 @@ pub(super) fn literal_receiver_call(
     let ast::Expr::RecordExpr(record) = strip_parens(call.receiver()?)? else {
         return None;
     };
-    let path = record.path()?;
-    if path.qualifier().is_some() || path.segment()?.syntax().text() != self_type {
-        return None;
-    }
     // A functional update (`..rest`) needs no refusal of its own: a field it
     // supplies is not spelled, and a field the owner reads but the literal
     // does not spell leaves the call unread.
-    let list = record.record_expr_field_list()?;
-    let environment = BTreeMap::new();
-    let mut fields = BTreeMap::new();
-    for field in list.fields() {
-        let name = field_key(&field.name_ref()?.syntax().text().to_string()).to_string();
-        // Shorthand (`Acc { base }`) reads a binding, not a literal.
-        let value = fold_expression(&field.expr()?.syntax().text().to_string(), &environment)?;
-        if fields.insert(name, value).is_some() {
-            return None;
-        }
-    }
+    let fields = record_literal_fields(&record, self_type)?;
     let arguments = call
         .arg_list()?
         .args()
