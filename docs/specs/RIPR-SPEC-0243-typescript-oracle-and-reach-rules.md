@@ -3621,7 +3621,12 @@ keys); do not take the next number.
   owner's name (`this['inc']()`, `this[ 'inc' ]()`, `const { 'inc': f } = c`,
   `const k = 'inc'; c[k]()`) in a related test body, a related test file or
   the owner's module keeps the verdict, for functions and methods alike
-  (#17019). A call whose argument text holds `<` or `>` keeps the verdict,
+  (#17019); a test or suite title (`describe('pick', ...)`) is not a key.
+  In a related test, each method call's receiver must be the class
+  (`Counter.inc(1)`), a fresh `new Counter(...)`, or a local whose every
+  assignment is `new Counter(...)`; any other receiver (`[new Cursor()].at(0)`
+  calls `Array.at`) keeps the verdict, since its filled call is no witness
+  for the owner. A call whose argument text holds `<` or `>` keeps the verdict,
   since the text argument reader splits type arguments at their comma
   (`new Map<string, number>()`) and would misplace the changed position. A method whose
   class has an `extends` clause (or whose class declaration is not found)

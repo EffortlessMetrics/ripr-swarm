@@ -12401,11 +12401,135 @@ const TS_IMPLICITLY_CALLED_METHODS: &[&str] = &[
 /// `true` when `text` holds a string literal that is exactly `name`
 /// (`m['pick']()`, `this[ "inc" ]()`, `const { 'inc': f } = c`,
 /// `const k = 'inc'; c[k]()`): the owner can be reached under a key the
-/// masked text scan cannot see (#16970 review).
+/// masked text scan cannot see (#16970 review). A test or suite title
+/// (`describe('pick', ...)`, `it.only('pick', ...)`) names no key.
 fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
-    ['\'', '"', '`']
-        .iter()
-        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
+    const REGISTRARS: &[&str] = &["describe", "it", "test", "suite", "bench", "context"];
+    let is_title = |prefix: &str, rest: &str| {
+        let Some(callee) = prefix.trim_end().strip_suffix('(') else {
+            return false;
+        };
+        let callee = callee.trim_end();
+        let start = callee
+            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.'))
+            .map_or(0, |at| at + 1);
+        let head = callee[start..].split('.').next().unwrap_or_default();
+        REGISTRARS.contains(&head) && rest.trim_start().starts_with(',')
+    };
+    ['\'', '"', '`'].iter().any(|quote| {
+        let literal = format!("{quote}{name}{quote}");
+        text.match_indices(&literal)
+            .any(|(at, _)| !is_title(&text[..at], &text[at + literal.len()..]))
+    })
+}
+
+/// `true` when every member call of method `name` in masked test `body` is
+/// made on the owner's class (`Counter.inc(1)`), on a fresh instance
+/// (`new Counter().inc(1)`), or on a local every assignment of which is
+/// `new Counter(...)`. Any other receiver (`[new Counter()].at(0)` calls
+/// `Array.at`, a shadowed `c`) may be another type's method, so its filled
+/// call is no witness for the owner (#16970 review).
+fn ts_method_receivers_are_owner_instances(
+    body: &str,
+    name: &str,
+    class_name: Option<&str>,
+) -> bool {
+    let Some(class_name) = class_name.filter(|class| !class.is_empty()) else {
+        return false;
+    };
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let construct = format!("new{class_name}(");
+    // Whether `ident` is only ever assigned `new ClassName(...)`
+    // (`const c = new Counter()`, `let c: Counter = new Counter()`).
+    let bound_to_owner = |ident: &str| {
+        let mut assignments = 0usize;
+        let mut constructions = 0usize;
+        for (at, _) in body.match_indices(ident) {
+            if body[..at].chars().next_back().is_some_and(is_ident) {
+                continue;
+            }
+            let mut rest = body[at + ident.len()..].trim_start();
+            if rest.chars().next().is_some_and(is_ident) {
+                continue;
+            }
+            if let Some(typed) = rest.strip_prefix(':') {
+                let typed = typed.trim_start();
+                let Some(after_type) = typed.strip_prefix(class_name) else {
+                    continue;
+                };
+                rest = after_type.trim_start();
+            }
+            let Some(value) = rest.strip_prefix('=') else {
+                continue;
+            };
+            if value.starts_with('=') || value.starts_with('>') {
+                continue;
+            }
+            assignments += 1;
+            let value: String = value
+                .chars()
+                .take(construct.len() + 16)
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            if value.starts_with(&construct) {
+                constructions += 1;
+            }
+        }
+        assignments > 0 && assignments == constructions
+    };
+    body.match_indices(name).all(|(idx, _)| {
+        let before = &body[..idx];
+        if before.chars().next_back().is_some_and(is_ident)
+            || body[idx + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+        {
+            return true;
+        }
+        let trimmed = before.trim_end();
+        let Some(receiver) = trimmed
+            .strip_suffix("?.")
+            .or_else(|| trimmed.strip_suffix('.'))
+        else {
+            return false;
+        };
+        let receiver = receiver.trim_end();
+        if let Some(call) = receiver.strip_suffix(')') {
+            // `new Counter(...)` immediately before the member access.
+            let compact_receiver: String = call.chars().filter(|ch| !ch.is_whitespace()).collect();
+            let Some(at) = compact_receiver.rfind(&construct) else {
+                return false;
+            };
+            let arguments = &compact_receiver[at + construct.len()..];
+            let mut depth = 0usize;
+            for ch in arguments.chars() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        if depth == 0 {
+                            return false;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            return depth == 0
+                && !compact_receiver[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| is_ident(ch) || ch == '.');
+        }
+        let start = receiver
+            .rfind(|ch: char| !is_ident(ch))
+            .map_or(0, |at| at + 1);
+        let ident = &receiver[start..];
+        if ident.is_empty() || receiver[..start].trim_end().ends_with('.') {
+            return false;
+        }
+        ident == class_name || bound_to_owner(ident)
+    })
 }
 
 /// `true` when the declaration of class `class_name` in `source` has an
@@ -12544,6 +12668,12 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         for name in names {
             if local_identifier_declared_in_test_body(body, name)
                 || !references_are_calls(&masked_body, name, &receivers)
+                || (method_owner
+                    && !ts_method_receivers_are_owner_instances(
+                        &masked_body,
+                        name,
+                        owner.class_name.as_deref(),
+                    ))
             {
                 return None;
             }

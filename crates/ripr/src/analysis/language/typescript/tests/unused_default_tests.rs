@@ -626,7 +626,9 @@ type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str
 /// module, a class with an `extends` clause, an implicitly called method
 /// name (`toString`, a stream's `start`), a call whose type arguments the
 /// argument reader splits (`new Map<string, number>()`), a quoted
-/// destructuring alias or variable key, an omitting optional-chain call, another workspace
+/// destructuring alias or variable key, a receiver that is not an owner
+/// instance (`[new Cursor()].at(0)`, a reassigned local), an omitting
+/// optional-chain call, another workspace
 /// file naming the method, and an omitting static call.
 #[test]
 fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
@@ -698,7 +700,30 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
         "  expect(c.start(1)).toBe(1);\n  new ReadableStream(c as any);",
         1,
     );
-    let cases: [MethodCase<'_>; 14] = [
+    let cursor = "export class Cursor {\n  n = 0;\n  at(i: number = 1) { return i; }\n}\n";
+    let cursor_old = "  at(i: number = 1) { return i; }";
+    let cursor_new = "  at(i: number = 2) { return i; }";
+    let array_receiver = "import { it, expect } from 'vitest';\nimport { Cursor } from '../src/def';\n\nit('reads', () => {\n  const c = [new Cursor()];\n  expect(c.at(0)).toBeDefined();\n});\n";
+    let reassigned = filled.replacen(
+        "  const c = new Counter();",
+        "  let c: any = new Counter();\n  c = makeOther();",
+        1,
+    );
+    let cases: [MethodCase<'_>; 16] = [
+        (
+            "method-array-receiver",
+            cursor,
+            cursor_old,
+            cursor_new,
+            vec![("tests/def.test.ts", array_receiver)],
+        ),
+        (
+            "method-reassigned-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &reassigned)],
+        ),
         (
             "method-generic-type-argument",
             read,
@@ -824,8 +849,9 @@ fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), Str
     Ok(())
 }
 
-/// #16970 review: a filled optional-chain call and a filled static call are
-/// read like an instance call, so the default never applies.
+/// #16970 review: a filled optional-chain call, a filled static call, a
+/// typed binding, a fresh `new Counter().inc(1)` and test titles naming the
+/// method are read like an instance call, so the default never applies.
 #[test]
 fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String> {
     let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
@@ -833,7 +859,15 @@ fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String
     let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
     let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n});\n";
     let optional = counter_test("c?.inc(1)", "1");
-    let cases: [(&str, &str, &str, &str, &str); 2] = [
+    let titled = "import { describe, it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\ndescribe('inc', () => {\n  it('inc', () => {\n    const c: Counter = new Counter();\n    expect(c.inc(1)).toBe(1);\n    expect(new Counter().inc(1)).toBe(1);\n  });\n});\n";
+    let cases: [(&str, &str, &str, &str, &str); 3] = [
+        (
+            "method-titled-typed-fresh",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            titled,
+        ),
         (
             "method-optional-filled",
             COUNTER,
