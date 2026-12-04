@@ -2507,6 +2507,20 @@ fn numeric_coercion_rebinding(
     })
 }
 
+struct OwnerCoercion {
+    source: String,
+    function: String,
+    binding: Option<(String, &'static str)>,
+}
+
+// Adjacent changed lines normally belong to the same owner. Keep only its
+// source-derived binding (including a refused parse), never a row decision.
+thread_local! {
+    static LAST_COERCION: std::cell::RefCell<Option<OwnerCoercion>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    static COERCION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `"float"` or `"int"` when the parsed module defines the function owner
 /// once, undecorated, and its body opens with `name = float(name)` (or
 /// `int`), after an optional docstring, and binds `name` nowhere else. The
@@ -2519,7 +2533,6 @@ fn leading_numeric_coercion(
     owner: &PythonOwner,
     name: &str,
 ) -> Option<&'static str> {
-    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
     if owner.owner_kind != Some(OwnerKind::Function)
         || !owner.class_path.is_empty()
         || !owner.decorators.is_empty()
@@ -2535,14 +2548,32 @@ fn leading_numeric_coercion(
     {
         return None;
     }
+    LAST_COERCION.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry) if entry.function == owner.name && entry.source == owner_source => entry,
+            _ => last.insert(OwnerCoercion {
+                source: owner_source.to_owned(),
+                function: owner.name.clone(),
+                binding: read_owner_coercion(owner_source, &owner.name),
+            }),
+        };
+        let (target, conversion) = entry.binding.as_ref()?;
+        (target == name).then_some(*conversion)
+    })
+}
+
+fn read_owner_coercion(owner_source: &str, function_name: &str) -> Option<(String, &'static str)> {
+    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+    #[cfg(test)]
+    COERCION_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) =
         super::source_facts::parse_module_result(std::path::Path::new("<owner>"), owner_source)
     else {
         return None;
     };
     let mut definitions = module.body.iter().filter(|stmt| match stmt {
-        Stmt::FunctionDef(function) => function.name.as_str() == owner.name,
-        Stmt::AsyncFunctionDef(function) => function.name.as_str() == owner.name,
+        Stmt::FunctionDef(function) => function.name.as_str() == function_name,
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == function_name,
         _ => false,
     });
     let Some(Stmt::FunctionDef(function)) = definitions.next() else {
@@ -2580,8 +2611,8 @@ fn leading_numeric_coercion(
     let [Expr::Name(argument)] = call.args.as_slice() else {
         return None;
     };
-    if target.id.as_str() != name
-        || argument.id.as_str() != name
+    let name = target.id.as_str();
+    if argument.id.as_str() != name
         || !call.keywords.is_empty()
         || super::module_constants::body_rebinds_name(rest, name)
         || super::module_constants::body_bound_names(rest)?
@@ -2592,7 +2623,7 @@ fn leading_numeric_coercion(
     {
         return None;
     }
-    Some(conversion)
+    Some((name.to_owned(), conversion))
 }
 
 /// A comparison operand's value in one call row: its own literal, the literal
@@ -2834,6 +2865,9 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+#[cfg(test)]
+mod numeric_coercion_tests;
 
 #[cfg(test)]
 mod literals_equal_tests;
