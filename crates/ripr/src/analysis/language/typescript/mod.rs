@@ -90,6 +90,7 @@ mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
 mod discovery;
+mod dropped_operand_guard;
 mod dropped_term_guard;
 mod enum_member_guard;
 mod error_payload_guard;
@@ -271,6 +272,7 @@ pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
 pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
+pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
