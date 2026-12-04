@@ -461,6 +461,11 @@ impl ParseWorkerSlot {
         let (jobs, inbox) = std::sync::mpsc::channel::<WorkerJob>();
         let retired = std::sync::Arc::new(std::sync::Mutex::new(false));
         let worker_retired = std::sync::Arc::clone(&retired);
+        // Queue the first job before the worker exists, so its idle timeout
+        // cannot retire it before the job arrives. The receiver is alive
+        // here, so this send cannot fail; a spawn failure drops the job unrun.
+        jobs.send(job)
+            .map_err(|_send_error| "parse worker exited at start".to_string())?;
         std::thread::Builder::new()
             .name("ripr-ts-oxc-parse".to_string())
             .stack_size(PARSE_WORKER_STACK_BYTES)
@@ -469,10 +474,6 @@ impl ParseWorkerSlot {
                 parse_worker_loop(&inbox, &worker_retired);
             })
             .map_err(|error| error.to_string())?;
-        // The worker only exits on a closed channel, a panic or an idle
-        // timeout, none of which can precede this first job.
-        jobs.send(job)
-            .map_err(|_send_error| "parse worker exited at start".to_string())?;
         self.0 = Some(WorkerLink { jobs, retired });
         Ok(())
     }
