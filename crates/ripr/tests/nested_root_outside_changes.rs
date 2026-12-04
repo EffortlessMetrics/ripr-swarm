@@ -197,3 +197,34 @@ fn explicit_source_or_base_gets_no_bare_root_advice() -> Result<(), String> {
     assert!(!stdout.contains("`src/lib.rs`"), "{stdout}");
     Ok(())
 }
+
+#[test]
+fn a_committed_file_restored_in_the_worktree_is_not_named() -> Result<(), String> {
+    // The dirty-tree rerun diffs the working tree against the merge base, so a
+    // file changed in a commit and then restored in the worktree is not in it.
+    let fixture = Fixture::create()?;
+    std::fs::write(fixture.top.join("src/restored.rs"), "pub fn r() {}\n")
+        .map_err(|e| e.to_string())?;
+    fixture.git(&["add", "src/restored.rs"])?;
+    fixture.git(&["commit", "-q", "-m", "restored base"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    std::fs::write(fixture.top.join("src/restored.rs"), "pub fn r() { () }\n")
+        .map_err(|e| e.to_string())?;
+    std::fs::write(fixture.top.join("src/before.rs"), "pub fn b() {}\n")
+        .map_err(|e| e.to_string())?;
+    fixture.git(&["add", "-A"])?;
+    fixture.git(&["commit", "-q", "-m", "feature"])?;
+    std::fs::write(fixture.top.join("src/restored.rs"), "pub fn r() {}\n")
+        .map_err(|e| e.to_string())?;
+    fixture.edit_outer()?;
+    let stderr = fixture.stderr_from(&fixture.top.join("sub"), &["--format", "json"])?;
+    assert!(stderr.contains("2 file(s) changed elsewhere"), "{stderr}");
+    assert!(stderr.contains("`src/before.rs`"), "{stderr}");
+    assert!(stderr.contains("`src/lib.rs`"), "{stderr}");
+    assert!(!stderr.contains("restored.rs"), "{stderr}");
+    // The suggested rerun reads the same net set.
+    let report = fixture.check_from(&fixture.top, &["--format", "json"])?;
+    assert!(!report.contains("restored.rs"), "{report}");
+    assert!(report.contains("src/lib.rs"), "{report}");
+    Ok(())
+}

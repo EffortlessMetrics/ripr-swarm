@@ -787,9 +787,9 @@ impl OutsideRootChanges {
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
-/// level: tracked worktree edits (`git status`) plus, with a `base`, committed
-/// changes against it (`git diff --name-only base...HEAD`). Two Git calls and
-/// the top-level probe; no tree walk. `None` when `root` is the top level,
+/// level, as the default-scope `ripr check --root <top>` would read them: the
+/// working tree against `merge-base(base, HEAD)` when any tracked file is
+/// dirty, otherwise `base...HEAD`. A few Git calls; no tree walk. `None` when `root` is the top level,
 /// nothing changed outside it, or Git cannot answer (advisory only).
 pub(crate) fn outside_root_changes(
     root: &Path,
@@ -815,21 +815,54 @@ pub(crate) fn outside_root_changes(
         String::from_utf8(output.stdout).ok()
     };
     let status = run(&["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
-    let mut paths = paths_outside_prefix(&status, &prefix);
-    // The suggested top-level rerun reads `base...HEAD` on a clean tree and
-    // `git diff <merge-base>` (committed plus tracked edits) on a dirty one
-    // (`select_live_diff_source`), so the union names its files either way.
-    if let Some(base) = base.filter(|base| !base.starts_with('-')) {
-        let range = format!("{base}...HEAD");
-        if let Some(diff) = run(&["diff", "--no-relative", "--name-only", "-z", &range]) {
-            let under = format!("{prefix}/");
-            for path in diff.split('\0').filter(|path| !path.is_empty()) {
-                if !path.starts_with(&under) {
-                    paths.push(path.to_string());
-                }
-            }
+    let tree_is_dirty = status.split('\0').any(|entry| !entry.is_empty());
+    // Enumerate exactly what the suggested top-level rerun reads
+    // (`select_live_diff_source`): on a dirty tree the working tree against
+    // the merge base, on a clean tree `base...HEAD`. Net diffs, so a file
+    // changed and later restored is not named.
+    let changed = match base.filter(|base| !base.starts_with('-')) {
+        Some(base) if tree_is_dirty => {
+            let merge_base = run(&["merge-base", base, "HEAD"])?;
+            let merge_base = merge_base.trim();
+            run(&[
+                "diff",
+                "--no-relative",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                merge_base,
+                "--",
+            ])?
         }
-    }
+        Some(base) => {
+            let range = format!("{base}...HEAD");
+            run(&[
+                "diff",
+                "--no-relative",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &range,
+                "--",
+            ])?
+        }
+        None if tree_is_dirty => run(&[
+            "diff",
+            "--no-relative",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "HEAD",
+            "--",
+        ])?,
+        None => return None,
+    };
+    let under = format!("{prefix}/");
+    let mut paths: Vec<String> = changed
+        .split('\0')
+        .filter(|path| !path.is_empty() && !path.starts_with(&under))
+        .map(str::to_string)
+        .collect();
     paths.sort();
     paths.dedup();
     if paths.is_empty() {
@@ -840,34 +873,6 @@ pub(crate) fn outside_root_changes(
         top,
         paths,
     })
-}
-
-/// Paths in `git status --porcelain=v1 -z` output (top-level-relative) that are
-/// not under `prefix`. A rename or copy entry carries its source path as the
-/// next NUL field: a rename's source counts as changed (it was removed), a
-/// copy's source is unchanged and is skipped.
-fn paths_outside_prefix(status: &str, prefix: &str) -> Vec<String> {
-    let under = format!("{prefix}/");
-    let mut fields = status.split('\0');
-    let mut outside = Vec::new();
-    while let Some(entry) = fields.next() {
-        let Some((code, path)) = entry.split_at_checked(3) else {
-            continue;
-        };
-        if code.starts_with(['R', 'C']) || code[1..].starts_with(['R', 'C']) {
-            let source = fields.next();
-            if code.contains('R')
-                && let Some(source) = source.filter(|source| !source.is_empty())
-                && !source.starts_with(&under)
-            {
-                outside.push(source.to_string());
-            }
-        }
-        if !path.starts_with(&under) {
-            outside.push(path.to_string());
-        }
-    }
-    outside
 }
 
 /// Whether Git ignores `path` (relative to the work tree `top`), as
