@@ -8317,7 +8317,6 @@ fn imported_unit_variant_receiver_uses_the_tests_own_module() -> Result<(), Stri
         &root,
         "src/lib.rs",
         r#"
-#![allow(dead_code, unused_imports)]
 enum Rule { Upper }
 impl Rule { fn apply(&self) -> i32 { 8 } }
 
