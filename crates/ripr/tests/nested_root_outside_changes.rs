@@ -242,3 +242,39 @@ fn a_committed_rename_outside_the_root_is_named_once() -> Result<(), String> {
     assert!(stderr.contains("`lib2/new.rs`"), "{stderr}");
     Ok(())
 }
+
+#[test]
+fn edited_renames_are_named_once_under_a_low_rename_limit() -> Result<(), String> {
+    // An ambient `diff.renameLimit=1` would turn two edited renames into four
+    // paths; the rerun pins its own limit and reports two renamed files.
+    let fixture = Fixture::create()?;
+    let body = "pub fn a() -> i32 {\n    1\n}\npub fn b() -> i32 {\n    2\n}\npub fn c() -> i32 {\n    3\n}\n";
+    for name in ["one", "two"] {
+        std::fs::write(fixture.top.join(format!("src/{name}.rs")), body)
+            .map_err(|e| e.to_string())?;
+    }
+    fixture.git(&["add", "-A"])?;
+    fixture.git(&["commit", "-q", "-m", "two files"])?;
+    fixture.git(&["config", "diff.renameLimit", "1"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    std::fs::create_dir_all(fixture.top.join("moved")).map_err(|e| e.to_string())?;
+    for name in ["one", "two"] {
+        // A new basename: same-basename pairs skip the rename limit.
+        fixture.git(&[
+            "mv",
+            &format!("src/{name}.rs"),
+            &format!("moved/x{name}.rs"),
+        ])?;
+        std::fs::write(
+            fixture.top.join(format!("moved/x{name}.rs")),
+            body.replace("    3", "    4"),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    fixture.git(&["commit", "-q", "-am", "move and edit"])?;
+    let stderr = fixture.stderr_from(&fixture.top.join("sub"), &["--format", "json"])?;
+    assert!(stderr.contains("2 file(s) changed elsewhere"), "{stderr}");
+    assert!(stderr.contains("`moved/xone.rs`"), "{stderr}");
+    assert!(!stderr.contains("src/one.rs"), "{stderr}");
+    Ok(())
+}

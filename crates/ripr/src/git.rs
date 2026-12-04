@@ -821,41 +821,30 @@ pub(crate) fn outside_root_changes(
     // the merge base, on a clean tree `base...HEAD`. Net diffs with rename
     // detection, like the rerun: a file changed and later restored is not
     // named, and a renamed file is named once, at its new path.
+    // The same rename pins as the analysis diff (`diff.renames=true`,
+    // `diff.renameLimit=1000`), so an ambient config cannot make this list
+    // a renamed file at both paths while the rerun reports it once.
+    let names = |revision: &str| {
+        run(&[
+            "-c",
+            "diff.renames=true",
+            "-c",
+            "diff.renameLimit=1000",
+            "diff",
+            "--no-relative",
+            "--name-only",
+            "-z",
+            revision,
+            "--",
+        ])
+    };
     let changed = match base.filter(|base| !base.starts_with('-')) {
         Some(base) if tree_is_dirty => {
             let merge_base = run(&["merge-base", base, "HEAD"])?;
-            let merge_base = merge_base.trim();
-            run(&[
-                "diff",
-                "--no-relative",
-                "-M",
-                "--name-only",
-                "-z",
-                merge_base,
-                "--",
-            ])?
+            names(merge_base.trim())?
         }
-        Some(base) => {
-            let range = format!("{base}...HEAD");
-            run(&[
-                "diff",
-                "--no-relative",
-                "-M",
-                "--name-only",
-                "-z",
-                &range,
-                "--",
-            ])?
-        }
-        None if tree_is_dirty => run(&[
-            "diff",
-            "--no-relative",
-            "-M",
-            "--name-only",
-            "-z",
-            "HEAD",
-            "--",
-        ])?,
+        Some(base) => names(&format!("{base}...HEAD"))?,
+        None if tree_is_dirty => names("HEAD")?,
         None => return None,
     };
     let under = format!("{prefix}/");
