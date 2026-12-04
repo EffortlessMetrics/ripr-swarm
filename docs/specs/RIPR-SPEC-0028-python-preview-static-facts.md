@@ -1459,6 +1459,25 @@ witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
 edit that also changes the text around the comparison (`n != 11 and on` ->
 `n != 10 or on`) stay outside this gate.
 
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
