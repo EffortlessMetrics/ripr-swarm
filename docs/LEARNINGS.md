@@ -3694,3 +3694,30 @@ not execute the Rust control. The original bare error therefore remains
 unlocalized; the source repair removes a demonstrated unowned-write path,
 and hosted qualification must establish the resulting test behavior. Other
 direct Git probes and broader Windows/load acceptance remain separate work.
+
+## 2026-12-04: An owned deadline hid a lock the child never releases (#17052)
+
+Three release-harness tests reported `exceeded owned process deadline` on
+every Windows host that ran them, hosted and local, and passed in WSL. Since
+#16584 the owned Cargo configuration pinned `build.build-dir` to the canonical
+target while the `--target-dir` operand kept the caller's spelling. Cargo
+1.95.0 on Windows locks the artifact directory once per path spelling, so a
+qualified install waited on its own lock: one idle thread, no child process,
+and the deadline as the only visible symptom. One test alone on a quiet host
+reproduced the fifteen-minute stop. By hand the same install finished in two
+seconds under 1.95.0 once the two operands were spelled alike, and under
+1.100.0 in every shape. Linux writes the canonical form of these paths as the
+same text, which fits its green runs.
+
+The deadline message carried neither the deadline, the measured time nor the
+child's last stderr line, so the daily Windows advisory, which reports and
+does not fail, recorded a timing symptom in every run checked from 2026-12-01
+to 2026-12-04. The roster fixture had the same blind spot in miniature:
+`git -c` before `clone` configures that one process only, and the stage's own
+later `reset --hard` followed the host's `core.autocrlf=true`.
+
+Read an owned deadline as "the child is waiting" until a process sample shows
+work, and name the wait in the message. Keep two operands that name one
+directory spelled alike. Give a fixture's later Git commands the configuration
+its first one had, and prove it under a simulated host setting on every
+platform.
