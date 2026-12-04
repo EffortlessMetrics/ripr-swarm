@@ -4769,6 +4769,76 @@ fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<
     Ok(())
 }
 
+#[test]
+fn sibling_raise_pattern_reads_the_with_and_match_forms() -> Result<(), String> {
+    // The context-manager `assertRaisesRegex` and `pytest.raises(match=...)`
+    // forms read like the callable form: a pattern on the sibling raise does
+    // not credit the changed raise's message.
+    for tests in [
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(check(1), 1)\n\n    def test_large(self):\n        with self.assertRaisesRegex(ValueError, \"too large\"):\n            check(10)\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_value():\n    assert check(1) == 1\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"too large\"):\n        check(10)\n",
+    ] {
+        let finding = classify_message_change(SIBLING_SOURCE, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("matches neither"), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Result<(), String> {
+    // A matches-neither pattern pins another raise only when the owner holds
+    // one and no `try` / `with` could re-raise the changed message wrapped in
+    // text the pattern does match.
+    let lone = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    return x\n";
+    let finding =
+        classify_message_change(lone, &sibling_tests("ValueError", &[("too large", 10)]))?;
+    assert!(
+        missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_none(),
+        "lone raise: {finding:?}"
+    );
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "lone raise: {finding:?}"
+    );
+
+    let wrapped = "def check(x):\n    try:\n        if x < 0:\n            raise ValueError(\"negative value: must be at most zero\")\n        if x > 9:\n            raise ValueError(\"too large\")\n    except ValueError as error:\n        raise ValueError(f\"check: {error}\")\n    return x\n";
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, wrapped);
+    let tests_text = sibling_tests(
+        "ValueError",
+        &[("check. negative value. must be at least", -1)],
+    );
+    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+    let finding = classify_change_with_source(
+        file,
+        4,
+        &format!("    {CHECK_NEW_LINE}"),
+        Some(&format!("    {CHECK_OLD_LINE}")),
+        &owners,
+        &tests,
+        Some(wrapped),
+    )
+    .ok_or_else(|| "wrapped raise: message change must produce a finding".to_string())?;
+    assert!(
+        missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_none(),
+        "wrapped raise: {finding:?}"
+    );
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "wrapped raise: {finding:?}"
+    );
+    Ok(())
+}
+
 // #9185 two-step form: `msg = "..."` then `raise Exc(msg)` (the attrs
 // `default_if_none` shape). The changed line is a plain assignment.
 const LOCAL_OLD_LINE: &str = "        msg = \"negative value: must be at least zero\"";

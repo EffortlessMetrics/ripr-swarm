@@ -25,7 +25,9 @@
 //! owner) and counts as not discriminating, alongside the match-both
 //! patterns. That reading needs `str()` of the raised exception to be its one
 //! message argument, so it applies only to an untouched builtin class other
-//! than `KeyError`; otherwise it fails open as before.
+//! than `KeyError`, and only when the owner holds another `raise` and no
+//! `try` / `with` that could re-raise the message wrapped; otherwise it fails
+//! open as before.
 //!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
@@ -39,6 +41,7 @@
 //! `raise Exc(\n    "message"\n)` when the changed line is the lone string
 //! literal between the opening `raise Exc(` and the closing `)`.
 
+use super::admission::nested_blocks;
 use super::assertion_selection::PythonAssertionFocus;
 use super::exception_variant::{
     builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
@@ -50,6 +53,7 @@ use super::related_tests::{
     module_name_identifies_owner_for,
 };
 use super::source_facts::parse_module_result;
+use super::source_utils::{SourceText, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -125,10 +129,14 @@ pub(super) fn python_message_pin_gap(
                 // `assertRaisesRegex` happens to share the owner). It is read
                 // only when the raised class is an untouched builtin whose
                 // `str()` is its one message argument; anything else (a
-                // custom `__str__`, `KeyError`'s quoting) fails open.
+                // custom `__str__`, `KeyError`'s quoting) fails open. The owner
+                // must also hold another `raise` for the pattern to pin, and
+                // no `try` / `with` that could catch the changed raise and
+                // re-raise it with text the pattern does match.
                 (false, false)
                     if *message_is_str.get_or_insert_with(|| {
                         builtin_str_is_message(owner, owner_source, &new_exception)
+                            && owner_raises_unwrapped_siblings(owner, owner_source)
                     }) =>
                 {
                     &mut neither
@@ -195,6 +203,65 @@ fn builtin_str_is_message(
     };
     ModuleBindingFacts::of(source, &module.body).unbound(exception)
         && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+}
+
+/// Whether the owner's own body (not a nested `def` or `class`) holds at
+/// least two `raise` statements, the changed one and a sibling a
+/// matches-neither pattern can pin, and no `try` or `with` block. A `try` /
+/// `with` in the owner may catch the changed raise and re-raise it with text
+/// that wraps the message, so a pattern matching neither raw message may still
+/// tell the two apart; that shape fails open (#16972).
+fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&str>) -> bool {
+    let Some(source) = owner_source else {
+        return false;
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+        return false;
+    };
+    let text = SourceText::new(source);
+    let is_owner = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(function) => {
+            function.name.as_str() == owner.name
+                && line_for_range_start(&text, function.range) == owner.start_line
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            function.name.as_str() == owner.name
+                && line_for_range_start(&text, function.range) == owner.start_line
+        }
+        _ => false,
+    };
+    let body = module.body.iter().find_map(|stmt| {
+        let found = if is_owner(stmt) {
+            Some(stmt)
+        } else if let Stmt::ClassDef(class) = stmt {
+            class.body.iter().find(|inner| is_owner(inner))
+        } else {
+            None
+        };
+        found.and_then(|stmt| match stmt {
+            Stmt::FunctionDef(function) => Some(function.body.as_slice()),
+            Stmt::AsyncFunctionDef(function) => Some(function.body.as_slice()),
+            _ => None,
+        })
+    });
+    let Some(body) = body else {
+        return false;
+    };
+    let mut raises = 0_usize;
+    let mut pending = vec![body];
+    while let Some(block) = pending.pop() {
+        for stmt in block {
+            match stmt {
+                Stmt::Raise(_) => raises += 1,
+                Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
+                    return false;
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+                _ => pending.extend(nested_blocks(stmt)),
+            }
+        }
+    }
+    raises >= 2
 }
 
 /// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong
