@@ -168,6 +168,17 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // The start stdout of `ripr repair --json` and `ripr agent repair
+        // --phase before --json`: the packet envelope with the prepared
+        // `next` block and the `repair_attempt` continuation (#17038).
+        "repair-start",
+        &[producer(
+            "crates/ripr/src/app.rs",
+            "pub(crate) const AGENT_SEAM_PACKET_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // The refusal envelope `ripr agent packet --json` writes when it
         // cannot produce a seam packet, keyed with the packet's version.
         "agent-packet-refusal",
@@ -752,6 +763,17 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["--seam-id", "write_targeted_test"],
+    },
+    // `ripr repair --json` start stdout. The fixture is a capture with the
+    // host's absolute root replaced by `.`; the producer-byte authority is
+    // `repair_start_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repair-start.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repair-start.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["repair-start.schema.json", "repair_after_command"],
     },
     // `ripr check --format agent-seam-packets-json`. The fixture is a capture
     // of a one-packet run with the host's absolute root made portable; the
