@@ -272,13 +272,24 @@ fn a_nested_template_argument_keeps_infection_unknown() -> Result<(), String> {
 
 #[test]
 fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(), String> {
-    let test = "import { expect, test } from 'vitest';\nimport { f, f as g } from '../src/lib';\ntest('case', () => {\n  expect(f(2)).toBe(8);\n  expect(g(2, 3)).toBe(6);\n});\n";
-    let found = owner_finding(
-        "alias-mixed",
-        &[("src/lib.ts", OWNER), ("tests/lib.test.ts", test)],
-        "src/lib.ts",
-        (1, OLD_LINE),
-        "f",
-    )?;
-    assert_unknown(&found, "alias-mixed")
+    // `g (2, 3)` with a space before the paren is the same call; the alias
+    // intake once required `g(` and dropped the binding (#17004 review).
+    for (label, call) in [
+        ("alias-mixed", "g(2, 3)"),
+        ("alias-mixed-space", "g (2, 3)"),
+        ("direct-mixed-space", "f (2, 3)"),
+    ] {
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ f, f as g }} from '../src/lib';\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n  expect({call}).toBe(6);\n}});\n"
+        );
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", OWNER), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (1, OLD_LINE),
+            "f",
+        )?;
+        assert_unknown(&found, label)?;
+    }
+    Ok(())
 }

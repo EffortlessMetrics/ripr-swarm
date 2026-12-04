@@ -3623,7 +3623,9 @@ keys); do not take the next number.
   any spread argument, a mix of omitting and passing calls, or any related
   call the reader cannot place keeps `infection_unknown`. Calls are read
   under every local the test binds to the owner, so `f(2); g(2, 3)` with
-  `import { f, f as g }` is a mixed test. Because the text argument reader
+  `import { f, f as g }` is a mixed test, and any other import of the owner
+  that the test body mentions but that was not read as a call name (such as
+  `g (2, 3)` with a space before the paren) refuses both rules. Because the text argument reader
   can mistake a division for a regex or mispair a nested template, a related
   call with any `/` or backtick in its arguments refuses both default rules
   (this one and #15393) rather than risk a shifted argument position.

@@ -12394,6 +12394,19 @@ fn ts_calls_at_code_references(text: &str, masked: &str, name: &str) -> Option<V
 /// default parameter they are read against and the test files they come
 /// from. `None` on any relation, shadowing, computed reference or call the
 /// argument reader cannot place, so both default rules fail closed alike.
+/// Whether `name` occurs in `masked` as a whole identifier.
+fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    !name.is_empty()
+        && masked.match_indices(name).any(|(idx, _)| {
+            !masked[..idx].chars().next_back().is_some_and(is_ident)
+                && !masked[idx + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ident)
+        })
+}
+
 struct TsDefaultCalls<'a> {
     change: super::unused_default_guard::ChangedDefault,
     /// Argument lists of every related call, as written.
@@ -12465,6 +12478,20 @@ fn ts_related_default_calls<'a>(
             return None;
         }
         let masked_body = ts_mask_literals_and_comments(body);
+        // The binding intake above only keeps an import whose local is
+        // written `name(` with no space, so `g (2, 3)` under
+        // `import { f as g }` would drop out and its filled call go unread.
+        // Any other import of the owner's name (or of `default` for a
+        // default-exported owner) that the body mentions refuses instead.
+        if test.imports_in_file.iter().any(|import| {
+            let binds_owner = import.imported.as_deref() == Some(owner.name.as_str())
+                || (owner.exported_as_default && import.imported.as_deref() == Some("default"));
+            binds_owner
+                && !names.contains(&import.local.as_str())
+                && ts_mentions_identifier(&masked_body, &import.local)
+        }) {
+            return None;
+        }
         let mut calls = 0usize;
         for name in names {
             if local_identifier_declared_in_test_body(body, name)
