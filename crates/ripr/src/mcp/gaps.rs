@@ -34,7 +34,8 @@ pub(crate) struct RepairFixSite {
     pub(crate) oracle_kind: &'static str,
     /// Wire strength of the fix-site test's oracle: `strong` for an
     /// already-pinning test, a weaker grade for the weak test a named-missing
-    /// discriminator repair extends.
+    /// discriminator repair targets (the new test goes beside it; the edit
+    /// cage keeps it byte-identical).
     pub(crate) oracle_strength: &'static str,
     /// The governed inline `#[cfg(test)]` module the repair is confined to,
     /// when the fix site is the seam's own production file (#5516). `None`
@@ -106,7 +107,7 @@ impl RepairFixSite {
 ///    test, on a path the shared edit-cage test-surface predicate accepts;
 ///    for a weakly exposed finding that names its missing discriminator, the
 ///    high-confidence directly-related test of any graded (non-strong)
-///    oracle strength that the repair extends.
+///    oracle strength that the repair targets with a new test beside it.
 ///
 /// The first failing gate in this fixed order is the typed reason.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -414,7 +415,7 @@ impl RepairReadiness {
                 "the producer withheld this finding's canonical gap behind a typed static limitation on the finding itself; the limitation, not the language, explains why no normalized discriminator is established"
             }
             Some("fix_site_not_established") => {
-                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to extend)"
+                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to target)"
             }
             Some("fix_site_not_test_surface") => {
                 "the strongest established fix site is not a test-surface path, and the shared repair gate did not admit it as the seam's one governed inline `#[cfg(test)]` module; only test-surface paths or that admitted module can be the authored edit target"
@@ -442,7 +443,7 @@ impl RepairReadiness {
                 .as_ref()
                 .is_some_and(|site| site.oracle_strength != "strong") =>
             {
-                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair extends to pin the named missing discriminator"
+                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair targets by adding a new test beside it, leaving that test unchanged, to pin the named missing discriminator"
             }
             None if self
                 .fix_site

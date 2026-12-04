@@ -88,6 +88,20 @@ no clause of its own, so it never calls a wrong-case path present but
 finding-free on a case-insensitive filesystem while this sentence names its
 findings (#14676).
 
+A fresh committed-history miss (not a working-tree run) whose base names
+HEAD's own commit on the checked-out branch, with `HEAD~1` resolvable, adds
+one clause after the same-scope listing: that range is empty and the listing
+names no ids, and the last commit's ids are listed by the rooted
+`ripr check --root <root> --committed --base HEAD~1 --format json` (`--committed`
+keeps the retry on committed history when the working tree is dirty; an
+explicit `--base` alone would read the working tree). The decision and the
+command come from the same owner as `ripr check`'s empty-range scope route
+(#14423), so a default or explicit base spelled as the checked-out branch's
+short name (or the `origin/<branch>` form that owner admits) gets the clause,
+while another spelling of the same commit such as `refs/heads/<branch>`, a
+nonempty range, a root commit, or a range emptied by untracked or ignored
+source files does not (#16522).
+
 The packet should include:
 
 - task kind

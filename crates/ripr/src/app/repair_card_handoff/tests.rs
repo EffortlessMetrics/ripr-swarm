@@ -405,6 +405,7 @@ fn facts_for<'a>(entry: &'a ClassifiedSeam, packet_json: &'a str) -> SeamCardFac
         workspace_identity: "workspace:demo",
         currentness: RepairCardSnapshotCurrentness::Current,
         next_command: None,
+        analysis_base: None,
     }
 }
 
@@ -1448,6 +1449,81 @@ fn fix_instruction_route_quotes_a_path_bearing_finding_id() -> Result<(), String
     if route != expected {
         return Err(format!("expected `{expected}`, got `{route}`"));
     }
+    Ok(())
+}
+
+/// #16981: a card bound from an analysis against an explicit base names
+/// that base on its `ripr explain` and `ripr check` detail routes, quoted
+/// like every printed drill-in, so a checkout with no default base (a
+/// `trunk`-only repository) can run them. A default-base card keeps the
+/// short routes, and the base never changes card identity.
+#[test]
+fn detail_routes_carry_an_explicit_analysis_base() -> Result<(), String> {
+    let entry = weakly_gripped_entry();
+    let packet = packet_for(&entry);
+    let witness = super::super::repair_card_usability::measurement_witness();
+    let finding_id = "probe:src_lib.rs:predicate:22ee76f4";
+    let routes =
+        |base: Option<&str>| -> Result<(Vec<(RepairCardDetailFamily, String)>, String), String> {
+            let mut facts = facts_for(&entry, &packet);
+            facts.witness = Some(&witness);
+            facts.finding_id = Some(finding_id);
+            facts.analysis_base = base;
+            let card = assemble_repair_card(&facts)?;
+            let routes = card
+                .detail_references
+                .iter()
+                .filter_map(|reference| {
+                    reference
+                        .route
+                        .as_ref()
+                        .map(|route| (reference.family, route.clone()))
+                })
+                .collect();
+            Ok((routes, card.repair_card_id.clone()))
+        };
+    let route_of = |routes: &[(RepairCardDetailFamily, String)], family: RepairCardDetailFamily| {
+        routes
+            .iter()
+            .find(|(candidate, _)| *candidate == family)
+            .map(|(_, route)| route.clone())
+            .ok_or_else(|| format!("{family:?} route missing: {routes:?}"))
+    };
+
+    let (named, named_id) = routes(Some("trunk"))?;
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::FixInstruction)?,
+        format!("ripr explain --base trunk {finding_id}")
+    );
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::LimitationDetail)?,
+        format!("ripr explain --base trunk {finding_id}")
+    );
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::WitnessStageEvidence)?,
+        "ripr check --base trunk --json"
+    );
+
+    // A base with shell metacharacters stays one quoted argument.
+    let hostile = "feat;rm -rf x";
+    let (quoted, _) = routes(Some(hostile))?;
+    assert_eq!(
+        route_of(&quoted, RepairCardDetailFamily::WitnessStageEvidence)?,
+        format!("ripr check --base {} --json", shell_arg(hostile))
+    );
+    assert_ne!(shell_arg(hostile), hostile);
+
+    let (default, default_id) = routes(None)?;
+    assert_eq!(
+        route_of(&default, RepairCardDetailFamily::FixInstruction)?,
+        format!("ripr explain {finding_id}")
+    );
+    assert_eq!(
+        route_of(&default, RepairCardDetailFamily::WitnessStageEvidence)?,
+        "ripr check --json"
+    );
+    // Routes are presentation: the base never changes card identity.
+    assert_eq!(named_id, default_id);
     Ok(())
 }
 

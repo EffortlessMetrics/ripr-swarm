@@ -2097,7 +2097,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true)
+    extract_imports_from_statements_inner(statements, true, true).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -2109,6 +2109,12 @@ pub(crate) fn extract_imports_from_statements(
 pub(crate) fn extract_imports_for_test_file(
     statements: &oxc_allocator::Vec<'_, Statement<'_>>,
 ) -> Vec<TypeScriptImport> {
+    imports_and_plain_require_local(statements).0
+}
+
+pub(super) fn imports_and_plain_require_local(
+    statements: &[Statement<'_>],
+) -> (Vec<TypeScriptImport>, Option<String>) {
     extract_imports_from_statements_inner(statements, false, true)
 }
 
@@ -2116,7 +2122,8 @@ fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
     resolve_require_scope: bool,
-) -> Vec<TypeScriptImport> {
+) -> (Vec<TypeScriptImport>, Option<String>) {
+    let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
     // A file that binds its own `require` (`const require = ...`,
     // `function require()`) is not calling Node's loader, so a `require()`
@@ -2144,6 +2151,7 @@ fn extract_imports_from_statements_inner(
                         false,
                         false,
                     )
+                    .0
                 })
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
@@ -2161,7 +2169,7 @@ fn extract_imports_from_statements_inner(
     // Names whose members the file may replace (computed on the first
     // namespace binding).
     let mut mutated_names: Option<std::collections::HashSet<String>> = None;
-    for stmt in statements {
+    for (position, stmt) in statements.iter().enumerate() {
         // ES module import declarations: `import { x } from './y'`
         if let Statement::ImportDeclaration(import) = stmt {
             if import.import_kind == ImportOrExportKind::Type {
@@ -2395,6 +2403,27 @@ fn extract_imports_from_statements_inner(
                         if written(&local_name) {
                             continue;
                         }
+                        // A prior declaration, sibling default or hoisted dependency
+                        // can change the module before the property is read.
+                        if position == 0
+                            && var_decl.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                            && var_decl.declarations.len() == 1
+                            && obj.properties.len() == 1
+                            && obj.rest.is_none()
+                            && direct_source.is_some()
+                            && matches!(init, Expression::CallExpression(call) if call.arguments.len() == 1)
+                            && matches!(prop.value, BindingPattern::BindingIdentifier(_))
+                            && !statements.iter().any(|statement| {
+                                matches!(
+                                    statement,
+                                    Statement::ImportDeclaration(_)
+                                        | Statement::ExportAllDeclaration(_)
+                                        | Statement::ExportNamedDeclaration(_)
+                                )
+                            })
+                        {
+                            plain_require_local = Some(local_name.clone());
+                        }
                         push_unique_import(
                             &mut out,
                             TypeScriptImport {
@@ -2409,7 +2438,7 @@ fn extract_imports_from_statements_inner(
             }
         }
     }
-    out
+    (out, plain_require_local)
 }
 
 /// The names declared at file level more often than program-level

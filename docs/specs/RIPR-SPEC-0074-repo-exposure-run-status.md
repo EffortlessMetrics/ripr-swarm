@@ -308,7 +308,9 @@ second tuple element via `let (classified, _) = ...`.
   - `cache_envelope_with_limit_info_round_trips`
   - `cache_envelope_missing_limit_info_field_deserializes_as_none`
   - `complete_run_stores_none_limit_info_in_envelope`
-  - `capped_cold_then_warm_cache_hit_returns_same_limit_info`
+- Unit test in `crates/ripr/src/analysis/seam_inventory/tests.rs`:
+  - `capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied`
+    checks the analyzed count, total and source returned by a cache hit.
 - Smoke tests in `crates/ripr/tests/cli_smoke.rs`:
   - `check_repo_exposure_json_limit_source_configured_when_env_set`
     — asserts `limit_source="configured"` when env var is set.
@@ -436,7 +438,7 @@ truncated scan.
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_with_limit_info_round_trips`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_missing_limit_info_field_deserializes_as_none`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::complete_run_stores_none_limit_info_in_envelope`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::capped_cold_then_warm_cache_hit_returns_same_limit_info`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_limit_source_configured_when_env_set`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_cache_roundtrip_preserves_seam_limit_applied`
 - `crates/ripr/src/output/repo_exposure.rs::tests::json_discloses_generated_rust_skip_without_changing_run_status`

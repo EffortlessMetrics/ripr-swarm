@@ -1284,6 +1284,9 @@ fn check_inner(
     // format reads no diff, so accepting them there would claim a bound the
     // run never applied; refuse instead. Pattern shape errors surface here,
     // before any analysis starts.
+    // #16956: the outside-root hint names a bare `ripr check --root <top>`,
+    // so it only fits a run that chose no diff source, base or file scope.
+    let file_scope_provided = !scope_include.is_empty() || !scope_exclude.is_empty();
     if !scope_include.is_empty() || !scope_exclude.is_empty() {
         let refusal = if input.format.is_repo_scope() {
             Some(format!(
@@ -2208,6 +2211,32 @@ fn check_inner(
             ) {
                 eprintln!("{}", terminal_safe(hedge));
             }
+        }
+    }
+    // #16956: an empty diff at a nested root hides edits made elsewhere in the
+    // same repository. Computed once here; the human render formats it in its
+    // next action, other formats get the same fact as one stderr note. Only a
+    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
+    // the default source and base, so after an explicit --base, --worktree,
+    // --committed or --path it would analyze a different file set.
+    if output.findings.is_empty()
+        && !scope_explicitly_provided
+        && !committed_explicitly_provided
+        && !file_scope_provided
+        && !analyzed_changed_files
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+    {
+        output.outside_root_changes = crate::git::outside_root_changes(
+            &limited_check_input.root,
+            output.base.as_deref(),
+            limited_check_input.git_timeout,
+        );
+        if !matches!(format, OutputFormat::Human)
+            && let Some(changes) = output.outside_root_changes.as_ref()
+        {
+            eprintln!("{}", terminal_safe(changes.note()));
         }
     }
     // #2425: when --diff was explicitly provided but produced zero findings

@@ -1653,9 +1653,15 @@ impl ClassifiedProbeEvidence {
                 sibling_exclusion_admitted: &sibling_exclusion_admitted,
                 proximity_may_reach_owner: &|test| {
                     context.owner_fn.is_none_or(|owner| {
-                        owner_reach
-                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .test_may_reach(test)
+                        let reach =
+                            owner_reach.get_or_init(|| proximity_reach.owner_reach(&owner.name));
+                        reach.test_may_reach(test)
+                            && !(owner.file == test.file
+                                && crate::analysis::classify::field_assignment_target(
+                                    &context.probe.expression,
+                                )
+                                .is_some()
+                                && reach.only_other_tests_use_owner(test))
                     })
                 },
                 assertion_pins_other_function: &|test, assertion| {
@@ -2435,12 +2441,11 @@ impl ClassifiedProbeEvidence {
         // two exact no-assertion summaries are replaced; the states stay `no`.
         let forwarded =
             super::super::classify::name_forwarded_callback_limits(context, &mut related_tests);
-        let (observe, discriminate) = if forwarded.only_limits
-            && observe.state == StageState::No
+        let reports_no_assertion = observe.state == StageState::No
             && observe.summary == NO_OBSERVING_ASSERTION_SUMMARY
             && discriminate.state == StageState::No
-            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY
-        {
+            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY;
+        let (observe, discriminate) = if reports_no_assertion && forwarded.only_limits {
             (
                 StageEvidence::new(
                     StageState::No,
@@ -2451,6 +2456,25 @@ impl ClassifiedProbeEvidence {
                     StageState::No,
                     discriminate.confidence.clone(),
                     ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
+                ),
+            )
+        } else if reports_no_assertion
+            && assigned_path.is_some()
+            && !assigned_field_weakly_read
+            && reach.state == StageState::Yes
+        {
+            // An assertion-free caller can still observe the write through a
+            // later computation. Only the unread-field proof above places it.
+            (
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "Whether the reaching test observes the written field is unestablished",
+                ),
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "Whether the reaching test discriminates the field write is unestablished",
                 ),
             )
         } else {
