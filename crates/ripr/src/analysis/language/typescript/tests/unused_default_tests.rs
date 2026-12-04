@@ -607,3 +607,143 @@ fn a_method_default_every_call_fills_is_not_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #16970 review: the method branch reads member calls on any receiver, so
+/// each shape that can still apply the default, or that the text scan
+/// cannot follow, keeps the verdict: a bare method reference, an omitting
+/// `this.inc()` or computed `this['inc']()` in the owner module, an
+/// omitting optional-chain call, another workspace file naming the method,
+/// and an omitting static call.
+#[test]
+fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
+    let filled = counter_test("c.inc(1)", "1");
+    let bare_reference = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  [1].map(c.inc);",
+        1,
+    );
+    let this_call = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this.inc(); return this.inc(); }\n}\n",
+        1,
+    );
+    let computed_this = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this['inc'](); return this.n; }\n}\n",
+        1,
+    );
+    let optional_omitted = counter_test("c?.inc(1)", "1").replacen(
+        "  expect(c?.inc(1)).toBe(1);",
+        "  expect(c?.inc(1)).toBe(1);\n  c?.inc();",
+        1,
+    );
+    let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
+    let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
+    let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
+    let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
+    let cases: [(&str, &str, &str, &str, Vec<(&str, &str)>); 6] = [
+        (
+            "method-bare-reference",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &bare_reference)],
+        ),
+        (
+            "method-this-call",
+            &this_call,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-computed-this",
+            &computed_this,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-optional-omitted",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &optional_omitted)],
+        ),
+        (
+            "method-other-file",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![
+                ("tests/def.test.ts", &filled),
+                (
+                    "src/use.ts",
+                    "import { Counter } from './def';\nexport const bump = (c: Counter) => c.inc();\n",
+                ),
+            ],
+        ),
+        (
+            "method-static-omitted",
+            &static_counter,
+            &static_old,
+            &static_new,
+            vec![("tests/def.test.ts", static_test)],
+        ),
+    ];
+    for (label, source, old, new, files) in cases {
+        let finding = finding_at(label, source, 3, old, new, &files)?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|line| line.contains("only moves the default value")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert_ne!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// #16970 review: a filled optional-chain call and a filled static call are
+/// read like an instance call, so the default never applies.
+#[test]
+fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String> {
+    let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
+    let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
+    let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
+    let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n});\n";
+    let optional = counter_test("c?.inc(1)", "1");
+    let cases: [(&str, &str, &str, &str, &str); 2] = [
+        (
+            "method-optional-filled",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &optional,
+        ),
+        (
+            "method-static-filled",
+            &static_counter,
+            &static_old,
+            &static_new,
+            static_test,
+        ),
+    ];
+    for (label, source, old, new, test) in cases {
+        let finding = finding_at(label, source, 3, old, new, &[("tests/def.test.ts", test)])?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

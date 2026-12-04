@@ -12563,6 +12563,14 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             }) {
                 return None;
             }
+            // A computed key (`this['inc']()`, `m['pick']()`) calls the owner
+            // where the masked text scan cannot see it (#16970 review).
+            if ['\'', '"', '`']
+                .iter()
+                .any(|quote| text.contains(&format!("[{quote}{}{quote}]", owner.name)))
+            {
+                return None;
+            }
             // Blank only the declaration line, which names the owner once;
             // a recursive call in the body must fill the position too.
             let declaration = text.lines().nth(owner.start_line.saturating_sub(1))?;
