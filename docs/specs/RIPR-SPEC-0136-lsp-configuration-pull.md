@@ -147,7 +147,11 @@ status fields are additive and snake_case.
 A pull is a pure LSP round-trip: it never launches analysis, git, network
 beyond the LSP connection, or edits. Applying changed effective settings
 reschedules analysis only through the existing config-reload invalidation
-path, exactly as a pushed configuration change does today.
+path, exactly as a pushed configuration change does today. A refresh that
+was triggered earlier and is still waiting out its interactive debounce reads
+the settings when it submits its request, not when it was triggered, so it
+cannot supersede that config-reload refresh with the settings the pull
+replaced (#16982).
 
 ### Fallback
 

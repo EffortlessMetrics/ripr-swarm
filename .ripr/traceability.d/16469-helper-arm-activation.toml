@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/tests/unselected_arm.rs::a_check_helper_loan_selects_only_its_arm",
+]

@@ -41,9 +41,9 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, changed_line_reached, every_owner_call_separates,
-    fold_owner_body_at, owner_change_visibility, range_change_visibility,
-    return_seam_tail_reached_by_call, tuple_branch_reached,
+    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, range_change_visibility, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -346,6 +346,14 @@ pub(crate) struct OracleSemantics {
 #[cfg(test)]
 pub(crate) fn evidence_for_seams(seams: &[RepoSeam], index: &RustIndex) -> Vec<TestGripEvidence> {
     EvidencePass::new(index).evidence_for(seams)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Seams handed to an evidence pass on this thread (tests only): what a
+    /// scoped repair start proves it did not evaluate.
+    pub(crate) static EVIDENCE_SEAMS_EVALUATED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
@@ -879,6 +887,8 @@ impl<'index> EvidencePass<'index> {
             // An empty stage must not pay the whole-index warm below.
             return Vec::new();
         }
+        #[cfg(test)]
+        EVIDENCE_SEAMS_EVALUATED.with(|count| count.set(count.get() + seams.len()));
         let evidence_started = Instant::now();
         let cost_trace = collect_cost_trace.then(|| Arc::new(SeamCostTrace::default()));
         let memo_before = cost_trace
@@ -1094,6 +1104,7 @@ fn credited_related_tests<'a>(
     owner_fn: Option<&FunctionSummary>,
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
+    seam_kind: SeamKind,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
     let owner_reach = refuse_other_function_oracle
@@ -1108,9 +1119,33 @@ fn credited_related_tests<'a>(
     // A local the assertion reads is the function that bound it, so its
     // initializer joins the text, the same attribution `ripr check` makes
     // (#12056, #12264).
-    let pins_other_function = |owner: &FunctionSummary, test: &TestSummary, oracle: &OracleFact| {
+    let pins_other_function = |owner: &FunctionSummary,
+                               test: &TestSummary,
+                               oracle: &OracleFact,
+                               direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
-            context.other_function_pin_decision(owner, test, oracle, || {
+            context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
+                if let Some(kind) = direct_kind {
+                    let family = match kind {
+                        SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
+                        SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
+                        _ => return false,
+                    };
+                    return reach.direct_test_asserts_unrelated_constant(
+                        owner,
+                        test,
+                        oracle,
+                        || {
+                            context.pin_syntax().admits_assertion_family(
+                                family,
+                                Some(owner),
+                                test,
+                                oracle,
+                                context.index,
+                            )
+                        },
+                    );
+                }
                 let text = super::classifier::assertion_text_with_local_initializers(
                     context.index,
                     test,
@@ -1125,8 +1160,14 @@ fn credited_related_tests<'a>(
         .iter()
         .map(|(test, reason)| {
             let mut view = std::borrow::Cow::Borrowed(*test);
+            let direct = *reason == RelationReason::DirectOwnerCall
+                && matches!(
+                    seam_kind,
+                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                );
             if let Some((owner, _)) = owner_reach.as_ref()
-                && (reason.is_proximity_only()
+                && (direct
+                    || reason.is_proximity_only()
                     || *reason == RelationReason::AssertionTargetAffinity)
             {
                 // One decision per oracle: the text it reads is rebuilt from
@@ -1135,7 +1176,9 @@ fn credited_related_tests<'a>(
                 let pins: Vec<bool> = test
                     .assertions
                     .iter()
-                    .map(|oracle| pins_other_function(owner, test, oracle))
+                    .map(|oracle| {
+                        pins_other_function(owner, test, oracle, direct.then_some(seam_kind))
+                    })
                     .collect();
                 if pins.contains(&true) {
                     let mut position = 0;
@@ -1236,7 +1279,16 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &related,
         owner_fn,
-        context.index,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
+    weaken_seam_in_unselected_arm(
+        seam,
+        &related,
+        owner_fn,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -1257,6 +1309,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         &related_reasons,
         refuse,
+        seam.kind(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -1268,7 +1321,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
 
     // One admission per test file for this seam: the verdict depends only on
@@ -1386,6 +1439,7 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         related_with_reason
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
@@ -2947,7 +3001,16 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &every_related,
         owner_fn,
-        context.index,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
+    weaken_seam_in_unselected_arm(
+        seam,
+        &every_related,
+        owner_fn,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -2987,6 +3050,7 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         &limited_reasons,
         refuse,
+        seam.kind(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -2998,7 +3062,7 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
     let statically_contradicted_related_tests = related
         .iter()
@@ -3047,6 +3111,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         ranked
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
@@ -3536,7 +3601,7 @@ fn weaken_unselected_arm(
     seam: &RepoSeam,
     related: &[&TestSummary],
     owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    context: &CompactGripContext<'_>,
     activate: &mut StageEvidence,
     missing: &mut Vec<MissingDiscriminatorFact>,
 ) {
@@ -3551,7 +3616,7 @@ fn weaken_unselected_arm(
         seam.display_line(),
         owner,
         related,
-        index,
+        context.index,
     ) {
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
@@ -3580,7 +3645,8 @@ fn weaken_unselected_arm(
             seam.display_line(),
             owner,
             related,
-            index,
+            context.index,
+            context.pin_syntax(),
         )
     {
         *activate = StageEvidence::new(
@@ -3593,6 +3659,113 @@ fn weaken_unselected_arm(
         );
     }
 }
+
+/// #15401: a seam on a line inside a `match` arm (a `return` value, a field,
+/// an error variant) runs only when the owner's `match` selects that arm, so
+/// it takes the arm's selection reading instead of the owner call's
+/// activation from a direct owner call. Established activation holds when every
+/// enclosing arm is read as selected by a related test (the arm a test enters
+/// stays credited); otherwise it reads unknown, with no missing value named.
+/// A `match_arm` seam is the arm itself and reads through
+/// [`weaken_unselected_arm`].
+fn weaken_seam_in_unselected_arm(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
+) {
+    if seam.kind() == SeamKind::MatchArm || activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    // Only a related test that names the owner by a direct call carries an
+    // input the arm reading can judge. A seam activated through a helper, a
+    // wrapper type's same-named method or a decoy has no readable input
+    // either way, so its activation is left as it was.
+    if !super::classify::repo_seam_owner_named_by_a_test(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        context.index,
+    ) {
+        return;
+    }
+    // The seam's own column tells apart arms that share its line (#16945).
+    let column = seam
+        .span()
+        .filter(|span| span.start_line == seam.display_line())
+        .map(|span| span.start_column);
+    if super::classify::repo_seam_enclosing_arms_selected(
+        seam.file(),
+        seam.display_line(),
+        column,
+        owner,
+        related,
+        context.index,
+        context.pin_syntax(),
+    ) {
+        return;
+    }
+    // A missing value read from a call that enters another arm is no repair
+    // for this seam: the test must first enter its arm.
+    missing.clear();
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_ARM_UNREAD_REASON_PREFIX} `{}` of `{}`: no related test input is read as selecting the arm this seam sits in",
+            seam.expression()
+                .lines()
+                .next()
+                .unwrap_or(seam.expression()),
+            owner.name
+        ),
+    );
+}
+
+/// Activation as it stood before the enclosing-arm downgrade, which the
+/// same-test boundary pairing guard reads. The full and compact paths share
+/// this one rule (#16907).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BeforeArmActivation {
+    activated: bool,
+    no_missing: bool,
+}
+
+impl BeforeArmActivation {
+    pub(crate) fn snapshot(activate: &StageEvidence, missing: &[MissingDiscriminatorFact]) -> Self {
+        Self {
+            activated: activate.state == StageState::Yes,
+            no_missing: missing.is_empty(),
+        }
+    }
+
+    /// The pairing guard's activation input. When the enclosing-arm
+    /// downgrade moved activation off `Yes`, the guard reads the snapshot:
+    /// an activation-only downgrade must not lift discrimination past it,
+    /// and the facts it cleared still count. Otherwise the guard reads the
+    /// current state, so a later weak-read fact (compact path) still counts.
+    pub(crate) fn pairing_guard_input(
+        self,
+        activate: &StageEvidence,
+        missing: &[MissingDiscriminatorFact],
+    ) -> bool {
+        if self.activated && activate.state != StageState::Yes {
+            self.no_missing
+        } else {
+            activate.state == StageState::Yes && missing.is_empty()
+        }
+    }
+}
+
+/// Opens the activation reason of a seam inside a `match` arm that no
+/// related test input is read as selecting (#15401).
+pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).
@@ -5459,6 +5632,7 @@ fn discriminate_evidence(
     // reading it as "kind-match" named the wrong gate (#14496 review).
     let mut best_kind_matches: Option<bool> = None;
     let mut best_branch_withheld = false;
+    let mut best_owner_value_masked = false;
     let mut contradictions: Vec<String> = Vec::new();
     for test in related {
         for oracle in &test.assertions {
@@ -5485,13 +5659,17 @@ fn discriminate_evidence(
             if let Some(contradiction) = contradiction {
                 contradictions.push(contradiction);
             }
+            // #15071: a masked owner value also keeps at most Weak credit,
+            // in both the stage and the per-test record.
             // #14496: a branch-withheld return-value oracle keeps at most Weak
             // credit, exactly as `best_oracle` grades it. Ranking the raw
             // strength here let a Strong oracle that misses the branch set
             // `best`, so the stage answered `Yes` while the record published
             // `Weak` — the disagreement this PR exists to remove.
             let branch_withheld = branch_gate_withholds(seam, oracle, test, owner_fn, index);
-            let graded = if branch_withheld
+            let owner_value_masked =
+                owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index);
+            let graded = if (branch_withheld || owner_value_masked)
                 && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             {
                 OracleStrength::Weak
@@ -5502,19 +5680,22 @@ fn discriminate_evidence(
                 best = graded;
                 best_kind_matches = Some(oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind));
                 best_branch_withheld = branch_withheld;
+                best_owner_value_masked = owner_value_masked;
             }
             // RIPR-SPEC-0106 (Part B): for ErrorVariant seams, oracle_kind_matches_seam
             // is necessary but not sufficient — the oracle must also structurally pin
             // the seam's specific variant. oracle_discriminates_seam checks both.
-            if oracle_discriminates_seam_in_test(
-                seam,
-                oracle,
-                test,
-                owner_fn,
-                index,
-                pin_syntax,
-                whole_value_field_pin.as_ref(),
-            ) && strength.rank() > best_matching.rank()
+            if !owner_value_masked
+                && oracle_discriminates_seam_in_test(
+                    seam,
+                    oracle,
+                    test,
+                    owner_fn,
+                    index,
+                    pin_syntax,
+                    whole_value_field_pin.as_ref(),
+                )
+                && strength.rank() > best_matching.rank()
             {
                 best_matching = strength;
             }
@@ -5567,7 +5748,13 @@ fn discriminate_evidence(
     // refusal) read as one. Report the best-ranked oracle's own kind match,
     // and name the branch refusal as itself.
     let kind_matches = best_kind_matches.unwrap_or(false);
-    let mut summary = if best_branch_withheld && kind_matches {
+    let mut summary = if best_owner_value_masked {
+        format!(
+            "Strongest oracle for seam kind `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
+            seam.kind().as_str(),
+            best.as_str()
+        )
+    } else if best_branch_withheld && kind_matches {
         format!(
             "Strongest oracle for seam kind `{}` is `{}` (kind matches; the call does not reach the seam's branch)",
             seam.kind().as_str(),
@@ -6058,6 +6245,32 @@ fn pins_success_payload_only(text: &str) -> bool {
 /// producer path yields that pair.
 pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bool {
     matches!(kind, OracleKind::ExactErrorVariant) && matches!(strength, OracleStrength::None)
+}
+
+/// #15071: the existing boolean-tail pin selects both repo seams. Branch
+/// predicates in other return shapes retain their own oracle admission.
+/// Note the seam discriminate summary carries when the strongest oracle's
+/// owner value is masked (#15071); guidance recognises the state by it.
+pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
+    "the assertion discards or masks the owner's returned value";
+
+fn owner_value_is_masked(
+    oracle: &OracleFact,
+    test: &TestSummary,
+    owner: Option<&FunctionSummary>,
+    boolean_tail: bool,
+    index: &RustIndex,
+) -> bool {
+    let Some(owner) = owner.filter(|_| boolean_tail) else {
+        return false;
+    };
+    crate::analysis::classify::owner_field_value_flow(
+        test,
+        &oracle.text,
+        &owner.name,
+        None,
+        Some(index),
+    ) == crate::analysis::classify::OwnerValueFlow::Masked
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {
@@ -6989,11 +7202,11 @@ fn best_oracle(
         } else {
             strength
         };
-        // #14496: the per-test record must not publish strong grip for a
-        // return-value seam the branch gate refuses, or the record and the
-        // discriminate stage disagree about the same assertion.
+        // #14496 / #15071: the per-test record and discriminate stage must
+        // agree when the call misses this branch or masks the owner value.
         let strength = if matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
-            && branch_gate_withholds(seam, oracle, test, owner_fn, index)
+            && (branch_gate_withholds(seam, oracle, test, owner_fn, index)
+                || owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index))
         {
             OracleStrength::Weak
         } else {

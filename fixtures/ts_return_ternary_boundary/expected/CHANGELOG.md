@@ -558,3 +558,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — ts_return_ternary_boundary (43)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless ts_return_ternary_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

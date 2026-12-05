@@ -484,6 +484,16 @@ pub(crate) fn boundary_observed_weak_oracle_test(
         .map(Arc::as_ref)
 }
 
+/// Whether the weak discriminate stage is the owner-value-masked reading
+/// (#15071): the assertion does not compare the owner call's own value.
+pub(crate) fn owner_value_masked_weak_oracle(entry: &ClassifiedSeam) -> bool {
+    entry
+        .evidence
+        .discriminate
+        .summary
+        .contains(super::test_grip_evidence::OWNER_VALUE_MASKED_SEAM_NOTE)
+}
+
 fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> RepairRouteReadiness {
     let discriminator_evidence =
         producer_discriminator_evidence(seam.required_discriminator().as_str());
