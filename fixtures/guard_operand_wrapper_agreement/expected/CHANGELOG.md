@@ -55,3 +55,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — guard_operand_wrapper_agreement (6)
+
+Reason:
+RIPR-SPEC-0197:repo-agrees-wrapper-masked-owner-value-repair-start
+
+Command:
+`cargo xtask goldens bless guard_operand_wrapper_agreement --reason "..."`
+
+Updated:
+- `expected/human.txt`

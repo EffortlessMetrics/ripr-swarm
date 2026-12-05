@@ -1158,6 +1158,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -18672,6 +18673,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -23140,6 +23142,7 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
                     && reason.contains("`ripr check --root .`")
+                    && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
                     && reason.contains("`ripr repair <id> --root .` for Rust")
                     && !reason.contains("ripr pilot")
@@ -37501,6 +37504,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,

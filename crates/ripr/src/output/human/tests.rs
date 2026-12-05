@@ -55,6 +55,7 @@ fn render_includes_summary_counts_and_empty_findings_message() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -112,6 +113,7 @@ fn empty_range_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -415,6 +417,7 @@ fn header_names_the_loaded_config_path() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -464,6 +467,7 @@ fn header_root_line_uses_human_path_not_raw_display() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -503,6 +507,7 @@ fn untracked_only_note_names_the_staging_repair() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec![
@@ -559,6 +564,7 @@ fn untracked_note_escapes_control_bytes_in_named_paths() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec!["src/\u{1b}[31mevil.rs".to_string()],
@@ -601,6 +607,7 @@ fn tracked_only_note_qualifies_the_worktree_remedy() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: Vec::new(),
@@ -644,6 +651,7 @@ fn ignored_only_committed_read_names_force_intent_to_add() {
         no_scope_provided: false,
         unanalyzed_working_tree: false,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: Vec::new(),
@@ -696,6 +704,7 @@ fn combined_untracked_and_ignored_note_names_both_repairs() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec!["src/new.rs".to_string()],
@@ -753,6 +762,7 @@ fn summary_header_keeps_the_unknown_classes_separate() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -816,6 +826,7 @@ fn summary_header_unsuppressed_total_denominator_reflects_suppression() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -876,6 +887,7 @@ fn summary_header_names_every_class_with_its_canonical_token() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -978,6 +990,7 @@ fn partial_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String>
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -1364,6 +1377,7 @@ fn eol_only_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -1442,6 +1456,7 @@ fn gap_bound_start_names_the_commit_first_on_a_dirty_tree() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1605,6 +1620,7 @@ fn bounded_human_output_suggests_explain_and_context_for_top_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1656,6 +1672,7 @@ fn bounded_human_output_prints_repair_only_for_the_routed_top_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2259,6 +2276,7 @@ fn start_here_prefers_a_python_finding_with_a_repair_card() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -2310,6 +2328,7 @@ fn render_replaces_hidden_block_with_more_when_nothing_is_omitted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2361,6 +2380,7 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2754,7 +2774,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 /// `HIDDEN_FINDINGS_LISTED` row cap it discloses the remainder instead of
 /// printing every identity, keeping the default surface bounded.
 #[test]
-fn hidden_block_list_discloses_remainder_beyond_its_window() {
+fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'static str> {
     let findings = (0..26)
         .map(|index| {
             let mut finding = sample_finding();
@@ -2780,14 +2800,21 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() {
     );
     assert!(
         rendered.contains(
-            "    - … and 5 more omitted finding(s): 5 weak; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 5 more omitted finding(s): 5 weak. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         ),
         "{rendered}"
     );
+    let start = rendered
+        .find("    - … and ")
+        .ok_or("missing hidden remainder")?;
+    let footer = &rendered[start..];
+    assert_eq!(footer.matches("--format json").count(), 1, "{footer}");
+    assert!(footer.len() <= 190, "hidden recovery footer grew: {footer}");
     assert!(
         rendered.lines().count() < 150,
         "the default surface stays bounded with many findings"
     );
+    Ok(())
 }
 
 /// On a diff with more omitted findings than the `Hidden:` window, the
@@ -2840,7 +2867,7 @@ fn hidden_block_window_names_gap_findings_before_already_noticed_ones() {
     let exposed_label = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 7 more omitted finding(s): 7 {exposed_label}; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 7 more omitted finding(s): 7 {exposed_label}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         )),
         "{rendered}"
     );
@@ -2990,7 +3017,7 @@ fn hidden_block_window_counts_grouped_rows_and_remainder_findings() {
     let exposed = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 6 more omitted finding(s): 6 {exposed}; "
+            "    - … and 6 more omitted finding(s): 6 {exposed}. "
         )),
         "{rendered}"
     );
@@ -3383,6 +3410,7 @@ fn render_omits_language_breakdown_for_rust_only_run() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3434,6 +3462,7 @@ fn render_emits_language_breakdown_when_non_rust_files_counted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3510,6 +3539,7 @@ fn bounded_human_output_caps_many_findings_and_reports_omitted_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3567,6 +3597,7 @@ fn bounded_human_output_does_not_select_exposed_over_non_exposed_repair() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3603,6 +3634,7 @@ fn bounded_human_output_reports_missing_scope_as_start_here_state() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3663,6 +3695,7 @@ fn bounded_human_output_puts_one_blank_line_before_a_trailing_note() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -3706,6 +3739,7 @@ fn human_full_puts_one_blank_line_between_the_last_finding_and_a_trailing_note()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3892,6 +3926,7 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -4089,6 +4124,7 @@ fn bounded_human_output_keeps_preview_language_in_preview_limited_state() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5266,6 +5302,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5376,6 +5413,7 @@ fn bounded_human_output_prefers_stable_gap_over_preview_with_route() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5428,6 +5466,7 @@ fn human_full_preserves_legacy_all_findings_output() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5548,6 +5587,7 @@ fn human_full_prints_each_finding_id_exactly_once() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5622,6 +5662,7 @@ fn worktree_digest_prints_worktree_drill_in_commands() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5682,6 +5723,7 @@ fn worktree_human_full_prints_worktree_drill_in_per_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5750,6 +5792,7 @@ fn worktree_full_with_suppressed_and_drill_in(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5867,6 +5910,7 @@ fn render_lists_policy_suppressed_findings_compactly_with_warnings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5924,6 +5968,7 @@ fn bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5967,6 +6012,7 @@ fn human_output_discloses_limited_partial_scope_run_state() -> Result<(), String
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -6064,6 +6110,7 @@ fn partial_scope_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -6210,6 +6257,7 @@ fn human_output_escapes_control_bytes_in_selected_paths() -> Result<(), String> 
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8621,6 +8669,7 @@ pub(super) fn bounded_output_with_findings(findings: Vec<Finding>) -> CheckOutpu
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8708,6 +8757,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8759,6 +8809,7 @@ fn unknown_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8799,6 +8850,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8858,6 +8910,7 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             file_fact_cache: None,
             suppression: None,
@@ -8936,6 +8989,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8990,6 +9044,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9038,6 +9093,7 @@ fn render_preview_disclosure_count_matches_advisory_file_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9084,6 +9140,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9183,6 +9240,7 @@ fn render_not_enabled_disclosure_includes_language_specific_toml_block() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9264,6 +9322,7 @@ fn render_not_enabled_disclosure_keeps_rust_when_root_has_rust_markers() -> Resu
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9354,6 +9413,7 @@ fn render_emits_no_scope_guidance_when_no_scope_provided_and_empty() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9413,6 +9473,7 @@ fn render_omits_no_scope_guidance_when_scope_provided_and_empty() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9457,6 +9518,7 @@ fn render_no_scope_guidance_uses_conservative_static_language() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9503,6 +9565,7 @@ fn guidance_recommends_pilot_not_mode_fast() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9552,6 +9615,7 @@ fn render_emits_all_no_path_disclosure_when_all_findings_are_no_path() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9605,6 +9669,7 @@ fn python_note_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: python,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9762,6 +9827,7 @@ fn all_no_path_disclosure_for_bindings_does_not_presume_external_tests_exist() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9831,6 +9897,7 @@ fn render_emits_all_no_path_disclosure_for_infection_unknown_findings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9892,6 +9959,7 @@ fn render_all_no_path_disclosure_counts_linked_related_tests() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9939,6 +10007,7 @@ fn all_no_path_disclosure_counts_related_tests_before_packing() {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
@@ -10054,6 +10123,7 @@ fn render_omits_all_no_path_disclosure_when_a_finding_reaches() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10104,6 +10174,7 @@ fn render_keeps_all_no_path_disclosure_for_callee_only_reach() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10148,6 +10219,7 @@ fn render_omits_all_no_path_disclosure_when_exposed_finding_exists() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10189,6 +10261,7 @@ fn render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10227,6 +10300,7 @@ fn render_omits_all_no_path_disclosure_when_zero_findings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10270,6 +10344,7 @@ fn render_all_no_path_disclosure_uses_finding_count_not_probe_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10312,6 +10387,7 @@ fn render_all_no_path_disclosure_uses_conservative_static_language() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10366,6 +10442,7 @@ fn preview_disclosure_counts_files_with_language_display_names() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10436,6 +10513,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,

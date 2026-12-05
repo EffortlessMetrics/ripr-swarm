@@ -52,6 +52,7 @@ fn finding(language: Option<LanguageId>) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
         analysis_scope: crate::domain::AnalysisScope::Diff,

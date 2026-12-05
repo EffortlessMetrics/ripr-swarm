@@ -181,6 +181,10 @@ fn missed_gaps(root: &Path) -> Result<Vec<(String, u64)>, String> {
 }
 
 fn review_comments(root: &Path) -> Result<Value, String> {
+    review_comments_from(root, "HEAD~1")
+}
+
+fn review_comments_from(root: &Path, base: &str) -> Result<Value, String> {
     let output = run_ripr(
         root,
         &[
@@ -188,7 +192,7 @@ fn review_comments(root: &Path) -> Result<Value, String> {
             "--root",
             ".",
             "--base",
-            "HEAD~1",
+            base,
             "--head",
             "HEAD",
             "--out",
@@ -199,6 +203,144 @@ fn review_comments(root: &Path) -> Result<Value, String> {
         return Err(diagnose("review-comments", &output));
     }
     read_json(&root.join(COMMENTS_JSON))
+}
+
+/// The Markdown explanation follows the changed files, including when the
+/// checkout contains Rust that the diff never touched (#16336).
+#[test]
+#[cfg(feature = "lang-python")]
+fn review_scope_distinguishes_python_from_reduced_rust() -> Result<(), Box<dyn std::error::Error>> {
+    const PY: &str = "def discount(n):\n    if n >= 5:\n        return 10\n    return 0\n";
+    const RS: &str = "pub fn discount(n: i32) -> i32 {\n    if n >= 5 { 10 } else { 0 }\n}\n";
+    for (label, python_changed, rust_changed, rust_files) in [
+        ("python", true, false, 0),
+        ("rust", false, true, 1),
+        ("reduced-rust", false, true, 161),
+        ("mixed", true, true, 1),
+        ("python-in-rust", true, false, 1),
+        ("deleted-python", true, false, 0),
+        ("nested-python", true, false, 0),
+    ] {
+        let fixture = Fixture(unique_root(label)?);
+        let nested = fixture.0.join("python package");
+        let root = if label == "nested-python" {
+            &nested
+        } else {
+            &fixture.0
+        };
+        std::fs::create_dir_all(root.join("src"))?;
+        std::fs::create_dir(root.join("tests"))?;
+        if rust_files > 0 {
+            std::fs::write(
+                root.join("Cargo.toml"),
+                "[package]\nname='pricing'\nversion='0.1.0'\nedition='2024'\n",
+            )?;
+            std::fs::write(root.join("src/lib.rs"), RS)?;
+            std::fs::write(
+                root.join("tests/pricing.rs"),
+                "#[test]\nfn above() { assert_eq!(pricing::discount(8), 10); }\n",
+            )?;
+            for i in 1..rust_files {
+                std::fs::write(
+                    root.join(format!("src/unrelated{i}.rs")),
+                    "pub fn unrelated() {}\n",
+                )?;
+            }
+        }
+        if python_changed {
+            std::fs::write(
+                root.join("ripr.toml"),
+                "[languages]\nenabled = ['python', 'rust']\n",
+            )?;
+            std::fs::write(root.join("pricing.py"), PY)?;
+            std::fs::write(
+                root.join("tests/test_pricing.py"),
+                "from pricing import discount\n\ndef test_above():\n    assert discount(8) == 10\n",
+            )?;
+        }
+        fixture_git_ok(&fixture.0, &["init", "-q"])?;
+        fixture_git_ok(root, &["add", "."])?;
+        commit(root, "base")?;
+        fixture_git_ok(root, &["branch", "review-base"])?;
+        if label == "deleted-python" {
+            std::fs::remove_file(root.join("pricing.py"))?;
+        } else if python_changed {
+            std::fs::write(root.join("pricing.py"), PY.replace(">=", ">"))?;
+        }
+        if rust_changed {
+            std::fs::write(root.join("src/lib.rs"), RS.replace(">=", ">"))?;
+        }
+        fixture_git_ok(root, &["add", "-u"])?;
+        commit(root, "change boundary")?;
+
+        let report = review_comments_from(root, "review-base")?;
+        let scope = &report["analysis_scope"];
+        assert_eq!(scope["total_production_files"], rust_files, "{label}");
+        assert_eq!(
+            scope["production_files_considered"],
+            u64::from(rust_changed),
+            "{label}"
+        );
+        assert_eq!(scope["limitation"], "review_comments_diff_scope_only");
+        let comments = report["comments"].as_array().ok_or("missing annotations")?;
+        assert_eq!(comments.len(), usize::from(rust_changed), "{label}");
+        assert!(
+            comments
+                .iter()
+                .all(|card| card["placement"]["path"] == "src/lib.rs")
+        );
+        let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))?;
+        assert_eq!(
+            markdown.contains("large-repo-review-fast-path"),
+            rust_changed,
+            "{label}: {markdown}"
+        );
+        assert_eq!(
+            markdown.contains("Python changes receive no line annotations"),
+            python_changed,
+            "{label}: {markdown}"
+        );
+        if python_changed {
+            assert!(
+                markdown.contains("from the reviewed workspace root"),
+                "{label}"
+            );
+            let command = markdown
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("  - Python preview: `")?
+                        .strip_suffix('`')
+                })
+                .ok_or("missing Python preview command")?;
+            let args: Vec<_> = command.split_whitespace().collect();
+            assert_eq!(
+                args,
+                [
+                    "ripr",
+                    "check",
+                    "--root",
+                    ".",
+                    "--base",
+                    "review-base",
+                    "--committed"
+                ]
+            );
+            let output = run_ripr(root, &args[1..])?;
+            assert!(output.status.success(), "{}", diagnose(command, &output));
+            if label == "deleted-python" {
+                assert!(
+                    String::from_utf8(output.stderr)?
+                        .contains("diff deleted 1 file(s) (pricing.py)")
+                );
+            } else {
+                assert!(
+                    String::from_utf8(output.stdout)?.contains("pricing.py:2"),
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Run both fixture tests against each polarity. Only the owner-operand

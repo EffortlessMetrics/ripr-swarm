@@ -297,6 +297,8 @@ pub(super) struct Backend {
     refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -450,6 +452,8 @@ impl Backend {
             refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
+            #[cfg(test)]
+            last_requested_config: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -555,9 +559,6 @@ impl Backend {
                 return;
             }
         }
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
         // Debounce interactive triggers (did_open/did_save/did_close) so
         // rapid saves collapse into one analysis run. Explicit refresh,
         // config reload, and watched-input bypass the debounce (#1908).
@@ -602,10 +603,27 @@ impl Backend {
                 }
             }
         }
+        // Read the session configuration only now, after every await above
+        // (the pending-marker publication, the root-authority transition and
+        // the interactive debounce). A `workspace/configuration` answer that
+        // commits during the debounce schedules its own `config_reload`
+        // refresh; a config sampled before the sleep would then reach the
+        // scheduler as a newer request carrying the superseded settings and
+        // replace that refresh, publishing e.g. the `actionable` profile while
+        // status reports the pulled `full` one (#16982). No await separates
+        // this read from `refresh_scheduler.request`, so the submitted request
+        // carries the configuration current at submission.
+        let Some(config) = self.analysis_config() else {
+            return;
+        };
         let workspace_revision = self.workspace_revision();
         #[cfg(test)]
         self.last_requested_workspace_revision
             .store(workspace_revision, Ordering::Release);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_config.lock() {
+            *last = Some(config.clone());
+        }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
         let decision = self.refresh_scheduler.request(
             root,
@@ -1898,6 +1916,14 @@ impl Backend {
         &self,
     ) -> super::refresh_scheduler::RefreshTelemetrySnapshot {
         self.refresh_scheduler.telemetry()
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
+        self.last_requested_config
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
     }
 
     #[cfg(test)]
@@ -7703,11 +7729,18 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
     if echoed.len() < id.len() {
         echoed.push_str("...");
     }
-    let source = if key == "gap_id" {
-        "the gap ledger (`gap_ledger`, default target/ripr/reports/gap-decision-ledger.json)"
-    } else {
-        "the current analysis snapshot"
-    };
+    if key == "gap_id" {
+        // #16984: a refresh cannot add an id to a ledger the server never
+        // writes, so the recovery names the id route that does resolve.
+        return LspError::invalid_params(format!(
+            "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
+target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
+{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
+available yet"
+        ));
+    }
+    let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
 available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
@@ -8151,12 +8184,29 @@ impl Backend {
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
             let config = self.analysis_config()?;
-            return collect_gap_record_context_packet(
+            if let Some(packet) = collect_gap_record_context_packet(
                 &snapshot.root,
                 config.repo_config(),
                 args,
                 gap_id,
-            );
+            ) {
+                return Some(packet);
+            }
+            // #16984: a finding diagnostic publishes its canonical gap id as
+            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
+            // a client copying that id had no route but `finding_id`. Without
+            // an explicitly named ledger, resolve the id through the current
+            // snapshot's unique finding that carries it; an explicit
+            // `gap_ledger` keeps the ledger as the only source.
+            let explicit_ledger = args
+                .get("gap_ledger")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            if explicit_ledger {
+                return None;
+            }
+            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
+            return self.finding_context_packet(snapshot, finding);
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -8192,6 +8242,17 @@ impl Backend {
         let snapshot = snapshot?;
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
+        self.finding_context_packet(&snapshot, finding)
+    }
+
+    /// The context packet for one snapshot finding, shared by the
+    /// `finding_id` route and the canonical-gap-id route of
+    /// `ripr.collectContext`.
+    fn finding_context_packet(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        finding: &crate::domain::Finding,
+    ) -> Option<LSPAny> {
         let max_related_tests = self
             .analysis_config()
             .map(|config| config.repo_config().reports().max_related_tests())
