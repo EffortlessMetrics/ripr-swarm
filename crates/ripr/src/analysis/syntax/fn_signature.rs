@@ -1013,8 +1013,9 @@ const PRIMITIVE_TYPES: &[&str] = &[
 /// `Self::name` would reach instead of the trait's member (#17113 review).
 ///
 /// A primitive's inherent constants are a known list. A type declared in the
-/// impl's own module is checked against the inherent impls in this file;
-/// another file's inherent impl of it remains outside this file-local read.
+/// impl's own module is checked against the inherent impls in this file,
+/// including impls written through any type alias in the file; another
+/// file's inherent impl of it remains outside this file-local read.
 /// Any other self type (from `std` or another module) has an unknown set of
 /// inherent constants, so the answer stays yes and the stub is refused.
 fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
@@ -1051,18 +1052,27 @@ fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
     if !declared_here {
         return true;
     }
-    // Count every inherent impl of that name in the file, cfg-disabled ones
-    // included, so the check only errs toward refusal.
+    // Count every inherent impl in the file written under that name or under
+    // any free type alias in the file (`type Alias = Meter; impl Alias {}`),
+    // cfg-disabled ones included, so the check only errs toward refusal.
     let Some(root) = item.syntax().ancestors().last() else {
         return true;
     };
+    let mut spellings = vec![type_name];
+    spellings.extend(
+        root.descendants()
+            .filter_map(ast::TypeAlias::cast)
+            .filter(|alias| alias.ty().is_some())
+            .filter_map(|alias| alias.name())
+            .map(|alias| rust_ident_name(alias.text()).to_string()),
+    );
     root.descendants()
         .filter_map(ast::Impl::cast)
         .filter(|other| other.trait_().is_none())
         .filter(|other| {
             matches!(other.self_ty(), Some(ast::Type::PathType(ty))
                 if ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
-                    .is_some_and(|n| rust_ident_name(n.text()) == type_name))
+                    .is_some_and(|n| spellings.iter().any(|spelled| rust_ident_name(n.text()) == spelled)))
         })
         .filter_map(|other| other.assoc_item_list())
         .flat_map(|list| list.assoc_items())

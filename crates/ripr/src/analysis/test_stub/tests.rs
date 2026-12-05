@@ -1344,6 +1344,13 @@ fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<
             false,
         ),
         (
+            "local type's inherent constant declared through a type alias",
+            format!(
+                "pub struct Meter(u8);\ntype Alias = Meter;\nimpl Alias {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
             "foreign self type with unknown inherent constants",
             format!(
                 "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"
