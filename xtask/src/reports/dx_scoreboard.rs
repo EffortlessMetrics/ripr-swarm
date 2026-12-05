@@ -3833,11 +3833,17 @@ fn baseline_cell(baseline: &Value) -> String {
             baseline["common"]["current"]["numerator"],
             baseline["common"]["current"]["denominator"],
             if baseline["comparable"] != true {
-                baseline["reason"].as_str().unwrap_or("comparison failed")
+                baseline["reason"]
+                    .as_str()
+                    .unwrap_or("comparison failed")
+                    .to_string()
             } else if baseline["regressed"] == true {
-                "**regressed**"
+                format!(
+                    "**regressed** (allowed worsening {})",
+                    baseline["allowed_worsening"]
+                )
             } else {
-                "ok"
+                "ok".to_string()
             },
             baseline["new_cases"].as_array().map_or(0, Vec::len),
             baseline["added"]["numerator"],

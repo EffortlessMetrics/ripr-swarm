@@ -94,7 +94,10 @@ fn exact_rate_regression_is_visible_when_the_display_rates_match() -> Result<(),
             entry["reason"],
             "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
         );
-        assert!(render_markdown(&report).contains("1/100000 → 2/100000 **regressed**"));
+        assert!(
+            render_markdown(&report)
+                .contains("1/100000 → 2/100000 **regressed** (allowed worsening 0.0)")
+        );
     }
     Ok(())
 }
@@ -193,7 +196,9 @@ fn actual_recorded_retained_58_to_74_still_fails() -> Result<(), String> {
     assert_eq!(report["gate"]["regressions"][0]["current"], json!(0.3645));
     assert!(
         render_markdown(&report)
-            .contains("common 203 cases: 58/203 → 74/203 **regressed**; added 162 (55/162)")
+            .contains(
+                "common 203 cases: 58/203 → 74/203 **regressed** (allowed worsening 0.02); added 162 (55/162)"
+            )
     );
     assert!(gate_failure_message(&report).contains("baseline 0.2857 -> current 0.3645"));
     Ok(())
