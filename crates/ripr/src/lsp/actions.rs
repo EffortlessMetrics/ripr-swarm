@@ -549,9 +549,10 @@ fn cross_language_disabled_action(
 /// What the editor may show for a seam repair start (#13636, #16381).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SeamStartStep {
-    /// The start runs as printed, or the premise could not be read and the
-    /// start's own before phase stays the final authority.
+    /// The start's prerequisite checks succeeded.
     Runnable,
+    /// The editor could not validate the prerequisites for this start.
+    Unreadable,
     /// The start refuses until this commit runs.
     Commit(String),
     /// The start refuses until a dirty file whose name breaks a line is
@@ -569,9 +570,8 @@ pub(super) enum SeamStartStep {
 /// name the dirty production premise plus the files the start's exact surface
 /// check refuses over (the selected external test file, test files outside the
 /// packet's surface, oversized or unreadable files; #16645), and the commit is
-/// spelled with the `root_display` the start command binds. An unreadable premise is
-/// `Runnable`: the start keeps its legacy form and its own before phase stays
-/// the final authority that refuses. The line-break refusal is matched by
+/// spelled with the `root_display` the start command binds. An unreadable premise offers
+/// no start. The line-break refusal is matched by
 /// containment, so context a caller adds to the error keeps it `Withheld`.
 pub(super) fn seam_start_step(
     snapshot_root: &Path,
@@ -587,7 +587,7 @@ pub(super) fn seam_start_step(
         Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
             SeamStartStep::Withheld
         }
-        Err(_) => SeamStartStep::Runnable,
+        Err(_) => SeamStartStep::Unreadable,
     }
 }
 

@@ -20,7 +20,7 @@ use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
 
 use crate::analysis::diff_intake_disclosure::{
     BINARY_SOURCE_RECOVERY, binary_rendered_source_paths, binary_source_detail,
-    deleted_files_disclosure,
+    deleted_files_disclosure, deleted_path_text,
 };
 use crate::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, diff_scope_label,
@@ -1630,6 +1630,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
     let deleted_paths = parsed_diff.deleted_paths;
+    let non_deletion_section_count = parsed_diff.non_deletion_section_count;
     let binary_paths = parsed_diff.binary_paths;
     let submodule_file_count = parsed_diff.submodule_file_count;
     let symlink_file_count = parsed_diff.symlink_file_count;
@@ -2555,6 +2556,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
+    }
+    // #16977: the deletion fact the stderr disclosure above names, kept on the
+    // run-local index so a structured consumer (the MCP empty-scope hint)
+    // can say a deletion-only diff is why nothing was analyzed.
+    for path in &deleted_paths {
+        changed_line_index.record_deleted(deleted_path_text(path));
+    }
+    if non_deletion_section_count > 0 {
+        changed_line_index.record_other_file_sections();
     }
     let kind = if limitations.iter().any(|limitation| {
         matches!(

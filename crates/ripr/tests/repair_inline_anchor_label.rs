@@ -1,7 +1,9 @@
 //! #15323: the repair brief's test anchor is labeled for what the repair does
 //! with it. An inline `#[cfg(test)]` module is repaired by adding one new test
 //! function and leaving existing tests unchanged, so its anchor must not read
-//! "Test to extend". An integration test file keeps "Test to extend".
+//! "Test to extend". #17030: an integration test file is caged the same way
+//! (a pure insertion of new test functions, #8710), so its anchor is labeled
+//! the same.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -96,11 +98,12 @@ fn inline_module_anchor_is_not_labeled_test_to_extend() -> Result<(), String> {
 }
 
 #[test]
-fn integration_file_anchor_keeps_test_to_extend() -> Result<(), String> {
+fn integration_file_anchor_is_not_labeled_test_to_extend() -> Result<(), String> {
     let repair = Repo::create(FILE_OLD, Some(FILE_TEST))?.repair()?;
     if !repair.contains("Ready to repair.")
-        || !repair.contains("Test to extend: tests/t.rs:")
-        || repair.contains("Nearby test (left unchanged)")
+        || !repair.contains("Nearby test (left unchanged): tests/t.rs:")
+        || repair.contains("Test to extend")
+        || repair.contains("add or strengthen")
     {
         return Err(format!("file anchor label wrong:\n{repair}"));
     }

@@ -211,7 +211,7 @@ where
     I: IntoIterator<Item = &'a Path>,
 {
     let mut external_packages = BTreeMap::new();
-    let mut walks: BTreeMap<PathBuf, Option<PackageWalk>> = BTreeMap::new();
+    let mut walks = BTreeMap::new();
     let mut listing: Option<Option<WorkspaceListing>> = None;
     let mut member_packages: Option<BTreeSet<PathBuf>> = None;
     let mut external_declarers: Option<(BTreeSet<PathBuf>, bool)> = None;
@@ -252,15 +252,15 @@ where
         let mut reached = false;
         let mut owner_reaches_production = false;
         for dir in &owners {
-            let Some(walk) = walks
+            let walk = match walks
                 .entry(dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, dir))
-                .as_mut()
-            else {
-                // A workspace-only manifest compiles nothing; anything else
-                // without a readable package is unknown.
-                owner_proves_unreached &= is_workspace_only_manifest(workspace_root, dir);
-                continue;
+            {
+                Ok(walk) => walk,
+                Err(reason) => {
+                    owner_proves_unreached &= *reason == UnwalkedManifest::VirtualWorkspace;
+                    continue;
+                }
             };
             owner_walked = true;
             match walk.find(workspace_root, &targets) {
@@ -301,10 +301,9 @@ where
         let mut declarers_prove_unreached = declarers_listed;
         let mut declaring_packages = BTreeSet::new();
         for package_dir in &declarers {
-            let Some(walk) = walks
+            let Ok(walk) = walks
                 .entry(package_dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, package_dir))
-                .as_mut()
             else {
                 declarers_prove_unreached = false;
                 continue;
@@ -361,7 +360,8 @@ where
             let route = owners.iter().find_map(|dir| {
                 walks
                     .get_mut(dir)?
-                    .as_mut()?
+                    .as_mut()
+                    .ok()?
                     .unresolved_route_to(workspace_root, &targets)
             });
             // A resolved `#[path]` or `include!` in another package can still
@@ -584,21 +584,6 @@ fn member_package_dirs(workspace_root: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Whether `dir/Cargo.toml` is a virtual workspace manifest, which compiles
-/// nothing. A missing, invalid or legacy `[project]` manifest is not.
-fn is_workspace_only_manifest(workspace_root: &Path, dir: &Path) -> bool {
-    let SourceRead::Text(text) = read_source(workspace_root, &dir.join("Cargo.toml")) else {
-        return false;
-    };
-    // Cargo still builds a legacy `[project]` table, so only a manifest with
-    // `[workspace]` and neither table is workspace-only.
-    toml::from_str::<toml::Value>(&text).is_ok_and(|value| {
-        value.get("workspace").is_some()
-            && value.get("package").is_none()
-            && value.get("project").is_none()
-    })
-}
-
 /// What reaches files from outside the walks a verdict asks: every
 /// `#[path]` and `include!` edge declared anywhere in the workspace, walked
 /// with its own `mod` children, and every symlink, which gives a file a
@@ -720,7 +705,7 @@ fn external_root_declarers(
     };
     let mut declarers = BTreeSet::new();
     for package_dir in package_dirs {
-        let Some((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
+        let Ok((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
             continue;
         };
         if production_roots(workspace_root, &manifest, &package_dir)
@@ -739,18 +724,36 @@ fn external_root_declarers(
     (declarers, listing.is_some())
 }
 
-/// The package manifest text and its parsed value, or `None` for a missing,
-/// invalid or virtual (workspace-only) manifest, which compiles nothing.
-/// Read through the same committed-source view as the module files, so a
-/// dirty manifest cannot describe a different crate than the sources walked.
-fn read_manifest(workspace_root: &Path, package_dir: &Path) -> Option<(String, toml::Value)> {
+/// A virtual workspace compiles nothing. An unreadable or unrecognized
+/// manifest cannot establish that a source is unreached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnwalkedManifest {
+    VirtualWorkspace,
+    Unknown,
+}
+
+/// Read through the same committed-source view as the module files. Return
+/// the reason a walk is unavailable so each candidate can reuse that decision.
+fn read_manifest(
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> Result<(String, toml::Value), UnwalkedManifest> {
     let SourceRead::Text(text) = read_source(workspace_root, &package_dir.join("Cargo.toml"))
     else {
-        return None;
+        return Err(UnwalkedManifest::Unknown);
     };
-    let value = toml::from_str::<toml::Value>(&text).ok()?;
-    value.get("package")?;
-    Some((text, value))
+    #[cfg(test)]
+    tests::MANIFEST_PARSES.with(|count| count.set(count.get() + 1));
+    let value =
+        toml::from_str::<toml::Value>(&text).map_err(|_parse_error| UnwalkedManifest::Unknown)?;
+    if value.get("package").is_some() {
+        Ok((text, value))
+    } else if value.get("workspace").is_some() && value.get("project").is_none() {
+        Err(UnwalkedManifest::VirtualWorkspace)
+    } else {
+        // Cargo still builds a legacy `[project]` table.
+        Err(UnwalkedManifest::Unknown)
+    }
 }
 
 /// [`production_roots`] for one package manifest's text: empty for an
@@ -1084,16 +1087,15 @@ fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
 }
 
 impl PackageWalk {
-    /// A walk over the package in `package_dir`, or `None` when the
-    /// directory holds no package manifest.
-    fn new(workspace_root: &Path, package_dir: &Path) -> Option<Self> {
+    /// A walk over the package in `package_dir`, or its non-package classification.
+    fn new(workspace_root: &Path, package_dir: &Path) -> Result<Self, UnwalkedManifest> {
         let (manifest_text, manifest) = read_manifest(workspace_root, package_dir)?;
         let production_roots = production_roots(workspace_root, &manifest, package_dir);
         let evidence_roots = evidence_roots(workspace_root, &manifest, &manifest_text, package_dir);
         let production_root_read =
             manifest_rules_out_production(workspace_root, &manifest, package_dir);
         let package_dir = lexical(&normalize(package_dir));
-        Some(Self {
+        Ok(Self {
             queue: production_roots
                 .iter()
                 .map(|root| (root.clone(), ChildAnchor::Directory))
@@ -1460,9 +1462,7 @@ impl PackageWalk {
             match edge {
                 RustModuleTreeEdge::Default { inline, name } => {
                     for base in child_bases(&file, &directory, anchor) {
-                        let base = inline.iter().fold(base, |base, segment| base.join(segment));
-                        pending.push((base.join(format!("{name}.rs")), ChildAnchor::Stem));
-                        pending.push((base.join(&name).join("mod.rs"), ChildAnchor::Directory));
+                        pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
                 RustModuleTreeEdge::Path(target) => {
@@ -1534,6 +1534,110 @@ impl PackageWalk {
         self.queue.extend(pending);
         true
     }
+}
+
+/// Positive module reach for the requested files of a manifest-side library.
+/// Only an unambiguous declaration grants a repair spot. The orphan walk
+/// also has to consider possible routes before it can rule a file out.
+pub(super) fn declared_library_modules(
+    workspace_root: &Path,
+    lib: &Path,
+    requested: Option<&BTreeSet<PathBuf>>,
+    eligible: impl Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
+    use crate::analysis::syntax::{LibraryModulePath, library_module_paths};
+    let mut reached = BTreeSet::new();
+    let Some(package) = lib.parent() else {
+        return reached;
+    };
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![(lib.to_path_buf(), ChildAnchor::Directory)];
+    while let Some((file, anchor)) = pending.pop() {
+        if visited.len() >= MAX_WALK_FILES {
+            break;
+        }
+        if !visited.insert((file.clone(), anchor)) || !eligible(&file) {
+            continue;
+        }
+        let SourceRead::Text(source) = read_source(workspace_root, &file) else {
+            continue;
+        };
+        let Some(directory) = file.parent() else {
+            continue;
+        };
+        let default_directory = if anchor == ChildAnchor::Stem {
+            file.with_extension("")
+        } else {
+            directory.to_path_buf()
+        };
+        let Some(paths) = library_module_paths(&source, directory, &default_directory) else {
+            continue;
+        };
+        if requested.is_none_or(|files| files.contains(&file)) {
+            reached.insert(file.clone());
+            if requested.is_some_and(|files| reached.len() == files.len()) {
+                break;
+            }
+        }
+        for path in paths {
+            match path {
+                LibraryModulePath::Default(stem) => {
+                    let Some(stem) = library_child_path(package, &stem) else {
+                        continue;
+                    };
+                    let flat = stem.with_extension("rs");
+                    let nested = stem.join("mod.rs");
+                    match (flat.is_file(), nested.is_file()) {
+                        (true, false) => pending.push((flat, ChildAnchor::Stem)),
+                        (false, true) => pending.push((nested, ChildAnchor::Directory)),
+                        _ => {}
+                    }
+                }
+                LibraryModulePath::Literal(file) => {
+                    if let Some(resolved) = library_child_path(package, &file)
+                        && file.is_file()
+                    {
+                        pending.push((resolved, ChildAnchor::Directory));
+                    }
+                }
+            }
+        }
+    }
+    reached
+}
+
+/// Validate the spelling before collapsing `..`. A missing directory or a
+/// symlink before it would otherwise turn a different file into positive evidence.
+pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf> {
+    let mut dir = package.to_path_buf();
+    for component in path.parent()?.strip_prefix(package).ok()?.components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                dir.push(name);
+                if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+                    return None;
+                }
+            }
+            std::path::Component::ParentDir if dir != package => {
+                dir.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(dir.join(path.file_name()?))
+}
+
+fn default_module_files(
+    base: PathBuf,
+    inline: &[String],
+    name: &str,
+) -> [(PathBuf, ChildAnchor); 2] {
+    let base = inline.iter().fold(base, |base, segment| base.join(segment));
+    [
+        (base.join(format!("{name}.rs")), ChildAnchor::Stem),
+        (base.join(name).join("mod.rs"), ChildAnchor::Directory),
+    ]
 }
 
 /// Number of leading path components two paths share.

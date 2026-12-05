@@ -648,3 +648,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_cross_language_bridge_limit (36)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless ts_cross_language_bridge_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
