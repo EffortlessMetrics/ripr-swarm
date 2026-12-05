@@ -1,0 +1,4 @@
+[package]
+name = "rust_return_value_nested_record_closure_read_past_fixture"
+version = "0.0.0"
+edition = "2024"

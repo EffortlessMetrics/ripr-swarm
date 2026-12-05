@@ -1051,6 +1051,9 @@ impl Reader<'_> {
     }
 
     fn call(&self, call: &ast::CallExpr, expr: &ast::Expr, depth: usize) -> Sink {
+        if let Some(sink) = self.applied_closure(call, depth) {
+            return sink;
+        }
         let callee = match call.expr() {
             Some(ast::Expr::PathExpr(path)) => path.path(),
             _ => None,
@@ -1143,6 +1146,90 @@ impl Reader<'_> {
             return self.any_value(parts);
         }
         self.unfollowed(expr.syntax())
+    }
+
+    /// #17109: an immediately applied one-parameter closure whose body is
+    /// the parameter itself or one field read of it: `(|p: Point| p.lift)(p)`
+    /// is `p.lift`, with the argument's reading standing for the parameter.
+    /// The body's parameter is never resolved as a test local of the same
+    /// name, so a closure parameter that shadows the owner's binding reads
+    /// the argument it is given (`(|p: Point| p.lift)(Point::default())`
+    /// reads `Point::default()`). `None` for any other callee; a closure of
+    /// any other shape (a `mut`, `ref` or destructuring parameter, a second
+    /// parameter or argument, a block body, a body reading anything but the
+    /// parameter) is unfollowed.
+    fn applied_closure(&self, call: &ast::CallExpr, depth: usize) -> Option<Sink> {
+        let mut callee = call.expr()?;
+        while let ast::Expr::ParenExpr(inner) = &callee {
+            callee = inner.expr()?;
+        }
+        let ast::Expr::ClosureExpr(closure) = callee else {
+            return None;
+        };
+        let unfollowed = || Some(self.unfollowed(call.syntax()));
+        let parameters = closure
+            .param_list()
+            .map(|list| list.params().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let arguments = call
+            .arg_list()
+            .map(|list| list.args().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let ([parameter], [argument]) = (parameters.as_slice(), arguments.as_slice()) else {
+            return unfollowed();
+        };
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            return unfollowed();
+        };
+        if closure.move_token().is_some()
+            || closure.async_token().is_some()
+            || pattern.mut_token().is_some()
+            || pattern.ref_token().is_some()
+            || pattern.pat().is_some()
+        {
+            return unfollowed();
+        }
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            return unfollowed();
+        };
+        let mut body = closure.body()?;
+        while let ast::Expr::ParenExpr(inner) = &body {
+            body = inner.expr()?;
+        }
+        let is_parameter = |expr: &ast::Expr| {
+            let mut expr = expr.clone();
+            while let ast::Expr::ParenExpr(inner) = &expr {
+                match inner.expr() {
+                    Some(next) => expr = next,
+                    None => return false,
+                }
+            }
+            matches!(&expr, ast::Expr::PathExpr(path) if path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .filter(|segment| segment.generic_arg_list().is_none())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|bound| bound.text() == name.as_str()))
+        };
+        let value = self.sink(argument, depth);
+        if is_parameter(&body) {
+            return Some(value);
+        }
+        let ast::Expr::FieldExpr(read) = &body else {
+            return unfollowed();
+        };
+        if !read.expr().as_ref().is_some_and(is_parameter) {
+            return unfollowed();
+        }
+        // The same reading `field` gives `<argument>.<field>`.
+        let field = read.name_ref().map(|name| name.text().to_string());
+        Some(match value {
+            Sink::Record if field.as_deref() == self.kept_field => Sink::Value,
+            Sink::Value => Sink::Value,
+            Sink::Absent => Sink::Absent,
+            Sink::Record | Sink::Payload | Sink::Masked => Sink::Masked,
+        })
     }
 
     fn method_call(&self, call: &ast::MethodCallExpr, expr: &ast::Expr, depth: usize) -> Sink {

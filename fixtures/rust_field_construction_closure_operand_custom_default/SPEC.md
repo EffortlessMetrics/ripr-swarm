@@ -18,10 +18,11 @@ The edit changes the returned `Point.lift` from 0 to 1. Inside the test, `Point`
 
 ## Then
 
-Both `field_construction` and `return_value` read `weakly_exposed` on the
-composed history-sync tree (#16016): the #12010 sink-identity rule does not
-yet resolve this closure-projected field read. Main read `exposed`; the
-repair is tracked in #17109.
+Both `field_construction` and `return_value` read `weakly_exposed`, a
+known under-credit. The closure's argument is `Point::default()`, and no
+#12010 identity route follows a test-local type alias into a hand-written
+`default()` that reads the owner result. Main without the #12010 rule read
+`exposed` (#17109).
 
 ## Must Not
 

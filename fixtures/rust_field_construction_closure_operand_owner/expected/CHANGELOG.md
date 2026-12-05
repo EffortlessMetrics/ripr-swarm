@@ -35,3 +35,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_construction_closure_operand_owner (4)
+
+Reason:
+RIPR-SPEC-0225: closure-projected owner field read carries #12010 identity, both probes read exposed again (#17109)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_closure_operand_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

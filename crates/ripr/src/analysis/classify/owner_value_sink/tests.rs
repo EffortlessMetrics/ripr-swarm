@@ -466,3 +466,56 @@ fn a_name_bound_more_than_once_or_by_a_pattern_is_not_followed() {
         OwnerValueFlow::Absent
     );
 }
+
+/// #17109: an immediately applied one-parameter closure is read as its body
+/// with the argument standing for the parameter, never as the test local the
+/// parameter may shadow.
+#[test]
+fn an_applied_closure_reads_its_argument_through_the_parameter() {
+    let bound = "let o = over(10);\n";
+    for assertion in [
+        "assert_eq!((|o: Opts| o.big)(o), true);",
+        "assert_eq!((|q: Opts| q.big)(o), true);",
+        "assert_eq!((|q| q.big)(over(10)), true);",
+        "assert_eq!((|q: &Opts| q.big)(&o), true);",
+        "assert_eq!((|q: Opts| (q).big)(o.clone()), true);",
+        "assert_eq!((|q: Opts| q)(o), want);",
+    ] {
+        let body = format!("{bound}let want = Opts::default();\n{assertion}");
+        assert_eq!(
+            kept_flow(&body, assertion, Some("big")),
+            OwnerValueFlow::Reaches,
+            "{assertion}"
+        );
+    }
+    // A sibling field, or any closure shape the reader does not follow,
+    // masks the owner's record it is given.
+    for assertion in [
+        "assert_eq!((|o: Opts| o.retries)(o), 3);",
+        "assert_eq!((|q: Opts| q.retries)(over(10)), 3);",
+        "assert_eq!((|mut q: Opts| { q.big = true; q.big })(over(10)), true);",
+        "assert_eq!((|q: Opts, r: Opts| r.big)(want, over(10)), true);",
+        "assert_eq!((|q: Opts| q.summary())(over(10)), \"x\");",
+        "assert_eq!((|Opts { big, .. }: Opts| big)(over(10)), true);",
+    ] {
+        let body = format!("{bound}{assertion}");
+        assert_eq!(
+            kept_flow(&body, assertion, Some("big")),
+            OwnerValueFlow::Masked,
+            "{assertion}"
+        );
+    }
+    // The parameter shadows the owner's binding: the closure reads the value
+    // it is given, which is not the owner's.
+    for assertion in [
+        "assert_eq!((|o: Opts| o.big)(Opts::default()), false);",
+        "assert_eq!((|o: Opts| o.big)(Opts { big: true, retries: 0 }), true);",
+    ] {
+        let body = format!("{bound}{assertion}");
+        assert_eq!(
+            kept_flow(&body, assertion, Some("big")),
+            OwnerValueFlow::Absent,
+            "{assertion}"
+        );
+    }
+}

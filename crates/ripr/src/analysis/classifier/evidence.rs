@@ -17,8 +17,8 @@ use crate::analysis::classify::{
     infection_evidence_for_owner, is_drop_destructor, local_flow_sinks, method_cannot_store,
     observes_returned_array_value, observes_returned_element_field, operand_only_pin,
     oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
-    owner_returns_record, owner_touches_field_only_at, package_prefix, parameter_rebound,
-    predicate_initialized_field, propagation_evidence_with_witness,
+    owner_returns_probe_literal, owner_returns_record, owner_touches_field_only_at, package_prefix,
+    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
     pushed_collection_compared_whole, pushed_collection_compared_whole_with_getter,
     pushed_literal_path, reach_evidence, returned_array_construction_plain,
     returned_boundary_probe, reveal_outcome, same_test_pairing_missing_summary,
@@ -1581,14 +1581,21 @@ impl ClassifiedProbeEvidence {
         // #14562, #14701: the owner's source line at a predicate or
         // field_construction probe, so reveal can tell a change that sets one
         // field of a returned record.
+        // #17109: a `return_value` probe on the returned record literal
+        // itself carries its line too, so a read of the one field it changes
+        // can carry identity as a `field_construction` probe's read does.
         let record_field_line = matches!(
             context.probe.family,
-            ProbeFamily::Predicate | ProbeFamily::FieldConstruction
+            ProbeFamily::Predicate | ProbeFamily::FieldConstruction | ProbeFamily::ReturnValue
         )
         .then(|| {
-            let function = context
-                .owner_fn
-                .filter(|function| owner_returns_record(function.body.as_str()))?;
+            let function = context.owner_fn.filter(|function| {
+                if matches!(context.probe.family, ProbeFamily::ReturnValue) {
+                    owner_returns_probe_literal(function.body.as_str(), &context.probe.expression)
+                } else {
+                    owner_returns_record(function.body.as_str())
+                }
+            })?;
             let offset = context
                 .probe
                 .location
