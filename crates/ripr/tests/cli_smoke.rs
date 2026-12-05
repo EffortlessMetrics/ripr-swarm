@@ -8312,7 +8312,7 @@ fn agent_card_hands_off_one_seam_as_the_default_repair_card()
         "--seam-id 67fc764ba37d77bd --json",
         // #5008/#9244: the human summary words the dirty-draft state for a
         // newcomer, not the `{:?}` debug or snake_case wire spelling.
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "  done when: the selected route closes the gap;",
     ] {
         assert!(
