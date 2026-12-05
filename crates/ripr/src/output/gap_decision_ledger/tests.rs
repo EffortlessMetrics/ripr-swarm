@@ -3742,6 +3742,62 @@ fn validate_record_no_warnings_for_clean_record() {
     assert!(warnings.is_empty());
 }
 
+#[test]
+fn validate_record_warns_on_unknown_receipt_movement() {
+    let record = GapRecord {
+        gap_id: "gap:unknown-receipt-movement".to_string(),
+        source_currentness: Some("candidate_current".to_string()),
+        kind: "NoActionAlreadyObserved".to_string(),
+        repairability: "no_action".to_string(),
+        receipt: Some(GapReceipt {
+            movement: Some("unrecognized_movement".to_string()),
+            ..GapReceipt::default()
+        }),
+        ..GapRecord::default()
+    };
+    let mut warnings = Vec::new();
+    validate_record(&record, &mut warnings);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("unknown receipt movement")
+                && warning.contains("unrecognized_movement")),
+        "expected unknown receipt movement warning, got {warnings:?}"
+    );
+}
+
+#[test]
+fn validate_record_accepts_recognized_receipt_movements() {
+    for movement in [
+        "improved",
+        "unchanged",
+        "missing_receipt",
+        "not_applicable",
+        "changed",
+        "resolved",
+        "unknown",
+        "worsened",
+    ] {
+        let record = GapRecord {
+            gap_id: format!("gap:receipt-{movement}"),
+            source_currentness: Some("candidate_current".to_string()),
+            kind: "NoActionAlreadyObserved".to_string(),
+            repairability: "no_action".to_string(),
+            receipt: Some(GapReceipt {
+                movement: Some(movement.to_string()),
+                ..GapReceipt::default()
+            }),
+            ..GapRecord::default()
+        };
+        let mut warnings = Vec::new();
+        validate_record(&record, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "recognized movement {movement} warned: {warnings:?}"
+        );
+    }
+}
+
 // ── summarize_records counters ───────────────────────────────────────────
 
 #[test]
@@ -3824,7 +3880,7 @@ fn summarize_records_counts_all_categories() {
             kind: "MissingValueAssertion".to_string(),
             repairability: "no_action".to_string(),
             receipt: Some(GapReceipt {
-                movement: Some("unchanged_after_attempt".to_string()),
+                movement: Some("unchanged".to_string()),
                 ..GapReceipt::default()
             }),
             ..GapRecord::default()
