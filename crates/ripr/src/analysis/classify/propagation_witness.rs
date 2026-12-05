@@ -1122,14 +1122,39 @@ fn constructs_its_error_on_its_line(
     // owner; the box is not a call that can drop the changed value.
     let inner = super::text::unboxed_error_expression(inner);
     let call_free = !inner.trim().is_empty()
-        && !inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
-        && inner.matches('{').count() <= 1
-        && inner.matches('{').count() == inner.matches('}').count();
+        && (!inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
+            && inner.matches('{').count() <= 1
+            && inner.matches('{').count() == inner.matches('}').count()
+            || call_free_tuple_variant(inner));
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
                 && declared_error_variant(&variant)
         })
+}
+
+/// A tuple-variant construction `Type::Variant(a, b)` whose arguments are
+/// call-free (no nested call, macro, closure, block, `?` or literal string
+/// that may hide one). The parentheses look like a call, so the generic rule
+/// above refuses them; this reading admits them only as the argument list of
+/// the path itself. The caller still requires that path to be a variant of a
+/// declared workspace enum (`declared_error_variant`), so a function path
+/// such as `Wrapper::new(x)` never completes the witness here.
+fn call_free_tuple_variant(inner: &str) -> bool {
+    let inner = inner.trim();
+    let Some(open) = inner.find('(') else {
+        return false;
+    };
+    let path = inner[..open].trim_end();
+    let Some(arguments) = inner[open + 1..].strip_suffix(')') else {
+        return false;
+    };
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+        && !arguments.trim().is_empty()
+        && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
 }
 
 fn canonical_error_identity(text: &str) -> String {
