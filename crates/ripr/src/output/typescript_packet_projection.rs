@@ -1555,7 +1555,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
-    if evidence_value(finding, "typescript_repair_owner_identity: ") == Some("unresolved")
+    // An unresolved repair owner withholds the packet. When the analysis
+    // also confirmed a nested owner call, continue only so that refusal can
+    // name the reason; its shape is never eligible. A nested call found by
+    // spelling alone could be a shadowing local, so it does not speak here.
+    let unresolved_owner =
+        evidence_value(finding, "typescript_repair_owner_identity: ") == Some("unresolved");
+    if (unresolved_owner
+        && evidence_value(finding, "typescript_oracle_nested_owner_call: ").is_none())
         || has_named_typescript_limitation(finding)
     {
         return None;
@@ -1653,24 +1660,20 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let callable = repair_callable(finding);
     let original = single_evidence_value(finding, "typescript_oracle_observed: ")?;
     let witnessed = selected_call_witness(finding).is_some();
-    let observed = match single_evidence_value(finding, "typescript_repair_observed_call: ") {
-        Some(projected) => {
-            let call = parse_static_call_expression(projected)?;
-            if !witnessed || Some(call.callee.as_str()) != callable {
-                return None;
-            }
-            projected
-        }
-        None => {
-            if witnessed
-                && parse_static_call_expression(original)
-                    .is_some_and(|call| Some(call.callee.as_str()) != callable)
-            {
-                return None;
-            }
-            original
-        }
+    // A call without the witnessed callable is not projected. It withholds
+    // the packet like an unresolved owner, keeping the original observation
+    // only so a nested-call refusal can still name the reason.
+    let projected = match single_evidence_value(finding, "typescript_repair_observed_call: ") {
+        Some(projected) => parse_static_call_expression(projected)
+            .is_some_and(|call| witnessed && Some(call.callee.as_str()) == callable)
+            .then_some(projected),
+        None => (!witnessed
+            || parse_static_call_expression(original)
+                .is_none_or(|call| Some(call.callee.as_str()) == callable))
+        .then_some(original),
     };
+    let unresolved_owner = unresolved_owner || projected.is_none();
+    let observed = projected.unwrap_or(original);
     let route_kind = typescript_route_kind_for(&finding.probe.family);
     // Target shape + static reachability of the observed call input against
     // the named discriminator boundary (#4105): a packet must not present a
@@ -1688,6 +1691,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    if unresolved_owner
+        && !matches!(
+            target_shape,
+            TargetAssertionShape::UnverifiedNestedOwner { .. }
+        )
+    {
+        return None;
+    }
     // #7514: a strong assertion rejected by the effect observation guard has
     // no confirmed static link to the effect. Do not offer its borrowed shape
     // as a ready repair. Keep weaker-oracle strengthening and
