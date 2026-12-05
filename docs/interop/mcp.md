@@ -422,7 +422,8 @@ keeps reading input and answers, one at a time, the requests whose answer
 does not depend on that attempt: `ripr_workspace_status` (and
 `ripr://workspace/status`), which reports `attempt_state: "in_flight"`,
 `ping`, and the `tools/list`, `resources/list` and `resources/templates/list`
-catalog. A `ripr_refresh` written while another runs is refused with
+catalog. A refresh that omits `source` is already in flight while Git checks
+for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
 or repair read) is held, with nothing read behind it, until the refresh reply
@@ -767,9 +768,9 @@ including the older explicit `slim`, keeps the slim default. The tool
 descriptions were also cut to purpose, when to call, safety boundary and
 failure codes. Measured over stdio (whole `tools/list` response line):
 45,938 bytes before #13803 with schemas, 11,884 by default after it, and
-40,955 with `full`. With every tool argument described (#9360) and the later
-full-listing disclosures, they measure 12,075 and 42,266. With the schemas
-gone by default, each description names the failure codes an agent most needs before calling; the complete `code`
+40,955 with `full`. For the approximate cost of the current default listing, see the
+[agent quickstart](../AGENT_QUICKSTART.md). With the schemas gone by default,
+each description names the failure codes an agent most needs before calling; the complete `code`
 enum stays in the full listing's `outputSchema`. An unrecognized value
 (for example a misspelled `full`) is not diagnosed: it serves the slim
 listing, so a validating host should check that `outputSchema` is present.

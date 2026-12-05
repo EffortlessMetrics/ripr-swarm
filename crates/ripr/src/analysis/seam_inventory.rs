@@ -471,9 +471,9 @@ fn inventory_classified_seams_report_collect(
         key.seam_limit_key.push_str(&format!("_repair_{ceiling}"));
         key
     };
-    let load = |key: &RepoSeamCacheKey| {
+    let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key));
+        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -488,13 +488,14 @@ fn inventory_classified_seams_report_collect(
                     trace_latency_phase("cache_load", "corrupt_ignored", started.elapsed());
                     eprintln!("ripr: repo seam cache entry ignored ({reason})");
                 }
-                _ => return (None, ordinary),
+                _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened));
-            return (Some(widened), loaded);
+            let loaded =
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            return Ok((Some(widened), loaded));
         }
-        (None, ordinary)
+        Ok((None, ordinary))
     };
     let collect_started = Instant::now();
     let selection = match changed_paths {
@@ -538,10 +539,7 @@ fn inventory_classified_seams_report_collect(
             collect_started.elapsed(),
         );
         let cache_started = Instant::now();
-        // Cooperative cancellation (#1972): a superseded or
-        // deadline-expired refresh stops before the cache load path.
-        cancellation::checkpoint()?;
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -646,7 +644,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
-    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures);
+    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
     let cache_started = Instant::now();
@@ -655,9 +653,6 @@ fn inventory_classified_seams_report_collect(
         &format!("start_files_{}", state.files.len()),
         Duration::ZERO,
     );
-    // Cooperative cancellation (#1972): a superseded or deadline-expired
-    // refresh stops before the post-build cache load.
-    cancellation::checkpoint()?;
     // The fingerprint fast path already missed under this exact key, so
     // reloading cannot hit; disclose that known miss once (#12505). Any
     // other key (no mapping, or the corpus moved during the build) still
@@ -668,7 +663,7 @@ fn inventory_classified_seams_report_collect(
     } else {
         // The content-hash path (always used on Windows) must apply the
         // same ordinary-versus-widened selection and trust checks.
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -905,6 +900,7 @@ fn workspace_cache_key_for_corpus(
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {
+        cancellation::checkpoint()?;
         key.require_reusable()?;
         return Ok(key);
     }
@@ -918,7 +914,7 @@ fn workspace_cache_key_for_corpus(
         corpus.fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     Ok(key)
 }
 
@@ -1264,7 +1260,7 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
     if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
         let cache_started = Instant::now();
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -1316,14 +1312,14 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
         fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let cache_started = Instant::now();
     if fingerprint_miss_key.as_ref() == Some(&key) {
         // The fingerprint load already missed under this exact key.
         trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
         disclose_seam_facts_cache_miss(true);
     } else {
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -4307,15 +4303,16 @@ fn store_corpus_fingerprint_mapping(
     pre_read_fingerprint: Option<String>,
     key: &RepoSeamCacheKey,
     store_failures: &mut FileFactCacheStats,
-) {
+) -> Result<(), String> {
     let Some(fingerprint) = pre_read_fingerprint else {
-        return;
+        return cancellation::checkpoint();
     };
     let post_read = corpus_fingerprint(&state.workspace_root, &state.files);
+    cancellation::checkpoint()?;
     if post_read.as_deref() != Some(fingerprint.as_str()) {
         // The corpus changed while it was being read; the signature no
         // longer describes the hashed bytes, so storing would be dishonest.
-        return;
+        return Ok(());
     }
     if let Err(reason) = RepoCorpusFingerprintCache::at(&state.workspace_root).store(
         &state.workspace_root,
@@ -4331,6 +4328,7 @@ fn store_corpus_fingerprint_mapping(
             },
         );
     }
+    cancellation::checkpoint()
 }
 
 /// Identity input only (hashed, never echoed). Read through the same

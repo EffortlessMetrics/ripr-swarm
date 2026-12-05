@@ -833,7 +833,7 @@ impl AnalysisOutcome {
                 limitation.producer_stage.plain_label()
             ));
             if let Some(path) = &limitation.path {
-                sentence.push_str(&format!("; file: {path}"));
+                sentence.push_str(&format!("; file: {}", prose_path_text(path)));
             }
             if let Some(count) = limitation.affected_items {
                 sentence.push_str(&format!("; affected items: {count}"));
@@ -1013,6 +1013,19 @@ fn validate_outcome(
         | AnalysisOutcomeKind::AnalysisFailed => {}
     }
     Ok(())
+}
+
+/// Spell a path for one line of human prose (#16494): a line break or tab in
+/// a tracked file name renders as `\r`, `\n` or `\t`, so the name's tail
+/// cannot print as its own line. Mirrors `ripr`'s `terminal_text::prose_path_text`,
+/// which this crate cannot import; machine formats keep the raw value.
+fn prose_path_text(path: &str) -> String {
+    if !path.contains(['\r', '\n', '\t']) {
+        return path.to_string();
+    }
+    path.replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 #[cfg(test)]

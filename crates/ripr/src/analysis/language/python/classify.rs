@@ -37,9 +37,9 @@ use super::probe_shape::{
 };
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
-    cross_module_callers_exceed_cap, helper_owner_call_candidates, python_repair_placement,
-    related_test_candidates, related_tests_for_candidates, sort_related_candidates,
-    verify_command_for_test,
+    cross_module_callers_exceed_cap, helper_owner_call_candidates,
+    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
+    related_tests_for_candidates, sort_related_candidates, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -827,6 +827,14 @@ fn classify_change_for_owner_inner<'a>(
     if !module_value.is_empty() || !module_constant.weak_reads.is_empty() || bool_credit.is_some() {
         sort_related_candidates(&mut related_candidates);
     }
+    // #15292: inside a relation-and-strength tie, a test that passes the
+    // changed parameter by keyword leads the rows and the repair placement.
+    prefer_candidates_passing_changed_parameters(
+        &mut related_candidates,
+        owner,
+        line_text,
+        old_line_text,
+    );
     // Match the same first runnable relation the repair-placement producer
     // selects. Strong credit elsewhere already closes the finding.
     let module_read = module_value

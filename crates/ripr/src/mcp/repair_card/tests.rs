@@ -151,6 +151,7 @@ fn output(findings: &[crate::domain::Finding]) -> Result<crate::app::CheckOutput
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
