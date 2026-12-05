@@ -6,6 +6,7 @@
   "publisher": "EffortlessMetrics",
   "preview": true,
   "license": "MIT OR Apache-2.0",
+  "packageManager": "npm@11.21.3",
   "icon": "icon.png",
   "repository": {
     "type": "git",
@@ -29,6 +30,8 @@
     "lsp"
   ],
   "engines": {
+    "node": ">=24",
+    "npm": ">=11",
     "vscode": "^1.91.0"
   },
   "extensionKind": [
@@ -52,6 +55,8 @@
     "workspaceContains:noxfile.py",
     "workspaceContains:tsconfig.json",
     "workspaceContains:jsconfig.json",
+    "workspaceContains:deno.json",
+    "workspaceContains:deno.jsonc",
     "onCommand:ripr.restartServer",
     "onCommand:ripr.refreshDiagnostics",
     "onCommand:ripr.showStatus",

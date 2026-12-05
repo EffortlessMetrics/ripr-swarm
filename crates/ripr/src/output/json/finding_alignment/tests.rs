@@ -987,6 +987,11 @@ fn opaque_report_helper_names_without_supported_lookup_signal_stay_limited() -> 
     assert_eq!(report.summary.config_policy_static_limitations, 1);
     assert_eq!(item.canonical_item_kind, "limitation");
     assert_eq!(item.gap_state, "static_limitation");
+    assert_eq!(
+        item.why,
+        "The name or path suggests a config lookup. RIPR could not establish a lookup path for the changed constant."
+    );
+    assert!(item.repair_route.is_none());
     assert_eq!(config_policy.visibility, "unknown");
     assert_eq!(
         item.static_limitations

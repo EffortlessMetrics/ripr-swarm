@@ -2774,7 +2774,13 @@ fn generated_capture_step_uses_pinned_diff_contract() -> Result<(), Box<dyn Erro
             "packet capture must pin {pin}; got:\n{packet}"
         );
     }
-    let shared = body("run_git_diff_bytes")?;
+    // Since #14230 the shared loader is a first read plus an optional text
+    // read of binary-rendered source files; both go through one argv.
+    assert!(
+        body("run_git_diff_bytes")?.contains("run_git_diff_once("),
+        "the shared loader must read through the pinned argv"
+    );
+    let shared = body("run_git_diff_once")?;
     for pin in [
         "\"--no-ext-diff\"",
         "\"--no-textconv\"",

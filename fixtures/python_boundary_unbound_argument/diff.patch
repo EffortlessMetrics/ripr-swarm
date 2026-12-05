@@ -1,0 +1,9 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,4 +1,4 @@
+ def price(amount, spare=None):
+-    if amount > 100:
++    if amount >= 100:
+         return "high"
+     return "low"

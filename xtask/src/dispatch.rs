@@ -347,9 +347,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             [flag, path] if flag == "--fixture" => {
                 crate::policy::check_release_milestone_fixture(path)
             }
-            _ => Err(
-                "usage: cargo xtask check-release-targets [--fixture <path> | --live]".to_string(),
-            ),
+            [flag, path] if flag == "--retention-pr" => crate::policy::check_release_retention(path, None),
+            [flag, path, option, sha] if flag == "--retention-pr" && option == "--accepted-amendment" => crate::policy::check_release_retention(path, Some(sha)),
+            _ => Err("usage: cargo xtask check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]".to_string()),
         },
         XtaskCommand::PackageQualificationGate(args) => super::package_qualification::run(&args),
         XtaskCommand::SizeScaling(args) => super::size_scaling::run(&args),

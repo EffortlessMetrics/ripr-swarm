@@ -133,7 +133,7 @@ fn classified_generation_before_parser_backed_shadow_facts_is_a_miss() -> Result
     let mut current_key = previous_key.clone();
     current_key.schema_version = CACHE_SCHEMA_VERSION.to_string();
     assert_ne!(previous_key.schema_version, current_key.schema_version);
-    match cache.load_classified_seams_with_fallback(&current_key) {
+    match cache.load_classified_seams_with_fallback(&current_key)? {
         CacheLoad::Miss => {}
         other => {
             return Err(format!(
@@ -141,7 +141,7 @@ fn classified_generation_before_parser_backed_shadow_facts_is_a_miss() -> Result
             ));
         }
     }
-    match cache.load_classified_seams_with_fallback(&previous_key) {
+    match cache.load_classified_seams_with_fallback(&previous_key)? {
         CacheLoad::Hit(_) => {}
         other => {
             return Err(format!(
@@ -420,6 +420,7 @@ fn file_facts_written_by_another_build_of_this_version_are_a_miss() -> Result<()
 #[test]
 fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Result<(), String> {
     let current_key = WorkspaceKeyContext {
+        rust_config: &Default::default(),
         workspace_root: Path::new("/ws"),
         cfg_features: None,
         config_text: None,
@@ -441,7 +442,7 @@ fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Res
             None,
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )?;
-        match cache.load_classified_seams_with_fallback(&other_build_key) {
+        match cache.load_classified_seams_with_fallback(&other_build_key)? {
             CacheLoad::Hit(_) => {}
             other => {
                 return Err(format!(
@@ -449,7 +450,7 @@ fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Res
                 ));
             }
         }
-        match cache.load_classified_seams_with_fallback(&current_key) {
+        match cache.load_classified_seams_with_fallback(&current_key)? {
             CacheLoad::Miss => {}
             other => {
                 return Err(format!(

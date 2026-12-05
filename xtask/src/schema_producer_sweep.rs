@@ -491,9 +491,12 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/doctor.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
-            "`ripr doctor --json` writes its report to stdout per run; no committed document holds those bytes",
+            "`ripr doctor --json` writes host-specific stdout; the retained empty-root capture is an edge fixture",
         ),
-        edge_fixtures: &["tests/fixtures/verification/ripr/doctor.valid.json"],
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/doctor.valid.json",
+            "tests/fixtures/verification/ripr/doctor-empty-root.valid.json",
+        ],
         excluded: &[],
     },
     Binding {
