@@ -34,3 +34,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_whole_value_associated_constructor_unpinned_field (4)
+
+Reason:
+RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
+
+Command:
+`cargo xtask goldens bless rust_whole_value_associated_constructor_unpinned_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_field_construction_closure_operand_owner/input
 
-Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -17,14 +17,14 @@ Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach origin_shift: shift_then_project
   E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
   E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
-  E4 [findings 1, 2]: discriminator yes: Strong oracle found: exact value or pattern assertion
+  E4 [findings 1, 2]: discriminator weak: Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)
   E5 [findings 1, 2]: related test src/lib.rs:16 shift_then_project uses strong exact value oracle: assert_eq!(p.x, 3);
   E6 [findings 1, 2]: related test src/lib.rs:16 shift_then_project uses strong exact value oracle: assert_eq!((|p: Point| p.lift)(p), 1);
   E7 [findings 1, 2]: source function argument value dx = 3 at line 17
   E8 [findings 1, 2]: source assertion argument value 3 at line 18
   E9 [findings 1, 2]: source assertion argument value 1 at line 19
 
-Finding 1: INFO ./src/lib.rs:8
+Finding 1: WARNING ./src/lib.rs:8
   id: probe:src_lib.rs:field_construction:95f32f27
 Changed
   before: lift: 0
@@ -36,19 +36,23 @@ Change type
   owner:  src/lib.rs::origin_shift
   gap id (for scripts): gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:lift_1
 Static exposure
-  exposed (info, confidence 1.00)
+  weakly_exposed (warning, confidence 0.92)
 Evidence
   shared evidence: E1, E2
   - propagation yes: Complete propagation witness reaches constructed field: lift: 1
   shared evidence: E3, E4
   - local flow reaches constructed field: lift: 1 (line 8)
   shared evidence: E5, E6, E7, E8, E9
+Weakness
+  - No strong discriminator was detected
+Next step
+  - The related test `shift_then_project` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts includes the changed field. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert that field's exact value
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_field_construction_closure_operand_owner/input --diff <cwd>/fixtures/rust_field_construction_closure_operand_owner/diff.patch --mode fast probe:src_lib.rs:field_construction:95f32f27
   ripr context --root <cwd>/fixtures/rust_field_construction_closure_operand_owner/input --diff <cwd>/fixtures/rust_field_construction_closure_operand_owner/diff.patch --mode fast --at probe:src_lib.rs:field_construction:95f32f27
 
-Finding 2: INFO ./src/lib.rs:8
+Finding 2: WARNING ./src/lib.rs:8
   id: probe:src_lib.rs:return_value:81022a5f
 Changed
   before: Point { x: dx, lift: 0 }
@@ -60,13 +64,17 @@ Change type
   owner:  src/lib.rs::origin_shift
   gap id (for scripts): gap:rust:src/lib.rs:origin_shift:return_value:return_value:point_x_dx_lift_1
 Static exposure
-  exposed (info, confidence 1.00)
+  weakly_exposed (warning, confidence 0.92)
 Evidence
   shared evidence: E1, E2
   - propagation yes: Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }
   shared evidence: E3, E4
   - local flow reaches returned value: Point { x: dx, lift: 1 } (line 8)
   shared evidence: E5, E6, E7, E8, E9
+Weakness
+  - No strong discriminator was detected
+Next step
+  - The related test `shift_then_project` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_field_construction_closure_operand_owner/input --diff <cwd>/fixtures/rust_field_construction_closure_operand_owner/diff.patch --mode fast probe:src_lib.rs:return_value:81022a5f
