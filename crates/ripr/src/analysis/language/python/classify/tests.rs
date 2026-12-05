@@ -4737,6 +4737,9 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
         vec![("too large", 10), ("at least zero", -1)],
         vec![("too large", 10), ("at most zero", -1)],
         vec![("at least zero", -1)],
+        // A pattern with regex syntax can tell the messages apart as well;
+        // the gate does not read regexes, so it leaves the credit alone.
+        vec![("too large", 10), ("negative.*at least", -1)],
     ] {
         let tests = sibling_tests("ValueError", &patterns);
         let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
