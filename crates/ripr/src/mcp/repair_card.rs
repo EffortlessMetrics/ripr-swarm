@@ -37,7 +37,8 @@ use crate::app::repair_card_handoff::{
     finding_for_seam, latest_attempt_for_seam, witness_from_findings, workspace_identity_for,
 };
 use crate::app::task_first::{
-    RepairSubjectOutcome, resolve_repair_subject_in, unknown_repair_item_reason,
+    RepairSubjectOutcome, resolve_repair_subject_in, unknown_repair_item_is_terminal,
+    unknown_repair_item_reason,
 };
 use crate::config::RiprConfig;
 use crate::domain::{AgentCardRefusalKind, Finding, RepairCardSnapshotCurrentness};
@@ -225,8 +226,14 @@ pub(crate) fn gather_seam_inventory(
         })?;
         completeness = match scoped.repo_seam_limit {
             Some(limit) => {
-                // A default-cap cut within the repair ceiling is judged the way
-                // `ripr repair` judges it: rerun once at the exact total (#1887).
+                // The scoped walk already lifts a default-cap cut within the
+                // repair ceiling when every Rust file was admitted
+                // (`repair_widens_cut`), so a cut that reaches here is the
+                // operator's explicit limit, past the ceiling, has declined
+                // Rust files, or comes from a scoped result stored before the
+                // walk lifted it. The last two still take one rerun at the
+                // exact total, judged the way `ripr repair` judges it (#1887);
+                // with declined files that rerun keeps the cut too.
                 let widen = matches!(
                     &limit,
                     Ok(Some(info)) if crate::app::task_first::repair_widened_cap(info).is_some()
@@ -513,17 +520,43 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                     policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
                 })
         }
-        RepairSubjectOutcome::Unknown => agent_card_failure(AgentCardError::refusal(
-            AgentCardRefusalKind::SeamNotFound,
-            format!(
-                "agent card cannot name a seam for canonical item {}: {}",
-                item.canonical_id,
+        // #16996: the item came from the current snapshot (`require_item`
+        // resolved it before binding), so its id is never stale here: an id
+        // the snapshot does not hold refuses earlier with `item_not_found`
+        // and keeps the re-list route. The CLI reason calls a Rust probe id
+        // "stale", which fits a pasted `ripr check` id but not a listed one,
+        // and its re-list-then-retry recovery would return the same id and
+        // loop an agent. A non-Rust or `static_unknown` item keeps the CLI's
+        // own terminal cause (#10718); every in-snapshot item routes to the
+        // manual route `ripr_prepare_repair` gives (`write_test_by_hand`).
+        RepairSubjectOutcome::Unknown => {
+            let cause = if unknown_repair_item_is_terminal(&item.finding_id) {
                 unknown_repair_item_reason(None, &item.finding_id)
-            ),
-        )),
+            } else {
+                format!(
+                    "finding id `{}` is in the current snapshot, so the id is current and re-listing returns it unchanged, but the snapshot's seam inventory resolves it to no repair seam (for example a compound condition the inventory records only as narrower sub-expressions)",
+                    item.finding_id
+                )
+            };
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card cannot name a seam for canonical item {}: {cause}",
+                    item.canonical_id
+                ),
+                IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY,
+            )
+        }
         RepairSubjectOutcome::Ambiguous { .. } => unbound(),
     }
 }
+
+/// The recovery for a `seam_not_found` card refusal of an item the current
+/// snapshot holds but no seam resolves (#16996): the manual route
+/// `ripr_prepare_repair`'s `write_test_by_hand` names for the same item. It
+/// states that repeating the call changes nothing, so the derived remedy
+/// never reports a retry.
+const IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; this item has no seam to bind a repair card, so re-listing ids or calling ripr_get_repair_card again changes nothing";
 
 /// Map one card-assembly failure onto the typed wire vocabulary. Refusal
 /// kinds travel under their pinned spellings so a loop driver branches on
@@ -761,6 +794,9 @@ impl WorkspaceSession {
             workspace_identity: &workspace_identity,
             currentness: binding.currentness,
             next_command: Some(next_command),
+            // #16981: the routes replay the snapshot's explicit base; a
+            // default-base snapshot keeps the short routes.
+            analysis_base: snapshot.base.as_deref(),
         })
         .map_err(agent_card_failure)?;
         let card_value = serde_json::to_value(&card).map_err(|error| {

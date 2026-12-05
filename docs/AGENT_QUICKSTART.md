@@ -23,14 +23,21 @@ so every session sees it.
 
 `--agents` looks at the repo root for `Cargo.toml`, `pyproject.toml` / `setup.py`
 / `pytest.ini`, and `package.json` / `tsconfig.json`. A Rust repo gets the Rust
-block below. A Python or TypeScript/JavaScript repo gets a variant with the
-test command (`pytest` or `unittest`, `jest` or `vitest`) and assertion advice
-that fit, and no promise of guided `ripr repair`, which covers Rust only; the
-route is `ripr check --format agent`, then a hand-written test. A repo with
-Rust plus another language keeps the Rust block and adds a short note. The
-Cursor rule's `globs` and description follow the detected languages. Detection
-looks at the root and its immediate children only. A detected language counts
-only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
+block below. A Python or TypeScript/JavaScript repo gets test commands
+(`pytest` or `unittest`, `jest` or `vitest`) and assertion advice for that
+language.
+
+For a preview finding, start with `ripr check --quiet --format agent`. If it
+prints a `ripr agent repair --gap-id ...` start, run that exact command.
+If the start is absent or refused, use the manual loop for any actionable
+finding. Write a focused test, run it, and repeat the check with the same base
+and source. Follow the block's STOP rules and any recovery advice in a refusal.
+The seam-based `ripr repair` and `--seam-id` routes are Rust only.
+
+A repo with Rust plus another language keeps the Rust block and adds a short
+note. The Cursor rule's `globs` and description follow the detected languages.
+Detection looks at the root and its immediate children only. A detected language
+counts only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
 says those files are not analyzed and points at `ripr doctor` instead of
 promising a loop. `--force` also refreshes the Cursor front matter, but only
 when it is exactly the one ripr wrote; your own front matter is kept.
@@ -117,10 +124,10 @@ tracked edits when any exist; pass `source: "committed"` or
 `source: "worktree"` to force one, and repeat any explicit `base` on each
 refresh. The server does not watch the worktree.
 
-The CLI loop above is cheaper. The default MCP tool list alone is about 12 KB
-(12,075 bytes on the wire) at every session start. Register it only if your
-agent prefers tools. `ripr` must be on
-`PATH`.
+The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
+adds about 12 KB to a session.
+
+Register the server if your agent prefers tools. `ripr` must be on `PATH`.
 
 | Agent | Register |
 | --- | --- |

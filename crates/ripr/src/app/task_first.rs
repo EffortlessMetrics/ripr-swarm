@@ -805,14 +805,29 @@ pub(super) fn is_boundary_value_discriminator(item: &str) -> bool {
     crate::analysis::repair_route::is_boundary_value_discriminator_evidence(item)
 }
 
+/// Weak-oracle wording for a related test whose assertion does not compare the
+/// owner call's own value (#15071): the value is replaced, aliased, projected
+/// or discarded before the comparison, so rewriting the same assertion form
+/// would not change what ripr can see.
+const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ.";
+
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
 pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
     let test = crate::analysis::repair_route::boundary_observed_weak_oracle_test(entry)?;
+    // #15071: when the discriminate stage is weak because the owner's value
+    // is replaced, aliased or reduced before the comparison, the generic
+    // "write an exact-value assertion" advice repeats an assertion the test
+    // may already have. Name the actual gap through the same owner.
+    let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
+        OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
+    } else {
+        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
+    };
     Some(format!(
         "{} Related test: {}:{} {}",
-        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP,
+        step,
         crate::analysis::stable_path_text(&test.file),
         test.line,
         test.test_name
@@ -876,6 +891,28 @@ fn collect_no_eligible_reasons<'a>(
     (reasons, distinct.len())
 }
 
+/// How many spots in untouched files a scoped repair start left unexamined.
+fn unexamined_phrase(count: usize, in_summary: bool) -> String {
+    // The summary row already opens with "outside your changed lines,".
+    let place = if in_summary {
+        ""
+    } else {
+        " outside your changed lines,"
+    };
+    let (noun, files, verb) = if count == 1 {
+        ("spot", "a file", "was")
+    } else {
+        ("spots", "files", "were")
+    };
+    if in_summary {
+        format!("{count} other {noun} in {files} your change does not touch {verb} not examined")
+    } else {
+        format!(
+            "{count} other {noun}{place} in {files} your change does not touch, {verb} not examined"
+        )
+    }
+}
+
 /// Spots outside the changed lines, by state, for the compact summary row a
 /// capped refusal shows after the changed spots (#15615).
 #[derive(Clone, Copy, Default)]
@@ -883,6 +920,8 @@ struct OutsideCounts {
     repairable: usize,
     blocked: usize,
     noticed: usize,
+    /// Spots in files the change does not touch, never classified (#17045).
+    unexamined: usize,
 }
 
 impl OutsideCounts {
@@ -909,6 +948,9 @@ impl OutsideCounts {
                 plural(self.noticed, "is", "are")
             ));
         }
+        if self.unexamined > 0 {
+            parts.push(unexamined_phrase(self.unexamined, true));
+        }
         let list = match parts.as_slice() {
             [] => return None,
             [one] => one.clone(),
@@ -919,8 +961,13 @@ impl OutsideCounts {
         } else {
             ""
         };
+        let pilot = if self.unexamined > 0 {
+            " (`ripr pilot` explores the whole repository)"
+        } else {
+            ""
+        };
         Some(format!(
-            "outside your changed lines, {list}; they are not listed, since that says nothing about your change{hint}"
+            "outside your changed lines, {list}; they are not listed, since that says nothing about your change{hint}{pilot}"
         ))
     }
 }
@@ -961,10 +1008,6 @@ fn order_no_eligible_reasons(
 /// the same actionable recovery. The cap is an environment variable, not a flag.
 pub(crate) const WIDEN_SEAM_BUDGET: &str = "rerun with a wider gap budget (set RIPR_REPO_EXPOSURE_SEAM_LIMIT to a larger count, or 0 to remove the cap)";
 
-/// Largest repository a repair start widens the built-in seam cap to cover.
-/// Past it the refusal stands, so the cap still bounds pathological monorepos.
-const REPAIR_SEAM_CEILING: usize = 2 * crate::analysis::DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
-
 /// Discover the bounded repair inventory and choose its final prefix before
 /// classifying seams. CLI, agent status and MCP share this completeness gate.
 pub(crate) fn inventory_for_repair(
@@ -977,18 +1020,39 @@ pub(crate) fn inventory_for_repair(
     ),
     String,
 > {
-    let report = crate::analysis::inventory_repair_seams_report(root, config, REPAIR_SEAM_CEILING)?;
+    let report = crate::analysis::inventory_repair_seams_report(
+        root,
+        config,
+        crate::analysis::REPAIR_SEAM_CEILING,
+    )?;
     report.require_complete_evidence("seam inventory")?;
     Ok((report.classified, report.limit_info))
 }
 
+/// The whole-repository inventory with its seam count, for a repair start that
+/// is not scoped to a change.
+fn whole_repair_inventory(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+) -> Result<
+    (
+        Vec<crate::analysis::ClassifiedSeam>,
+        Option<crate::analysis::SeamLimitInfo>,
+        usize,
+    ),
+    String,
+> {
+    let (classified, limit_info) = inventory_for_repair(root, config)?;
+    let total = classified.len();
+    Ok((classified, limit_info, total))
+}
+
 /// The total a repair resolver can cover, or `None` when the cut stands: only
-/// a built-in default cut of a repository within [`REPAIR_SEAM_CEILING`]
+/// a built-in default cut of a repository within
+/// [`crate::analysis::REPAIR_SEAM_CEILING`]
 /// widens, to its exact total. An explicit limit is the operator's choice.
 pub(crate) fn repair_widened_cap(info: &crate::analysis::SeamLimitInfo) -> Option<usize> {
-    (info.is_truncated()
-        && info.source == crate::analysis::SeamLimitSource::Default
-        && info.total <= REPAIR_SEAM_CEILING)
+    (info.is_truncated() && crate::analysis::repair_widens_cut(&info.source, info.total))
         .then_some(info.total)
 }
 
@@ -1003,7 +1067,62 @@ pub(crate) fn resolve_repair_start(
     base: Option<&str>,
 ) -> Result<ResolvedRepairStart, String> {
     let config = load_for_root(root)?;
-    let (classified, limit_info) = inventory_for_repair(root, &config)?;
+    // #17045: read the change first. A diff that changes Rust production
+    // lines scopes the inventory to the seams the change can touch, so the
+    // cost follows the diff; any other start classifies the whole repository.
+    let loaded = live_check_diff(root, base, None);
+    let (diff, mut prior_check) =
+        loaded.map_or((None, None), |change| (Some(change.files), change.check));
+    // #11400: a changed `const` stands for the returned expressions of its
+    // readers, by the probe rule `ripr check` uses, so those seams are the
+    // change too.
+    let const_readers = diff.as_ref().map_or_else(Vec::new, |files| {
+        crate::analysis::changed_const_reader_return_lines(
+            root,
+            files,
+            config.analysis().test_harnesses(),
+        )
+    });
+    let (classified, limit_info, total_seams) = match diff
+        .as_deref()
+        .filter(|files| changed_rust_production_lines(files).is_some())
+    {
+        Some(files) => {
+            // The changed files, and the file of each const reader (a reader
+            // sits in its declaring file today; keeping the whole file keeps
+            // the seams beside it, which the twin and sibling rules read).
+            let keep_files: std::collections::BTreeSet<String> = files
+                .iter()
+                .map(|file| normalized_relative_path(&file.path))
+                .chain(
+                    const_readers
+                        .iter()
+                        .map(|(file, _, _)| normalized_relative_path(file)),
+                )
+                .collect();
+            let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+                root,
+                &config,
+                crate::analysis::REPAIR_SEAM_CEILING,
+                &|seam| keep_files.contains(&normalized_relative_path(seam.file())),
+            );
+            match scoped {
+                Ok(scoped) => {
+                    scoped.require_complete_evidence("seam inventory")?;
+                    (scoped.classified, scoped.limit_info, scoped.total_seams)
+                }
+                // A cancelled or expired run stops here rather than paying
+                // for a second, whole-repository pass.
+                Err(error) if crate::analysis::cancellation::current_abort_kind().is_some() => {
+                    return Err(error);
+                }
+                // A scoped discovery that fails (an unreadable path) takes the
+                // whole-repository route, so its refusal text is unchanged.
+                Err(_) => whole_repair_inventory(root, &config)?,
+            }
+        }
+        None => whole_repair_inventory(root, &config)?,
+    };
     if let Some(info) = &limit_info
         && info.is_truncated()
     {
@@ -1012,6 +1131,8 @@ pub(crate) fn resolve_repair_start(
             info.analyzed, info.total
         ));
     }
+    // Spots in files the change does not touch, never classified (#17045).
+    let unexamined = total_seams - classified.len();
     // The before-phase packet producer refuses policy-omitted seams
     // (#4332), so the auto selector must apply the same omission: a
     // severity-off seam is never a start candidate, and the omission is
@@ -1030,17 +1151,6 @@ pub(crate) fn resolve_repair_start(
     // as the change's repair start (check offers none for a line with no
     // seam, so repair must not start somewhere else). A diff that changes no
     // Rust production line leaves the whole-repository selection unscoped.
-    let diff = live_check_diff_files(root, base);
-    // #11400: a changed `const` stands for the returned expressions of its
-    // readers, by the probe rule `ripr check` uses, so those seams are the
-    // change too.
-    let const_readers = diff.as_ref().map_or_else(Vec::new, |files| {
-        crate::analysis::changed_const_reader_return_lines(
-            root,
-            files,
-            config.analysis().test_harnesses(),
-        )
-    });
     let seam_touches_change =
         |entry: &crate::analysis::ClassifiedSeam, files: &[crate::analysis::ChangedFile]| {
             seam_touches_change(entry, files) || seam_reads_changed_const(entry, &const_readers)
@@ -1082,8 +1192,16 @@ pub(crate) fn resolve_repair_start(
     let manifest_dirs: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
     // One default check run serves both the noticed-by-check screen above and
     // the recommended-start narrowing below.
-    let check_run =
-        RunOnce::new(|| super::gap_bound_repair::default_check_output(root, base, &config).ok());
+    // With no Rust seams the next reader is the language-guidance diff, which
+    // selects its live source again before consulting this result.
+    let zero_seam_check = if total_seams == 0 {
+        prior_check.take()
+    } else {
+        None
+    };
+    let check_run = std::cell::LazyCell::new(|| {
+        super::diff_source::check_for_loaded_change(root, base, &config, prior_check).ok()
+    });
     let refusals = notice_what_check_notices(
         refusals,
         &classified,
@@ -1093,7 +1211,7 @@ pub(crate) fn resolve_repair_start(
                 .get_or_init(|| crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root));
             call_may_cross_a_crate(root, entry, dirs)
         },
-        || check_run.get().map(|output| output.findings.clone()),
+        || check_run.as_ref().map(|output| output.findings.clone()),
     );
     // #15278: the reverse of the screen above. The seam inventory reads a
     // whole seam as already gripped from tests anywhere in the repository, but
@@ -1103,7 +1221,7 @@ pub(crate) fn resolve_repair_start(
         refusals,
         &classified,
         |entry| matches!(scope, Some(ChangeScope::TouchesSeams(_))) && !off_change(entry),
-        || check_run.get().map(|output| output.findings.clone()),
+        || check_run.as_ref().map(|output| output.findings.clone()),
     );
     // A wrapper of a variant that was just reopened is not the same behavior
     // as a gripped one any more (#15278).
@@ -1249,7 +1367,15 @@ pub(crate) fn resolve_repair_start(
             repairable: eligible_off_change,
             blocked: blocked_off_change,
             noticed: gripped_off_change,
+            unexamined,
         };
+        // Listed first: it is the one count that covers most of the repository.
+        if unexamined > 0 {
+            outside_reasons.push(format!(
+                "{} (`ripr pilot` explores the whole repository)",
+                unexamined_phrase(unexamined, false)
+            ));
+        }
         if eligible_off_change > 0 {
             let (noun, verb) = if eligible_off_change == 1 {
                 ("spot", "is")
@@ -1318,7 +1444,7 @@ pub(crate) fn resolve_repair_start(
     let narrowed = matches!(scope, Some(ChangeScope::TouchesSeams(_)));
     // #16113: a run that classified no seam lists no spot, so its note names
     // the search instead of "the spots below".
-    let subject = if classified.is_empty() {
+    let subject = if total_seams == 0 {
         unscoped_subject::REFUSAL_SEARCH
     } else {
         unscoped_subject::REFUSAL_SPOTS
@@ -1338,7 +1464,7 @@ pub(crate) fn resolve_repair_start(
     // check reads its finding as noticed would contradict check.
     if !candidates.is_empty()
         && matches!(scope, Some(ChangeScope::TouchesSeams(_)))
-        && let Some(output) = check_run.get()
+        && let Some(output) = check_run.as_ref()
     {
         if let Some(chosen) = check_recommended_start(root, &config, output, &candidates) {
             candidates.retain(|(id, _)| *id == chosen);
@@ -1446,7 +1572,7 @@ pub(crate) fn resolve_repair_start(
     let decision = decide_repair_start(&RepairStartFacts {
         root_display: &bound,
         eligible_ids: &eligible_ids,
-        total_seams: classified.len(),
+        total_seams,
         ineligible_reasons: &reasons,
         ineligible_reasons_total: reasons_total,
         head: head.as_deref(),
@@ -1466,6 +1592,7 @@ pub(crate) fn resolve_repair_start(
         .filter(|_| !narrowed)
         .and_then(|subject| unscoped_diff_note(diff.as_deref(), base, subject));
     Ok(ResolvedRepairStart {
+        zero_seam_check,
         decision,
         unscoped_note,
     })
@@ -1474,6 +1601,7 @@ pub(crate) fn resolve_repair_start(
 /// A resolved bare `ripr repair`: the decision, and whether the selection
 /// behind a start or a menu was narrowed to the change (#13701).
 pub(crate) struct ResolvedRepairStart {
+    pub(crate) zero_seam_check: Option<super::diff_source::DefaultBranchCheck>,
     pub(crate) decision: RepairStartDecision,
     /// The unscoped note (#11246) when the start or the menu was chosen with
     /// no readable change, so it is not narrowed to the change; `None` when
@@ -1526,25 +1654,6 @@ fn reason_hint(reason: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod reason_group_tests;
-
-/// Runs `run` at most once and shares its result.
-struct RunOnce<T, F: Fn() -> Option<T>> {
-    cell: std::cell::OnceCell<Option<T>>,
-    run: F,
-}
-
-impl<T, F: Fn() -> Option<T>> RunOnce<T, F> {
-    fn new(run: F) -> Self {
-        Self {
-            cell: std::cell::OnceCell::new(),
-            run,
-        }
-    }
-
-    fn get(&self) -> Option<&T> {
-        self.cell.get_or_init(|| (self.run)()).as_ref()
-    }
-}
 
 /// The seam of the one repair start the default `ripr check` prints for the
 /// change, when it is among the eligible `candidates` and holds no inline
@@ -2431,10 +2540,10 @@ pub(crate) fn check_reading_of_gripped_seam(
     entry: &crate::analysis::ClassifiedSeam,
     classified: &[crate::analysis::ClassifiedSeam],
 ) -> CheckReadingOfGrippedSeam {
-    let Some(files) = live_check_diff_files(root, base) else {
+    let Some(change) = live_check_diff(root, base, None) else {
         return CheckReadingOfGrippedSeam::Stands;
     };
-    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, &files)
+    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, change)
 }
 
 /// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
@@ -2445,13 +2554,14 @@ pub(crate) fn live_check_diff_files_touching(
     root: &Path,
     base: Option<&str>,
     file: &Path,
-) -> Option<Vec<crate::analysis::ChangedFile>> {
-    let files = live_check_diff_files(root, base)?;
+) -> Option<RepairChange> {
+    let change = live_check_diff(root, base, None)?;
     let file = normalized_relative_path(file);
-    files
+    change
+        .files
         .iter()
         .any(|changed| normalized_relative_path(&changed.path) == file)
-        .then_some(files)
+        .then_some(change)
 }
 
 /// [`check_reading_of_gripped_seam`] against changed `files` the caller has
@@ -2462,12 +2572,13 @@ pub(crate) fn check_reading_of_gripped_seam_on_change(
     config: &crate::config::RiprConfig,
     entry: &crate::analysis::ClassifiedSeam,
     classified: &[crate::analysis::ClassifiedSeam],
-    files: &[crate::analysis::ChangedFile],
+    change: RepairChange,
 ) -> CheckReadingOfGrippedSeam {
-    if !seam_touches_change(entry, files) {
+    if !seam_touches_change(entry, &change.files) {
         return CheckReadingOfGrippedSeam::Stands;
     }
-    let Ok(output) = super::gap_bound_repair::default_check_output(root, base, config) else {
+    let Ok(output) = super::diff_source::check_for_loaded_change(root, base, config, change.check)
+    else {
         return CheckReadingOfGrippedSeam::Unavailable;
     };
     check_reading_from_findings(&output.findings, entry, classified)
@@ -2506,15 +2617,6 @@ pub(crate) fn count_gripped_seams_check_reads_open(
             })
             .count(),
     )
-}
-
-/// The findings of the default human `ripr check` for `root`, as
-/// [`count_gripped_seams_check_reads_open`] reads them.
-pub(crate) fn default_check_findings(
-    root: &Path,
-    config: &crate::config::RiprConfig,
-) -> Result<Vec<crate::domain::Finding>, String> {
-    super::gap_bound_repair::default_check_output(root, None, config).map(|output| output.findings)
 }
 
 /// An exact seam start still needs the same no-path veto as the editor and
@@ -3257,9 +3359,12 @@ fn gap_bound_route(
     }
     let uncommitted_files =
         uncommitted_production_files(&output.root, &record).map_err(|_error| {
-            GapRouteUnavailable {
-                reason: "could not validate the prerequisites for the repair start",
-            }
+            super::navigation::RepairRouteRefusal::unreadable_premise(
+                &output.root,
+                GapRouteUnavailable {
+                    reason: "could not validate the prerequisites for the repair start",
+                },
+            )
         })?;
     let repair_base = if uncommitted_files.is_empty() {
         base
@@ -3525,7 +3630,8 @@ fn repair_route_lookup(
         // gap; its start is the gap-bound packet route above, so "no seam" is
         // the wrong reason. Name the packet state when a plain blocker is
         // known (unresolved expected value, moved assertion selection); other
-        // causes keep the existing line until their wording is owned.
+        // causes fall back to the preview authority's own reason (#16326), so
+        // the line never says "no gap ID" for a finding that carries one.
         if let Some(language) = finding.language.filter(|language| {
             matches!(
                 language,
@@ -3533,10 +3639,18 @@ fn repair_route_lookup(
             )
         }) && let Some(reason) =
             crate::output::typescript_packet_projection::typescript_advisory_blocker(finding)
+                .or_else(|| {
+                    crate::output::typescript_packet_projection::typescript_not_actionable_reason(
+                        finding,
+                    )
+                })
         {
+            // The reason is the classifier's internal wording ("probe
+            // evidence"); the refusal prints in default human text, so it
+            // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
-                reason,
+                reason: crate::output::human::plain_internal_wording(&reason),
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
@@ -3702,9 +3816,12 @@ fn repair_route_lookup(
     let Ok(uncommitted_files) =
         seam_start_uncommitted_files(root, uncommitted_target.as_deref(), entry)
     else {
-        return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
-            reason: "could not validate the prerequisites for the repair start",
-        });
+        return CheckRepairRoute::Refused(RepairRouteRefusal::unreadable_premise(
+            root,
+            RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "could not validate the prerequisites for the repair start",
+            },
+        ));
     };
     if let Some(reason) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable { reason });
@@ -3887,6 +4004,11 @@ fn unscoped_diff_note(
 #[cfg(test)]
 mod unscoped_note_tests;
 
+pub(crate) struct RepairChange {
+    files: Vec<crate::analysis::ChangedFile>,
+    check: Option<super::diff_source::DefaultBranchCheck>,
+}
+
 /// The changed files of the diff a bare `ripr check` would read under `root`
 /// (or under an explicit `base`, which wins over inference): check's own
 /// diff-source selection (committed history, or the working tree when it
@@ -3894,37 +4016,37 @@ mod unscoped_note_tests;
 /// shared loaders, and check's last-commit rescope on a clean checkout of
 /// the comparison base (#16082), so the change these readers scope to is
 /// the one check reports on. `None` when no such diff is readable.
-fn live_check_diff_files(
+fn live_check_diff(
     root: &Path,
     base: Option<&str>,
-) -> Option<Vec<crate::analysis::ChangedFile>> {
+    prior: Option<super::diff_source::DefaultBranchCheck>,
+) -> Option<RepairChange> {
     let source = super::diff_source::select_live_diff_source(
         root,
         super::diff_source::DiffSourceRequest::Default,
         None,
     );
-    let text = if source.is_working_tree() {
-        crate::analysis::load_worktree_diff(root, base, None).ok()?
+    let (text, check) = if source.is_working_tree() {
+        (
+            crate::analysis::load_worktree_diff(root, base, None).ok()?,
+            None,
+        )
     } else {
-        let loaded =
+        let mut loaded =
             crate::analysis::load_diff_with_effective_base_core(root, base, None, None).ok()?;
-        match base {
-            Some(_) => loaded.text,
-            None => crate::config::load_for_root(root)
-                .ok()
-                .and_then(|config| {
-                    super::diff_source::last_commit_fallback_diff(
-                        root,
-                        &loaded.text,
-                        loaded.effective_base.as_deref(),
-                        &config,
-                        None,
-                    )
-                })
-                .unwrap_or(loaded.text),
-        }
+        let check = if base.is_none()
+            && let Ok(config) = load_for_root(root)
+        {
+            super::diff_source::apply_last_commit_fallback(root, &mut loaded, &config, None, prior)
+        } else {
+            None
+        };
+        (loaded.text, check)
     };
-    Some(crate::analysis::parse_unified_diff(&text))
+    Some(RepairChange {
+        files: crate::analysis::parse_unified_diff(&text),
+        check,
+    })
 }
 
 /// The non-Rust languages in the diff `ripr check` would analyze under `root`
@@ -3934,8 +4056,12 @@ fn live_check_diff_files(
 /// decoding, so a committed-only branch, a package root and a C-quoted
 /// filename agree with `check`. Best effort: an unreadable diff reads as no
 /// such languages, so the caller keeps its generic message.
-pub(crate) fn changed_non_rust_languages(root: &Path, base: Option<&str>) -> Vec<ChangedNonRust> {
-    let Some(files) = live_check_diff_files(root, base) else {
+pub(crate) fn changed_non_rust_languages(
+    root: &Path,
+    base: Option<&str>,
+    prior: Option<super::diff_source::DefaultBranchCheck>,
+) -> Vec<ChangedNonRust> {
+    let Some(change) = live_check_diff(root, base, prior) else {
         return Vec::new();
     };
     // An unreadable config keeps the earlier message: only a loaded
@@ -3944,7 +4070,7 @@ pub(crate) fn changed_non_rust_languages(root: &Path, base: Option<&str>) -> Vec
         .ok()
         .map(|config| config.languages.enabled);
     let mut found: Vec<ChangedNonRust> = Vec::new();
-    for file in files {
+    for file in change.files {
         let Some(id) = crate::analysis::route(&file.path) else {
             continue;
         };
@@ -4294,6 +4420,16 @@ pub(crate) fn static_unknown_repair_hint(item: &str) -> Option<&'static str> {
 
 fn unknown_repair_item(root: &Path, item: &str) -> String {
     unknown_repair_item_reason(Some(root), item)
+}
+
+/// Whether [`unknown_repair_item_reason`] words `item` as a terminal state
+/// rather than a stale id: a non-Rust item (the seam inventory is Rust-only)
+/// or a `static_unknown` finding id never gains a seam, so re-listing current
+/// ids cannot change the refusal. Every other unknown item keeps the re-list
+/// route. One predicate over the same branches the reason sentence takes, so
+/// a transport choosing a recovery never re-derives the distinction.
+pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
+    non_rust_item_language(item).is_some() || static_unknown_repair_hint(item).is_some()
 }
 
 /// The refusal sentence for a repair item that names no seam. `ripr repair`
