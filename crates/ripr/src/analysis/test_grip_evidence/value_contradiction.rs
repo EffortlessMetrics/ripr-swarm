@@ -2143,9 +2143,8 @@ fn fold_function_value(body: &str, arguments: &[i128]) -> Option<Value> {
 /// tuple component has no return width to guard its intermediates, so its
 /// caller passes the parameters' shared declared width: a result outside it
 /// is one the real owner overflows on, and the fold is `None` instead of an
-/// exact-arithmetic answer (#16400). A range-shaped tail, whose bounds are
-/// read without a width check, is refused under the guard. Integer literals
-/// are not checked against it.
+/// exact-arithmetic answer (#16400). The token fold checks integer literals
+/// against the same range. Range-shaped tails use their own evaluator.
 fn fold_function_value_within(
     body: &str,
     arguments: &[i128],
@@ -2873,6 +2872,13 @@ struct Parser<'a> {
     /// mathematical value outside the range does not describe a value the
     /// owner can return.
     range: Option<(i128, i128)>,
+    /// The width an integer literal must fit (#16481): the declared width
+    /// [`Self::range`] already holds results to. An unsuffixed literal is
+    /// `i32` unless inference ties it to a narrower type, and only a declared
+    /// return width or operand width can name that tie. The typed statement
+    /// fold of [`tail_reach`] passes none: its range is the narrowest width
+    /// the owner spells anywhere, which a legal `i32` literal exceeds.
+    literal_range: Option<(i128, i128)>,
     /// The shared declared range when every parameter and the return type
     /// are the same recognized integer type. The shifts and the saturating
     /// methods depend on the operand's own width, which the return range
@@ -2891,6 +2897,15 @@ impl<'a> Parser<'a> {
 
     fn check_range(&self, value: i128) -> Option<i128> {
         match self.range {
+            Some((low, high)) if !(low..=high).contains(&value) => None,
+            _ => Some(value),
+        }
+    }
+
+    /// [`Self::check_range`] for an integer token, against the width a
+    /// literal can be tied to; see [`Self::literal_range`].
+    fn check_literal(&self, value: i128) -> Option<i128> {
+        match self.literal_range {
             Some((low, high)) if !(low..=high).contains(&value) => None,
             _ => Some(value),
         }
@@ -3260,7 +3275,11 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> Option<Value> {
         if self.eat_symbol("-") {
-            let Value::Int(value) = self.parse_unary()? else {
+            let operand = self
+                .take_literal_operand()
+                .map(Value::Int)
+                .or_else(|| self.parse_unary())?;
+            let Value::Int(value) = operand else {
                 return None;
             };
             return Some(Value::Int(self.check_range(value.checked_neg()?)?));
@@ -3274,6 +3293,30 @@ impl<'a> Parser<'a> {
             value = self.parse_integer_method(value)?;
         }
         Some(value)
+    }
+
+    /// Rust admits the signed minimum when unary minus applies directly to
+    /// a literal, including through parentheses. A method call binds first,
+    /// so its receiver must pass the ordinary positive literal check.
+    fn take_literal_operand(&mut self) -> Option<i128> {
+        let tokens = self.tokens.get(self.position..)?;
+        let parens = tokens
+            .iter()
+            .take_while(|token| matches!(token, Token::Symbol("(")))
+            .count();
+        let [Token::Int(value), rest @ ..] = tokens.get(parens..)? else {
+            return None;
+        };
+        let (closing, tail) = rest.split_at_checked(parens)?;
+        if !closing
+            .iter()
+            .all(|token| matches!(token, Token::Symbol(")")))
+            || matches!(tail.first(), Some(Token::Symbol(".")))
+        {
+            return None;
+        }
+        self.position = self.tokens.len() - tail.len();
+        Some(*value)
     }
 
     /// `.pow(n)`, `.min(n)` or `.max(n)` on an integer value: the only
@@ -3344,7 +3387,7 @@ impl<'a> Parser<'a> {
                 self.parse_if_tail()
             }
             Some(Token::Int(value)) => {
-                let value = *value;
+                let value = self.check_literal(*value)?;
                 self.position += 1;
                 Some(Value::Int(value))
             }
@@ -3448,6 +3491,7 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         environment,
         bools: None,
         range: None,
+        literal_range: None,
         uniform: None,
     };
     let value = parser.parse_expression()?;
@@ -3842,8 +3886,11 @@ fn tail_reach(
 }
 
 /// Fold `text` with integer and `bool` bindings, resolving any other
-/// SCREAMING_CASE name through `constant`, with every integer held to
-/// `range`.
+/// SCREAMING_CASE name through `constant`, with every arithmetic result held
+/// to `range`. Integer literals are not held to it: the caller's range is the
+/// narrowest width the owner spells anywhere (#14950), which an unsuffixed
+/// `i32` literal legally exceeds, so a literal refused there withholds credit
+/// from a reached seam (#16772).
 fn fold_typed(
     text: &str,
     ints: &BTreeMap<String, i128>,
@@ -3861,6 +3908,7 @@ fn fold_typed(
         environment: &environment,
         bools: Some(bools),
         range,
+        literal_range: None,
         uniform: None,
     };
     let value = parser.parse_expression()?;
@@ -4055,6 +4103,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         environment,
         bools: None,
         range: None,
+        literal_range: None,
         uniform: None,
     };
     let value = parser.parse_expression()?;
@@ -4079,6 +4128,7 @@ fn fold_block(
         environment,
         bools: None,
         range,
+        literal_range: range,
         uniform,
     };
     let value = parser.parse_block_value()?;
