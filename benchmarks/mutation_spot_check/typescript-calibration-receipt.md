@@ -4,7 +4,7 @@ Bounded slice over authored in-repo TypeScript subjects. Runtime outcomes come f
 subjects' own node:test suites; ripr verdicts come from `ripr check --diff`. Unknown or
 weak verdicts are unscored, never successes.
 
-- ripr: `ripr 0.11.0 (29d5ac7ab852fbab0a6cb1765a17476457a0b6ab)`; node: `v26.5.0`
+- ripr: `ripr 0.11.0 (4a4eccb71e52305cb40911704a7e2dd89d28a1d9)`; node: `v26.5.0`
 - Mutants: 19 across operators arithmetic_operator, comparison_operator, constant_replacement
 - Runtime: caught 11, missed 8, unscoreable 0
 - Scored claim pairs: 4 (unscored 15)
