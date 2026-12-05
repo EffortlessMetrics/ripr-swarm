@@ -16432,6 +16432,8 @@ tests = [
   "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::an_explicitly_declared_target_entry_is_a_recognized_root",
 ]
 fixtures = [
+  "fixtures/err_tuple_payload_exact_pin",
+  "fixtures/err_tuple_payload_call_control",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
   "fixtures/rust_polling_helper_primitive_shadow",
