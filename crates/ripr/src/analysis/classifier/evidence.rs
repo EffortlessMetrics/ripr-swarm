@@ -1918,7 +1918,7 @@ impl ClassifiedProbeEvidence {
                             || !context.owner_fn.is_some_and(|owner| {
                                 crate::analysis::classify::assigned_field_of(
                                     owner,
-                                    &context.probe,
+                                    context.probe,
                                     context.index,
                                 )
                                 .as_deref()
