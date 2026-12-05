@@ -3953,28 +3953,26 @@ fn names_other_crate(
         {
             return false;
         }
-        let imports: Vec<_> = scope
+        let mut imports = scope
             .imports
             .iter()
             .filter(|import| import.bound == name)
-            .collect();
-        if !imports.is_empty() {
+            .peekable();
+        if imports.peek().is_some() {
             return follow_use
-                && imports
-                    .iter()
-                    .all(|import| match (&import.absolute_path, &import.binding) {
-                        // `use ::pricing::discount;` starts in the extern
-                        // prelude, which no scope here rebinds.
-                        (Some(path), _) => {
-                            path.len() > 1
-                                && path.last().is_some_and(|last| last == name)
-                                && extern_path_names_other_crate(&path[0], scopes, dependencies)
-                        }
-                        (None, UseBinding::Path(path)) => path.first().is_some_and(|first| {
-                            path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
-                        }),
-                        (None, UseBinding::Renamed(_) | UseBinding::Opaque) => false,
-                    });
+                && imports.all(|import| match (&import.absolute_path, &import.binding) {
+                    // `use ::pricing::discount;` starts in the extern
+                    // prelude, which no scope here rebinds.
+                    (Some(path), _) => {
+                        path.len() > 1
+                            && path.last().is_some_and(|last| last == name)
+                            && extern_path_names_other_crate(&path[0], scopes, dependencies)
+                    }
+                    (None, UseBinding::Path(path)) => path.first().is_some_and(|first| {
+                        path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
+                    }),
+                    (None, UseBinding::Renamed(_) | UseBinding::Opaque) => false,
+                });
         }
         // `use super::*;` brings in what the enclosing module binds, which
         // the next scope answers; any other glob may bind the name unseen.
