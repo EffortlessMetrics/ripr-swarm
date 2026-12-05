@@ -643,7 +643,10 @@ class GateWorkflowControls(unittest.TestCase):
     def test_observed_gate_commands_expand_the_actual_cargo_aliases(self):
         aliases = tomllib.loads((ROOT / ".cargo/config.toml").read_text())["alias"]
         self.assertEqual(aliases["policy"], "run --locked -p repo-policy --")
-        self.assertEqual(aliases["xtask"], "run -p xtask --")
+        # Public ripr's launcher alias (#1687) links the running driver into
+        # target/xtask-driver but keeps build.build-dir at `target`, so the
+        # literal `run -p xtask` gate build seeds the same dependency artifacts.
+        self.assertEqual(aliases["xtask"], "run --target-dir target/xtask-driver --config build.build-dir='target' -p xtask --")
 
     def test_gate_reader_precedes_actual_compatible_builds_and_has_only_read_authority(self):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
