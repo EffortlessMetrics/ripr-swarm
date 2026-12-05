@@ -62,7 +62,7 @@ Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
 
-## Pending — typescript_vitest_dropped_conjunct_undecided (5)
+## Pending — typescript_vitest_dropped_conjunct_undecided (6)
 
 Reason:
 RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
