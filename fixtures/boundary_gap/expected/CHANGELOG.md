@@ -1,5 +1,13 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.240 for cast and record-field folds (#14840)
+
+The both-versions fold now reads integer casts and record-parameter fields,
+which bumps the analyzer cache schema to 1.240. The portable unchanged-attempt
+snapshots now carry generation 1.240. Their content commitments, verify
+bindings and receipt hashes were recomputed. The test evidence and unchanged
+movement are identical to the prior fixture.
+
 ## Pending — check-helper match-arm activation (#16469)
 
 Refresh the portable unchanged-attempt snapshots and dependent commitments for

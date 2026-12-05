@@ -864,7 +864,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.238`: an `#[ignore]`d test selects no match arm (#16942).
 /// `1.239`: a check helper's admitted literal selects its free-function arm
 /// in repo seam grip (#16469).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.239";
+/// `1.240`: the both-versions fold reads integer casts and record-parameter
+/// fields, so an asserted input at which they agree withholds credit (#14840).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.240";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1134,7 +1136,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.239";
 /// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.241";
+/// `0.242`: same cast and record-field fold as full `1.240` (#14840).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1406,7 +1409,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.241";
 /// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.241";
+/// `0.242`: same cast and record-field fold as full `1.240` (#14840).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
