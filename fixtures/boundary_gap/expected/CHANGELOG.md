@@ -1,5 +1,12 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.242 for the history-sync join (#16016)
+
+The joined public-import tree takes analyzer cache schema 1.242. The portable
+unchanged-attempt snapshots now carry generation 1.242. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.241 for seam-column arm reading (#16945)
 
 A seam now takes only the match arm its column sits in, and the emptiness arm
