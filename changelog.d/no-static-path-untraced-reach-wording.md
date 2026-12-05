@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- A `no_static_path` finding whose producer names a test that may reach the change through a call path ripr does not trace (a named transitive or macro reach limit) no longer reads "no related test was found that reaches this change". Its `Why no path` line says a test may reach it, and the Summary adds "(N through a call path ripr could not trace)" to the no-test-path count. The class and JSON are unchanged.
