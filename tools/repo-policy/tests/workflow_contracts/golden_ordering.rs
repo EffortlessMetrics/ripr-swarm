@@ -9,11 +9,38 @@ fn marker(name: &str) -> String {
     format!("      - name: {name}\n")
 }
 
-fn step_contents<'a>(source: &'a str, name: &str) -> &'a str {
-    source
-        .split_once(&marker(name))
-        .and_then(|(_, rest)| rest.split("\n      - ").next())
+/// Read only one indented mapping/list body. A later peer job cannot
+/// contribute text to the selected step, even when it is the last step.
+fn contents_at<'a>(source: &'a str, header: &str, body_indent: usize) -> Option<&'a str> {
+    let mut offset = 0;
+    let start = source.split_inclusive('\n').find_map(|line| {
+        offset += line.len();
+        (line.trim_end_matches(['\n', '\r']) == header).then_some(offset)
+    })?;
+    let rest = &source[start..];
+    let mut length = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && line.bytes().take_while(|byte| *byte == b' ').count() < body_indent
+        {
+            break;
+        }
+        length += line.len();
+    }
+    Some(&rest[..length])
+}
+
+fn gate_steps(source: &str) -> &str {
+    contents_at(source, "jobs:", 2)
+        .and_then(|jobs| contents_at(jobs, "  rust-gates:", 4))
+        .and_then(|gate| contents_at(gate, "    steps:", 6))
         .unwrap_or_default()
+}
+
+fn step_contents<'a>(steps: &'a str, name: &str) -> &'a str {
+    contents_at(steps, marker(name).trim_end(), 8).unwrap_or_default()
 }
 
 fn ordered(source: &str, names: &[&str]) -> bool {
@@ -30,7 +57,7 @@ fn ordered(source: &str, names: &[&str]) -> bool {
 
 fn golden_order_is_valid(source: &str) -> bool {
     ordered(
-        source,
+        gate_steps(source),
         &[
             "Repository policy preflight",
             "Add swap headroom for the lint builds",
@@ -49,16 +76,21 @@ fn golden_order_is_valid(source: &str) -> bool {
 }
 
 fn required_proof_is_retained(source: &str) -> bool {
+    let steps = gate_steps(source);
     [
         (CURRENT, "uses: ./.github/actions/queue-group-current"),
         (GOLDENS, "cargo xtask goldens check-with-fixtures"),
-        (ALL_FEATURES, "cargo clippy -p ripr --all-targets --all-features -- -D warnings"),
-        (WORKSPACE, "cargo clippy --workspace --all-targets -- -D warnings"),
+        (ALL_FEATURES, "run: cargo clippy -p ripr --all-targets --all-features -- -D warnings"),
+        (WORKSPACE, "run: cargo clippy --workspace --all-targets -- -D warnings"),
         ("Remove fresh goldens worktree", "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
-        ("Retain wildcard calibration producer outputs", "always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
+        ("Retain wildcard calibration producer outputs", "if: always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
     ]
     .into_iter()
-    .all(|(name, contract)| step_contents(source, name).contains(contract))
+    .all(|(name, contract)| {
+        step_contents(steps, name)
+            .lines()
+            .any(|line| line.trim() == contract)
+    })
 }
 
 #[test]
@@ -86,4 +118,26 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
         "clippy -p ripr --all-targets",
     );
     assert!(!required_proof_is_retained(&weakened));
+
+    // The last step in a job cannot satisfy its contract from a later
+    // job's name, command, or identically named step.
+    let adjacent = concat!(
+        "jobs:\n  rust-gates:\n    steps:\n",
+        "      - name: Strict workspace Clippy\n        run: true\n",
+        "  peer:\n    name: run: cargo clippy --workspace --all-targets -- -D warnings\n",
+        "    steps:\n      - name: Report lint memory pressure\n        run: true\n",
+    );
+    let step = step_contents(gate_steps(adjacent), WORKSPACE);
+    assert_eq!(step.trim(), "run: true");
+    assert!(!ordered(
+        gate_steps(adjacent),
+        &[WORKSPACE, "Report lint memory pressure"]
+    ));
+    assert!(!required_proof_is_retained(adjacent));
+
+    let only_comment = WORKFLOW.replace(
+        "        run: cargo clippy --workspace --all-targets -- -D warnings",
+        "        # run: cargo clippy --workspace --all-targets -- -D warnings\n        run: true",
+    );
+    assert!(!required_proof_is_retained(&only_comment));
 }
