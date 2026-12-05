@@ -6465,8 +6465,18 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
 /// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
 type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
 
+/// Seams one generated `bulk_N` function contributes (its return value and
+/// its comparison boundary); hosted runs measured 20,402 total seams for
+/// 10,200 functions plus the layout's own.
+const SEAMS_PER_BULK_FN: usize = 2;
+
+/// Functions that put the fixture's seam total between the default cap and
+/// the repair ceiling, and past the ceiling.
+const BULK_WITHIN_CEILING: usize = (DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 400) / SEAMS_PER_BULK_FN;
+const BULK_PAST_CEILING: usize = (REPAIR_SEAM_CEILING + 400) / SEAMS_PER_BULK_FN;
+
 /// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
-/// `bulk` one-seam functions, plus an optional production file the parser
+/// `bulk` generated functions, plus an optional production file the parser
 /// declines. An explicit limit override would change the cut's source, so
 /// the default-cut rule cannot be observed under one: the test refuses rather
 /// than passing without a subject.
@@ -6518,11 +6528,7 @@ fn bound_seams_limit_fact_for(
 #[test]
 fn bound_seams_limit_fact_lifts_a_default_cut_within_the_repair_ceiling() -> Result<(), String> {
     let _seam_limit_mutators = hold_seam_limit_mutators();
-    let fact = bound_seams_limit_fact_for(
-        "bound-seams-widened-limit",
-        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 200,
-        false,
-    )?;
+    let fact = bound_seams_limit_fact_for("bound-seams-widened-limit", BULK_WITHIN_CEILING, false)?;
     assert!(
         matches!(fact, Some(Ok(None))),
         "a default cut within the repair ceiling must read as complete: {fact:?}"
@@ -6537,12 +6543,8 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
 -> Result<(), String> {
     let _seam_limit_mutators = hold_seam_limit_mutators();
     for (name, bulk, declined) in [
-        ("bound-seams-past-ceiling", REPAIR_SEAM_CEILING + 200, false),
-        (
-            "bound-seams-declined",
-            DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 200,
-            true,
-        ),
+        ("bound-seams-past-ceiling", BULK_PAST_CEILING, false),
+        ("bound-seams-declined", BULK_WITHIN_CEILING, true),
     ] {
         let fact = bound_seams_limit_fact_for(name, bulk, declined)?;
         let Some(Ok(Some(info))) = fact else {
@@ -6550,6 +6552,20 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
         };
         assert!(info.is_truncated(), "{name}: {info:?}");
         assert_eq!(info.source, SeamLimitSource::Default, "{name}");
+        // Pin the band, so the declined control cannot pass merely because
+        // its total is already past the ceiling (and the positive case, which
+        // uses the same bulk, is known to sit within it).
+        if declined {
+            assert!(
+                info.total > DEFAULT_REPO_EXPOSURE_SEAM_LIMIT && info.total <= REPAIR_SEAM_CEILING,
+                "{name}: the declined control must sit within the repair ceiling: {info:?}"
+            );
+        } else {
+            assert!(
+                info.total > REPAIR_SEAM_CEILING,
+                "{name}: the past-ceiling control must exceed the ceiling: {info:?}"
+            );
+        }
     }
     Ok(())
 }
