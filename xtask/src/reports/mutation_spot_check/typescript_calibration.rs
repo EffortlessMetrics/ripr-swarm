@@ -5,7 +5,8 @@
 //! These tests re-derive the summary from the per-mutant rows so a hand edit
 //! cannot inflate precision/recall, and they pin the honesty rules: at least
 //! ten mutants across at least two operator families, runtime outcomes only
-//! `caught`/`missed`/`unscoreable`, and unknown/weak verdicts never scored.
+//! `caught`/`missed`/`unscoreable`, a grip class that follows its
+//! classification, and unknown/weak verdicts never scored.
 
 #[cfg(test)]
 mod tests {
@@ -65,6 +66,28 @@ mod tests {
             assert_ne!(outcome, row["ripr_classification"].as_str().unwrap_or("\0"));
         }
         assert_eq!(receipt["summary"]["unknowns_are_successes"], false);
+        Ok(())
+    }
+
+    /// A row's grip class is the one its `ripr` classification maps to (the
+    /// runner's `GRIP` table). Eligibility reads the grip class, so a weak
+    /// classification left beside a strong grip would otherwise stay scored.
+    #[test]
+    fn grip_class_follows_the_classification_of_every_row() -> Result<(), String> {
+        let receipt = receipt()?;
+        for row in rows(&receipt)? {
+            let class = row["ripr_classification"].as_str().unwrap_or("");
+            let expected = match class {
+                "" => "",
+                "exposed" => "strongly_gripped",
+                "reachable_unrevealed" | "no_static_path" => "ungripped",
+                "weakly_exposed" => "weakly_gripped",
+                "infection_unknown" => "activation_unknown",
+                "propagation_unknown" | "static_unknown" => "opaque",
+                other => return Err(format!("{} has classification {other}", row["id"])),
+            };
+            assert_eq!(row["grip_class"], expected, "{}", row["id"]);
+        }
         Ok(())
     }
 
