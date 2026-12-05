@@ -1112,8 +1112,13 @@ pub(crate) fn resolve_repair_start(
                     (scoped.classified, scoped.limit_info, scoped.total_seams)
                 }
                 // A scoped discovery that fails (an unreadable path) takes the
-                // whole-repository route, so its refusal text is unchanged.
-                Err(_) => whole_repair_inventory(root, &config)?,
+                // whole-repository route, so its refusal text is unchanged. A
+                // cancelled or timed-out run stops here instead of paying for
+                // a second, whole-repository pass.
+                Err(_) => {
+                    crate::analysis::cancellation::checkpoint()?;
+                    whole_repair_inventory(root, &config)?
+                }
             }
         }
         None => whole_repair_inventory(root, &config)?,
@@ -1127,7 +1132,7 @@ pub(crate) fn resolve_repair_start(
         ));
     }
     // Spots in files the change does not touch, never classified (#17045).
-    let unexamined = total_seams - classified.len();
+    let unexamined = total_seams.saturating_sub(classified.len());
     // The before-phase packet producer refuses policy-omitted seams
     // (#4332), so the auto selector must apply the same omission: a
     // severity-off seam is never a start candidate, and the omission is
