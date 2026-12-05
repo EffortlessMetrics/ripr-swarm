@@ -346,3 +346,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_transitive_reach_positive (29)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless python_transitive_reach_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

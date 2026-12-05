@@ -278,11 +278,8 @@ pub(super) fn untraced_test_edge(finding: &Finding) -> Option<&str> {
 }
 
 fn untraced_test_edge_hint(finding: &Finding) -> Option<String> {
-    untraced_test_edge(finding).map(|edge| {
-        format!(
-            "no test path traced past {edge}, which may lead here"
-        )
-    })
+    untraced_test_edge(finding)
+        .map(|edge| format!("no test path traced past {edge}, which may lead here"))
 }
 
 /// Two digest values state the same fact: equal after collapsing whitespace,

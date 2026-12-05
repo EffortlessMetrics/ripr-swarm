@@ -235,3 +235,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_root_const_decoy (19)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless module_reach_root_const_decoy --reason "..."`
+
+Updated:
+- `expected/human.txt`

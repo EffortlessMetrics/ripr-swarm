@@ -321,3 +321,60 @@ fn non_callee_weak_reach_with_weak_discriminator_does_not_claim_reach() {
         Some("test reach to this change is not established")
     );
 }
+
+fn no_path_finding_with_edge(edge: Option<&str>) -> crate::domain::Finding {
+    let mut finding = super::super::tests::sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.ripr.reach.state = StageState::No;
+    finding.related_tests.clear();
+    finding.evidence.retain(|line| {
+        !line
+            .trim()
+            .starts_with(crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX)
+    });
+    if let Some(edge) = edge {
+        finding.evidence.push(format!(
+            "{}{edge}",
+            crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX
+        ));
+    }
+    finding
+}
+
+#[test]
+fn no_static_path_with_a_traced_test_edge_names_it_instead_of_no_test() {
+    let finding = no_path_finding_with_edge(Some(
+        "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
+    ));
+    assert_eq!(
+        super::why_class_line(&finding).as_deref(),
+        Some(
+            "Why no path: no test path traced past test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`, which may lead here"
+        )
+    );
+}
+
+#[test]
+fn no_static_path_edge_that_names_no_test_keeps_the_no_test_hint() {
+    // The proc-macro and changed-probe limitations record an edge that is
+    // not a test; they must not be read as a traced test.
+    for edge in [
+        None,
+        Some("the changed probe"),
+        Some("changed proc-macro code"),
+    ] {
+        let finding = no_path_finding_with_edge(edge);
+        assert_eq!(
+            super::why_class_line(&finding).as_deref(),
+            Some("Why no path: no related test was found that reaches this change"),
+            "edge {edge:?}"
+        );
+    }
+}
+
+#[test]
+fn traced_test_edge_is_ignored_outside_no_static_path() {
+    let mut finding = no_path_finding_with_edge(Some("test `t` (tests/a.rs:1) -> entry `e`"));
+    finding.class = ExposureClass::StaticUnknown;
+    assert!(super::untraced_test_edge(&finding).is_none());
+}

@@ -18,7 +18,7 @@ Start here:
   Language status: preview
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
-  Why no path: no related test was found that reaches this change
+  Why no path: no test path traced past test `test_print_table` (tests/test_table.py:4) -> entry `Table`, which may lead here
   Gap ID (for scripts): gap:python:src/table.py:Table._get_padding_width:predicate_boundary:predicate:column_index>=len_self.columns-1
   Changed behavior: if column_index >= len(self.columns) - 1:
   Missing check: No statically reachable Python test path was found; a test may construct or call into the owner's class through a method path ripr does not fully trace

@@ -12,7 +12,7 @@ Start here:
   Safe next action: look at the reason below before adding a test
   File: ./src/inner.rs:2
   Static exposure: no path (severity: warning, confidence 0.48)
-  Why no path: no related test was found that reaches this change
+  Why no path: no test path traced past test `discount_boundary` (tests/api.rs:6) -> entry `order_discount`, which may lead here
   Changed behavior: 10 <= qty
   Missing check: No detected boundary input for the changed predicate
   Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry
