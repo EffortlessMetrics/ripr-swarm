@@ -1286,11 +1286,16 @@ fn analysis_pending_diagnostic_for(
             serde_json::Value::String(kind.as_str().to_string()),
         );
     }
+    // #17006: a failed attempt carries its own catalogued code; the pending
+    // code stays for the not-yet-analyzed, running and blocked states.
+    let code = if matches!(recovery, AnalysisPendingRecovery::AnalysisFailed { .. }) {
+        super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
+    } else {
+        super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    };
     Diagnostic {
         severity: Some(DiagnosticSeverity::INFORMATION),
-        code: Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE.to_string(),
-        )),
+        code: Some(NumberOrString::String(code.to_string())),
         source: Some("ripr".to_string()),
         message,
         data: Some(data),
