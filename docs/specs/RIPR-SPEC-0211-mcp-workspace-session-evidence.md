@@ -241,8 +241,10 @@ official SDK transport:
   makes without `--worktree` or `--committed`) and runs `worktree` when the
   tree holds a staged or unstaged tracked edit, `committed` otherwise
   (a clean or untracked-only tree, an unborn `HEAD`, or a probe that could
-  not run). The selected attempt is exactly the explicit request of that
-  source: same producer, custody, scope and identity. A value
+  not run). The refresh claims the session before this probe, so status can
+  report it in flight and a repeated refresh cannot overtake it. The selected
+  attempt uses the same producer, custody, scope and identity as an explicit
+  request for that source. A value
   outside the closed set, including an empty string, a different case, a
   non-string or an explicit null, is Invalid Params (`-32602`); nothing is
   coerced. `worktree` routes the same attempt through the shared
@@ -303,13 +305,28 @@ official SDK transport:
     kind is `no_scope` or `no_changed_lines`, where the default base most
     often resolved to the analyzed commit. It is omitted for
     `no_behavioral_candidates` (the diff was non-empty, so a different base is
-    not the likely cause), for a snapshot analyzed against an explicit base
+    not the likely cause), for a deletion-only `no_scope` diff (#16977, below),
+    for a snapshot analyzed against an explicit base
     (including a retained one after a later failed request), and for a
     worktree-source snapshot, which carries no `empty_scope_hint` at all. The
     field is a named suggestion, not an inference: the server does not detect
     whether the change under review is the last commit, does not run or
     resolve `HEAD~1`, and never widens the base on its own. A `HEAD~1` that
     does not exist fails closed with the typed base failure. It changes no
+    outcome kind, verdict or identity.
+  - A committed zero-item `no_scope` snapshot whose diff deleted at least
+    one file and held no other file section (#16977) gets a deletion-only
+    `empty_scope_hint`: `why` says the diff only deleted files and names
+    them through the same wording owner as the CLI stderr deletion note
+    (`diff deleted N file(s) (...); deletion-only diffs produce no probes`),
+    `deleted_file_count` counts them, and `pass_source` stays. `pass_base`
+    and `pass_base_last_commit` are omitted, because a different base does
+    not make deleted code analyzable. The deleted paths come from the
+    producer's run-local changed-line index, never from a re-read of Git. A
+    deletion beside any other file section keeps the ordinary hint, including
+    a section that registers no changed file: an added empty file (git
+    renders it with no `---`/`+++` header), a rename, a mode change, a
+    submodule bump or a symlink. It changes no
     outcome kind, verdict or identity.
   - The source kind is part of a worktree snapshot's identity (the committed
     identity payload is unchanged, so existing committed identities do not
@@ -986,6 +1003,9 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::optional_tool_arguments_reject_null_and_recover_over_stdio`
   — the #7314 schema/dispatch contract for all six optional argument
   positions, with omission, valid-type, wrong-type and recovery controls.
+- `crates/ripr/tests/mcp_stdio.rs::omitted_source_claims_refresh_before_its_probe`
+  (Unix) holds the default-source Git status probe, checks the refusal of a
+  later explicit refresh, and follows the first caller’s worktree snapshot.
 - `crates/ripr/tests/mcp_stdio.rs::running_refresh_answers_status_and_orders_snapshot_reads`
   (Unix) — #15983 over real stdio with the refresh held inside its own
   `git diff`: status (tool and resource) and `tools/list` answer during the

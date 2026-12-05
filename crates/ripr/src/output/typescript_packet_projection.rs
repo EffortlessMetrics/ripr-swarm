@@ -53,6 +53,12 @@ pub(crate) enum TargetAssertionShape {
         observed_call: String,
         discriminator: String,
     },
+    /// The borrowed expression nests same-callee calls. Boundary evidence
+    /// binds individual positions, not the validity of either call shape.
+    UnverifiedNestedOwner {
+        shape: String,
+        discriminator: String,
+    },
     /// The discriminator's boundary operand is a named constant
     /// (`amount == DISCOUNT_THRESHOLD`) that this projection cannot resolve
     /// to a concrete value, so no observed literal input can be shown to hit
@@ -282,6 +288,7 @@ impl TargetAssertionShape {
         match self {
             Self::Observed { shape } => shape,
             Self::Unreachable { shape, .. }
+            | Self::UnverifiedNestedOwner { shape, .. }
             | Self::UnresolvedBoundary { shape, .. }
             | Self::UnboundOperand { shape, .. }
             | Self::DerivedBoundary { shape, .. }
@@ -296,6 +303,10 @@ impl TargetAssertionShape {
     fn packet_ineligibility_reason(&self) -> Option<String> {
         match self {
             Self::Observed { .. } | Self::DerivedBoundary { .. } | Self::KindInput { .. } => None,
+            Self::UnverifiedNestedOwner { discriminator, .. } => Some(format!(
+                "do not replay the nested call; find a direct owner call with matching arguments \
+                 that reaches `{discriminator}`"
+            )),
             Self::NotWholeOwnerCall { owner, .. } => Some(format!(
                 "write an assertion on the whole `{owner}(...)` result before this repair can \
                  be handed to an agent: the related assertion does not assert that result \
@@ -370,6 +381,10 @@ impl TargetAssertionShape {
                  the missing discriminator `{discriminator}` is met by a value whose typeof is \
                  \"{kind}\", written as that value in the call (a type assertion is allowed, \
                  a variable is not). Pass it at the position of the parameter the guard reads."
+            )),
+            Self::UnverifiedNestedOwner { discriminator, .. } => Some(format!(
+                "Do not replay the nested call; find a direct owner call with arguments that \
+                 match its parameters and reach `{discriminator}`."
             )),
             Self::Unreachable { discriminator, .. } => Some(format!(
                 "Do not reuse the observed call input; it cannot reach the missing \
@@ -464,6 +479,7 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_input(
         owner_name,
         boundary_input,
         None,
+        None,
     )
 }
 
@@ -490,16 +506,40 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     owner_name: Option<&str>,
     boundary_input: Option<&TypeScriptBoundaryInputFact>,
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
+    selected_nested_callee: Option<&str>,
 ) -> TargetAssertionShape {
     let expected_clause = match family {
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
     };
+    let normalized = observed_owner_value(observed, owner_name);
+    // Inspect the selected observation before normalization can discard its
+    // outer callee, or substitute the generic whole-result refusal.
+    if matches!(family, crate::domain::ProbeFamily::Predicate)
+        && let Some(discriminator) = missing_discriminator
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        && let Some(callee) = selected_nested_callee.map(str::to_owned).or_else(|| {
+            unverified_nested_owner_callee(observed, owner_name).or_else(|| match &normalized {
+                ObservedOwnerValue::Text(text) if text != observed => {
+                    unverified_nested_owner_callee(text, owner_name)
+                }
+                _ => None,
+            })
+        })
+    {
+        return TargetAssertionShape::UnverifiedNestedOwner {
+            shape: format!(
+                "expect({callee}(/* boundary input for {discriminator} */)){expected_clause}"
+            ),
+            discriminator: discriminator.to_string(),
+        };
+    }
     // #16458, #16502: a shape repeats only the owner call's own value. A
     // wrapper call (`Math.max(owner(100), 100)`) or an operator around the
     // call (`owner(100) > 0`) gives the owner call; comments are removed; any
     // other value that calls the owner gives no concrete shape.
-    let observed = match observed_owner_value(observed, owner_name) {
+    let observed = match normalized {
         ObservedOwnerValue::Text(text) => text,
         ObservedOwnerValue::NotWholeOwnerCall => {
             let owner = owner_name
@@ -529,6 +569,8 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     else {
         return observed_shape;
     };
+    let call = parse_static_call_expression(observed)
+        .filter(|call| call_callee_is_owner(&call.callee, owner_name));
     // A `typeof` kind test is met by a value of that kind at the guard's
     // parameter, whatever the observed oracle looks like (#11196).
     if let Some(kind) = typeof_kind_of_discriminator(discriminator)
@@ -544,12 +586,9 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             kind: kind.to_string(),
         };
     }
-    let Some(call) = parse_static_call_expression(observed) else {
+    let Some(call) = call else {
         return observed_shape;
     };
-    if !call_callee_is_owner(&call.callee, owner_name) {
-        return observed_shape;
-    }
     let Some(comparison) = parse_static_comparison(discriminator, boundary_parameters) else {
         // A member-path operand (mutable object property, enum member) is
         // never resolved to a value here, so the observed call is not shown
@@ -738,6 +777,80 @@ fn wrapped_owner_call_argument(observed: &str, owner_name: Option<&str>) -> Opti
         parse_static_call_expression(argument)
             .is_some_and(|inner| call_callee_is_owner(&inner.callee, owner_name))
     })
+}
+
+/// Check the whole observation before relying on the positional parser, whose
+/// plain-call grammar excludes type arguments, trivia, and parentheses.
+/// A repeated spelling is only a refusal signal, without a signature claim.
+fn unverified_nested_owner_callee(_observed: &str, _owner_name: Option<&str>) -> Option<String> {
+    #[cfg(feature = "lang-typescript")]
+    {
+        use crate::analysis::language::{NestedOwnerIdentity, nested_owner_call};
+        if let Ok(callee) = nested_owner_call(_observed, NestedOwnerIdentity::Spelling(_owner_name))
+        {
+            return callee;
+        }
+    }
+    // Keep the bounded lexical check when the TypeScript parser is unavailable
+    // or cannot read the observation as an expression.
+    let call = parse_static_call_expression(_observed)
+        .filter(|call| call_callee_is_owner(&call.callee, _owner_name))?;
+    call.args
+        .iter()
+        .any(|argument| mentions_same_callee_call(argument, &call.callee))
+        .then(|| call.callee.clone())
+}
+
+/// Look for same-spelled calls inside arguments when syntax is unavailable.
+fn mentions_same_callee_call(argument: &str, callee: &str) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut skip_until = 0;
+    for (index, ch) in argument.char_indices() {
+        if index < skip_until {
+            continue;
+        }
+        if let Some(current) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == current {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '\u{60}') {
+            quote = Some(ch);
+            continue;
+        }
+        let rest = &argument[index..];
+        if let Some(comment) = rest.strip_prefix("/*") {
+            skip_until = comment
+                .find("*/")
+                .map_or(argument.len(), |end| index + end + 4);
+            continue;
+        }
+        if let Some(comment) = rest.strip_prefix("//") {
+            skip_until = comment
+                .find('\n')
+                .map_or(argument.len(), |end| index + end + 2);
+            continue;
+        }
+        let Some(tail) = rest.strip_prefix(callee).map(str::trim_start) else {
+            continue;
+        };
+        let prefix = &argument[..index];
+        let attached = prefix
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+            || prefix.trim_end().ends_with('.');
+        if !attached && (tail.starts_with('(') || tail.starts_with("?.(")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Split call arguments on top-level commas, respecting nesting and quotes.
@@ -1573,6 +1686,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         callable,
         boundary_input.as_ref(),
         boundary_parameters.as_ref(),
+        evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
     // #7514: a strong assertion rejected by the effect observation guard has
     // no confirmed static link to the effect. Do not offer its borrowed shape
@@ -1905,6 +2019,16 @@ pub(crate) fn typescript_advisory_blocker(finding: &Finding) -> Option<String> {
     typescript_dynamic_assertion_blocker(finding)
         .or_else(|| typescript_match_object_scalar_blocker(finding))
         .or_else(|| typescript_moved_selection_blocker(finding))
+}
+
+/// The preview authority's own reason a TypeScript/JavaScript preview finding
+/// projects no repair packet (`why_not_actionable`), for a finding no named
+/// guard above explains. `check` quotes it beside the manual step instead of
+/// claiming the finding has no gap ID (#16326): the finding does carry its
+/// canonical gap, and `ripr agent repair` refuses it with the same reason.
+pub(crate) fn typescript_not_actionable_reason(finding: &Finding) -> Option<String> {
+    let reason = evidence_value(finding, "why_not_actionable: ")?.trim();
+    (!reason.is_empty()).then(|| reason.to_string())
 }
 
 fn is_incomplete_repair_packet(finding: &Finding) -> bool {

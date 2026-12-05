@@ -121,6 +121,7 @@ pub(crate) fn complete_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -1139,6 +1140,119 @@ fn target_shape_unwraps_a_wrapper_around_the_owner_call() {
 }
 
 #[test]
+fn nested_owner_packet_withholds_without_callable_shape_evidence() -> Result<(), String> {
+    for call in [
+        // The inner hits the first slot but could be missing later
+        // required arguments. The outer can instead supply extra args.
+        "discount(90, discount(100))",
+        // The outer hits the first slot but its extra argument might
+        // not belong to the owner. Keep this non-ready as well.
+        "discount(100, discount(90))",
+        "discount(unknown, discount(100))",
+        "discount(getTotal(), discount(100))",
+        "discount(90, getTier(), discount(100))",
+        "discount(90, discount(100), discount(100))",
+        "discount(90, discount(100), wrapper(discount(100)))",
+        "discount(90, wrapper(discount(100)))",
+        "discount(90, (discount(100)))",
+        #[cfg(feature = "lang-typescript")]
+        "discount<number>(90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "discount /* outer */ (90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "(discount)(90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "(discount(90, discount(100)))",
+        #[cfg(feature = "lang-typescript")]
+        "discount(90, (() => discount(100))())",
+        #[cfg(feature = "lang-typescript")]
+        "price(90, price(100))",
+        #[cfg(feature = "lang-typescript")]
+        "Math.max(discount<number>(90, discount(100)), 90)",
+        #[cfg(feature = "lang-typescript")]
+        "discount(90, { immediate: (function () { return discount(100); })() })",
+    ] {
+        let mut finding = boundary_finding(call, "90", "total == 100");
+        finding.probe.owner = Some(SymbolId("typescript:src/price.ts::discount".to_string()));
+        finding
+            .evidence
+            .push(boundary_input_fact("total", 0, "100", 100));
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| "preview record must project".to_string())?;
+        let callee = if call.starts_with("price(") {
+            "price"
+        } else {
+            "discount"
+        };
+        let placeholder =
+            format!("expect({callee}(/* boundary input for total == 100 */)).toBe(expected)");
+        assert_eq!(
+            record
+                .repair_route
+                .as_ref()
+                .and_then(|route| route.assertion_shape.as_deref()),
+            Some(placeholder.as_str()),
+            "{call}"
+        );
+        let error = validate_agent_gap_record_packet(&record)
+            .err()
+            .ok_or_else(|| {
+                "an unverified nested call must not produce a ready packet".to_string()
+            })?;
+        assert!(error.contains("do not replay the nested call"), "{error}");
+        assert!(error.contains("total == 100"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_owner_packet_guard_leaves_ordinary_multi_argument_calls_alone() {
+    let fact = TypeScriptBoundaryInputFact {
+        parameter: "total".to_string(),
+        index: 0,
+        operand: "100".to_string(),
+        value: 100,
+    };
+    for (call, expected) in [
+        ("discount(90, getTier())", "discount(100, getTier())"),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, () => discount(100))",
+            "discount(100, () => discount(100))",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, { deferred: () => discount(100) })",
+            "discount(100, { deferred: () => discount(100) })",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, [() => discount(100)])",
+            "discount(100, [() => discount(100)])",
+        ),
+        (
+            "discount(90, other.discount(100))",
+            "discount(100, other.discount(100))",
+        ),
+        (
+            "discount(90, wrapper('discount(100)'))",
+            "discount(100, wrapper('discount(100)'))",
+        ),
+        ("Math.max(discount(100), 100)", "discount(100)"),
+    ] {
+        let target = typescript_target_assertion_shape_with_boundary_input(
+            &ProbeFamily::Predicate,
+            call,
+            Some("total == 100"),
+            Some("discount"),
+            Some(&fact),
+        );
+        assert_eq!(target.shape(), format!("expect({expected}).toBe(expected)"));
+        assert!(target.packet_ineligibility_reason().is_none(), "{target:?}");
+    }
+}
+
+#[test]
 fn target_shape_string_equality_boundary_respects_operator() {
     let miss = typescript_target_assertion_shape(
         &ProbeFamily::Predicate,
@@ -1807,6 +1921,7 @@ fn parameter_pair_shape(
         Some("discount"),
         None,
         fact,
+        None,
     )
 }
 

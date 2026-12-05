@@ -217,6 +217,7 @@ fn parse_lines<'a, E>(
     // like one closed by a later boundary.
     state.close_hunk();
     state.close_file_section_accounting();
+    state.close_git_section_kind();
     state.forget_limitations_outside(&keep);
     // #15268: a path edited in more than one section has no single
     // coordinate space, so none of its lines are read; the parser's typed
@@ -233,6 +234,7 @@ fn parse_lines<'a, E>(
         changed_files: files.into_values().collect(),
         deleted_file_count: state.deleted_file_count(),
         deleted_paths: state.deleted_paths().to_vec(),
+        non_deletion_section_count: state.non_deletion_section_count(),
         binary_paths: state
             .binary_paths()
             .iter()

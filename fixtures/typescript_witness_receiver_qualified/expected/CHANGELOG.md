@@ -508,6 +508,17 @@ Updated:
 ## Pending — typescript_witness_receiver_qualified (43)
 
 Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_witness_receiver_qualified --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_witness_receiver_qualified (44)
+
+Reason:
 RIPR-SPEC-0088 (#16710). The assertion at 100 calls a property of a local pricing object that doubles its input. A separate call to the actual import at 150 does not establish ownership of that assertion. Record unresolved repair ownership.
 
 Command:

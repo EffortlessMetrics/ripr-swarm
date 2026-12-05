@@ -6741,6 +6741,12 @@ fn non_rust_programming_policy_requires_retention_rule() {
         .is_some()
     );
     assert!(
+        non_rust_programming_retention_reason(
+            "benchmarks/mutation_spot_check/run_typescript_calibration.py"
+        )
+        .is_some()
+    );
+    assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
 }

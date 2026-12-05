@@ -35,6 +35,8 @@
 //! `ci` profile, with the `--all-features` selection that lane has always run.
 //! The flag changes only the expected `command` receipt (and its combined
 //! echo); every other conservation check is unchanged.
+//! Analytics also requires a successful doctest status from the selected
+//! shard 1 artifact before publishing the combined evidence.
 //!
 //! The required Linux caller also supplies `--require-native-list-supervision`.
 //! That expectation comes from the caller, so removing supervision metadata
@@ -42,7 +44,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+// Whole-receipt budgets for the verifier. See docs/CI.md for the measured
+// workspace reports. A shell exit status has at most three digits plus LF.
+const STATUS_BYTES: usize = 4;
+const CONTEXT_BYTES: usize = 8 * 1024;
+const LIST_BYTES: usize = 16 * 1024 * 1024;
+const JUNIT_BYTES: usize = 32 * 1024 * 1024;
+const NATIVE_ARGV_BYTES: usize = 32 * 1024;
 
 struct Options {
     dir: PathBuf,
@@ -203,9 +214,22 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         };
         if shard == 1 {
             first_dir = Some(dir.clone());
+            if options.all_features
+                && let Some(status) =
+                    read_named(&dir, "doctest.status", STATUS_BYTES, &tag, &mut problems)
+                && status.trim() != "0"
+            {
+                problems.push(format!("{tag}: doctest status is `{}`", status.trim()));
+            }
         }
         used_attempts.insert(shard_attempt);
-        let list = read_named(&dir, &format!("list-{shard}.txt"), &tag, &mut problems);
+        let list = read_named(
+            &dir,
+            &format!("list-{shard}.txt"),
+            LIST_BYTES,
+            &tag,
+            &mut problems,
+        );
         let list_lines: BTreeSet<String> = list
             .as_deref()
             .map(|text| lines_of(text).collect())
@@ -214,7 +238,13 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             union.extend(lines_of(text));
         }
 
-        let status = read_named(&dir, &format!("shard-{shard}.status"), &tag, &mut problems);
+        let status = read_named(
+            &dir,
+            &format!("shard-{shard}.status"),
+            STATUS_BYTES,
+            &tag,
+            &mut problems,
+        );
         match status.as_deref().map(str::trim) {
             Some("0") => {}
             Some(raw) => {
@@ -231,7 +261,9 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             )),
         }
 
-        if let Some(context) = read_named(&dir, "run-context.txt", &tag, &mut problems) {
+        if let Some(context) =
+            read_named(&dir, "run-context.txt", CONTEXT_BYTES, &tag, &mut problems)
+        {
             check_context(&context, options, shard, shard_attempt, &tag, &mut problems);
             match native_list_mode(&context, options) {
                 Ok(true) => check_native_list_evidence(&dir, shard, &tag, &mut problems),
@@ -251,7 +283,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         }
 
         let mut tests = 0u64;
-        if let Some(junit) = read_named(&dir, "junit.xml", &tag, &mut problems) {
+        if let Some(junit) = read_named(&dir, "junit.xml", JUNIT_BYTES, &tag, &mut problems) {
             match check_junit(&junit, &list_lines, &tag) {
                 Ok((count, body)) => {
                     tests = count;
@@ -276,6 +308,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
     let all_lines: BTreeSet<String> = match read_named(
         &all_dir,
         "list-all.txt",
+        LIST_BYTES,
         "full workspace list",
         &mut problems,
     ) {
@@ -446,7 +479,7 @@ fn singleton_shard(options: &Options) -> Result<Option<(u32, u32)>, String> {
             contexts.len()
         ));
     };
-    let context = fs::read_to_string(context_path)
+    let context = read_receipt(context_path, CONTEXT_BYTES)
         .map_err(|err| format!("cannot read singleton run context: {err}"))?;
     let identity = |key: &str| -> Result<&str, String> {
         let values: Vec<_> = context
@@ -523,14 +556,34 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
+/// Read one extra byte to distinguish an exact fit from a truncated receipt.
+/// The bound applies to the open stream even when the file grows during a read.
+fn read_receipt(path: &Path, limit: usize) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|err| err.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() > limit {
+        return Err(format!("receipt exceeds {limit} bytes"));
+    }
+    String::from_utf8(bytes).map_err(|err| err.to_string())
+}
+
 /// The archive root moves with the optional report paths a shard also uploads,
 /// so files are found by name below the shard's artifact directory. Two members
 /// with one name are ambiguous, so neither is trusted.
-fn read_named(dir: &Path, name: &str, tag: &str, problems: &mut Vec<String>) -> Option<String> {
+fn read_named(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    tag: &str,
+    problems: &mut Vec<String>,
+) -> Option<String> {
     let mut found = Vec::new();
     find_files(dir, name, &mut found);
     match found.as_slice() {
-        [path] => match fs::read_to_string(path) {
+        [path] => match read_receipt(path, limit) {
             Ok(text) => Some(text),
             Err(err) => {
                 problems.push(format!("{tag}: cannot read {name}: {err}"));
@@ -809,7 +862,7 @@ fn native_list_mode(context: &str, options: &Options) -> Result<bool, String> {
 }
 
 fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, String), String> {
-    if text.len() > 32 * 1024 || !text.ends_with('\0') {
+    if text.len() > NATIVE_ARGV_BYTES || !text.ends_with('\0') {
         return Err("native argv is oversized or lacks its terminal NUL".to_string());
     }
     let actual: Vec<String> = text.split_terminator('\0').map(str::to_string).collect();
@@ -845,8 +898,13 @@ fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, Stri
 }
 
 fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut Vec<String>) {
-    if let Some(config) = read_named(dir, "nextest-list-tool-config.toml", tag, problems)
-        && config != NATIVE_LIST_CONFIG
+    if let Some(config) = read_named(
+        dir,
+        "nextest-list-tool-config.toml",
+        NATIVE_LIST_CONFIG.len(),
+        tag,
+        problems,
+    ) && config != NATIVE_LIST_CONFIG
     {
         problems.push(format!(
             "{tag}: native listing configuration is not canonical"
@@ -858,7 +916,7 @@ fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut 
             continue;
         }
         let name = format!("native-argv-{phase}.bin");
-        let Some(text) = read_named(dir, &name, tag, problems) else {
+        let Some(text) = read_named(dir, &name, NATIVE_ARGV_BYTES, tag, problems) else {
             continue;
         };
         match native_argv(&text, phase, shard) {
@@ -1090,6 +1148,9 @@ fn combined_context(first: &str, options: &Options, used_attempts: &BTreeSet<u32
     }
     out.push_str(&environment_of(first));
     out.push_str("nextest_exit=0\n");
+    if options.all_features {
+        out.push_str("doctest_command=cargo test --workspace --doc\ndoctest_exit=0\n");
+    }
     out
 }
 
@@ -1352,10 +1413,26 @@ mod tests {
                 &context_all_features(shard, 2),
             );
         }
-        let outcome = verify(
-            &options_all_features(&root, 2),
-            Ok(vec![BLOB.to_string(); 4]),
+        let analytics_options = options_all_features(&root, 2);
+        let replay = || verify(&analytics_options, Ok(vec![BLOB.to_string(); 4]));
+        assert!(
+            replay()
+                .problems
+                .iter()
+                .any(|why| why.contains("doctest.status is missing"))
         );
+        for status in ["", "101"] {
+            rewrite(&root, 1, "doctest.status", status);
+            assert!(
+                replay()
+                    .problems
+                    .iter()
+                    .any(|why| why.contains("doctest status is"))
+            );
+        }
+        rewrite(&root, 1, "doctest.status", "0\n");
+        let outcome = replay();
+        assert!(outcome.context.contains("doctest_exit=0\n"));
         let without_flag = verify(&options(&root, 2), Ok(vec![BLOB.to_string(); 4]));
         let _ = fs::remove_dir_all(&root);
         assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
@@ -1756,6 +1833,43 @@ mod tests {
     }
 
     #[test]
+    fn supervised_receipts_enforce_their_byte_budgets_before_parsing() -> Result<(), String> {
+        let root = crate::tests::temp_dir("supervised-receipt-limits");
+        println!("Using temporary directory: {root:?}");
+        supervised_fixture(&root)?;
+        let dir = shard_dir(&root, 1);
+        let partition = dir.join("native-argv-partition.bin");
+        let longest = fs::read(&partition).map_err(|err| err.to_string())?.len();
+        // Use the same config path in all three calls. The partition list has
+        // the longest argv and fits exactly at the existing semantic limit.
+        let path_prefix = format!("/runner-temp/{}", "p".repeat(32 * 1024 - longest));
+        for phase in ["partition", "full", "run"] {
+            let path = dir.join(format!("native-argv-{phase}.bin"));
+            let original = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+            write(&path, &original.replace("/runner-temp/", &path_prefix))?;
+        }
+        let check = || verify(&supervised_options(&root), Ok(vec![BLOB.to_string(); 4]));
+        let accepted = check();
+        assert!(accepted.problems.is_empty(), "{:?}", accepted.problems);
+        for (name, limit) in [
+            ("native-argv-partition.bin", 32 * 1024),
+            ("native-argv-full.bin", 32 * 1024),
+            ("native-argv-run.bin", 32 * 1024),
+            ("nextest-list-tool-config.toml", NATIVE_LIST_CONFIG.len()),
+        ] {
+            let path = dir.join(name);
+            let original = fs::read(&path).map_err(|err| err.to_string())?;
+            let mut oversized = original.clone();
+            oversized.resize(limit + 1, b' ');
+            fs::write(&path, oversized).map_err(|err| err.to_string())?;
+            let expected = format!("shard 1: cannot read {name}: receipt exceeds {limit} bytes");
+            assert_eq!(check().problems, [expected]);
+            fs::write(path, original).map_err(|err| err.to_string())?;
+        }
+        fs::remove_dir_all(root).map_err(|err| err.to_string())
+    }
+
+    #[test]
     fn supervised_selection_refuses_missing_or_changed_invocations() -> Result<(), String> {
         let root = crate::tests::temp_dir("verify-supervised-argv-controls");
         for phase in ["partition", "full", "run"] {
@@ -1900,7 +2014,12 @@ mod tests {
                 &replacement,
             )?;
             let outcome = verify(&supervised_options(&root), Ok(vec![BLOB.to_string(); 4]));
-            assert!(outcome.problems.iter().any(|p| p.contains("not canonical")));
+            let expected = if replacement.len() > NATIVE_LIST_CONFIG.len() {
+                "cannot read nextest-list-tool-config.toml: receipt exceeds"
+            } else {
+                "native listing configuration is not canonical"
+            };
+            assert!(outcome.problems.iter().any(|p| p.contains(expected)));
         }
         for extension in [
             "command_semantics=normalized-test-selection\n",

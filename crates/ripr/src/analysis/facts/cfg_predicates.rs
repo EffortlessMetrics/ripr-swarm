@@ -172,6 +172,11 @@ where
 /// this evaluates `test = true` and empty Boolean combinators. Feature,
 /// target and custom atoms stay unknown; no host configuration is guessed.
 pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool> {
+    attribute_build_availability(attr_text, true)
+}
+
+/// Availability with the test atom fixed and target, feature and custom atoms unknown.
+pub(crate) fn attribute_build_availability(attr_text: &str, test: bool) -> Option<bool> {
     let tokens: Vec<_> = positioned_tokens(attr_text)?
         .into_iter()
         .map(|positioned| positioned.token)
@@ -192,7 +197,7 @@ pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool>
         ] => body,
         _ => return None,
     };
-    availability_attribute(body, 0).ok().flatten()
+    availability_attribute(body, 0, test).ok().flatten()
 }
 
 /// Whether the attribute is an outer `#[cfg(<predicate>)]` that no build
@@ -695,7 +700,7 @@ fn preservation_string_value(literal: &str) -> Option<String> {
     string.value().ok().map(|value| value.into_owned())
 }
 
-fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>, ()> {
+fn availability_attribute(tokens: &[Token], depth: usize, test: bool) -> Result<Option<bool>, ()> {
     if depth > MAX_PREDICATE_NESTING || !body_is_balanced(tokens) {
         return Err(());
     }
@@ -709,7 +714,7 @@ fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>
             Token::Punct('('),
             inner @ ..,
             Token::Punct(')'),
-        ] if name == "cfg" => availability_predicate(inner, depth + 1),
+        ] if name == "cfg" => availability_predicate_with(inner, depth + 1, Some(test)),
         [
             Token::Word(name),
             Token::Punct('('),
@@ -723,10 +728,10 @@ fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>
             if introduced.is_empty() {
                 return Err(());
             }
-            let condition = availability_predicate(condition, depth + 1)?;
+            let condition = availability_predicate_with(condition, depth + 1, Some(test))?;
             let introduced = introduced
                 .iter()
-                .map(|part| availability_attribute(part, depth + 1))
+                .map(|part| availability_attribute(part, depth + 1, test))
                 .collect::<Result<Vec<_>, _>>()?;
             let introduced = availability_all(&introduced);
             Ok(match condition {
@@ -746,8 +751,7 @@ fn availability_predicate(tokens: &[Token], depth: usize) -> Result<Option<bool>
     availability_predicate_with(tokens, depth, Some(true))
 }
 
-/// `availability_predicate` with the value of the `test` atom given: a test
-/// build fixes it to `Some(true)`; `None` asks about every build at once.
+/// Evaluate a cfg predicate with the chosen test flag, or across every build.
 fn availability_predicate_with(
     tokens: &[Token],
     depth: usize,
