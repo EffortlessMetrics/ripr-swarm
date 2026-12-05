@@ -67,6 +67,7 @@
   ],
   "report_digest_exemptions": [],
   "report_digest_required": [
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-cfg-disabled-arm.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-and-false.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-observed.json",
@@ -24826,6 +24827,30 @@
         {
           "type": "expected_class",
           "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_cfg_disabled_arm_takes_no_input",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-cfg-disabled-arm.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/cfg-disabled-arm",
+      "vector": "repo_seam_in_a_cfg_stripped_match_arm_is_never_activated_by_the_input_the_live_arm_takes",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::cmp_pre",
+          "expression": "return Ordering::Less",
+          "grip_class": "activation_unknown",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::cmp_pre",
+          "expression": "return Ordering::Greater",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
         }
       ]
     }

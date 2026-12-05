@@ -866,7 +866,10 @@ pub(crate) struct CachedSeamLimitInfo {
 /// in repo seam grip (#16469).
 /// `1.240`: the both-versions fold reads integer casts and record-parameter
 /// fields, so an asserted input at which they agree withholds credit (#14840).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.240";
+/// `1.241`: a seam takes only the match arm its column sits in, and the
+/// emptiness arm reading skips `#[cfg(any())]` arms and reads nothing past
+/// an unsettled `cfg` (#16945).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.241";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1137,7 +1140,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.240";
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.243";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1410,7 +1414,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.243";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only

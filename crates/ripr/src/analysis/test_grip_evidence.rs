@@ -3695,9 +3695,15 @@ fn weaken_seam_in_unselected_arm(
     ) {
         return;
     }
+    // The seam's own column tells apart arms that share its line (#16945).
+    let column = seam
+        .span()
+        .filter(|span| span.start_line == seam.display_line())
+        .map(|span| span.start_column);
     if super::classify::repo_seam_enclosing_arms_selected(
         seam.file(),
         seam.display_line(),
+        column,
         owner,
         related,
         context.index,
