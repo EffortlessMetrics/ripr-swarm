@@ -72,6 +72,10 @@ pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
     workflow_admission::record_publication_start(args)
 }
 
+pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
+    workflow_admission::publish_github(args)
+}
+
 #[derive(Clone)]
 struct RecordInputs {
     locator: Locator,
