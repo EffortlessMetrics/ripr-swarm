@@ -511,6 +511,8 @@ counted in one warning per reason, so a large diff cannot flood `warnings`:
   "limits": { "requested": 3, "returned": 0, "default": 3, "hard_cap": 10,
               "cap_omitted_seams": 0, "omitted_by_policy": 2, "static_limited_omitted_seams": 0 },
   "top_seams": [],
+  "next": { "inspect_packet": null, "before_snapshot_command": null,
+            "after_snapshot_command": null, "verify_after_edit": null },
   "warnings": [
     "1 matching seam was hidden because configured severity is off",
     "1 matching seam was hidden by a reasoned suppression"
