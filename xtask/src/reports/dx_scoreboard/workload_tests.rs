@@ -395,3 +395,110 @@ fn repository_identity_accepts_git_remote_and_local_forms() -> Result<(), String
     }
     Ok(())
 }
+
+/// Replay each retained sample in isolation. A zero delta on the same bytes
+/// is an identity control and requires no corpus processes.
+#[test]
+fn retained_hosted_samples_pair_only_on_their_workload_and_runner() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let baseline = read_json(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../metrics/dx-scoreboard/baseline.json"),
+    )?;
+    let runner = baseline["runner_class"]
+        .as_str()
+        .ok_or("missing runner class")?;
+    for metric_id in [
+        WARM,
+        "speed.cold_pilot_ms",
+        "speed.cold_pilot_peak_rss_mb",
+        "speed.warm_check_peak_rss_mb",
+        "trust.self_contradictions",
+    ] {
+        let def = config
+            .metric
+            .iter()
+            .find(|def| def.id == metric_id)
+            .ok_or("missing configured metric")?;
+        let row = metric(&baseline, metric_id)?;
+        let samples = row["samples"]
+            .as_array()
+            .ok_or("missing retained samples")?;
+        for id in ["serde", "ripgrep", "regex", "ripr-swarm"] {
+            let entry = config
+                .corpus
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or("missing configured pin")?;
+            let sample = samples
+                .iter()
+                .find(|sample| sample["repo"] == id)
+                .ok_or("missing retained sample")?;
+            let mut current = row.clone();
+            current["samples"] = json!([sample]);
+            let mut ctx = context(runner);
+            ctx.corpus = vec![measure::measured_corpus_entry(
+                entry,
+                entry.base_sha.as_deref().unwrap_or("HEAD~1"),
+            )];
+            let replay =
+                |ctx: &RunContext| compare_with_baseline(def, &current, ctx, Some(&baseline));
+            let same = replay(&ctx);
+            assert_eq!(same["comparable"], true, "{id}: {same}");
+            let value = sample["value"].as_f64().ok_or("missing retained value")?;
+            assert_eq!(same["value"].as_f64(), Some(value), "{id} {metric_id}");
+            assert_eq!(same["delta"], 0.0, "{id}");
+            if metric_id.starts_with("speed.") {
+                ctx.runner_class = "different-runner".to_string();
+                let other_runner = replay(&ctx);
+                assert_eq!(other_runner["comparable"], false);
+                assert!(
+                    other_runner["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("runner class differs"))
+                );
+                assert!(other_runner["delta"].is_null());
+                ctx.runner_class = runner.to_string();
+            }
+            ctx.corpus[0]["base"] = json!(OTHER_SHA);
+            let other_base = replay(&ctx);
+            assert_eq!(other_base["comparable"], false);
+            assert_eq!(
+                other_base["uncompared_repos"],
+                json!([{"repo":id,"reason":"workload differs: base"}])
+            );
+            assert!(other_base["delta"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn committed_corpus_admission_rejects_missing_and_different_bases() -> Result<(), String> {
+    let config = parse_config(MINIMAL)?;
+    let entry = config.corpus.first().ok_or("missing pin")?;
+    let measured = measure::measured_corpus_entry(entry, "HEAD~1");
+    let mut baseline = json!({
+        "metrics": [{"source": "measured", "per_repo": true, "samples": [{"repo": entry.id, "value": 1.0}]}],
+        "corpus": [measured]
+    });
+    workloads::check_committed_corpus(&baseline, &config)?;
+    baseline["corpus"][0]["base"] = json!(OTHER_SHA);
+    assert!(
+        workloads::check_committed_corpus(&baseline, &config)
+            .is_err_and(|err| err.contains("differs"))
+    );
+    baseline["corpus"][0]
+        .as_object_mut()
+        .ok_or("missing entry")?
+        .remove("base");
+    assert!(
+        workloads::check_committed_corpus(&baseline, &config)
+            .is_err_and(|err| err.contains("missing or invalid `base`"))
+    );
+    baseline["corpus"] = json!([]);
+    assert!(
+        workloads::check_committed_corpus(&baseline, &config)
+            .is_err_and(|err| err.contains("identity is missing for this repository"))
+    );
+    Ok(())
+}
