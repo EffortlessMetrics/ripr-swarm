@@ -35,6 +35,11 @@ impl Repo {
     /// A repository whose base commit holds `files` plus the nested Python
     /// project; `py/pkg/price.py` changes `>` to `>=` on the head commit.
     fn nested_python(files: &[(&str, &str)]) -> Result<Self, String> {
+        Self::nested_python_in("", files)
+    }
+
+    /// [`Repo::nested_python`] with the project under `<prefix>py/`.
+    fn nested_python_in(prefix: &str, files: &[(&str, &str)]) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-first-pr-nested-{}-{}",
@@ -44,20 +49,27 @@ impl Repo {
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let repo = Self(root);
         repo.write(".gitignore", "/target/\n/out/\n")?;
-        repo.write("py/pyproject.toml", PYPROJECT)?;
-        repo.write("py/pkg/__init__.py", "")?;
-        repo.write("py/pkg/price.py", PRICE_OLD)?;
-        repo.write("py/tests/test_price.py", TEST_PRICE)?;
+        repo.write(&format!("{prefix}py/pyproject.toml"), PYPROJECT)?;
+        repo.write(&format!("{prefix}py/pkg/__init__.py"), "")?;
+        repo.write(&format!("{prefix}py/pkg/price.py"), PRICE_OLD)?;
+        repo.write(&format!("{prefix}py/tests/test_price.py"), TEST_PRICE)?;
         for (path, text) in files {
             repo.write(path, text)?;
         }
-        repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
+        repo.git(&[
+            "-c",
+            "init.templateDir=",
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "-q",
+        ])?;
         repo.git(&["config", "user.email", "t@example.com"])?;
         repo.git(&["config", "user.name", "t"])?;
         repo.git(&["config", "commit.gpgSign", "false"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "base"])?;
-        repo.write("py/pkg/price.py", PRICE_NEW)?;
+        repo.write(&format!("{prefix}py/pkg/price.py"), PRICE_NEW)?;
         repo.git(&["commit", "-qam", "change"])?;
         Ok(repo)
     }
@@ -86,10 +98,6 @@ impl Repo {
         }
     }
 
-    fn root(&self) -> String {
-        self.0.display().to_string()
-    }
-
     fn ripr(&self, args: &[&str]) -> Result<Output, String> {
         Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
@@ -101,7 +109,12 @@ impl Repo {
     /// `ripr check` JSON against the base commit, written to `check.json`,
     /// after asserting it found the one changed Python predicate.
     fn check_output(&self) -> Result<PathBuf, String> {
-        let root = self.root();
+        self.check_output_at(&self.0)
+    }
+
+    /// [`Repo::check_output`] with `--root` set to `root`.
+    fn check_output_at(&self, root: &Path) -> Result<PathBuf, String> {
+        let root = root.display().to_string();
         let output = self.ripr(&[
             "check", "--root", &root, "--base", "HEAD~1", "--format", "json",
         ])?;
@@ -124,7 +137,12 @@ impl Repo {
 
     /// `ripr first-pr` with `extra` arguments; returns its start-here JSON.
     fn first_pr(&self, extra: &[&str]) -> Result<(Value, String), String> {
-        let root = self.root();
+        self.first_pr_at(&self.0, extra)
+    }
+
+    /// [`Repo::first_pr`] with `--root` set to `root`.
+    fn first_pr_at(&self, root: &Path, extra: &[&str]) -> Result<(Value, String), String> {
+        let root = root.display().to_string();
         let out_dir = self.0.join("out").join("first-pr");
         let out_dir = out_dir.display().to_string();
         let mut args = vec![
@@ -260,7 +278,14 @@ fn a_tooling_only_pyproject_below_an_enabled_root_is_not_a_project() -> Result<(
     repo.write("ripr.toml", PYTHON_CONFIG)?;
     repo.write("tools/pyproject.toml", "[tool.ruff]\nline-length = 100\n")?;
     repo.write("README.md", "one\n")?;
-    repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
+    repo.git(&[
+        "-c",
+        "init.templateDir=",
+        "-c",
+        "init.defaultBranch=main",
+        "init",
+        "-q",
+    ])?;
     repo.git(&["config", "user.email", "t@example.com"])?;
     repo.git(&["config", "user.name", "t"])?;
     repo.git(&["config", "commit.gpgSign", "false"])?;
@@ -281,57 +306,15 @@ fn a_tooling_only_pyproject_below_an_enabled_root_is_not_a_project() -> Result<(
 }
 
 #[test]
-fn an_inherited_ancestor_config_does_not_admit_a_member_root() -> Result<(), String> {
-    // The repository root's `ripr.toml` enables Python; first-pr is pointed
-    // at `app/`, which holds the nested project but no config of its own.
-    // The ancestor's declaration is about the ancestor, so `app/` is not
-    // admitted as a Python project root.
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "ripr-first-pr-inherited-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let repo = Repo(root);
-    repo.write(".gitignore", "/target/\n/out/\n")?;
-    repo.write("ripr.toml", PYTHON_CONFIG)?;
-    repo.write("app/py/pyproject.toml", PYPROJECT)?;
-    repo.write("app/py/pkg/__init__.py", "")?;
-    repo.write("app/py/pkg/price.py", PRICE_OLD)?;
-    repo.write("app/py/tests/test_price.py", TEST_PRICE)?;
-    repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
-    repo.git(&["config", "user.email", "t@example.com"])?;
-    repo.git(&["config", "user.name", "t"])?;
-    repo.git(&["config", "commit.gpgSign", "false"])?;
-    repo.git(&["add", "-A"])?;
-    repo.git(&["commit", "-qm", "base"])?;
-    repo.write("app/py/pkg/price.py", PRICE_NEW)?;
-    repo.git(&["commit", "-qam", "change"])?;
-    let member = repo.0.join("app").display().to_string();
-    let out_dir = repo.0.join("out").join("first-pr").display().to_string();
-    let output = repo.ripr(&[
-        "first-pr",
-        "--root",
-        &member,
-        "--base",
-        "HEAD~1",
-        "--head",
-        "HEAD",
-        "--out-dir",
-        &out_dir,
-    ])?;
-    let screen = text(&output);
-    let json = std::fs::read_to_string(Path::new(&out_dir).join("start-here.json"))
-        .map_err(|e| format!("start-here.json: {e}\n{screen}"))?;
-    let packet: Value = serde_json::from_str(&json).map_err(|e| format!("{e}\n{json}"))?;
-    if packet["selected"]["state"] != "wrong_root"
-        || preflight_status(&packet, "python_project").is_some()
-    {
-        return Err(format!(
-            "an inherited ancestor config must not admit the member root:\n{screen}\n{:#}",
-            packet["preflight"]
-        ));
-    }
-    Ok(())
+fn an_inherited_ancestor_config_admits_a_member_root_as_check_does() -> Result<(), String> {
+    // The repository root's `ripr.toml` enables Python; both commands are
+    // pointed at `app/`, which holds the nested project but no config of its
+    // own. `ripr check --root app` resolves the inherited config and analyzes
+    // the project, so first-pr must admit the same root on the same evidence.
+    let repo = Repo::nested_python_in("app/", &[("ripr.toml", PYTHON_CONFIG)])?;
+    let member = repo.0.join("app");
+    let check = repo.check_output_at(&member)?;
+    let check = check.display().to_string();
+    let (packet, screen) = repo.first_pr_at(&member, &["--check-output", &check])?;
+    assert_top_gap(&packet, &screen)
 }

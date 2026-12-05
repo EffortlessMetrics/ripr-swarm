@@ -3321,10 +3321,10 @@ pub(super) enum PreviewProject {
     Python,
     /// TypeScript or JavaScript project markers at the root.
     TypeScript,
-    /// The root's own `ripr.toml` enables Python and Python source sits
+    /// The `ripr.toml` resolved for the root enables Python and Python source sits
     /// below the root (a nested `py/pyproject.toml` monorepo layout).
     ConfiguredPython,
-    /// The root's own `ripr.toml` enables TypeScript and TypeScript or
+    /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
     /// JavaScript source sits below the root.
     ConfiguredTypeScript,
 }
@@ -3342,17 +3342,14 @@ pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
     configured_nested_preview_project(root)
 }
 
-/// A nested project counts only when the root itself declares the language:
-/// `ripr check` analyzes a nested project because the root's `ripr.toml`
-/// enables its language, so first-pr admits the root on the same evidence.
-/// Marker presence below the root is not enough on its own: a tooling-only
-/// `tools/pyproject.toml` is not a project `ripr check` reads. An inherited
-/// ancestor `ripr.toml` does not count either, because it declares that
-/// ancestor, not this root.
+/// A nested project counts only when the configuration `ripr check` resolves
+/// for this root explicitly enables its language: the root's own `ripr.toml`
+/// or one inherited from an ancestor inside the repository. `ripr check`
+/// analyzes the nested project on exactly that evidence, so first-pr admits
+/// the root on the same evidence. Marker presence below the root is not
+/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
+/// `ripr check` reads, and source of that language must sit below the root.
 fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
-    if !root.join(crate::config::CONFIG_FILE_NAME).is_file() {
-        return None;
-    }
     let config = crate::config::load_for_root(root).ok()?;
     if !crate::config::languages_enabled_is_explicit(&config) {
         return None;
