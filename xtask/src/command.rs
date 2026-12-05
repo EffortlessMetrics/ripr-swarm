@@ -221,6 +221,7 @@ pub(crate) enum XtaskCommand {
     Package,
     PublishDryRun(Vec<String>),
     PublishPrecheck(Vec<String>),
+    PublishStageVerify(Vec<String>),
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -482,6 +483,7 @@ impl XtaskCommand {
             "package" => Self::Package,
             "publish-dry-run" => Self::PublishDryRun(rest),
             "publish-precheck" => Self::PublishPrecheck(rest),
+            "publish-stage-verify" => Self::PublishStageVerify(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -880,6 +882,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "package",
         "publish-dry-run",
         "publish-precheck",
+        "publish-stage-verify",
         "issue-intake --issue <number>",
         "work portfolio [--captured <dir>] [--json]",
         "work candidates [--captured <dir>] [--campaign <id>] [--surface <id>] [--limit <n>] [--json]",
@@ -3075,6 +3078,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Refuses to proceed unless a fresh registry-mode ripr package from the retained stage matches the rehearsal receipt's ripr_sha256.",
+        ),
+        command_entry(
+            "publish-stage-verify",
+            "non_mutating_check",
+            "none",
+            false,
+            false,
+            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
         ),
         command_entry(
             "issue-intake --issue <number>",

@@ -1974,10 +1974,29 @@ pub(crate) struct RepoSeamCacheKey {
     pub(crate) toolchain_hash: String,
     /// Encodes the effective seam limit: `"unlimited"` when the operator
     /// set `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` (unbounded opt-out), or
-    /// `"limit_N"` for any positive limit (default or configured).
-    /// Different limits produce different filenames, so a capped cache
-    /// entry is never served for an unbounded run and vice-versa.
+    /// `"limit_N"` for a positive built-in default, or `"limit_N_configured"`
+    /// for an explicit `RIPR_REPO_EXPOSURE_SEAM_LIMIT`. Different limits produce
+    /// different filenames, so a capped cache entry is never served for an
+    /// unbounded run and vice-versa; the source is bound too, because a
+    /// default cut may be widened for repair (`repair_widens_cut`) while an
+    /// explicit cut of the same count never is (#1887).
     pub(crate) seam_limit_key: String,
+}
+
+/// The cache-key segment for an effective seam limit. An explicit limit equal
+/// to the built-in default must not share entries with it: the scoped
+/// inventory stores a default cut within the repair ceiling as complete, and
+/// replaying that verdict under an explicit cut would hide the operator's
+/// limit (#1887). An invalid override (#4529) gets its own key.
+pub(crate) fn seam_limit_key_for(
+    limit: Result<Option<(usize, SeamLimitSource)>, String>,
+) -> String {
+    match limit {
+        Ok(None) => "unlimited".to_string(),
+        Ok(Some((n, SeamLimitSource::Default))) => format!("limit_{n}"),
+        Ok(Some((n, SeamLimitSource::Configured))) => format!("limit_{n}_configured"),
+        Err(_) => "invalid".to_string(),
+    }
 }
 
 const CARGO_INPUT_IDENTITY_UNAVAILABLE: &str = "cargo_configuration_identity_unavailable";
@@ -2278,11 +2297,7 @@ impl WorkspaceKeyContext<'_> {
         // An invalid override (#4529) gets its own key, so it can never
         // read a cached unbounded run; the inventory refuses it before any
         // store.
-        let seam_limit_key = match repo_exposure_seam_limit() {
-            Ok(None) => "unlimited".to_string(),
-            Ok(Some((n, _))) => format!("limit_{n}"),
-            Err(_) => "invalid".to_string(),
-        };
+        let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
         let workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
         // Rule 7a is initially limited to a standalone owning package. A fresh

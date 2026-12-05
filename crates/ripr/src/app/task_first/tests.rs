@@ -256,6 +256,7 @@ fn refusal_codes_are_unique_documented_and_render_one_line() -> Result<(), Strin
 }
 
 use super::*;
+use crate::analysis::REPAIR_SEAM_CEILING;
 
 /// A default-cap cut within the ceiling reruns at its exact total; an
 /// explicit limit, a repository past the ceiling and a complete inventory

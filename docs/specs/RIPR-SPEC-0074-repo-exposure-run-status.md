@@ -100,9 +100,12 @@ A truncated cached result must never later report `run_status: "complete"`.
 This is enforced by:
 
 1. **Seam-limit key in the cache key**: `RepoSeamCacheKey` includes a
-   `seam_limit_key` field (`"limit_10000"`, `"limit_N"`, or
-   `"unlimited"`). Capped and unbounded runs write to separate cache
-   files and never share a hit.
+   `seam_limit_key` field (`"limit_10000"` or `"limit_N"` for the
+   built-in default, `"limit_N_configured"` for an explicit
+   `RIPR_REPO_EXPOSURE_SEAM_LIMIT`, or `"unlimited"`). Capped and
+   unbounded runs write to separate cache files and never share a hit,
+   and an explicit limit never reuses a default-limit entry of the same
+   count, whose cut repair may widen (#1887).
 2. **`seam_limit_info` stored in the cache envelope**: `CacheEnvelope`
    and `ShardedCacheManifest` carry `seam_limit_info:
    Option<CachedSeamLimitInfo>`. On a warm hit, the stored

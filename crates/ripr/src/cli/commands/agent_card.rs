@@ -448,8 +448,8 @@ pub(crate) fn agent_card_prose_lines(
                 lines.push(format!("  next action: {} ({})", action.display, action.command_id));
             }
             None => lines.push(format!(
-                "  next action: none (instruction {} with repair_ready={} exposes no bounded route; inspect the detail references below)",
-                wire_name(&card.instruction.state),
+                "  next action: none (instruction: {}; repair_ready={}; no bounded route; inspect the detail references below)",
+                instruction_state_words(card.instruction.state),
                 card.readiness.repair_ready
             )),
         },
@@ -542,8 +542,10 @@ pub(crate) fn agent_card_prose_lines(
 /// must choose its wording.
 fn snapshot_currentness_words(value: RepairCardSnapshotCurrentness) -> &'static str {
     match value {
-        RepairCardSnapshotCurrentness::Current => "committed HEAD",
-        RepairCardSnapshotCurrentness::AcceptedDirtyDraft => "your uncommitted working tree",
+        RepairCardSnapshotCurrentness::Current => "this seam's files match committed HEAD",
+        RepairCardSnapshotCurrentness::AcceptedDirtyDraft => {
+            "uncommitted changes in this seam's files"
+        }
     }
 }
 

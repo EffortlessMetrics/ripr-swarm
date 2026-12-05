@@ -805,14 +805,29 @@ pub(super) fn is_boundary_value_discriminator(item: &str) -> bool {
     crate::analysis::repair_route::is_boundary_value_discriminator_evidence(item)
 }
 
+/// Weak-oracle wording for a related test whose assertion does not compare the
+/// owner call's own value (#15071): the value is replaced, aliased, projected
+/// or discarded before the comparison, so rewriting the same assertion form
+/// would not change what ripr can see.
+const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ.";
+
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
 pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
     let test = crate::analysis::repair_route::boundary_observed_weak_oracle_test(entry)?;
+    // #15071: when the discriminate stage is weak because the owner's value
+    // is replaced, aliased or reduced before the comparison, the generic
+    // "write an exact-value assertion" advice repeats an assertion the test
+    // may already have. Name the actual gap through the same owner.
+    let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
+        OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
+    } else {
+        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
+    };
     Some(format!(
         "{} Related test: {}:{} {}",
-        crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP,
+        step,
         crate::analysis::stable_path_text(&test.file),
         test.line,
         test.test_name
@@ -961,10 +976,6 @@ fn order_no_eligible_reasons(
 /// the same actionable recovery. The cap is an environment variable, not a flag.
 pub(crate) const WIDEN_SEAM_BUDGET: &str = "rerun with a wider gap budget (set RIPR_REPO_EXPOSURE_SEAM_LIMIT to a larger count, or 0 to remove the cap)";
 
-/// Largest repository a repair start widens the built-in seam cap to cover.
-/// Past it the refusal stands, so the cap still bounds pathological monorepos.
-const REPAIR_SEAM_CEILING: usize = 2 * crate::analysis::DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
-
 /// Discover the bounded repair inventory and choose its final prefix before
 /// classifying seams. CLI, agent status and MCP share this completeness gate.
 pub(crate) fn inventory_for_repair(
@@ -977,18 +988,21 @@ pub(crate) fn inventory_for_repair(
     ),
     String,
 > {
-    let report = crate::analysis::inventory_repair_seams_report(root, config, REPAIR_SEAM_CEILING)?;
+    let report = crate::analysis::inventory_repair_seams_report(
+        root,
+        config,
+        crate::analysis::REPAIR_SEAM_CEILING,
+    )?;
     report.require_complete_evidence("seam inventory")?;
     Ok((report.classified, report.limit_info))
 }
 
 /// The total a repair resolver can cover, or `None` when the cut stands: only
-/// a built-in default cut of a repository within [`REPAIR_SEAM_CEILING`]
+/// a built-in default cut of a repository within
+/// [`crate::analysis::REPAIR_SEAM_CEILING`]
 /// widens, to its exact total. An explicit limit is the operator's choice.
 pub(crate) fn repair_widened_cap(info: &crate::analysis::SeamLimitInfo) -> Option<usize> {
-    (info.is_truncated()
-        && info.source == crate::analysis::SeamLimitSource::Default
-        && info.total <= REPAIR_SEAM_CEILING)
+    (info.is_truncated() && crate::analysis::repair_widens_cut(&info.source, info.total))
         .then_some(info.total)
 }
 
@@ -3514,7 +3528,8 @@ fn repair_route_lookup(
         // gap; its start is the gap-bound packet route above, so "no seam" is
         // the wrong reason. Name the packet state when a plain blocker is
         // known (unresolved expected value, moved assertion selection); other
-        // causes keep the existing line until their wording is owned.
+        // causes fall back to the preview authority's own reason (#16326), so
+        // the line never says "no gap ID" for a finding that carries one.
         if let Some(language) = finding.language.filter(|language| {
             matches!(
                 language,
@@ -3522,10 +3537,18 @@ fn repair_route_lookup(
             )
         }) && let Some(reason) =
             crate::output::typescript_packet_projection::typescript_advisory_blocker(finding)
+                .or_else(|| {
+                    crate::output::typescript_packet_projection::typescript_not_actionable_reason(
+                        finding,
+                    )
+                })
         {
+            // The reason is the classifier's internal wording ("probe
+            // evidence"); the refusal prints in default human text, so it
+            // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
-                reason,
+                reason: crate::output::human::plain_internal_wording(&reason),
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);

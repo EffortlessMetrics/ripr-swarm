@@ -5533,3 +5533,18 @@ fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result
     ignore_remove_dir_all(&dir);
     Ok(())
 }
+
+/// An explicit seam limit equal to the built-in default must not share cache
+/// entries with it: a default cut within the repair ceiling is stored as
+/// complete by the scoped inventory, and an explicit cut of the same count
+/// never widens (#1887).
+#[test]
+fn seam_limit_key_binds_the_limit_source() {
+    let default_key = seam_limit_key_for(Ok(Some((10_000, SeamLimitSource::Default))));
+    let configured_key = seam_limit_key_for(Ok(Some((10_000, SeamLimitSource::Configured))));
+    assert_eq!(default_key, "limit_10000");
+    assert_eq!(configured_key, "limit_10000_configured");
+    assert_ne!(default_key, configured_key);
+    assert_eq!(seam_limit_key_for(Ok(None)), "unlimited");
+    assert_eq!(seam_limit_key_for(Err("bad".to_string())), "invalid");
+}

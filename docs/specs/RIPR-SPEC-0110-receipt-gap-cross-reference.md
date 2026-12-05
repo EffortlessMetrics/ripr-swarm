@@ -72,6 +72,17 @@ against the live gap set and classified:
 | `orphan_receipt` | `canonical_gap_id` NOT in the live gap set (gap disappeared / never existed). | non-zero |
 | `receipt_gap_mismatch` | `canonical_gap_id` found but dedupe fingerprint differs (gap moved / changed identity). | non-zero |
 
+### Failure advice (#16511)
+
+A failed cross-reference names a step that resolves that state and the ids it
+compared. It never prescribes rewriting the receipt under its own id or passing
+`--gap`, which reproduce the same failure.
+
+| Result | Advice |
+|---|---|
+| `orphan_receipt` | Names the receipt's id; delete the stale receipt (no receipt is the `receipt_missing` state), or regenerate the ledger if the gap still exists. |
+| `receipt_gap_mismatch` | Names the receipt's id and the ledger fingerprint. When a receipt under the fingerprint would pass against the same ledger, names `ripr receipt write --gap <fingerprint>`; otherwise says no rewrite can pass and names regenerating the ledger or deleting the receipt. |
+
 ### Fail-closed honesty rule
 
 When `--ledger` is **ABSENT**, the cross-reference result is
@@ -152,7 +163,7 @@ unchanged.
 
 ```
 receipt at /tmp/r/receipt.json is structurally valid; cross_reference: orphan_receipt (the receipt names a gap this ledger does not list)
-ripr: receipt cross-reference failed: orphan_receipt
+ripr: receipt cross-reference failed: orphan_receipt; no gap in this ledger has id `gap:missing`, and rewriting the receipt under that id fails the same way; if the gap was fixed or removed, delete the stale receipt `/tmp/r/receipt.json` (no receipt is the `receipt_missing` state); if the gap still exists, regenerate the ledger with `ripr reports gap-ledger` and check again
 ```
 
 Exit code: non-zero.
@@ -203,6 +214,10 @@ Exit code: 0.
 | `receipt_check_cross_reference_not_available_when_ledger_absent` | Controls §2, Behavior (fail-closed honesty rule) |
 | `receipt_check_ok_when_gap_present` | Controls §3, Behavior (receipt_ok row) |
 | `receipt_check_orphan_exits_nonzero` | Controls §4, Acceptance §7 |
+| `failure_advice_is_state_specific` | Behavior (failure advice, #16511) |
+| `mismatch_advice_names_the_ledger_id_and_the_rewrite_passes` | Behavior (failure advice: followed rewrite passes) |
+| `mismatch_advice_does_not_offer_a_rewrite_that_cannot_pass` | Behavior (failure advice: no unpassable rewrite) |
+| `orphan_advice_names_the_id_and_the_delete_exit` | Behavior (failure advice: delete exit) |
 | `ledger_summary_does_not_emit_fabricated_receipt_state_counts` | #1130 alignment |
 
 ## Implementation Mapping
