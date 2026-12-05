@@ -130,6 +130,58 @@ pub(super) fn module_object_rebind_limit(
         })
 }
 
+/// Without an independently credited oracle, an exact response read can
+/// leave the handler's return-to-body mapping unresolved (a call, model,
+/// or returned local). Do not attribute an assertion on a different request.
+pub(super) fn route_body_limit(
+    owner: &PythonOwner,
+    source: Option<&str>,
+    line: &str,
+    related: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if owner.route_paths.is_empty() || owner.route_returns_body || owner.route_dispatch_ambiguous {
+        return None;
+    }
+    // Only a changed return or the binding it returns is in this limit's scope.
+    let returned = line.trim().strip_prefix("return ");
+    if returned.is_none() {
+        let (name, _) = split_python_assignment(line)?;
+        let returns_name = source?
+            .lines()
+            .skip(owner.start_line)
+            .take(owner.end_line.saturating_sub(owner.start_line))
+            .any(|line| {
+                line.trim()
+                    .strip_prefix("return ")
+                    .is_some_and(|expr| expr.trim() == name)
+            });
+        if !returns_name {
+            return None;
+        }
+    } else if returned.is_some_and(|value| value.trim_start().starts_with('{')) {
+        return None;
+    }
+    let observes_response = related
+        .iter()
+        .filter(|candidate| candidate.relation == PythonRelationKind::ApiClientRouteCall)
+        .any(|candidate| {
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.oracle_kind == crate::domain::OracleKind::ExactValue
+                    && !assertion.helper_origin.is_helper()
+                    && super::sink_alignment::asserts_literal_response(
+                        &assertion.text,
+                        candidate.test,
+                        owner,
+                    )
+            })
+        });
+    observes_response.then(|| PythonStaticLimit {
+        kind: StaticLimitKind::UnsupportedSyntax,
+        evidence: "static_limit unsupported_syntax: route response body mapping unresolved".into(),
+        missing: format!("The client asserts on the JSON response of `{}`. Static analysis cannot establish that the response serializes a single returned dict literal without transformation.", owner.qualified_name),
+    })
+}
+
 /// `focus` is the one the finding's rows are selected with (#5572): only the
 /// assertion a row selects can suppress a test-side limit, so a strong
 /// sibling-field or other-family assertion never hides one.

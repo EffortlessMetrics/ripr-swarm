@@ -512,6 +512,77 @@ fn a_collected_doctest_the_evaluator_cannot_run_abstains() -> Result<(), String>
 }
 
 #[test]
+fn inline_route_assertion_must_observe_the_asserted_request() -> Result<(), String> {
+    for (oracle, exposed) in [
+        (r#"client.get("/price").json()["total"] == 190"#, true),
+        (
+            r#"client.get("/price").json() == {"count": 3, "total": 195}"#,
+            true,
+        ),
+        (r#"client.get("/control").json()["total"] == 190"#, false),
+        (r#"client.post("/price").json()["total"] == 190"#, false),
+        (r#"client.get("/price").json()["count"] == 3"#, false),
+        (
+            r#"client.get("/price").json() == {"detail": "missing"}"#,
+            false,
+        ),
+        (r#"client.get("/price").json() == {"total": 190}"#, false),
+        (r#"client.get("/price").json() is not None"#, false),
+        (r#"client.get("/price").status_code == 200"#, false),
+        (r#"client.get("/price").json()"#, false),
+    ] {
+        let test = format!(
+            "{CLIENT_IMPORTS}def test_price():\n    client = TestClient(app)\n    client.get(\"/price\")\n    assert {oracle}\n"
+        );
+        let finding = check_style(oracle, &[("src/app.py", PRICE_APP)], PRICE_EDIT, &test)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{oracle}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_route_response_names_unresolved_return_mapping() -> Result<(), String> {
+    let test = format!(
+        "{CLIENT_IMPORTS}def test_price():\n    client = TestClient(app)\n    assert client.get(\"/price\").json() == {{\"total\": 190}}\n"
+    );
+    for (old, new, body) in [
+        (
+            "    return dict(total=190)",
+            "    return dict(total=195)",
+            "    return dict(total=190)",
+        ),
+        (
+            "    return Price(total=190)",
+            "    return Price(total=195)",
+            "    return Price(total=190)",
+        ),
+        (
+            "    body = dict(total=190)",
+            "    body = dict(total=195)",
+            "    body = {}\n    body = dict(total=190)\n    return body",
+        ),
+    ] {
+        let app = PRICE_APP.replace("app = FastAPI()", "from pydantic import BaseModel\n\nclass Price(BaseModel):\n    total: int\n\napp = FastAPI()").replace(PRICE_EDIT.old, body);
+        let edit = Edit {
+            owner: PRICE_EDIT.owner,
+            old,
+            new,
+        };
+        let finding = check_style(old, &[(PRICE_EDIT.owner, &app)], edit, &test)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(crate::domain::StaticLimitKind::UnsupportedSyntax),
+            "{old}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_route_response_read_credits_only_the_changed_key_of_the_owners_route() -> Result<(), String> {
     // Each test calls the edited handler but does not pin the changed
     // `total` value of the owner's own route through one response, so none
