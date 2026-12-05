@@ -561,6 +561,9 @@ fn inventory_classified_seams_report_collect(
     // Refuse an invalid seam-limit override (#4529) before the cache lookup
     // and the index build, not after the work it was meant to bound.
     let limit_and_source = repo_exposure_seam_limit()?;
+    // A repair start never reads the compact family, so it skips deriving
+    // it even when an explicit seam limit drops the widening ceiling below.
+    let repair_start = repair_ceiling.is_some();
     let repair_ceiling = repair_ceiling.filter(|ceiling| {
         matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
     });
@@ -905,7 +908,7 @@ fn inventory_classified_seams_report_collect(
                 // A repair start never reads the compact family: only the
                 // `repo-exposure-summary-json` renderer does, and it derives
                 // the family on its own miss (#1887).
-                if !stored || repair_ceiling.is_some() {
+                if !stored || repair_start {
                     return Ok(());
                 }
 
