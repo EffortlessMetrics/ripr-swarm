@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add the `release-publication.yml` controller workflow for ripr#1646: eligibility runs the live route verifier, and one statically named environment job per reviewed route repeats admission under a release-identity concurrency group before its start record and single channel writer. It ships as a no-publication canary; policy tests bind it to the reviewed route table and refuse credentials, writes or the legacy uploader outside the gated steps.
