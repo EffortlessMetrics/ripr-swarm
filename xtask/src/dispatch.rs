@@ -377,6 +377,11 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             "publish-precheck",
             super::publish_rehearsal::precheck,
         ),
+        XtaskCommand::PublishStageVerify(args) => no_arg_command(
+            &args,
+            "publish-stage-verify",
+            super::publish_rehearsal::verify_retained_stage,
+        ),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),
         XtaskCommand::WorkCandidates(args) => super::work_portfolio::work_candidates_command(&args),

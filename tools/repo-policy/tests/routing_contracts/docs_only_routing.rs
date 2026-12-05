@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const WORKFLOW: &str = include_str!("../../../.github/workflows/routed-rust.yml");
+const WORKFLOW: &str = include_str!("../../../../.github/workflows/routed-rust.yml");
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -1950,7 +1950,7 @@ fn extension_queue_event_bindings_and_test_checkout_are_explicit() -> TestResult
         );
     }
     assert!(job("vscode-e2e")?.contains("      ref: ${{ github.sha }}\n"));
-    let reusable = include_str!("../../../.github/workflows/vscode-e2e.yml");
+    let reusable = include_str!("../../../../.github/workflows/vscode-e2e.yml");
     assert!(reusable.contains("          ref: ${{ inputs.ref || github.sha }}"));
     Ok(())
 }

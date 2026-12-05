@@ -22,6 +22,12 @@ pub(crate) struct ChangedDefault {
     pub(crate) index: usize,
     /// The parameter as written before its default (`wcag2`, `{ a, b }`).
     pub(crate) name: String,
+    /// #14817: every earlier parameter binds a plain identifier and has no
+    /// default or one whose evaluation completes, so binding the earlier
+    /// arguments cannot throw before this default is read. A destructured
+    /// earlier parameter (`function f({ a }, b = 2)` called as
+    /// `f(undefined)`) or a throwing earlier default (`a = boom()`) is not.
+    pub(crate) earlier_bindings_complete: bool,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
@@ -87,10 +93,33 @@ pub(crate) fn changed_default_parameter(
     {
         return None;
     }
+    let earlier_bindings_complete = new_params.params[..index].iter().all(|earlier| {
+        binds_plain_identifier(&earlier.binding)
+            && earlier
+                .default
+                .as_deref()
+                .is_none_or(default_evaluation_completes)
+    });
     Some(ChangedDefault {
         index,
         name: param.binding.clone(),
+        earlier_bindings_complete,
     })
+}
+
+/// Whether a parameter as written (`a`, `a?: number`, `a: T`) binds one
+/// plain identifier rather than a destructuring pattern.
+fn binds_plain_identifier(binding: &str) -> bool {
+    let name = binding
+        .split([':', '?', '='])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Whether a call argument is definitely not `undefined`, so a default at
@@ -189,6 +218,76 @@ fn balanced_span(masked: &str, open: char, close: char) -> Option<usize> {
         }
     }
     None
+}
+
+/// #14817: whether evaluating `argument` before the call starts can be
+/// read as completing, so an owner call that omits a later parameter does
+/// run the owner. Only shapes whose evaluation cannot throw or run code
+/// count: a literal, a plain identifier, a negated number, a function or
+/// arrow value, and an array or object literal built only from those. A
+/// call (`f(boom())`), member access, `new`, `await` or any other shape
+/// refuses. An identifier read in its temporal dead zone is not modelled.
+pub(crate) fn argument_evaluation_completes(argument: &str) -> bool {
+    let argument = argument.trim();
+    !argument.is_empty()
+        && !argument.starts_with("...")
+        && one_expression_is(argument, expression_evaluation_completes)
+}
+
+/// Whether an earlier parameter's default value evaluates without reading
+/// any binding: the shapes `argument_evaluation_completes` accepts minus
+/// identifiers, since `a = b` before `b`, `a = a` or an undeclared name
+/// throws a ReferenceError before the changed default is read (#17056
+/// review).
+fn default_evaluation_completes(default: &str) -> bool {
+    let default = default.trim();
+    !default.is_empty()
+        && one_expression_is(default, |expression| {
+            evaluation_completes(expression, false)
+        })
+}
+
+fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
+    evaluation_completes(expression, true)
+}
+
+fn evaluation_completes(expression: &Expression<'_>, identifiers: bool) -> bool {
+    use oxc_ast::ast::{ArrayExpressionElement, ObjectPropertyKind};
+    use oxc_syntax::operator::UnaryOperator;
+    match expression.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => true,
+        Expression::Identifier(_) => identifiers,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::UnaryExpression(unary) => {
+            unary.operator == UnaryOperator::UnaryNegation
+                && matches!(
+                    unary.argument.get_inner_expression(),
+                    Expression::NumericLiteral(_) | Expression::BigIntLiteral(_)
+                )
+        }
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            other => other
+                .as_expression()
+                .is_some_and(|value| evaluation_completes(value, identifiers)),
+        }),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !property.computed && evaluation_completes(&property.value, identifiers)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Whether the text parses as exactly one expression of the kind `accept`

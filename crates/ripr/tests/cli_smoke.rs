@@ -8312,7 +8312,7 @@ fn agent_card_hands_off_one_seam_as_the_default_repair_card()
         "--seam-id 67fc764ba37d77bd --json",
         // #5008/#9244: the human summary words the dirty-draft state for a
         // newcomer, not the `{:?}` debug or snake_case wire spelling.
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "  done when: the selected route closes the gap;",
     ] {
         assert!(
@@ -10377,7 +10377,7 @@ fn agent_repair_phases_materialize_snapshots_and_verify_json()
     let before_stderr = String::from_utf8_lossy(&before.stderr);
     assert!(
         before_stderr
-            .contains("add or strengthen one focused test (leave production code unchanged)"),
+            .contains("add one new focused test function to tests/pricing.rs (leave production code and existing tests unchanged)"),
         "before phase must name a test-only edit:\n{before_stderr}"
     );
     assert!(

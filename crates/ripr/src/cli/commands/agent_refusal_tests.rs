@@ -438,12 +438,14 @@ fn before_phase_refuses_dirty_production_premise_before_the_seam_inventory() -> 
     result
 }
 
-/// #11458: the gap-bound before phase refuses the same dirty premise
-/// before resolving the base or snapshotting the gap. On the pre-fix
-/// driver the snapshot/lookup path answers first (a stale-gap error here,
-/// never the premise text), so this fails there.
+/// #16958: the gap-bound before phase answers the gap lookup before the
+/// #11458 dirty-premise hold, so an id that can never start (here a stale
+/// gap) gets its own refusal on a dirty tree instead of a "commit your
+/// source changes" hold that a commit cannot satisfy. The hold for a gap
+/// that would start is pinned by
+/// `tests/python_unread_owner_result_field_repair_start.rs`.
 #[test]
-fn gap_before_phase_refuses_dirty_production_premise_before_the_snapshot() -> Result<(), String> {
+fn gap_before_phase_answers_a_stale_gap_before_the_dirty_premise_hold() -> Result<(), String> {
     let root = dirty_production_fixture("gap-before-preflight-dirty-premise")?;
     let result = gap_premise_exercise(&root);
     let _ = std::fs::remove_dir_all(&root);
@@ -465,10 +467,14 @@ fn gap_premise_exercise(root: &Path) -> Result<(), String> {
         &mut refusal,
         &identity,
     ) {
-        Err(error) => {
-            require_contains(&error, &["Uncommitted: src/lib.rs", "Nothing was started."])
-        }
-        Ok(()) => Err("a dirty production premise must refuse the gap start".to_string()),
+        Err(error) if error.contains("Uncommitted: src/lib.rs") => Err(format!(
+            "a stale gap must not be held for a commit that cannot start it: {error}"
+        )),
+        Err(error) => require_contains(
+            &error,
+            &["names no current", "No repair attempt was started."],
+        ),
+        Ok(()) => Err("a stale gap id must refuse the gap start".to_string()),
     }
 }
 

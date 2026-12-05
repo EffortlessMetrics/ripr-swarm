@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_preview_refusal_circle.rs|Command::new|2|cli-tests|#16326: runs git (isolated identity, no signing) to build a temp two-commit TypeScript fixture repository, then the built ripr binary (`check`, `agent repair`) against it to pin that the refusals and `ripr check` point at output the other prints. No shell, network, or user-repository mutation.
+crates/ripr/tests/typescript_preview_refusal_circle.rs|use std::process::Command|1|cli-tests|#16326: the import behind the git fixture setup and built ripr binary runs above.
