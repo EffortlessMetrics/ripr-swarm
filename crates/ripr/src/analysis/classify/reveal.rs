@@ -2764,11 +2764,16 @@ fn analyze_related_assertions(
     // changes, when the owner declares and builds that record. A read of the
     // owner's record through this field carries the identity a
     // `field_construction` probe's read of it carries; with two or more
-    // changed fields no one field read stands for the literal.
+    // changed fields no one field read stands for the literal. The new
+    // initializer must be a plain value: a nested literal, call, tuple or
+    // array (`inner: Inner { x, lift: 1 }`) has parts of its own, and a read
+    // past the field (`p.inner.x`) may select an unchanged part.
     let returned_record_field: Option<String> = match probe.family {
         ProbeFamily::ReturnValue if return_admission.record_field_line.is_some() => {
             changed_literal_fields(probe).and_then(|fields| match fields.as_slice() {
-                [(name, _)] => Some(name.clone()),
+                [(name, initializer)] if !initializer.contains(['{', '(', '[']) => {
+                    Some(name.clone())
+                }
                 _ => None,
             })
         }

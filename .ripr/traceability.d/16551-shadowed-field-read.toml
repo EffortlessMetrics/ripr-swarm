@@ -5,10 +5,13 @@ id = "RIPR-SPEC-0225"
 tests = [
   "crates/ripr/tests/owner_result_field_unicode_receiver.rs::a_loop_receiver_confirms_the_changed_return_only_when_fed_the_owner",
   "crates/ripr/src/analysis/classify/activation/tests.rs::a_field_read_is_foreign_only_on_a_value_the_test_built",
+  "crates/ripr/src/analysis/classify/owner_value_sink/tests.rs::an_applied_closure_reads_its_argument_through_the_parameter",
 ]
 fixtures = [
   "fixtures/rust_field_construction_closure_operand_custom_default",
   "fixtures/rust_field_construction_closure_operand_owner",
   "fixtures/rust_field_construction_closure_operand_shadow",
   "fixtures/rust_field_construction_match_operand_shadow",
+  "fixtures/rust_return_value_nested_record_closure_read_past",
+  "fixtures/rust_return_value_nested_record_field_read_past",
 ]

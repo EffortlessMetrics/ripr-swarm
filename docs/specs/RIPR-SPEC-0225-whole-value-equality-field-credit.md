@@ -616,7 +616,14 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   in `crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`). The
   custom-default control stays `weakly_exposed`, a known under-credit: no
   #12010 identity route follows a test-local alias into a hand-written
-  `default()`.
+  `default()`. The `return_value` route credits only a changed field whose
+  new initializer is a plain value: a nested record (`inner: Inner { .. }`)
+  may be read past the changed part (`p.inner.x`), so
+  `fixtures/rust_return_value_nested_record_field_read_past` and
+  `fixtures/rust_return_value_nested_record_closure_read_past` stay
+  `weakly_exposed` for that probe. The first fixture's `field_construction`
+  finding still reads `exposed`, an over-credit that predates #17109
+  (#17154).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
