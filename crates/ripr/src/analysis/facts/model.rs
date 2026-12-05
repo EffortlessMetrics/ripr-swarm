@@ -706,6 +706,18 @@ impl SourceText {
         }
     }
 
+    /// The validated range in this exact file allocation, when available.
+    /// Owned or foreign text cannot establish source coordinates.
+    pub(crate) fn range_in(&self, parent: &Arc<str>) -> Option<std::ops::Range<usize>> {
+        match &self.inner {
+            SourceTextInner::Shared { source, start, len } if Arc::ptr_eq(source, parent) => {
+                let start = *start as usize;
+                Some(start..start + *len as usize)
+            }
+            _ => None,
+        }
+    }
+
     /// The shared allocation, for mechanism pins that prove children reuse
     /// the file's `source` instead of copying it. `None` for `Owned` text.
     #[cfg(test)]

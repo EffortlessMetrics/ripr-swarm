@@ -3279,44 +3279,58 @@ fn probes_for_file_keeps_macro_argument_arrows_out_of_match_arm() -> Result<(), 
 
 #[test]
 fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
-    let path = PathBuf::from("src/lib.rs");
-    let changed_text = "let _ = compute_fee(amount * 9);";
-    let changed = ChangedFile {
-        path: path.clone(),
-        added_lines: vec![ChangedLine {
-            line: 4,
-            new_side_line: 4,
-            text: changed_text.to_string(),
-        }],
-        removed_lines: vec![],
-    };
-    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-        files: BTreeMap::from([(
-            path.clone(),
-            FileFacts {
-                path,
-                probe_shapes: vec![ProbeShapeFact {
-                    start_line: 4,
-                    end_line: 4,
-                    start_byte: 40,
-                    end_byte: 63,
-                    kind: ProbeShapeKind::CallDeletion,
-                    text: "compute_fee(amount * 9)".into(),
-                    value_consumed: false,
-                    source_lines: None,
-                }],
-                ..FileFacts::default()
-            },
-        )]),
-        ..Default::default()
-    });
+    for changed_text in [
+        "let _ = compute_fee(amount * 9);",
+        "let _ : u32 = compute_fee(amount * 9);",
+        "let _= compute_fee(amount * 9);",
+    ] {
+        let path = PathBuf::from("src/lib.rs");
+        let changed = ChangedFile {
+            path: path.clone(),
+            added_lines: vec![ChangedLine {
+                line: 4,
+                new_side_line: 4,
+                text: changed_text.to_string(),
+            }],
+            removed_lines: vec![],
+        };
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            files: BTreeMap::from([(
+                path.clone(),
+                FileFacts {
+                    path,
+                    probe_shapes: vec![ProbeShapeFact {
+                        start_line: 4,
+                        end_line: 4,
+                        start_byte: 40,
+                        end_byte: 63,
+                        kind: ProbeShapeKind::SideEffect,
+                        text: "compute_fee(amount * 9)".into(),
+                        value_consumed: false,
+                        source_lines: None,
+                    }],
+                    ..FileFacts::default()
+                },
+            )]),
+            ..Default::default()
+        });
 
-    let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-    let Some(probe) = probes.first() else {
-        return Err("expected wildcard-discard call probe".to_string());
-    };
-    if probe.expression != changed_text {
-        return Err(format!("wildcard discard context was erased: {probe:?}"));
+        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
+        let Some(probe) = probes.first() else {
+            return Err("expected wildcard-discard call probe".to_string());
+        };
+        if probe.expression != changed_text {
+            return Err(format!("wildcard discard context was erased: {probe:?}"));
+        }
+        let sinks = crate::analysis::classify::local_flow_sinks(probe, None);
+        if !sinks
+            .first()
+            .is_some_and(|sink| sink.kind == crate::domain::FlowSinkKind::Unknown)
+        {
+            return Err(format!(
+                "wildcard discard did not produce an unknown sink: {probe:?}"
+            ));
+        }
     }
     Ok(())
 }

@@ -44,3 +44,28 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (5)
+
+Reason:
+RIPR-SPEC-0108: merge swarm main 14e4b0caf9 (#16429 legend wording and #15526 composed fixtures) on Linux 1.95.0
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (6)
+
+Reason:
+the merged tree renders the current note for a related test with no established
+call path; the imported expectation carried the older note that called such a
+test statically linked. Every classified behaviour, gap id and stage value is
+unchanged.
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`

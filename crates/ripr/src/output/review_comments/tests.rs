@@ -957,6 +957,25 @@ fn review_comments_places_exact_changed_seam_line() -> Result<(), String> {
     assert_eq!(value["summary"]["comments"], 1);
     assert_eq!(value["comments"][0]["placement"]["mode"], "exact_seam_line");
     assert_eq!(
+        value["review_input"]["schema_version"],
+        REVIEW_INPUT_SCHEMA_VERSION
+    );
+    assert_eq!(value["review_input"]["reviewed_count"], 1);
+    assert!(
+        value["review_input"]["projection_sha256"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:"))
+    );
+    assert_eq!(
+        value["review_input"]["findings"][0]["stable_id"],
+        "8f7fa8644fd12280"
+    );
+    assert_eq!(
+        value["review_input"]["findings"][0]["file"],
+        "src/pricing.rs"
+    );
+    assert_eq!(value["review_input"]["findings"][0]["line"], 88);
+    assert_eq!(
         value["comments"][0]["source_location"],
         serde_json::json!({
             "status": "resolved",
@@ -1034,6 +1053,31 @@ fn review_cards_offer_the_repair_start_only_past_the_repair_packet_flip() -> Res
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn review_input_projection_is_compact_and_fails_closed_at_byte_limit() -> Result<(), String> {
+    let mut entry = classified(88);
+    entry.evidence.related_tests.clear();
+    let config = RiprConfig::default();
+    let value = review_input_projection(Path::new("."), &config, &selection(&[entry]))?;
+    assert_eq!(value["reviewed_count"], 1);
+    assert!(value["findings"][0]["related_test"].is_null());
+
+    let mut oversized = Vec::new();
+    for line in 1..=10 {
+        oversized.push(classified(line));
+    }
+    let mut oversized_selection = selection(&oversized);
+    for selected in &mut oversized_selection.top_seams {
+        selected.why_now.evidence = "x".repeat(20_000);
+    }
+    let error = match review_input_projection(Path::new("."), &config, &oversized_selection) {
+        Ok(_) => return Err("oversized renderer input must fail closed".to_string()),
+        Err(error) => error,
+    };
+    assert!(error.contains("byte limit"), "{error}");
     Ok(())
 }
 

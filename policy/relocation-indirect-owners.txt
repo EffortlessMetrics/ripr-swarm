@@ -36,7 +36,11 @@ crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
 crates/ripr/src/analysis/language_outcome/diff_aggregate_tests.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
+crates/ripr/src/analysis/seam_cache/store/window_tests.rs
 crates/ripr/src/analysis/seam_inventory/between_passes_tests.rs
+crates/ripr/src/analysis/seam_inventory/compact_prefill.rs
+crates/ripr/src/analysis/seam_inventory/compact_prefill_generation_tests.rs
+crates/ripr/src/analysis/seam_inventory/compact_prefill_tests.rs
 crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs
 crates/ripr/src/analysis/seam_inventory/diff_scoped_preparation_probe_tests.rs
 crates/ripr/src/analysis/seam_inventory/evaluation_probe_tests.rs

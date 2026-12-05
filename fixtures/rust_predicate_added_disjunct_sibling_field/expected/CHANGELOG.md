@@ -90,3 +90,40 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_predicate_added_disjunct_sibling_field (9)
+
+Reason:
+RIPR-SPEC-0108: merge swarm main 4badffabd0 (#16460 Terms wording and 1.217 composed tree) on Linux 1.95.0
+
+Command:
+`cargo xtask goldens bless rust_predicate_added_disjunct_sibling_field --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_predicate_added_disjunct_sibling_field (10)
+
+Reason:
+the merged tree renders the current legend for a weakly gripped row; the
+imported expectation carried the older legend. The finding's class, gap id and
+stage values are unchanged.
+
+Command:
+`cargo xtask goldens bless rust_predicate_added_disjunct_sibling_field --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_added_disjunct_sibling_field (11)
+
+Reason:
+RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
+
+Command:
+`cargo xtask goldens bless rust_predicate_added_disjunct_sibling_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

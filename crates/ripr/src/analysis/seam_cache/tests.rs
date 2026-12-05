@@ -605,8 +605,12 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.155 -> 1.156: different-arm error pin is one fact in every view (#12733, #12734).
     // 1.156 -> 1.157: the audit credits claims payload equality via the owner pin (#12394).
     // 1.157 -> 1.158: `.map(owner)` chain credits at the first visible input (#12841).
+    // 1.158 -> 1.159: boundary and oracle must be paired in the same test (#7490).
+    // 1.159 -> 1.160: both independent predecessor semantics must be invalidated.
+    // 1.160 -> 1.161: unread external collection-observer interception.
     // 1.158 -> 1.159: cloned callbacks cannot borrow plain-helper oracles (#13219).
     // 1.159 -> 1.160: assertion call-kind identity separates same-named owners (#12234).
+    // Composed main and successor invalidate both predecessor branches.
     // 1.160 -> 1.161: unresolved field snapshots cannot remain marker-free (#13278).
     // 1.161 -> 1.162: computed local operands are not predicate boundaries (#12981).
     // 1.162 -> 1.163: a sibling-variant error pin reads weak in the record, as in the stage (#12836).
@@ -660,23 +664,29 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.214 -> 1.215: item macros naming serde_json refuse json! credit (#16388).
     // 1.215 -> 1.216: source-bound failed property verification is an opaque repo limit (#10864).
     // 1.216 -> 1.217: rootless groups and bare-invocation body scoping (#16388).
-    // 1.217 -> 1.218: receiver kinds read after generics (#16352).
+    // 1.217 -> 1.218: receiver kinds read after generics (#16352);
+    // the history-sync branch independently composed its import at 1.218.
     // 1.218 -> 1.219: verified calls of unrequested names stay known (#16462).
     // 1.219 -> 1.220: an unselected match arm reads activation unknown (#15359).
+    // 1.219 -> 1.222: join both 1.218 meanings with swarm main (#16016).
     // 1.223 -> 1.224: expect-test fallback comparisons require their macro receiver (#7878).
     // 1.224 -> 1.225: producer-owned reach limit survives cache round trip (#5492).
     // 1.225 -> 1.226: src/bin files are macro-visibility crate roots (#10298).
     // 1.226 -> 1.228: repo field seams credit bounded whole-value pins (#7894).
     // 1.228 -> 1.229: manifest-named targets are macro-visibility crate roots (#10298).
+    // 1.228 -> 1.229 (history-sync join): join the import composition with swarm main (#16016).
+    // 1.229 -> 1.230 (history-sync join): the joined tree took a fresh number (#16016).
     // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
     // bool payload is compared (#16400).
     // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
+    // 1.231 -> 1.232: the joined tree took a fresh number (#16016).
     // 1.231 -> 1.233: type-qualified import-path affinity for impl owners (#16523).
     // 1.237 -> 1.238: an `#[ignore]`d test selects no match arm (#16942).
     // 1.238 -> 1.239: a check-helper literal can activate a repo match arm (#16469).
     // 1.239 -> 1.240: the fold reads casts and record-parameter fields (#14840).
     // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.241");
+    // 1.241 -> 1.242 (history-sync join): the joined tree took a fresh number (#16016).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.242");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -817,6 +827,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.157 -> 0.158: same different-arm error-pin rule as full 1.156 (#12733, #12734).
     // 0.158 -> 0.159: same audit claims-payload crediting as full 1.157 (#12394).
     // 0.159 -> 0.160: same all-input visibility rule as full 1.158 (#12841).
+    // 0.160 -> 0.161: same boundary-oracle pairing as full 1.159 (#7490).
+    // 0.161 -> 0.162: compose both independent semantic generations.
+    // 0.162 -> 0.163: same external-observer refusal as full 1.161.
     // 0.160 -> 0.161: same cloned-callback withholding as full 1.159 (#13219).
     // 0.161 -> 0.162: same assertion call-kind identity as full 1.160 (#12234).
     // 0.162 -> 0.163: same field-snapshot limitation as full 1.161 (#13278).
@@ -870,24 +883,30 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.216 -> 0.217: same json item-macro refusal as full 1.215 (#16388).
     // 0.217 -> 0.218: same provider-failure limitation as full 1.216 (#10864).
     // 0.218 -> 0.219: same rootless-group and body-scope reading as full 1.217 (#16388).
-    // 0.219 -> 0.220: same receiver kind reading after generics as full 1.218 (#16352).
+    // 0.219 -> 0.220: same receiver kind reading after generics as full 1.218 (#16352);
+    // the history-sync branch independently matched its composed import at 0.220.
     // 0.220 -> 0.221: same transparent-context scan as full 1.219 (#16462).
     // 0.221 -> 0.222: same unselected match-arm reading as full 1.220 (#15359).
+    // 0.221 -> 0.224: match joined full 1.222 (#16016).
     // 0.225 -> 0.226: same expect-test fallback classification as full 1.224 (#7878).
     // 0.226 -> 0.227: same producer-owned reach limit as full 1.225 (#5492).
     // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
     // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
     // 0.230 -> 0.231: same manifest-named-root macro visibility as full 1.229 (#10298).
+    // 0.230 -> 0.231 (history-sync join): match joined full 1.229 (#16016).
+    // 0.231 -> 0.232 (history-sync join): the joined tree took a fresh number (#16016).
     // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
     // reading as full 1.230 (#16400).
     // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
+    // 0.233 -> 0.234: same joined-tree rule as full 1.232 (#16016).
     // 0.233 -> 0.235: same type-qualified import-path affinity as full 1.233 (#16523).
     // 0.239 -> 0.240: same ignored-test arm reading as full 1.238 (#16942).
     // 0.240 -> 0.241: same check-helper arm selection as full 1.239 (#16469).
     // 0.241 -> 0.242: same cast and record-field fold as full 1.240 (#14840).
     // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.243");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.243");
+    // 0.243 -> 0.244: same joined-tree rule as full 1.242 (#16016).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.244");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.244");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -1337,19 +1356,84 @@ fn discarded_property_oracle_predecessor_misses_and_current_facts_reuse() -> Res
 
 #[test]
 fn favorable_classified_predecessors_miss_and_current_values_reuse() -> Result<(), String> {
-    for (previous_full, previous_compact) in [
-        ("1.27", "0.33"),
-        ("1.32", "0.38"),
-        ("1.33", "0.39"),
-        ("1.34", "0.40"),
-        ("1.35", "0.41"),
-        ("1.36", "0.42"),
-        ("1.37", "0.43"),
-        ("1.38", "0.44"),
-        ("1.71", "0.77"),
-        ("1.72", "0.78"),
-        ("1.73", "0.79"),
-        ("1.184", "0.186"),
+    for (semantic_predecessor, previous_full, previous_compact) in [
+        ("historical", "1.27", "0.33"),
+        ("historical", "1.32", "0.38"),
+        ("historical", "1.33", "0.39"),
+        ("historical", "1.34", "0.40"),
+        ("historical", "1.35", "0.41"),
+        ("historical", "1.36", "0.42"),
+        ("historical", "1.37", "0.43"),
+        ("historical", "1.38", "0.44"),
+        ("historical", "1.71", "0.77"),
+        ("historical", "1.72", "0.78"),
+        ("historical", "1.73", "0.79"),
+        // #7490: preserve the immediately preceding main generation.
+        ("historical", "1.157", "0.159"),
+        ("historical", "1.158", "0.160"),
+        // Independent successors shared version numbers but not semantics.
+        ("7490-boundary-pairing", "1.159", "0.161"),
+        ("12010-sink-identity", "1.159", "0.161"),
+        ("external-observer-interception", "1.160", "0.162"),
+        ("pre-main-composition", "1.161", "0.163"),
+        ("crate-alias-interception", "1.162", "0.164"),
+        ("pre-field-snapshot-composition", "1.163", "0.165"),
+        ("pre-returned-boundary-pairing", "1.164", "0.166"),
+        ("pre-scalar-and-unit-error-identity", "1.165", "0.167"),
+        ("pre-helper-and-formatted-effect-identity", "1.166", "0.168"),
+        ("pre-tuple-component-identity", "1.167", "0.169"),
+        ("pre-sealed-tuple-iterator-scope", "1.168", "0.170"),
+        ("pre-complete-tuple-dispatch-context", "1.169", "0.171"),
+        ("pre-exact-tuple-field-owner", "1.170", "0.172"),
+        ("pre-main-glob-composition", "1.171", "0.173"),
+        ("pre-guarded-error-limitation", "1.172", "0.174"),
+        ("pre-guard-fn-token-lookup", "1.173", "0.175"),
+        ("pre-borrowed-bool-pairing", "1.174", "0.176"),
+        ("pre-selected-unit-error-row", "1.175", "0.177"),
+        ("pre-bool-clone-dispatch", "1.176", "0.178"),
+        ("pre-affirmative-observer-identity", "1.177", "0.179"),
+        ("pre-composed-method-getter-identity", "1.178", "0.180"),
+        ("pre-getter-default-dispatch-closure", "1.179", "0.181"),
+        (
+            "pre-closed-collection-and-qualified-observers",
+            "1.180",
+            "0.182",
+        ),
+        ("pre-typed-value-and-success-receipts", "1.181", "0.183"),
+        (
+            "pre-exact-observer-coordinates-and-scalars",
+            "1.182",
+            "0.184",
+        ),
+        ("pre-honest-transfer-and-dispatch-limits", "1.183", "0.185"),
+        ("pre-per-occurrence-observer-pairing", "1.184", "0.186"),
+        ("pre-typed-observer-preservation", "1.185", "0.187"),
+        ("pre-observer-binding-closure", "1.186", "0.188"),
+        ("pre-operator-drop-closure", "1.187", "0.189"),
+        ("pre-current-swarm-and-retained-source", "1.195", "0.197"),
+        ("pre-protected-rebound-and-deleted-guard", "1.196", "0.198"),
+        ("pre-base-constructor-identity", "1.197", "0.199"),
+        ("pre-unit-tail-statement-block", "1.201", "0.203"),
+        ("pre-test-local-empty-macro", "1.200", "0.202"),
+        ("pre-same-line-owner-inputs", "1.199", "0.201"),
+        ("pre-selected-cargo-target", "1.198", "0.200"),
+        // Protected main's last generation before this composition, and
+        // the import line's own predecessor.
+        ("protected-main-selected-cargo-target", "1.185", "0.187"),
+        ("pre-protected-main-composition", "1.202", "0.204"),
+        // Protected main's attribute-macro scope generation (#12857) and
+        // the first composition it was merged into.
+        ("protected-main-attribute-macro-scope", "1.187", "0.189"),
+        ("protected-main-std-rooted-import", "1.189", "0.191"),
+        ("pre-attribute-macro-scope-composition", "1.203", "0.205"),
+        ("pre-std-rooted-import-composition", "1.204", "0.206"),
+        // Both colliding 1.218/0.220 meanings must miss the joined 1.222.
+        ("history-sync-composition", "1.218", "0.220"),
+        ("receiver-kind-after-generics", "1.218", "0.220"),
+        ("transparent-context-scan", "1.219", "0.221"),
+        // Both 1.231/0.233 meanings must miss the joined 1.232.
+        ("import-fresh-number", "1.231", "0.233"),
+        ("bare-name-return-tail", "1.231", "0.233"),
     ] {
         for compact in [false, true] {
             for sharded in [false, true] {
@@ -1371,7 +1455,9 @@ fn favorable_classified_predecessors_miss_and_current_values_reuse() -> Result<(
                 };
                 // Representative synthesized favorable classification, not
                 // a claimed capture from the old whole-analyzer execution.
-                let favorable = synthesized_discarded_oracle_classified();
+                let mut favorable = synthesized_discarded_oracle_classified();
+                favorable.evidence.discriminate.summary =
+                    format!("Synthesized favorable {semantic_predecessor} predecessor");
                 let count = if sharded { 2 } else { 1 };
                 let store_limit = if sharded { 1 } else { 10 };
                 let favorable = vec![favorable; count];
@@ -1420,7 +1506,8 @@ fn favorable_classified_predecessors_miss_and_current_values_reuse() -> Result<(
 #[test]
 fn favorable_shard_predecessors_are_refused_with_current_outer_key() -> Result<(), String> {
     for previous in [
-        "0.33", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44",
+        "0.33", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.159", "0.160", "0.161",
+        "0.162", "0.163", "0.164", "0.165", "0.166", "0.167", "0.168", "0.169", "0.170",
     ] {
         for compact in [false, true] {
             let scratch = integrity_scratch("property-shard-generation")?;

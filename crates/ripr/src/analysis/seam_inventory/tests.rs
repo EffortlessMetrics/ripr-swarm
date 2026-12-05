@@ -446,6 +446,68 @@ fn index_from_files(files: &[(PathBuf, &str)]) -> Result<RustIndex, String> {
     Ok(index)
 }
 
+#[test]
+fn shared_line_shapes_keep_exact_owners_in_full_and_bounded_inventory() -> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    for (source, line) in [
+        (
+            include_str!("../../../tests/data/repo-shared-line/opening.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/closing.rs"),
+            2,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/production-before-test.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/production-after-test.rs"),
+            1,
+        ),
+        (
+            include_str!("../../../tests/data/repo-shared-line/nested-helper.rs"),
+            1,
+        ),
+    ] {
+        for boundary in [9, 10] {
+            let source = source.replace("n > 10", &format!("n > {boundary}"));
+            let index = index_from_files(&[(path.clone(), &source)])?;
+            let full = inventory_seams_from_index_checked(std::slice::from_ref(&path), &index)?;
+            let bounded =
+                inventory_seams_from_index_bounded(std::slice::from_ref(&path), &index, Some(20))?;
+            assert_eq!(full, bounded.seams);
+            assert_eq!(
+                full.len(),
+                1,
+                "test-only shape or missing production: {source}"
+            );
+            let seam = &full[0];
+            assert_eq!(seam.owner(), "src/lib.rs::price");
+            assert_eq!(seam.expression(), format!("n > {boundary}"));
+            assert_eq!(seam.display_line(), line);
+            assert_eq!(
+                seam.byte_offset(),
+                source
+                    .find(&format!("n > {boundary}"))
+                    .ok_or("missing source predicate")?
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_line_field_admission_uses_the_exact_impl_owner() -> Result<(), String> {
+    let source = include_str!("../../../tests/data/repo-shared-line/field.rs");
+    assert_eq!(
+        written_field_seam_files(&[("src/counter.rs", source)])?,
+        vec!["src/counter.rs"]
+    );
+    Ok(())
+}
+
 /// #7203: the production inventory's seam IDs must not move when the
 /// identical committed tree is checked out with CRLF working-tree
 /// line endings instead of LF.
@@ -1371,7 +1433,23 @@ fn written_field_seam_files(files: &[(&str, &str)]) -> Result<Vec<String>, Strin
         index.extend_tests(adapter.summarize_file(path, source)?.tests.iter().cloned());
     }
     let paths: Vec<PathBuf> = owned.iter().map(|(path, _)| path.clone()).collect();
-    Ok(inventory_seams_from_index(&paths, &index)
+    let full = inventory_seams_from_index(&paths, &index);
+    let bounded = inventory_seams_from_index_bounded(&paths, &index, None)?;
+    let mut streamed = Vec::new();
+    visit_inventory_seams(&paths, &index, |seam| {
+        streamed.push(seam);
+        Ok(())
+    })?;
+    let keys = |seams: &[RepoSeam]| -> std::collections::BTreeSet<_> {
+        seams.iter().map(SeamSortKey::of).collect()
+    };
+    assert_eq!(keys(&full), keys(&bounded.seams), "bounded field admission");
+    assert_eq!(
+        keys(&full),
+        keys(&streamed),
+        "compact-prefill visitor field admission"
+    );
+    Ok(full
         .iter()
         .filter(|seam| seam.expression().starts_with("self."))
         .map(|seam| seam.file().display().to_string().replace('\\', "/"))
@@ -2145,7 +2223,7 @@ fn unique_suffix() -> String {
     format!("{}-{:x}", std::process::id(), nanos)
 }
 
-fn make_tempdir(label: &str) -> Result<PathBuf, String> {
+pub(super) fn make_tempdir(label: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("ripr-inv-{label}-{}", unique_suffix()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
@@ -2179,7 +2257,7 @@ fn identity_read_ignores_a_config_link_that_leaves_the_root() -> Result<(), Stri
     Ok(())
 }
 
-fn write_file(path: &Path, content: &str) -> Result<(), String> {
+pub(super) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
@@ -2313,9 +2391,14 @@ fn list_count_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
     list_entries(&dir)
 }
 
-fn list_compact_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = compact_cache_dir_under(root);
-    list_entries(&dir)
+/// Count the authoritative compact-family entries under the workspace.
+/// A completed compact generation may be monolithic (one file in the
+/// plain layer) or windowed (one manifest per key in the sharded layer),
+/// so both layers are counted the way the reader counts them.
+pub(crate) fn list_compact_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
+    // A completed compact generation may be monolithic or windowed.
+    // Count authoritative entries, not the number of staged shard files.
+    RepoSeamFactCache::at_compact_classified(root).stored_entry_paths()
 }
 
 fn list_entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -2452,19 +2535,21 @@ fn effective_snapshot_policy_invalidates_full_and_compact_caches() -> Result<(),
         write_file(
             &root.join("src/lib.rs"),
             r#"
-pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
+pub fn discount(amount: i32, threshold: i32) -> i32 { amount - threshold }
 #[cfg(test)] mod tests {
     use super::discount;
     #[test] fn snapshots_discount() { insta::assert_snapshot!(discount(12, 10)); }
 }
 "#,
         )?;
+        // A single numeric return keeps this policy control independent
+        // of comparison-boundary pairing. Require that one seam throughout.
         // The committed expected file is what lets the file-backed
         // snapshot discriminate at all (#12189); this test varies only
         // the configured strength.
         write_file(
             &root.join("src/snapshots/krate__tests__snapshots_discount.snap"),
-            "---\nsource: src/lib.rs\nexpression: discount(12, 10)\n---\ntrue\n",
+            "---\nsource: src/lib.rs\nexpression: discount(12, 10)\n---\n2\n",
         )?;
         let medium = if loaded {
             write_file(
@@ -2486,8 +2571,8 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
          -> Result<(), String> {
             assert_eq!(
                 seams.len(),
-                2,
-                "snapshot fixture must retain exactly two seams"
+                1,
+                "snapshot fixture must retain exactly its return-value seam"
             );
             let returned = seams
                 .iter()
@@ -2520,9 +2605,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             assert_eq!(
                 (strong, weak_count),
                 if class == SeamGripClass::StronglyGripped {
-                    (1, 1)
+                    (1, 0)
                 } else {
-                    (0, 2)
+                    (0, 1)
                 }
             );
             Ok(())
@@ -2535,9 +2620,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             true,
         )?;
         let counts = inventory_seam_grip_class_counts_at_with_config(&root, &medium)?;
-        assert_eq!(counts.analyzed_seams(), 2);
+        assert_eq!(counts.analyzed_seams(), 1);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 1);
-        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 1);
+        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 0);
         let compact_cold = inventory_compact_classified_seams_at_with_config(&root, &medium)?;
         check(
             &compact_cold,
@@ -2569,9 +2654,9 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             serde_json::to_value(&fresh).map_err(|e| e.to_string())?
         );
         let counts = inventory_seam_grip_class_counts_at_with_config(&root, &weak)?;
-        assert_eq!(counts.analyzed_seams(), 2);
+        assert_eq!(counts.analyzed_seams(), 1);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 0);
-        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 2);
+        assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 1);
         let compact_warm = inventory_compact_classified_seams_at_with_config(&root, &weak)?;
         check(
             &compact_warm,
@@ -3600,8 +3685,14 @@ fn shared_file_seam_index_serves_both_route_consumers() -> Result<(), String> {
     let evidence = vec![PathBuf::from("tests/it.rs")];
 
     let mut shared: Option<FileSeamIndex> = None;
-    let classified_shared =
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)?;
+    let classified_shared = classify_seams_in_file_with_shared_index(
+        &root,
+        &config,
+        &lib,
+        &evidence,
+        &mut shared,
+        None,
+    )?;
     if shared
         .as_ref()
         .is_none_or(|index| !index.covers(&[lib.clone(), evidence[0].clone()]))
@@ -3611,7 +3702,7 @@ fn shared_file_seam_index_serves_both_route_consumers() -> Result<(), String> {
     let seams_shared = scoped_file_seams(&root, &config, &lib, &mut shared)?;
 
     let classified_fresh =
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)?;
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)?;
     let seams_fresh = scoped_file_seams(&root, &config, &lib, &mut None)?;
 
     if seams_shared != seams_fresh || seams_shared.is_empty() {
@@ -3861,8 +3952,14 @@ fn check_shaped_sequence_builds_one_workspace_and_one_route_index() -> Result<()
     let evidence = vec![PathBuf::from("tests/it.rs")];
     let mut shared: Option<FileSeamIndex> = None;
     let (routes, route_builds) = observe(|| {
-        let classified =
-            classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)?;
+        let classified = classify_seams_in_file_with_shared_index(
+            &root,
+            &config,
+            &lib,
+            &evidence,
+            &mut shared,
+            None,
+        )?;
         let seams = scoped_file_seams(&root, &config, &lib, &mut shared)?;
         Ok::<_, String>((classified, seams))
     });
@@ -4888,6 +4985,13 @@ fn given_failed_evidence_warm_when_inventory_runs_then_nothing_is_cached() -> Re
         ));
     }
 
+    let compact_after_failed = list_compact_cache_entries(&root)?.len();
+    if compact_after_failed != 0 {
+        return Err(format!(
+            "a failed walk must not publish compact entries, found {compact_after_failed}"
+        ));
+    }
+
     // Control: unarmed, the same workspace computes real evidence and is
     // cached exactly once.
     let healthy = inventory_classified_seams_at(&root)?;
@@ -5774,6 +5878,39 @@ fn no_impact_warm_docs_diff_returns_empty_inventory_with_exact_identity() -> Res
     Ok(())
 }
 
+/// Apply `mode` to `path` and wait until the filesystem has recorded the
+/// change in the inode's ctime.
+///
+/// An inode timestamp can be written from a coarse clock, so a permission
+/// change that lands in the same filesystem timestamp tick as the write
+/// before it leaves the recorded ctime unchanged. A witness that reads the
+/// ctime cannot see such a change at all, so the change has to be visible
+/// in the recorded timestamp before the witness is asked about it.
+#[cfg(unix)]
+fn set_permissions_and_wait_for_recorded_ctime(
+    path: &std::path::Path,
+    mode: u32,
+) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let before = std::fs::metadata(path).map_err(|err| format!("stat before chmod: {err}"))?;
+    let before_ctime = (before.ctime(), before.ctime_nsec());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|err| format!("chmod {mode:o}: {err}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let now = std::fs::metadata(path).map_err(|err| format!("stat after chmod: {err}"))?;
+        if (now.ctime(), now.ctime_nsec()) != before_ctime {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "chmod {mode:o} did not move the recorded ctime within 5s"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), String> {
@@ -5793,8 +5930,7 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
     // path must decline rather than pair the key with a corpus no
     // stored fingerprint witnesses (issue #3848).
     let source = root.join("src/lib.rs");
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
-        .map_err(|err| format!("revoke source permissions: {err}"))?;
+    set_permissions_and_wait_for_recorded_ctime(&source, 0o000)?;
     let outcome = try_no_impact_fast_path(&root, &config, &changed, &[]);
     // Restore before asserting so the temp dir cleans up.
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
@@ -7060,16 +7196,22 @@ fn given_failed_evidence_warm_when_file_is_classified_then_it_fails_closed() -> 
     let lib = PathBuf::from("src/pricing.rs");
     let evidence = vec![PathBuf::from("tests/pricing.rs")];
     let mut shared: Option<FileSeamIndex> = None;
-    let healthy =
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared);
+    let healthy = classify_seams_in_file_with_shared_index(
+        &root,
+        &config,
+        &lib,
+        &evidence,
+        &mut shared,
+        None,
+    );
     // The shared-index form reuses the index the healthy run stored.
     let failed_shared = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared, None)
     };
     let failed_fresh = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)
     };
     let _ = std::fs::remove_dir_all(&root);
     let healthy = healthy?;

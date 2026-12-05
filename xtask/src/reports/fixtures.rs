@@ -990,6 +990,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "release_denominator"
                     | "release_scope"
                     | "source_promotion"
+                    | "source_promotion_resolved_tree"
                     | "surface-projection-alignment"
                     | "swarm-plan-packet-corpus"
                     | "verification-plan-corpus"
@@ -1096,6 +1097,11 @@ pub(crate) struct FixtureRun {
 }
 
 impl FixtureRun {
+    #[cfg(test)]
+    pub(crate) fn check_json_path(&self) -> &Path {
+        &self.check_json
+    }
+
     #[cfg(test)]
     pub(crate) fn comparisons_all_match(&self) -> bool {
         self.comparisons.iter().all(|comparison| comparison.matches)
@@ -1385,6 +1391,11 @@ fn clear_fixture_cache_with(
 }
 
 pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
+    // #3054: discard the fixture's cached facts before anything else, including
+    // the binary build. The clear is the runner's first owned effect, so a
+    // process blocked on Cargo's artifact lock has already cleared a stale
+    // cache and cannot later serve it to a binary built elsewhere.
+    clear_fixture_cache(&fixture_cache_dir(&fixture_name(path)?)?)?;
     // #16130: the checkout's root `ripr.toml` would become the policy of every
     // corpus fixture without a configuration boundary of its own. Corpus
     // fixtures are named by a normal relative path; run them from an owned

@@ -110,8 +110,143 @@ pub(crate) fn assess(old: &Value, new: &Value) -> Compat {
     }
 }
 
+/// Resolve the current producer version pin for a published output schema.
+///
+/// Accepts either:
+/// - a single-version schema pinning `/properties/{key}/const` to a string or
+///   unsigned integer; or
+/// - a multi-version `oneOf` compatibility wrapper whose `/properties/{key}/enum`
+///   lists 2+ distinct same-typed version literals, whose root `oneOf` references
+///   exactly one root-local `#/$defs/<branch>` per enum version (each pinning
+///   `/properties/{key}/const` with 1-to-1 coverage and no duplicates), and
+///   whose designated current producer branch is `#/$defs/current` (#3920).
+pub(crate) fn resolve_outer_version_const<'a>(
+    schema: &'a Value,
+    key: &str,
+) -> Result<&'a Value, String> {
+    let Some(sv_prop) = schema.pointer(&format!("/properties/{key}")) else {
+        return Err(format!("missing `{key}` property"));
+    };
+    if let Some(pinned) = sv_prop.get("const") {
+        if pinned.is_string() || pinned.as_u64().is_some() {
+            return Ok(pinned);
+        }
+        return Err(format!(
+            "`{key}.const` must be a string or unsigned integer"
+        ));
+    }
+    let Some(enum_versions) = sv_prop.get("enum").and_then(Value::as_array) else {
+        return Err(format!(
+            "`{key}` must use `const` for a pinned version or a multi-version `enum` with a root `oneOf` wrapper"
+        ));
+    };
+    if enum_versions.len() < 2 {
+        return Err(format!(
+            "`{key}.enum` must declare at least two versions; use `const` for a single version"
+        ));
+    }
+    let mut expected_is_string: Option<bool> = None;
+    let mut enum_keys = BTreeSet::new();
+    for version in enum_versions {
+        let (is_string, canonical) = match version {
+            Value::String(s) => (true, format!("s:{s}")),
+            Value::Number(n) if n.as_u64().is_some() => {
+                (false, format!("u:{}", n.as_u64().unwrap_or_default()))
+            }
+            _ => {
+                return Err(format!(
+                    "`{key}.enum` entries must be strings or unsigned integers"
+                ));
+            }
+        };
+        if let Some(prev) = expected_is_string {
+            if prev != is_string {
+                return Err(format!(
+                    "`{key}.enum` must not mix string and integer versions"
+                ));
+            }
+        } else {
+            expected_is_string = Some(is_string);
+        }
+        if !enum_keys.insert(canonical) {
+            return Err(format!("`{key}.enum` contains duplicate version entries"));
+        }
+    }
+    let Some(branches) = schema.get("oneOf").and_then(Value::as_array) else {
+        return Err(format!(
+            "multi-version `{key}.enum` requires a root `oneOf` compatibility wrapper"
+        ));
+    };
+    if branches.len() != enum_versions.len() {
+        return Err(format!(
+            "root `oneOf` branch count ({}) does not match `{key}.enum` count ({})",
+            branches.len(),
+            enum_versions.len()
+        ));
+    }
+    let mut seen_refs = BTreeSet::new();
+    let mut branch_keys = BTreeSet::new();
+    let mut current_const: Option<&'a Value> = None;
+    for branch in branches {
+        let Some(ref_str) = branch.get("$ref").and_then(Value::as_str) else {
+            return Err("every root `oneOf` branch must be a `$ref` to `#/$defs/<name>`".into());
+        };
+        let Some(def_name) = ref_str.strip_prefix("#/$defs/") else {
+            return Err(format!(
+                "root `oneOf` `$ref` `{ref_str}` must point to a root-local `#/$defs/<name>`"
+            ));
+        };
+        if def_name.is_empty() || def_name.contains('/') {
+            return Err(format!(
+                "root `oneOf` `$ref` `{ref_str}` must name a direct `#/$defs/<name>` entry"
+            ));
+        }
+        if !seen_refs.insert(def_name) {
+            return Err(format!("duplicate root `oneOf` `$ref` `{ref_str}`"));
+        }
+        let Some(def_schema) = schema.pointer(&format!("/$defs/{def_name}")) else {
+            return Err(format!("root `oneOf` `$ref` `{ref_str}` does not resolve"));
+        };
+        let Some(branch_const) = def_schema.pointer(&format!("/properties/{key}/const")) else {
+            return Err(format!("`{ref_str}` is missing `/properties/{key}/const`"));
+        };
+        let (is_string, canonical) = match branch_const {
+            Value::String(s) => (true, format!("s:{s}")),
+            Value::Number(n) if n.as_u64().is_some() => {
+                (false, format!("u:{}", n.as_u64().unwrap_or_default()))
+            }
+            _ => {
+                return Err(format!(
+                    "`{ref_str}` `/properties/{key}/const` must be a string or unsigned integer"
+                ));
+            }
+        };
+        if expected_is_string != Some(is_string) {
+            return Err(format!(
+                "`{ref_str}` `/properties/{key}/const` type disagrees with root `{key}.enum`"
+            ));
+        }
+        if !branch_keys.insert(canonical) {
+            return Err(format!(
+                "duplicate branch version `{branch_const}` across root `oneOf` branches"
+            ));
+        }
+        if def_name == "current" {
+            current_const = Some(branch_const);
+        }
+    }
+    if branch_keys != enum_keys {
+        return Err(format!(
+            "root `oneOf` branch `{key}.const` values do not match root `{key}.enum`"
+        ));
+    }
+    current_const.ok_or_else(|| {
+        "root `oneOf` compatibility wrapper must designate `#/$defs/current` as the current producer branch".to_string()
+    })
+}
+
 fn version_const(schema: &Value) -> Option<&Value> {
-    schema.pointer("/properties/schema_version/const")
+    resolve_outer_version_const(schema, "schema_version").ok()
 }
 
 fn type_set(value: &Value) -> BTreeSet<String> {
@@ -205,6 +340,107 @@ fn valid_required_names(value: &Value) -> bool {
         && names
             .iter()
             .all(|name| name.as_str().is_some_and(|name| seen.insert(name)))
+}
+
+fn named_definition(reference: &str) -> Option<&str> {
+    let name = reference.strip_prefix("#/$defs/")?;
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+    .then_some(name)
+}
+
+/// A reference back to the changed property can reverse the implication,
+/// for instance underneath a sibling's `not`. Keep this proof within a
+/// single schema resource whose references can only address named definitions.
+fn resolved_schema_refs(key: &str, node: &Value, resolved: &BTreeSet<&str>) -> bool {
+    match key {
+        "$ref" => node
+            .as_str()
+            .and_then(named_definition)
+            .is_some_and(|name| resolved.contains(name)),
+        "$schema" | "$id" | "$anchor" | "$dynamicAnchor" | "$dynamicRef" | "$recursiveAnchor"
+        | "$recursiveRef" => false,
+        _ => match node {
+            Value::Object(fields) => fields
+                .iter()
+                .all(|(key, value)| resolved_schema_refs(key, value, resolved)),
+            Value::Array(items) => items
+                .iter()
+                .all(|value| resolved_schema_refs("", value, resolved)),
+            _ => true,
+        },
+    }
+}
+
+/// Admit a definition only after its dependencies resolve. A pass without
+/// progress leaves a cycle, dangling reference, or unsupported schema resource.
+fn closed_definition_graph(root: &serde_json::Map<String, Value>) -> bool {
+    let Some(defs) = root.get("$defs").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut resolved = BTreeSet::new();
+    while resolved.len() < defs.len() {
+        let prior = resolved.len();
+        for (name, schema) in defs {
+            if !resolved.contains(name.as_str())
+                && (schema.is_boolean() || schema.is_object())
+                && resolved_schema_refs("", schema, &resolved)
+            {
+                resolved.insert(name.as_str());
+            }
+        }
+        if resolved.len() == prior {
+            return false;
+        }
+    }
+    root.iter().all(|(key, node)| {
+        matches!(key.as_str(), "$schema" | "$id" | "$defs")
+            || resolved_schema_refs(key, node, &resolved)
+    })
+}
+
+/// A top-level property can add a receipt version by retaining its original
+/// local reference as one arm of an inclusive union. Check the legacy
+/// definition itself, and resolve every other arm before accepting the union.
+fn retains_local_reference(
+    prior: &Value,
+    candidate: &Value,
+    old_root: &serde_json::Map<String, Value>,
+    new_root: &serde_json::Map<String, Value>,
+) -> bool {
+    fn definition<'a>(root: &'a serde_json::Map<String, Value>, arm: &Value) -> Option<&'a Value> {
+        let arm = arm.as_object().filter(|arm| arm.len() == 1)?;
+        let name = named_definition(arm.get("$ref")?.as_str()?)?;
+        root.get("$defs")?
+            .get(name)
+            .filter(|schema| schema.is_object() || schema.is_boolean())
+    }
+
+    let Some(old_defs) = old_root.get("$defs").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(arms) = candidate
+        .as_object()
+        .filter(|node| node.len() == 1)
+        .and_then(|node| node.get("anyOf"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    // Preserving the first target alone misses a changed transitive target
+    // whose use under `not` reverses an otherwise widening edit.
+    old_root.get("$schema") == new_root.get("$schema")
+        && old_root.get("$id") == new_root.get("$id")
+        && definition(old_root, prior).is_some()
+        && old_defs.iter().all(|(key, schema)| {
+            new_root.get("$defs").and_then(|defs| defs.get(key)) == Some(schema)
+        })
+        && closed_definition_graph(old_root)
+        && closed_definition_graph(new_root)
+        && arms.contains(prior)
+        && arms.iter().all(|arm| definition(new_root, arm).is_some())
 }
 
 /// Once another arm covers every old instance, this sibling only has to be a
@@ -311,6 +547,9 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
         let new_props = new.get("properties").and_then(Value::as_object);
         for (name, old_schema) in old_props {
             match new_props.and_then(|props| props.get(name)) {
+                Some(new_schema)
+                    if path == "#" && retains_local_reference(old_schema, new_schema, old, new) => {
+                }
                 Some(new_schema) => compare(
                     old_schema,
                     new_schema,
@@ -675,6 +914,95 @@ mod tests {
             Compat::Violations(found) => found,
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn top_level_receipt_union_preserves_the_whole_legacy_reference() -> Result<(), String> {
+        let legacy = json!({"$ref": "#/$defs/prior"});
+        let next = json!({"$ref": "#/$defs/next"});
+        let old = json!({"properties":{"receipt":legacy}, "$defs":{"prior":{"const":"old"}}});
+        let mut valid = old.clone();
+        valid["$defs"]["next"] = json!({"const":"new"});
+        valid["properties"]["receipt"] = json!({"anyOf":[next, legacy]});
+        if !matches!(assess(&old, &valid), Compat::Compatible { breaking: 0, .. }) {
+            return Err("union containing the original reference was refused".into());
+        }
+        for invalid in [
+            json!({"anyOf":[next]}),
+            json!({"oneOf":[next, legacy]}),
+            json!({"anyOf":[legacy, {"$ref":"#/$defs/absent"}]}),
+            json!({"anyOf":[legacy, {"$ref":"remote.json"}]}),
+            json!({"anyOf":[next, legacy], "not":legacy}),
+            json!({"anyOf":[next, {"$ref":"#/$defs/prior","const":"new"}]}),
+        ] {
+            let mut doc = valid.clone();
+            doc["properties"]["receipt"] = invalid;
+            if !matches!(assess(&old, &doc), Compat::Violations(_)) {
+                return Err(format!(
+                    "accepted a narrowed or unresolved receipt union: {doc}"
+                ));
+            }
+        }
+        for reference in [
+            json!({"$ref":"#/properties/receipt"}),
+            json!({"$ref":"#"}),
+            json!({"$dynamicRef":"#receipt"}),
+            json!({"$id":"other", "$ref":"#/$defs/prior"}),
+        ] {
+            let mut referenced_old = old.clone();
+            let mut referenced_new = valid.clone();
+            for root in [&mut referenced_old, &mut referenced_new] {
+                root["properties"]["sibling"] = json!({"not":reference});
+            }
+            if !matches!(
+                assess(&referenced_old, &referenced_new),
+                Compat::Violations(_)
+            ) {
+                return Err(format!(
+                    "unproved union with an indirect reference was accepted: {reference}"
+                ));
+            }
+        }
+        valid["$defs"]["prior"] = json!({"const":"different"});
+        if !matches!(assess(&old, &valid), Compat::Violations(_)) {
+            return Err("replacement of the historic receipt target was accepted".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_receipt_checks_transitive_targets_and_refuses_unresolved_graphs()
+    -> Result<(), String> {
+        let old = json!({
+            "properties": {"receipt":{"$ref":"#/$defs/prior"}},
+            "$defs": {"prior":{"not":{"$ref":"#/$defs/shared"}}, "shared":{"enum":["ban"]}}
+        });
+        let mut widened = old.clone();
+        widened["properties"]["receipt"] =
+            json!({"anyOf":[{"$ref":"#/$defs/next"},{"$ref":"#/$defs/prior"}]});
+        widened["$defs"]["next"] = json!({"$ref":"#/$defs/leaf"});
+        widened["$defs"]["leaf"] = json!({"const":"future"});
+        if !matches!(
+            assess(&old, &widened),
+            Compat::Compatible { breaking: 0, .. }
+        ) {
+            return Err("refused an acyclic union preserving the entire original graph".into());
+        }
+        for (key, invalid) in [
+            ("shared", json!({"enum":["ban","old"]})),
+            ("leaf", json!({"$ref":"#/$defs/missing"})),
+            ("leaf", json!({"$ref":"#/$defs/next"})),
+            ("leaf", json!({"$ref":"#/$defs/leaf"})),
+        ] {
+            let mut doc = widened.clone();
+            doc["$defs"][key] = invalid;
+            if !matches!(assess(&old, &doc), Compat::Violations(_)) {
+                return Err(format!(
+                    "accepted changed semantics or unresolvable graph: {doc}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[test]

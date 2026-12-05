@@ -450,3 +450,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — match_arm_proximity_confirmation_not_credited (36)
+
+Reason:
+RIPR-SPEC-0311: untied-spot count retained when match-arm owner identity is unestablished (#12241)(#16016)
+
+Command:
+`cargo xtask goldens bless match_arm_proximity_confirmation_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — match_arm_proximity_confirmation_not_credited (37)
+
+Reason:
+RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
+
+Command:
+`cargo xtask goldens bless match_arm_proximity_confirmation_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

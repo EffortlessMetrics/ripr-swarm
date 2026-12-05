@@ -6368,6 +6368,7 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
         format!("'{clone_text}'")
     };
     if !clone_text.contains(' ')
+        || (cfg!(windows) && recovery.contains(r"\\?\"))
         || !recovery.contains(&format!("git -C {quoted_root} fetch --unshallow"))
     {
         return Err(format!(

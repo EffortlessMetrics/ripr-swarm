@@ -1199,15 +1199,15 @@ pub(crate) fn check_verification_contracts_with_hooks(
             continue;
         };
         let key = crate::schema_compat::version_key(rel_str);
-        let Some(sv_prop) = props.get(key) else {
+        if !props.contains_key(key) {
             violations.push(format!(
                 "{rel_str} is missing `{key}` property — every ripr output schema must declare a version (#1720)"
             ));
             continue;
-        };
-        if sv_prop.get("const").is_none() {
+        }
+        if let Err(reason) = crate::schema_compat::resolve_outer_version_const(&schema, key) {
             violations.push(format!(
-                "{rel_str} {key} must use `const` for a pinned version (#1720)"
+                "{rel_str} {key} must use `const` for a pinned version or a valid `oneOf` compatibility wrapper: {reason} (#1720)"
             ));
         }
     }
@@ -1312,7 +1312,7 @@ fn pinned_version(schema: &Value) -> Option<String> {
 /// `pinned_version` for a schema that pins its version under `key` (see
 /// `schema_compat::VERSION_KEY_OVERRIDES`).
 fn pinned_version_at(schema: &Value, key: &str) -> Option<String> {
-    match schema.pointer(&format!("/properties/{key}/const"))? {
+    match crate::schema_compat::resolve_outer_version_const(schema, key).ok()? {
         Value::String(version) => Some(version.clone()),
         Value::Number(version) => version.as_u64().map(|version| version.to_string()),
         _ => None,
@@ -1325,11 +1325,12 @@ fn pinned_version_at(schema: &Value, key: &str) -> Option<String> {
 /// quote) and an integer const only with an integer one.
 fn version_type_mismatch(schema_path: &str, schema: &Value, prefix: &str) -> Option<String> {
     let key = crate::schema_compat::version_key(schema_path);
-    let schema_is_string = match schema.pointer(&format!("/properties/{key}/const"))? {
-        Value::String(_) => true,
-        Value::Number(_) => false,
-        _ => return None,
-    };
+    let schema_is_string =
+        match crate::schema_compat::resolve_outer_version_const(schema, key).ok()? {
+            Value::String(_) => true,
+            Value::Number(_) => false,
+            _ => return None,
+        };
     let producer_is_string = prefix.ends_with('"');
     (schema_is_string != producer_is_string).then(|| {
         let kind = |string: bool| if string { "a string" } else { "an integer" };
@@ -5667,5 +5668,213 @@ mod tests {
             "{violations:#?}"
         );
         Ok(())
+    }
+
+    /// #3920: a multi-version `oneOf` compatibility wrapper must expose an
+    /// unambiguous current producer pin via `#/$defs/current` while keeping
+    /// historical payloads valid under their legacy branch and refusing
+    /// wrong/ambiguous outer version authorities.
+    #[test]
+    fn multi_version_one_of_wrapper_outer_version_authority_and_negatives() {
+        let wrapper = serde_json::json!({
+            "type": "object",
+            "required": ["schema_version"],
+            "properties": {
+                "schema_version": { "enum": ["0.1", "0.2"] }
+            },
+            "oneOf": [
+                { "$ref": "#/$defs/legacy" },
+                { "$ref": "#/$defs/current" }
+            ],
+            "$defs": {
+                "legacy": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["schema_version", "line"],
+                    "properties": {
+                        "schema_version": { "const": "0.1" },
+                        "line": { "type": "integer" },
+                        "source": { "type": "string" }
+                    }
+                },
+                "current": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["schema_version", "line"],
+                    "properties": {
+                        "schema_version": { "const": "0.2" },
+                        "line": { "type": "integer" }
+                    }
+                }
+            }
+        });
+
+        assert_eq!(pinned_version(&wrapper).as_deref(), Some("0.2"));
+        assert!(
+            version_type_mismatch(
+                "schemas/ripr/review-comments.schema.json",
+                &wrapper,
+                "const REVIEW_COMMENTS_SCHEMA_VERSION: &str = \""
+            )
+            .is_none()
+        );
+        assert!(
+            version_type_mismatch(
+                "schemas/ripr/review-comments.schema.json",
+                &wrapper,
+                "const REVIEW_COMMENTS_SCHEMA_VERSION: u32 = "
+            )
+            .is_some()
+        );
+
+        let doc = "| `schemas/ripr/review-comments.schema.json` | `0.2` | review report |\n";
+        let current_src = "const REVIEW_COMMENTS_SCHEMA_VERSION: &str = \"0.2\";\n";
+        let stale_src = "const REVIEW_COMMENTS_SCHEMA_VERSION: &str = \"0.1\";\n";
+        assert!(
+            version_mismatch(
+                "schemas/ripr/review-comments.schema.json",
+                pinned_version(&wrapper).as_deref(),
+                "crates/ripr/src/output/review_comments/mod.rs",
+                current_src,
+                "const REVIEW_COMMENTS_SCHEMA_VERSION: &str = \"",
+                1,
+                doc,
+            )
+            .is_none()
+        );
+        assert!(
+            version_mismatch(
+                "schemas/ripr/review-comments.schema.json",
+                pinned_version(&wrapper).as_deref(),
+                "crates/ripr/src/output/review_comments/mod.rs",
+                stale_src,
+                "const REVIEW_COMMENTS_SCHEMA_VERSION: &str = \"",
+                1,
+                doc,
+            )
+            .is_some()
+        );
+
+        // Compatibility check treats 0.1 -> oneOf(legacy=0.1, current=0.2) as a version bump.
+        let legacy_only = serde_json::json!({
+            "type": "object",
+            "required": ["schema_version", "line"],
+            "properties": {
+                "schema_version": { "const": "0.1" },
+                "line": { "type": "integer" },
+                "source": { "type": "string" }
+            }
+        });
+        assert!(matches!(
+            crate::schema_compat::assess(&legacy_only, &wrapper),
+            crate::schema_compat::Compat::Compatible { bumped: true, .. }
+        ));
+
+        // Payload validation: historical member accepted at 0.1, rejected at 0.2;
+        // invalid placement rejected in both; missing/unknown version rejected.
+        for (label, payload, expect_valid) in [
+            (
+                "legacy_with_historical_member",
+                serde_json::json!({"schema_version": "0.1", "line": 10, "source": "historical"}),
+                true,
+            ),
+            (
+                "current_canonical",
+                serde_json::json!({"schema_version": "0.2", "line": 10}),
+                true,
+            ),
+            (
+                "current_rejects_historical_member",
+                serde_json::json!({"schema_version": "0.2", "line": 10, "source": "historical"}),
+                false,
+            ),
+            (
+                "legacy_rejects_invalid_placement",
+                serde_json::json!({"schema_version": "0.1", "line": "not-a-line"}),
+                false,
+            ),
+            (
+                "current_rejects_invalid_placement",
+                serde_json::json!({"schema_version": "0.2", "line": "not-a-line"}),
+                false,
+            ),
+            (
+                "rejects_unknown_version",
+                serde_json::json!({"schema_version": "0.3", "line": 10}),
+                false,
+            ),
+            (
+                "rejects_missing_version",
+                serde_json::json!({"line": 10}),
+                false,
+            ),
+        ] {
+            let mut violations = Vec::new();
+            validate_value_against_schema(
+                &payload,
+                &wrapper,
+                &wrapper,
+                label.to_string(),
+                &mut violations,
+            );
+            assert_eq!(
+                violations.is_empty(),
+                expect_valid,
+                "{label}: violations={violations:#?}"
+            );
+        }
+
+        // Negative controls for wrong/ambiguous outer version authorities.
+        let mut no_one_of = wrapper.clone();
+        if let Some(obj) = no_one_of.as_object_mut() {
+            obj.remove("oneOf");
+        }
+        assert!(
+            crate::schema_compat::resolve_outer_version_const(&no_one_of, "schema_version")
+                .err()
+                .is_some()
+        );
+
+        let no_current = serde_json::json!({
+            "properties": { "schema_version": { "enum": ["0.1", "0.2"] } },
+            "oneOf": [{ "$ref": "#/$defs/v1" }, { "$ref": "#/$defs/v2" }],
+            "$defs": {
+                "v1": { "properties": { "schema_version": { "const": "0.1" } } },
+                "v2": { "properties": { "schema_version": { "const": "0.2" } } }
+            }
+        });
+        assert!(
+            crate::schema_compat::resolve_outer_version_const(&no_current, "schema_version")
+                .err()
+                .is_some()
+        );
+
+        let duplicate_const = serde_json::json!({
+            "properties": { "schema_version": { "enum": ["0.1", "0.2"] } },
+            "oneOf": [{ "$ref": "#/$defs/legacy" }, { "$ref": "#/$defs/current" }],
+            "$defs": {
+                "legacy": { "properties": { "schema_version": { "const": "0.2" } } },
+                "current": { "properties": { "schema_version": { "const": "0.2" } } }
+            }
+        });
+        assert!(
+            crate::schema_compat::resolve_outer_version_const(&duplicate_const, "schema_version")
+                .err()
+                .is_some()
+        );
+
+        let mismatched_enum = serde_json::json!({
+            "properties": { "schema_version": { "enum": ["0.1", "0.3"] } },
+            "oneOf": [{ "$ref": "#/$defs/legacy" }, { "$ref": "#/$defs/current" }],
+            "$defs": {
+                "legacy": { "properties": { "schema_version": { "const": "0.1" } } },
+                "current": { "properties": { "schema_version": { "const": "0.2" } } }
+            }
+        });
+        assert!(
+            crate::schema_compat::resolve_outer_version_const(&mismatched_enum, "schema_version")
+                .err()
+                .is_some()
+        );
     }
 }

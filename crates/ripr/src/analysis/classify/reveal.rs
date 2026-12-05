@@ -20,7 +20,9 @@ use super::builder_override::{
     literals_equal, overridden_fields_read, setter_names, struct_literal_field_texts,
     struct_literal_fields,
 };
-use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
+use super::owner_value_sink::{
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow, owner_record_read_masked_anywhere,
+};
 use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
     assertion_observes_direct_collection_in_test_for_probe, direct_collection_mutation_receiver,
@@ -57,6 +59,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// A changed returned closure or unsafe Display format edit needs its
     /// admitted owner pin; token coincidence cannot confirm discrimination.
     pub(in crate::analysis) returned_closure_pin_required: bool,
+    /// Identity through primitive Boolean negation or an exact integer encoding.
+    pub(in crate::analysis) primitive_bool_projected_result_identity:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
@@ -130,6 +135,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// the changed effect writes (`EffectStateCarrier::admits`). Consulted
     /// only for effect families after `effect_observer_confirms`.
     pub(in crate::analysis) effect_state_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// Affirmative call-site/established-carrier binding, never absence of a veto.
+    pub(in crate::analysis) effect_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    pub(in crate::analysis) value_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -142,6 +150,7 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// owner pushes the probe's literal onto
     /// (`activation::pushed_collection_compared_whole`), the rule activation
     /// already applies. Only consulted for `field_construction` probes.
+    pub(in crate::analysis) successful_push_call: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) pushed_literal_observed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0228 (#14407): whether the assertion reads, exactly, the
     /// plain field the changed assignment writes (`self.n = 1`), from the
@@ -204,7 +213,16 @@ fn reveal_evidence(
     probe: &Probe,
     related_tests: &[(&TestSummary, RelationReason)],
 ) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
-    reveal_evidence_closed_constant(probe, related_tests, &|_, _, _| false)
+    reveal_evidence_with_test_answers(probe, related_tests, &|_, _| false, &|_, _, _| false)
+}
+
+#[cfg(test)]
+fn reveal_evidence_with_value_identity(
+    probe: &Probe,
+    related_tests: &[(&TestSummary, RelationReason)],
+    identity: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
+    reveal_evidence_with_test_answers(probe, related_tests, identity, &|_, _, _| false)
 }
 
 /// [`reveal_evidence`] with the #15476 closed-constant callee answer under
@@ -213,6 +231,16 @@ fn reveal_evidence(
 fn reveal_evidence_closed_constant(
     probe: &Probe,
     related_tests: &[(&TestSummary, RelationReason)],
+    closed_constant_call: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
+) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
+    reveal_evidence_with_test_answers(probe, related_tests, &|_, _| false, closed_constant_call)
+}
+
+#[cfg(test)]
+fn reveal_evidence_with_test_answers(
+    probe: &Probe,
+    related_tests: &[(&TestSummary, RelationReason)],
+    identity: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     closed_constant_call: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
     let (observe, discriminate, related, _) = reveal_evidence_with_expression(
@@ -226,6 +254,7 @@ fn reveal_evidence_closed_constant(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -240,8 +269,11 @@ fn reveal_evidence_closed_constant(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: identity,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -280,6 +312,7 @@ fn reveal_evidence_with_exit(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -293,8 +326,11 @@ fn reveal_evidence_with_exit(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
@@ -352,6 +388,7 @@ fn reveal_evidence_proximity_reach_pinning(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            primitive_bool_projected_result_identity: &|_, _| false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -366,8 +403,11 @@ fn reveal_evidence_proximity_reach_pinning(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            effect_observer_identity: &|_, _| false,
+            value_observer_identity: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
+            successful_push_call: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
@@ -515,7 +555,7 @@ pub(in crate::analysis) fn reveal_outcome(
         &near_owner,
     );
     let observe = build_observe_evidence(analysis.matched_any, analysis.refused_context);
-    let discriminate = if analysis.refused_context && !analysis.matched_any {
+    let mut discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
             Confidence::Medium,
@@ -561,6 +601,22 @@ pub(in crate::analysis) fn reveal_outcome(
         )
     };
 
+    // #12010: proximity and token coincidence cannot supply the identity of
+    // the strongest oracle. Keep identity on that same assertion alongside
+    // strength and confirmation; independent witnesses cannot be combined.
+    if discriminate.state == StageState::Yes && !analysis.strongest_identity {
+        let linkage = analysis
+            .strongest_reason
+            .map_or("unknown", RelationReason::as_str);
+        discriminate = StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            format!(
+                "Discriminator uncredited: strongest oracle reaches only through {linkage} linkage without sink-level evidence (identity_unresolved)"
+            ),
+        );
+    }
+
     RevealOutcome {
         observe,
         discriminate,
@@ -600,6 +656,9 @@ struct RevealAssertionAnalysis {
     /// strength. A weaker token match must not upgrade an unrelated exact
     /// oracle, even when both assertions are in the same related test.
     strongest_observation_confirmed: bool,
+    /// Identity belongs to the selected assertion, never a separate weaker row.
+    strongest_identity: bool,
+    strongest_reason: Option<RelationReason>,
     matched_any: bool,
     /// #6692: some credited assertion pinned the owner's return value.
     owner_pin_credited: bool,
@@ -1975,7 +2034,6 @@ pub(in crate::analysis) fn binding_untouched_after_owner_call(
     read_line: usize,
 ) -> bool {
     let masked = mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     let Some(lines_before) = read_line.checked_sub(start_line) else {
         return false;
     };
@@ -1990,6 +2048,60 @@ pub(in crate::analysis) fn binding_untouched_after_owner_call(
     {
         return false;
     }
+    binding_untouched_after_owner_call_at_offset(&masked, binding, method, read_at)
+}
+
+/// The exact current assertion, including same-line setup, rather than the
+/// physical line's first statement. Duplicate identical same-line assertions
+/// have no unique coordinate and refuse. All preceding statements still enter
+/// the existing receiver-currentness walk.
+pub(in crate::analysis) fn binding_untouched_before_assertion(
+    body: &str,
+    start_line: usize,
+    binding: &str,
+    method: &str,
+    read_line: usize,
+    assertion_text: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(body) else {
+        return false;
+    };
+    let masked = mask_comments_and_strings(body);
+    let assertion_text = assertion_text.trim().trim_end_matches(';').trim_end();
+    let matches: Vec<_> = parsed
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| call.syntax().text().to_string().trim() == assertion_text)
+        .filter_map(|call| {
+            let at = usize::from(call.syntax().text_range().start());
+            (start_line + body[..at].matches('\n').count() == read_line).then_some(at)
+        })
+        .collect();
+    let [read_at] = matches.as_slice() else {
+        return false;
+    };
+    // The oracle must itself be an eagerly executed top-level statement.
+    let statement_start = masked[..*read_at]
+        .rfind([';', '{', '}'])
+        .map_or(0, |at| at + 1);
+    if !masked[statement_start..*read_at].trim().is_empty()
+        || !runs_unconditionally(&masked, *read_at)
+    {
+        return false;
+    }
+    binding_untouched_after_owner_call_at_offset(&masked, binding, method, *read_at)
+}
+
+fn binding_untouched_after_owner_call_at_offset(
+    masked: &str,
+    binding: &str,
+    method: &str,
+    read_at: usize,
+) -> bool {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     let call = format!("{binding}.{method}(");
     let Some(call_at) = masked[..read_at]
         .match_indices(&call)
@@ -1999,7 +2111,7 @@ pub(in crate::analysis) fn binding_untouched_after_owner_call(
                 .chars()
                 .next_back()
                 .is_some_and(|before| ident(before) || before == '.')
-                && runs_unconditionally(&masked, *at)
+                && runs_unconditionally(masked, *at)
         })
     else {
         return false;
@@ -2532,7 +2644,76 @@ fn analyze_related_assertions(
             (error_construction_variant.as_deref() != Some(removed)).then(|| removed.to_string())
         })
         .flatten();
+    // A plain return's shared tokens survive the edit and cannot confirm it.
+    // Association keeps the full token set; producer-bound return/field/effect
+    // witnesses retain their existing authority. No-before probes keep the
+    // prior lexical behavior.
+    let delta_tokens = probe
+        .before
+        .as_deref()
+        .filter(|before| {
+            !before.trim().is_empty()
+                && matches!(probe.family, ProbeFamily::ReturnValue)
+                && changed_literal_fields(probe).is_none()
+        })
+        .map(|before| {
+            let mut before_tokens = extract_identifier_tokens(before);
+            before_tokens.extend(
+                super::value_transfer::fold_literal_integer(before)
+                    .into_iter()
+                    .flat_map(|folded| extract_identifier_tokens(&folded)),
+            );
+            let mut delta: Vec<String> = probe_tokens
+                .iter()
+                .filter(|token| !before_tokens.contains(token))
+                .cloned()
+                .collect();
+            // #10479: the folded value of the changed expression is the
+            // probe's own value token, so an exact-value assertion bound to
+            // the owner's result and carrying the folded literal confirms
+            // observation, as an unrewritten literal of three or more digits
+            // already does (RIPR-SPEC-0158). The before spelled the same
+            // value, so the subtraction above dropped it; the fold is derived
+            // from the changed expression, not shared with the before.
+            for token in super::value_transfer::fold_literal_integer(analysis_expression)
+                .into_iter()
+                .flat_map(|folded| extract_identifier_tokens(&folded))
+            {
+                if !delta.contains(&token) {
+                    delta.push(token);
+                }
+            }
+            // #13533: an owner parameter the change depends on may confirm
+            // observation when the edit introduced a token of its own AND
+            // that token is derived from the parameter — the changed
+            // expression calls a method on it (`hay.is_empty()`), so the
+            // parameter is the receiver of the new behavior. A changed tail
+            // that introduced no token still confirms nothing
+            // (`bare_owner_name_tail`), and a token introduced away from the
+            // parameter (`String::from`) does not make the parameter an
+            // observer.
+            if !delta.is_empty() {
+                let owner_parameters: Vec<String> = probe_tokens
+                    .iter()
+                    .filter(|token| {
+                        owner_scoped_tokens.contains(token)
+                            && *token != probe.expression.trim()
+                            && delta.iter().any(|introduced| {
+                                probe.expression.contains(&format!("{token}.{introduced}"))
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                for token in owner_parameters {
+                    if !delta.contains(&token) {
+                        delta.push(token);
+                    }
+                }
+            }
+            delta
+        });
     let match_context = RevealMatchContext {
+        confirmation_tokens: delta_tokens.as_deref(),
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
         match_arm_variants: &match_arm_variants,
@@ -2661,6 +2842,8 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_identity = false;
+    let mut strongest_reason = None;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
     let mut removed_variant_pin_credited = false;
@@ -3014,7 +3197,10 @@ fn analyze_related_assertions(
                 // A changed `return Err(..);` is an `error_path` probe; its
                 // pin compares the owner's whole `Err(..)` result.
                 ProbeFamily::ErrorPath => matches!(assertion.kind, OracleKind::ExactErrorVariant),
-                ProbeFamily::Predicate => matches!(assertion.kind, OracleKind::RelationalCheck),
+                ProbeFamily::Predicate => matches!(
+                    assertion.kind,
+                    OracleKind::RelationalCheck | OracleKind::ExactValue
+                ),
                 // #7063: a field of a changed `return Err(E::V { .. })` is
                 // pinned by an `exact_error_variant` `assert_eq!` whose
                 // expected `Err(E::V { .. })` the owner pin's early
@@ -3033,7 +3219,10 @@ fn analyze_related_assertions(
                     || is_inline_expect_snapshot(assertion));
             let wrapper_pinned = matches!(probe.family, ProbeFamily::ReturnValue)
                 && (return_admission.wrapper_return_pin)(test, assertion);
-            let owner_bound = !bare_owner_name_tail
+            let owner_bound = !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && !bare_owner_name_tail
                 && !match_context.owner_scoped_tokens.is_empty()
                 && oracle_binds_sink_identity(
                     &assertion.text,
@@ -3121,7 +3310,8 @@ fn analyze_related_assertions(
             // #8205): a test that expects the collection empty, or restates
             // what it seeded, then took the exit and never ran the literal.
             let pushed_literal_read = matches!(probe.family, ProbeFamily::FieldConstruction)
-                && !return_admission.owner_may_exit_before_probe
+                && (!return_admission.owner_may_exit_before_probe
+                    || (return_admission.successful_push_call)(test, assertion))
                 && !test_is_should_panic(test)
                 && (return_admission.pushed_literal_observed)(test, assertion);
             // #14407: an exact read of the plain field the changed assignment
@@ -3180,7 +3370,36 @@ fn analyze_related_assertions(
                 && !match_context.owner_shadowed
                 && !test_is_should_panic(test)
                 && (return_admission.recording_double_observed)(test, assertion);
+            let effect_receiver_read = is_effect_family(&probe.family)
+                && *reason == RelationReason::DirectOwnerCall
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && (return_admission.effect_observer_identity)(test, assertion);
+            let value_receiver_read = matches!(
+                probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction | ProbeFamily::Predicate
+            ) && *reason == RelationReason::DirectOwnerCall
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && (return_admission.value_observer_identity)(test, assertion);
+            // A two-version branch verdict identifies the exact assertion that
+            // observes the selected call, including beside a second oracle.
+            let projected_boolean_observer = !matched
+                && credits_oracle
+                && matches!(probe.family, ProbeFamily::Predicate)
+                && *reason == RelationReason::DirectOwnerCall
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && !test_is_should_panic(test)
+                && super::owner_pin::mapped_boolean_assertion(assertion)
+                && (return_admission.primitive_bool_projected_result_identity)(test, assertion);
             let matched = matched
+                || projected_boolean_observer
+                || value_receiver_read
+                || effect_receiver_read
                 || recording_double_read
                 || field_collection_read
                 || collection_argument_read
@@ -3314,7 +3533,13 @@ fn analyze_related_assertions(
                         owner,
                         free_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
-                    )
+                    ) || (field_collection_read
+                        && collection_operand_reaches_owner(
+                            &assertion.text,
+                            owner,
+                            &|operand| (return_admission.expected_operand_value)(test, operand),
+                            return_admission.expected_reaches_owner,
+                        ))
                 });
             // #8051: when the owner may leave before its push, a test that
             // passes expecting the written collection empty took that exit,
@@ -3420,6 +3645,14 @@ fn analyze_related_assertions(
                     role: crate::domain::RelatedTestRole::Contributing,
                 });
             } else if matched {
+                let captured_log_read =
+                    (return_admission.captured_log_exact_membership_confirms)(test, assertion);
+                let collection_read = collection_observer_confirms(
+                    &probe.expression,
+                    matches!(probe.family, ProbeFamily::CallDeletion),
+                    test,
+                    assertion,
+                );
                 // #14206: a predicate probe needs no token confirmation, so
                 // an exact assertion that calls the owner and then discards
                 // or masks the call's value would otherwise confirm.
@@ -3459,10 +3692,10 @@ fn analyze_related_assertions(
                             ) || field_collection_read
                                 || collection_argument_read
                                 || out_parameter_confirmed
+                                || effect_receiver_read
+                                || value_receiver_read
                                 || recording_double_read
-                                || (return_admission.captured_log_exact_membership_confirms)(
-                                    test, assertion,
-                                )
+                                || captured_log_read
                                 || (direct_collection_mutation_receiver(&probe.expression)
                                     .is_none()
                                     && ((has_token_match && field_write.is_none())
@@ -3518,8 +3751,7 @@ fn analyze_related_assertions(
                 // The owner-identity defeats the owner pin applies hold
                 // here too: a same-name import or a package's own `owner`
                 // may be another function.
-                let bool_field_pin = matches!(assertion.kind, OracleKind::RelationalCheck)
-                    && !import_defeats_owner
+                let record_field_identity = !import_defeats_owner
                     && !cross_package_defeats_owner
                     && return_admission
                         .record_field_line
@@ -3529,12 +3761,196 @@ fn analyze_related_assertions(
                             bool_field_assertion(test, &assertion.text, owner, field)
                         })
                     });
+                let bool_field_pin =
+                    matches!(assertion.kind, OracleKind::RelationalCheck) && record_field_identity;
                 let mut relative_strength = if strength_raising_pin || bool_field_pin {
                     OracleStrength::Strong
                 } else {
                     probe_relative_oracle_strength(&probe.family, assertion)
                 };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
+                // A call elsewhere in this test establishes reach, not what
+                // this oracle reads. Bind the assertion itself to the owner's
+                // result; retain the existing producer-authenticated observers.
+                // The lexical binding helper is sufficient for association, but
+                // not for strong identity: it does not establish binding
+                // currentness after shadowing. Bound-result identity belongs
+                // to the indexed producer pin below. Only a direct owner call
+                // in the oracle operands can use this lexical path.
+                // An impl method is the only owner a test can call through a
+                // type path, so the qualifier of a qualified oracle call
+                // names the owner the same way the relation does.
+                let owner_impl_type: Option<String> = probe
+                    .owner
+                    .as_ref()
+                    .and_then(|symbol| OwnerCall::from_symbol(&symbol.0))
+                    .and_then(|owner| owner.impl_type().map(|ty| ty.to_string()));
+                let direct_owner_oracle = !import_defeats_owner
+                    && !cross_package_defeats_owner
+                    && !match_context.owner_shadowed
+                    && match_context.owner_callee.is_some_and(|owner| {
+                        assertion_comparison_operands(&assertion.text).is_some_and(|operands| {
+                            operands.iter().any(|operand| {
+                                operand_reads_owner_call(operand, owner)
+                                    || owner_impl_type.as_deref().is_some_and(|impl_type| {
+                                        operand_reads_impl_owner_call(operand, owner, impl_type)
+                                    })
+                                    || (matches!(probe.family, ProbeFamily::ErrorPath)
+                                        && operand
+                                            .trim()
+                                            .strip_suffix(".unwrap_err().kind()")
+                                            .is_some_and(|call| {
+                                                super::owner_pin::is_whole_free_owner_call(
+                                                    call.trim(),
+                                                    owner,
+                                                )
+                                            }))
+                            })
+                        }) || crate::analysis::extract::assertion_observed_operand(&assertion.text)
+                            .is_some_and(|operand| operand_reads_owner_call(&operand, owner))
+                    });
+                // #14562 / #14726: a field probe's sink is the one field the
+                // change sets, so an oracle that reads the owner's record
+                // through another field does not observe that sink, and no
+                // identity route may grant it a sink identity for it. The
+                // authority for that reading is the same-test boundary
+                // pairing's own refusal (`owner_record_read_masked_anywhere`):
+                // a masked reading anywhere masks the whole operand. The lax
+                // kept-field reader is not enough: it reports a reach for an
+                // oracle that reads the kept field beside a read of another
+                // field, which is the shape the fixture forbids.
+                //
+                // The refusal binds to the two routes that read the owner's
+                // record: the direct-owner-call route below and the
+                // record-field route further down. Every other route reaches
+                // the owner by another shape and keeps its own evidence.
+                let constructed_field_sink_identity = match probe.family {
+                    ProbeFamily::FieldConstruction => constructed_field.is_none_or(|field| {
+                        !match_context.owner_callee.is_some_and(|owner| {
+                            owner_record_read_masked_anywhere(test, &assertion.text, owner, field)
+                        })
+                    }),
+                    _ => true,
+                };
+                let record_field_sink_identity = match probe.family {
+                    ProbeFamily::FieldConstruction => record_field.is_none_or(|field| {
+                        !match_context.owner_callee.is_some_and(|owner| {
+                            owner_record_read_masked_anywhere(test, &assertion.text, owner, field)
+                        })
+                    }),
+                    _ => true,
+                };
+                let identity = (direct_owner_oracle
+                    && matches!(
+                        reason,
+                        RelationReason::DirectOwnerCall
+                            | RelationReason::HelperOwnerCall
+                            | RelationReason::AssertionTargetAffinity
+                            | RelationReason::OwnerNamedTest
+                    )
+                    && constructed_field_sink_identity)
+                    || (!import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        && matches!(
+                            reason,
+                            RelationReason::DirectOwnerCall
+                                | RelationReason::HelperOwnerCall
+                                | RelationReason::AssertionTargetAffinity
+                                | RelationReason::OwnerNamedTest
+                        )
+                        && match_context
+                            .owner_callee
+                            .is_some_and(|owner| bound_result_identity(test, assertion, owner)))
+                    || record_field_identity
+                    // #14562 / #14701: the assertion reads the owner's record
+                    // through the field this probe sets (`q.total_cents`). That
+                    // is the changed sink, read on the changed field, so the
+                    // read carries the identity its confirmation relies on. The
+                    // kept-field rule keeps a sibling-field read masked, so a
+                    // sibling field cannot be paired with the changed one.
+                    || (!import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        // The reader resolves the owner call by its bare name.
+                        // A method's bare name is not unique in a program -- a
+                        // foreign type may carry the same method name -- so a
+                        // record read through such a call cannot be
+                        // attributed to this owner. A free function's bare
+                        // name names one function.
+                        && probe
+                            .owner
+                            .as_ref()
+                            .is_some_and(|symbol| !symbol.0.contains("::impl "))
+                        && record_field.is_some_and(|field| {
+                            match_context.owner_callee.is_some_and(|owner| {
+                                owner_field_value_flow(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    Some(field),
+                                    None,
+                                ) == OwnerValueFlow::Reaches
+                            })
+                        })
+                        && record_field_sink_identity)
+                    || owner_return_pin_holds(
+                        &assertion_context,
+                        assertion,
+                        owner_pinned,
+                        import_defeats_owner,
+                        cross_package_defeats_owner,
+                    )
+                    || wrapper_pinned
+                    || projected_boolean_observer
+                    || (return_admission.primitive_bool_projected_result_identity)(test, assertion)
+                    || (matches!(probe.family, ProbeFamily::Predicate)
+                        && (return_admission.wrapper_return_pin)(test, assertion))
+                    || implicit_observer == Some(true)
+                    || recording_double_read
+                    || field_collection_read
+                    || collection_argument_read
+                    || out_parameter_confirmed
+                    || captured_log_read
+                    || collection_read
+                    || effect_receiver_read
+                    || value_receiver_read
+                    // The canonical chain-entry pin authenticates this exact
+                    // helper-result operand. Arm selection and observation
+                    // confirmation remain independently required above. A
+                    // coarse same-file relation is not itself identity, but
+                    // does not defeat an independently established entry pin.
+                    || (matches!(probe.family, ProbeFamily::MatchArm | ProbeFamily::Predicate)
+                        && (return_admission.value_observer_identity)(test, assertion))
+                    || producer_owned_result_identity(
+                        &assertion_context,
+                        assertion,
+                        import_defeats_owner,
+                        cross_package_defeats_owner,
+                    )
+                    // #13037: the reached-tail pin folds the one compared
+                    // owner call, bare or through the established own-crate
+                    // path, on a uniquely named owner. That is this
+                    // assertion's operand, so the pin carries its identity
+                    // under the same defeats that gate its confirmation.
+                    || (!match_context.owner_shadowed
+                        && !import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && (return_admission.reached_tail_pin)(test, assertion))
+                    // RIPR-SPEC-0094 (#6297, #7063) is a confirmation rule: a
+                    // test related only by file or module proximity cannot
+                    // confirm while another related test reaches the owner.
+                    // The #12010 identity gate must not resurrect that
+                    // withheld oracle, so the proximity route carries its own
+                    // binding: the oracle must call the owner result itself,
+                    // exactly as a direct or helper relation requires.
+                    || (is_proximity_only(*reason)
+                        && oracle_binds_sink_identity(
+                            &assertion.text,
+                            &test.body,
+                            match_context.owner_callee,
+                        )
+                        && (return_admission.proximity_may_reach_owner)(test));
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
@@ -3546,12 +3962,14 @@ fn analyze_related_assertions(
                 if relative_strength.rank() > strongest.rank()
                     || (relative_strength.rank() == strongest.rank()
                         && observation_confirmed
-                        && !strongest_observation_confirmed)
+                        && (!strongest_observation_confirmed || (identity && !strongest_identity)))
                 {
                     strongest = relative_strength.clone();
                     strongest_kind = assertion.kind.clone();
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
+                    strongest_identity = identity;
+                    strongest_reason = Some(*reason);
                     strongest_owner_value_masked = owner_value_masked;
                 }
                 related.push(RelatedTest {
@@ -3619,6 +4037,8 @@ fn analyze_related_assertions(
         strongest_kind,
         strongest_proximity_only,
         strongest_observation_confirmed,
+        strongest_identity,
+        strongest_reason,
         matched_any,
         owner_pin_credited,
         removed_variant_pin_credited,
@@ -3790,11 +4210,195 @@ pub(super) fn macro_arguments(rest: &str) -> Vec<&str> {
 
 /// Whether `operand` is exactly one bare call `owner(..)`: not a path
 /// segment, method, nested argument or larger expression.
+/// Whether an assertion operand is a test local bound from a direct owner
+/// call and never rebound before the assertion: `let amount = tax(1250);`
+/// then `assert_eq!(amount, 100)` reads the owner's result through the
+/// binding, which is sink-level identity for that assertion. Fail closed:
+/// a second binding of the name, an assignment to it, a binding after the
+/// assertion, or a right-hand side that is not a whole owner call refuses.
+fn bound_result_identity(test: &TestSummary, assertion: &OracleFact, owner: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    let Some(assertion_at) = masked.find(assertion.text.trim()) else {
+        return false;
+    };
+    let mut operands: Vec<String> = assertion_comparison_operands(&assertion.text)
+        .map(|pair| {
+            pair.iter()
+                .map(|operand| operand.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(observed) = crate::analysis::extract::assertion_observed_operand(&assertion.text) {
+        operands.push(observed.trim().to_string());
+    }
+    operands.iter().any(|operand| {
+        let name = operand.as_str();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            || name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+        {
+            return false;
+        }
+        let mut binding_rhs: Option<&str> = None;
+        let mut search_from = 0usize;
+        while let Some(relative) = masked[search_from..].find("let ") {
+            let start = search_from + relative;
+            if start >= assertion_at {
+                break;
+            }
+            let rest = masked[start + 4..].trim_start();
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+            let name_end = rest
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            if &rest[..name_end] == name {
+                if binding_rhs.is_some() {
+                    return false;
+                }
+                let Some(equals) = rest.find('=') else {
+                    return false;
+                };
+                if rest[..equals].contains("==") {
+                    return false;
+                }
+                let rhs = rest[equals + 1..].trim_start();
+                binding_rhs = Some(rhs);
+            }
+            search_from = start + 4;
+        }
+        let Some(rhs) = binding_rhs else {
+            return false;
+        };
+        let rhs = rhs.split(';').next().unwrap_or(rhs).trim();
+        if !operand_reads_owner_call(rhs, owner) {
+            return false;
+        }
+        // No assignment to the name between its binding and the assertion
+        // rebinds it: a `<name> =` word occurrence that is not the binding's
+        // own `let` and not an `==` comparison refuses.
+        let mut scan_from = 0usize;
+        while let Some(relative) = masked[scan_from..assertion_at].find(name) {
+            let at = scan_from + relative;
+            let before_ok = at == 0
+                || !(masked.as_bytes()[at - 1].is_ascii_alphanumeric()
+                    || masked.as_bytes()[at - 1] == b'_');
+            let after = masked[at + name.len()..assertion_at].trim_start();
+            let statement_start = masked[..at]
+                .rfind([';', '{', '}'])
+                .map_or(0, |index| index + 1);
+            if before_ok
+                && after.starts_with('=')
+                && !after[1..].starts_with('=')
+                && !masked[statement_start..at].contains("let ")
+            {
+                return false;
+            }
+            scan_from = at + name.len();
+        }
+        true
+    })
+}
+
 fn is_whole_owner_call(operand: &str, owner: &str) -> bool {
     operand.strip_prefix(owner).is_some_and(|rest| {
         let rest = rest.trim_start();
         rest.starts_with('(') && group_end(rest, 0) == Some(rest.len() - 1)
     })
+}
+
+/// Whether the operand reads the owner call's result: the call itself, an
+/// exact comparison over it, or a `matches!` scrutinee over it.
+///
+/// #12010: the sink-level evidence check must read the expression the oracle
+/// strength reads. A path-qualified free call (`crate::owner(..)`) names the
+/// owner whole, and a comparison over the call (`owner(..) == value`) or a
+/// `matches!` scrutinee observes the call's result, so each keeps the
+/// identity its strength earned (#16296, RIPR-SPEC-0231). A nested call, a
+/// method call and an associated call stay refused: the owner-pin machinery
+/// reads those shapes, not this one.
+fn operand_reads_owner_call(operand: &str, owner: &str) -> bool {
+    let operand = operand.trim();
+    if super::owner_pin::is_whole_free_owner_call(operand, owner) {
+        return true;
+    }
+    // #14206: a method on the owner's result carries the owner's value, so
+    // the assertion observes the owner the way the call itself does.
+    if operand_reads_owner_result_method(operand, owner) {
+        return true;
+    }
+    if let Some((left, right)) = super::activation::comparison_operands(operand) {
+        return super::owner_pin::is_whole_free_owner_call(left.trim(), owner)
+            || super::owner_pin::is_whole_free_owner_call(right.trim(), owner);
+    }
+    // The repo's own `matches!` reader sees through the comments, the group
+    // and the block that hold the operand, and reads the standard library's
+    // rooted spelling, so this reader and the strength reader read the same
+    // invocation (#16290).
+    crate::analysis::extract::complete_macro_arguments(
+        crate::analysis::extract::transparent_operand(operand),
+        "matches!",
+    )
+    .and_then(|arguments| arguments.first().cloned())
+    .is_some_and(|scrutinee| super::owner_pin::is_whole_free_owner_call(scrutinee.trim(), owner))
+}
+
+/// Whether the operand reads the owner's result through a method call on that
+/// result: `owner(..).method(..)`.
+///
+/// #14206: RIPR-SPEC-0094 lists a method of the owner's result among the
+/// shapes that carry the owner's value, so the assertion observes the owner.
+/// The method's receiver must be the WHOLE owner call: a method named after
+/// the owner on another receiver (`order.owner(..)`) and an associated call
+/// (`Type::owner(..)`) stay refused.
+fn operand_reads_owner_result_method(operand: &str, owner: &str) -> bool {
+    let operand = operand.trim();
+    let Some(dot) = first_top_level_dot(operand) else {
+        return false;
+    };
+    let base = operand[..dot].trim();
+    let rest = operand[dot..].trim_start();
+    rest.starts_with('.') && super::owner_pin::is_whole_free_owner_call(base, owner)
+}
+
+/// Whether the operand reads the result of a qualified call of an impl-method
+/// owner: `Type::owner(..)` or `Type::owner(..).method(..)`.
+///
+/// A trait impl method is the only owner a test can call through a type path,
+/// so the qualifier names the owner and the value read through the call (or
+/// through a method on its result) is the owner's own.
+fn operand_reads_impl_owner_call(operand: &str, owner: &str, impl_type: &str) -> bool {
+    let operand = operand.trim();
+    if super::owner_pin::is_whole_impl_owner_call(operand, owner, impl_type) {
+        return true;
+    }
+    // #14206: a method on the owner's result carries the owner's value.
+    let Some(dot) = first_top_level_dot(operand) else {
+        return false;
+    };
+    let base = operand[..dot].trim();
+    let rest = operand[dot..].trim_start();
+    rest.starts_with('.') && super::owner_pin::is_whole_impl_owner_call(base, owner, impl_type)
+}
+
+/// The offset of the first `.` that separates a receiver from a method call.
+fn first_top_level_dot(operand: &str) -> Option<usize> {
+    let bytes = operand.as_bytes();
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 && bytes.get(index + 1) != Some(&b'.') => {
+                return Some(index);
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
 }
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -3857,6 +4461,8 @@ fn identifier_names_error_observer(token: &str) -> bool {
 /// (grouped so the per-assertion matcher stays under the argument limit).
 struct RevealMatchContext<'a> {
     probe_tokens: &'a [String],
+    /// ReturnValue lexical confirmation only; association uses all probe tokens.
+    confirmation_tokens: Option<&'a [String]>,
     effect_literals: &'a [String],
     match_arm_variants: &'a [String],
     match_arm_literals: &'a [String],
@@ -4018,7 +4624,7 @@ pub(in crate::analysis) fn owner_returns_record(body: &str) -> bool {
     })
 }
 
-fn constructed_field_name(expression: &str) -> Option<&str> {
+pub(super) fn constructed_field_name(expression: &str) -> Option<&str> {
     let expression = expression.trim().trim_end_matches(',').trim();
     let head = match expression.find(':') {
         Some(colon) if !expression[colon + 1..].starts_with(':') => &expression[..colon],
@@ -4252,6 +4858,26 @@ fn expected_operand_bound_to_owner(
     })
 }
 
+/// A collection getter reads an owner-written binding rather than spelling
+/// the mutator in its operand. Keep the existing transitive expected-value
+/// veto for this authenticated read too, including immutable expected aliases.
+/// This is only a refusal; it supplies neither reach nor observer identity.
+fn collection_operand_reaches_owner(
+    text: &str,
+    owner: &str,
+    bound_value: &dyn Fn(&str) -> Option<String>,
+    reaches_owner: &dyn Fn(Option<&str>, &str) -> bool,
+) -> bool {
+    equality_operands(text).is_some_and(|operands| {
+        operands.iter().any(|operand| {
+            let value = bound_value(operand);
+            called_paths(value.as_deref().unwrap_or(operand))
+                .iter()
+                .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called))
+        })
+    })
+}
+
 /// RIPR-SPEC-0035 self-computed expected value (#5830): an `assert_eq!`
 /// with one operand calling `owner` and the other calling a function that
 /// transitively reaches `owner`. Both sides then carry the changed
@@ -4361,6 +4987,31 @@ fn terms_outside_owner_calls(operand: &str, owner: &str) -> Vec<String> {
 /// (#3731 review; identity resolution tracked on #3727).
 fn guarded_oracle_names_bare_callee(text: &str, callee: &str) -> bool {
     text.contains(&format!("match {callee}("))
+}
+
+fn producer_owned_result_identity(
+    context: &RevealMatchContext,
+    assertion: &OracleFact,
+    import_defeats_owner: bool,
+    cross_package_defeats_owner: bool,
+) -> bool {
+    context.owner_callee.is_some_and(|owner| {
+        matches!(assertion.kind, OracleKind::GuardedResultMatch)
+            && matches!(
+                context.family,
+                ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+            )
+            && !import_defeats_owner
+            && !cross_package_defeats_owner
+            && !context.owner_shadowed
+            && guarded_oracle_names_bare_callee(&assertion.text, owner)
+            && context
+                .error_construction_variant
+                .is_none_or(|variant| contains_as_whole_word(&assertion.text, variant))
+            && (matches!(context.family, ProbeFamily::ErrorPath)
+                || context.error_construction_variant.is_some()
+                || assertion.ok_value_observed == Some(true))
+    })
 }
 
 /// String literals in a match-arm pattern (left of the arm separator `=>`).
@@ -5013,6 +5664,7 @@ fn assertion_matches_probe_detail_with_literals(
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
+        confirmation_tokens,
         effect_literals,
         match_arm_variants,
         match_arm_literals,
@@ -5073,10 +5725,14 @@ fn assertion_matches_probe_detail_with_literals(
         .then(|| crate::analysis::extract::assertion_oracle_text(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
-    let confirming_token_match = probe_tokens.iter().any(|token| {
-        contains_as_whole_word(confirmation_text, token)
-            && (owner_bound || !owner_scoped_tokens.contains(token))
-    });
+    let confirming_token_match = confirmation_tokens
+        .unwrap_or(probe_tokens)
+        .iter()
+        .any(|token| {
+            probe_tokens.contains(token)
+                && contains_as_whole_word(confirmation_text, token)
+                && (owner_bound || !owner_scoped_tokens.contains(token))
+        });
     let effect_literal_match = !effect_literals.is_empty()
         && rust_string_literals(&assertion.text)
             .iter()
@@ -5129,18 +5785,12 @@ fn assertion_matches_probe_detail_with_literals(
     //   Err-guard discriminator — the pin gate above names the changed
     //   variant — the same principle that leaves ErrorPath probes
     //   unchanged here.
-    let producer_owned_result = owner_callee.is_some_and(|owner| {
-        matches!(assertion.kind, OracleKind::GuardedResultMatch)
-            && matches!(family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
-            && !import_defeats_owner
-            && !cross_package_defeats_owner
-            && guarded_oracle_names_bare_callee(&assertion.text, owner)
-            && error_construction_variant
-                .is_none_or(|variant| contains_as_whole_word(&assertion.text, variant))
-            && (matches!(family, ProbeFamily::ErrorPath)
-                || error_construction_variant.is_some()
-                || assertion.ok_value_observed == Some(true))
-    });
+    let producer_owned_result = producer_owned_result_identity(
+        context,
+        assertion,
+        import_defeats_owner,
+        cross_package_defeats_owner,
+    );
     // #4478: an `assert_eq!` whose operand is a call naming the owner pins
     // the owner's whole return value, which a changed `return_value`
     // expression flows into when the owner's return paths make it the
@@ -5328,6 +5978,7 @@ fn assertion_matches_probe_detail(
     assertion_matches_probe_detail_with_literals(
         &RevealMatchContext {
             probe_tokens,
+            confirmation_tokens: None,
             effect_literals: &[],
             match_arm_variants,
             match_arm_literals,
@@ -6921,6 +7572,7 @@ pub(in crate::analysis) fn is_inline_expect_snapshot(assertion: &OracleFact) -> 
         && assertion.text.contains("assert_eq")
         && super::owner_pin::inline_expect_operands(&assertion.text).is_some()
 }
-
+#[cfg(test)]
+mod exact_assertion_currentness_tests;
 #[cfg(test)]
 mod tests;

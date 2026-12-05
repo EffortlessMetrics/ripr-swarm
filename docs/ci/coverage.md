@@ -380,6 +380,13 @@ Build `ripr` first. Tests that spawn the binary look for a pre-built
 `target/debug/ripr`, and `cargo llvm-cov` builds into its own target directory,
 so from a clean checkout those tests fail without it.
 
+That pre-built analyzer is an ordinary, uninstrumented build, so LCOV does not
+include analyzer entrypoint hits from the tests that spawn it. Public `ripr`
+#1800 bound those tests to the instrumented analyzer through an exported
+`RIPR_TEST_BINARY`; swarm's coverage workflow and harnesses do not use that
+binding. `xtask/src/test_binary.rs` carries the resolver and its unit tests
+only. #16128 tracks adopting it.
+
 To view the LCOV report in a browser (if you have `genhtml` installed):
 
 ```bash

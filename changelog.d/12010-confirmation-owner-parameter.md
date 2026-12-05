@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An oracle that calls the owner with the owner's own parameter now confirms observation of a change the edit derived from that parameter: `is_match(hay)` observes a body that gained `!hay.is_empty()`, so the finding reads `exposed` instead of `weakly_exposed`. A changed tail that introduced no token of its own, and a token introduced away from the parameter, still confirm nothing, so the owner-return and whole-return authorities keep deciding those shapes (#12010).
