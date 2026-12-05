@@ -11,15 +11,18 @@
 //! 2. finding ids are unique within a run and stable under reordering the diff
 //!    and under unrelated line shifts;
 //! 3. JSON output validates against the committed `check.schema.json`, and
-//!    SARIF output validates against the SARIF 2.1.0 envelope subset below
-//!    (no SARIF schema is committed; the subset is checked by the same
-//!    repository validator).
+//!    SARIF output validates against both the normative OASIS SARIF 2.1.0
+//!    schema retained at `xtask/tests/fixtures/sarif-2.1.0/` and the GitHub
+//!    code-scanning envelope subset below, all checked by the same repository
+//!    validator.
 //!
 //! Coverage is per renderer: JSON and SARIF get the word scan, the class
 //! vocabulary check and a schema check; human, full human, GitHub and the
 //! context packet get only the forbidden-word scan (no schema is asserted for
-//! them). The SARIF subset does not set `additionalProperties: false`, so
-//! unexpected extra SARIF fields are not rejected.
+//! them). The envelope subset does not set `additionalProperties: false`; the
+//! OASIS schema does, so unexpected extra SARIF fields are rejected there.
+//! Every committed `fixtures/*/expected/sarif.json` golden is also validated
+//! against the OASIS schema.
 //!
 //! The forbidden-word list and word matcher are the gate's own
 //! (`forbidden_static_terms`, `no_panic::contains_word`), not a copy.
@@ -339,8 +342,21 @@ fn validate(value_text: &str, schema: &exact_schema_json::Value) -> Result<(), S
     }
 }
 
+/// Normative OASIS SARIF 2.1.0 (errata01) schema, retained byte for byte with
+/// its provenance in the sibling README.
+const OASIS_SARIF_SCHEMA_PATH: &str = "xtask/tests/fixtures/sarif-2.1.0/sarif-schema-2.1.0.json";
+
+fn oasis_sarif_schema() -> Result<exact_schema_json::Value, String> {
+    let path = repo_path(OASIS_SARIF_SCHEMA_PATH);
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    exact_schema_json::parse(&bytes)
+}
+
 /// The SARIF 2.1.0 envelope contract GitHub code scanning consumes. This is
-/// a subset, not the OASIS schema; the same repository validator checks it.
+/// a subset of the OASIS schema that pins the fields code scanning requires
+/// (for example a non-empty `ruleId` and `message.text`), which the OASIS
+/// schema leaves optional.
 const SARIF_ENVELOPE_SCHEMA: &str = r##"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -396,9 +412,61 @@ fn check_schemas(rendered: &Rendered) -> Result<(), String> {
     let check_schema = exact_schema_json::parse(&bytes)?;
     validate(rendered_text(rendered, "json")?, &check_schema)
         .map_err(|error| format!("JSON does not match check.schema.json:\n{error}"))?;
+    let sarif = rendered_text(rendered, "sarif")?;
+    validate(sarif, &oasis_sarif_schema()?)
+        .map_err(|error| format!("SARIF does not match the OASIS 2.1.0 schema:\n{error}"))?;
     let sarif_schema = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
-    validate(rendered_text(rendered, "sarif")?, &sarif_schema)
+    validate(sarif, &sarif_schema)
         .map_err(|error| format!("SARIF does not match the 2.1.0 envelope:\n{error}"))
+}
+
+/// Every committed SARIF golden must be a valid OASIS SARIF 2.1.0 log and
+/// meet the code-scanning envelope, so a golden re-bless cannot encode a
+/// SARIF document the upload would reject.
+#[test]
+fn committed_sarif_goldens_validate_against_oasis_schema() -> Result<(), String> {
+    let oasis = oasis_sarif_schema()?;
+    let envelope = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
+    let fixtures = repo_path("fixtures");
+    let entries = std::fs::read_dir(&fixtures)
+        .map_err(|error| format!("read {}: {error}", fixtures.display()))?;
+    let mut checked = 0usize;
+    let mut failures = Vec::new();
+    for entry in entries {
+        let golden = entry
+            .map_err(|error| format!("read {}: {error}", fixtures.display()))?
+            .path()
+            .join("expected")
+            .join("sarif.json");
+        if !golden.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&golden)
+            .map_err(|error| format!("read {}: {error}", golden.display()))?;
+        checked += 1;
+        for (name, schema) in [
+            ("OASIS 2.1.0 schema", &oasis),
+            ("2.1.0 envelope", &envelope),
+        ] {
+            if let Err(error) = validate(&text, schema) {
+                failures.push(format!(
+                    "{} does not match the {name}:\n{error}",
+                    golden.display()
+                ));
+            }
+        }
+    }
+    if checked == 0 {
+        return Err(format!(
+            "no SARIF goldens found under {}",
+            fixtures.display()
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 #[test]
@@ -821,6 +889,33 @@ mod negative {
             return Err("drifted SARIF was accepted".to_string());
         }
         Ok(())
+    }
+
+    /// The envelope subset admits unknown result fields; the OASIS schema
+    /// closes `result`, so only the OASIS check catches this drift.
+    #[test]
+    fn oasis_schema_rejects_an_unknown_sarif_result_field_the_envelope_admits() -> Result<(), String>
+    {
+        let rendered = one_fn_sample()?;
+        let sarif = rendered_text(&rendered, "sarif")?;
+        let drifted = sarif.replacen(
+            "\"ruleId\":",
+            "\"ripr_rule\": \"x\",\n          \"ruleId\":",
+            1,
+        );
+        if drifted == sarif {
+            return Err("SARIF mutation did not change the rendered text".to_string());
+        }
+        let envelope = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
+        validate(&drifted, &envelope)
+            .map_err(|error| format!("envelope unexpectedly rejected the drift: {error}"))?;
+        match validate(&drifted, &oasis_sarif_schema()?) {
+            Ok(()) => Err("OASIS schema accepted an unknown result field".to_string()),
+            Err(error) if error.contains("ripr_rule") => Ok(()),
+            Err(error) => Err(format!(
+                "OASIS schema rejected the drift for another reason: {error}"
+            )),
+        }
     }
 
     /// The generator must reach more than one class, or the vocabulary

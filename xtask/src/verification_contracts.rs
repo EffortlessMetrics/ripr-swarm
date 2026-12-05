@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1706,10 +1706,26 @@ const MAX_SCHEMA_DEPTH: usize = 128;
 const MAX_SCHEMA_STEPS: usize = 50_000;
 const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
 
+/// Reference state for the numeric-bounds preflight. Recursion that descends
+/// into the instance (through `properties`, `items`, `additionalProperties` or
+/// `prefixItems`) is ordinary JSON Schema, as in the OASIS SARIF schema's
+/// `exception.innerExceptions` or `node.children`: each step consumes a value,
+/// so evaluation terminates. A reference cycle that returns to an active
+/// reference without such a descent, such as `{"$ref": "#"}`, never consumes a
+/// value and is refused. Each resolved reference is checked once; the
+/// evaluation budget remains the termination authority for anything the
+/// preflight cannot classify.
+#[derive(Default)]
+struct RefWalk {
+    active: BTreeMap<String, usize>,
+    checked: BTreeSet<String>,
+    descents: usize,
+}
+
 fn supported_numeric_bounds(
     schema: &ExactValue,
     root: &ExactValue,
-    active_refs: &mut BTreeSet<String>,
+    refs: &mut RefWalk,
     depth: usize,
     remaining: &mut usize,
 ) -> bool {
@@ -1726,15 +1742,23 @@ fn supported_numeric_bounds(
             return false;
         }
         *remaining -= cost;
-        if !active_refs.insert(reference.to_string()) {
-            return false;
-        }
-        let supported = resolve_ref(root, reference).is_some_and(|target| {
-            supported_numeric_bounds(target, root, active_refs, depth + 1, remaining)
-        });
-        active_refs.remove(reference);
-        if !supported {
-            return false;
+        match refs.active.get(reference) {
+            // Back to an active reference without consuming a value.
+            Some(&descents) if descents == refs.descents => return false,
+            // Recursion through the instance: the active visit checks it.
+            Some(_) => {}
+            None if refs.checked.contains(reference) => {}
+            None => {
+                refs.active.insert(reference.to_string(), refs.descents);
+                let supported = resolve_ref(root, reference).is_some_and(|target| {
+                    supported_numeric_bounds(target, root, refs, depth + 1, remaining)
+                });
+                refs.active.remove(reference);
+                if !supported {
+                    return false;
+                }
+                refs.checked.insert(reference.to_string());
+            }
         }
     }
     for (key, value) in object {
@@ -1743,23 +1767,33 @@ fn supported_numeric_bounds(
             return false;
         }
         *remaining -= cost;
+        let descends = matches!(
+            key.as_str(),
+            "properties" | "items" | "additionalProperties" | "prefixItems"
+        );
+        if descends {
+            refs.descents += 1;
+        }
         let supported = match key.as_str() {
             "minimum" | "maximum" | "const" | "enum" => supported_numeric_input(value, remaining),
             "properties" | "$defs" | "definitions" => value.as_object().is_none_or(|entries| {
-                entries.values().all(|entry| {
-                    supported_numeric_bounds(entry, root, active_refs, depth + 1, remaining)
-                })
+                entries
+                    .values()
+                    .all(|entry| supported_numeric_bounds(entry, root, refs, depth + 1, remaining))
             }),
             "allOf" | "anyOf" | "oneOf" | "prefixItems" => value.as_array().is_none_or(|entries| {
-                entries.iter().all(|entry| {
-                    supported_numeric_bounds(entry, root, active_refs, depth + 1, remaining)
-                })
+                entries
+                    .iter()
+                    .all(|entry| supported_numeric_bounds(entry, root, refs, depth + 1, remaining))
             }),
             "not" | "if" | "then" | "else" | "items" | "additionalProperties" => {
-                supported_numeric_bounds(value, root, active_refs, depth + 1, remaining)
+                supported_numeric_bounds(value, root, refs, depth + 1, remaining)
             }
             _ => true,
         };
+        if descends {
+            refs.descents -= 1;
+        }
         if !supported {
             return false;
         }
@@ -1878,24 +1912,18 @@ pub(crate) fn validate_exact_value_against_schema(
     location: String,
     violations: &mut Vec<String>,
 ) {
-    let mut active_refs = BTreeSet::new();
+    let mut refs = RefWalk::default();
     let mut preflight_remaining = MAX_SCHEMA_STEPS;
     let mut input_remaining = MAX_INPUT_NODES;
     if !supported_numeric_input(value, &mut input_remaining)
         || !supported_numeric_bounds(
             root_schema,
             root_schema,
-            &mut active_refs,
+            &mut refs,
             0,
             &mut preflight_remaining,
         )
-        || !supported_numeric_bounds(
-            schema,
-            root_schema,
-            &mut active_refs,
-            0,
-            &mut preflight_remaining,
-        )
+        || !supported_numeric_bounds(schema, root_schema, &mut refs, 0, &mut preflight_remaining)
     {
         violations.push(format!("{location}: unsupported numeric precision or invalid, recursive, or excessively deep schema reference"));
         return;
@@ -3052,6 +3080,45 @@ mod tests {
                 violations.is_empty(),
                 valid,
                 "{schema_text}: {violations:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reference_preflight_admits_recursion_through_the_instance() -> Result<(), String> {
+        let recursive = r##"{"type":"object","properties":{"child":{"$ref":"#"},"items":{"type":"array","items":{"$ref":"#/definitions/node"}}},"definitions":{"node":{"type":"object","properties":{"n":{"minimum":1}},"additionalProperties":{"$ref":"#/definitions/node"}}}}"##;
+        for (schema_text, value_text, valid) in [
+            (recursive, r#"{"child":{"child":{}}}"#, true),
+            (recursive, r#"{"child":{"child":1}}"#, false),
+            (recursive, r#"{"items":[{"deeper":{"n":2}}]}"#, true),
+            (recursive, r#"{"items":[{"deeper":{"n":0}}]}"#, false),
+            // A cycle that never consumes a value stays refused.
+            (
+                r##"{"definitions":{"a":{"allOf":[{"$ref":"#/definitions/a"}]}},"$ref":"#/definitions/a"}"##,
+                "{}",
+                false,
+            ),
+            (
+                r##"{"properties":{"x":{"$ref":"#/definitions/a"}},"definitions":{"a":{"anyOf":[{"$ref":"#/definitions/b"}]},"b":{"not":{"$ref":"#/definitions/a"}}}}"##,
+                "{}",
+                false,
+            ),
+        ] {
+            let schema = parse_exact_text(schema_text)?;
+            let value = parse_exact_text(value_text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "value".into(),
+                &mut violations,
+            );
+            assert_eq!(
+                violations.is_empty(),
+                valid,
+                "{schema_text} / {value_text}: {violations:?}"
             );
         }
         Ok(())
