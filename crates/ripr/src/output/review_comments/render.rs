@@ -238,10 +238,11 @@ pub(super) fn gap_record_comment_json(
             "PR comments require only nonblank verification commands.",
         ));
     }
-    let package = record
-        .typescript_package_root
-        .as_deref()
-        .filter(|dir| record.language == "typescript" && !dir.is_empty() && *dir != ".");
+    let package = record.typescript_package_root.as_deref().filter(|dir| {
+        matches!(record.language.as_str(), "typescript" | "javascript")
+            && !dir.is_empty()
+            && *dir != "."
+    });
     if let Some(dir) = package
         && crate::output::markdown::confined_nested_directory(root, dir).is_none()
     {

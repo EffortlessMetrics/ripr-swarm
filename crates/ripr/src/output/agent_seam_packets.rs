@@ -972,9 +972,13 @@ pub(crate) fn render_gap_bound_repair_packet(
     gap_ledger_path: &str,
     record: &GapRecord,
 ) -> Result<String, String> {
-    if !matches!(record.language.as_str(), "typescript" | "python") {
+    if !matches!(
+        record.language.as_str(),
+        "typescript" | "javascript" | "python"
+    ) {
         return Err(
-            "gap-bound repair packets are rendered for TypeScript and Python gaps only".to_string(),
+            "gap-bound repair packets are rendered for TypeScript-family and Python gaps only"
+                .to_string(),
         );
     }
     let canonical = non_empty(&record.canonical_gap_id)

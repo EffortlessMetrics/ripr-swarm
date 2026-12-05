@@ -2582,6 +2582,7 @@ fn first_pr_language_is_supported(record: &Value) -> bool {
         (Some("rust"), Some("stable"))
             | (Some("python"), Some("preview"))
             | (Some("typescript"), Some("preview"))
+            | (Some("javascript"), Some("preview"))
     )
 }
 
@@ -2646,7 +2647,10 @@ fn top_gap_from_record(
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
     let related_test = string_from_sources(&[(repair_route, &["related_test"])]);
     let suggested_assertion = string_from_sources(&[(repair_route, &["assertion_shape"])]);
-    let missing_discriminator = if matches!(language.as_deref(), Some("python" | "typescript")) {
+    let missing_discriminator = if matches!(
+        language.as_deref(),
+        Some("python" | "typescript" | "javascript")
+    ) {
         string_from_sources(&[
             (repair_route, &["missing_discriminator"]),
             (Some(record), &["missing_discriminator"]),
@@ -2727,7 +2731,7 @@ fn recommended_gap_repair_command(
     use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
     use crate::output::gap_decision_ledger::GapRecord;
     let language = string_path(record, &["language"])?;
-    if !matches!(language.as_str(), "python" | "typescript") {
+    if !matches!(language.as_str(), "python" | "typescript" | "javascript") {
         return None;
     }
     if string_path(record, &["gap_state"]).as_deref() != Some("actionable") {
@@ -2787,7 +2791,16 @@ fn recommended_gap_repair_command(
     ))
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn current_evidence_strength_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return current_evidence_strength_for_gap_inner(kind, Some("typescript"))
+            .replace("TypeScript", "JavaScript");
+    }
+    current_evidence_strength_for_gap_inner(kind, language)
+}
+
+fn current_evidence_strength_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion")
         | (Some("python"), "MissingValueAssertion")
@@ -2914,7 +2927,15 @@ fn focused_proof_intent(
     }
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn why_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return why_for_gap_inner(kind, Some("typescript")).replace("TypeScript", "JavaScript");
+    }
+    why_for_gap_inner(kind, language)
+}
+
+fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion") => {
             "A related Python test reaches this change, but no boundary discriminator was found for the changed behavior.".to_string()
