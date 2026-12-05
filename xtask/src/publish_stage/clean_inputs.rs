@@ -69,9 +69,11 @@ fn committed_inputs(tree: &[u8]) -> Result<BTreeMap<&Path, Blob<'_>>, String> {
             continue;
         }
         let name = std::str::from_utf8(name)
-            .map_err(|_| format!("selected Git path is not UTF-8: {}", name.escape_ascii()))?;
+            // The byte-escaped name is the whole diagnostic; the UTF-8 error adds nothing.
+            .map_err(|_utf8| format!("selected Git path is not UTF-8: {}", name.escape_ascii()))?;
         let path = Path::new(name);
-        let header = std::str::from_utf8(&entry[..tab]).map_err(|_| "invalid Git tree header")?;
+        let header =
+            std::str::from_utf8(&entry[..tab]).map_err(|_utf8| "invalid Git tree header")?;
         let fields: Vec<_> = header.split_ascii_whitespace().collect();
         let [mode @ ("100644" | "100755"), "blob", oid, size] = fields.as_slice() else {
             return Err(format!(

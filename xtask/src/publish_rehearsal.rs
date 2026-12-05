@@ -893,7 +893,8 @@ mod tests {
             write_publish_receipt(&receipt_path, &bad)?;
             assert!(
                 verified_retained_stage(&receipt_path, &stage)
-                    .unwrap_err()
+                    .err()
+                    .ok_or("expected a refusal")?
                     .contains("same clean source")
             );
 
@@ -902,14 +903,19 @@ mod tests {
             write_publish_receipt(&receipt_path, &bad)?;
             assert!(
                 verified_retained_stage(&receipt_path, &stage)
-                    .unwrap_err()
+                    .err()
+                    .ok_or("expected a refusal")?
                     .contains("same clean source")
             );
 
             let mut bad = receipt();
             bad.stage_strip_digest.clear();
             write_publish_receipt(&receipt_path, &bad)?;
-            assert!(verified_retained_stage(&receipt_path, &stage).is_err());
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
 
             let mut bad = receipt();
             if name == "clean" {
@@ -918,14 +924,26 @@ mod tests {
                 bad.stage_stripped_bytes = 0;
             }
             write_publish_receipt(&receipt_path, &bad)?;
-            assert!(verified_retained_stage(&receipt_path, &stage).is_err());
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
 
             write_publish_receipt(&receipt_path, &receipt())?;
             fs::write(stage.join(product), "pub fn edited() {}\n").map_err(io)?;
-            assert!(verified_retained_stage(&receipt_path, &stage).is_err());
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
             if name == "stripped" {
                 fs::write(stage.join(product), src).map_err(io)?;
-                assert!(verified_retained_stage(&receipt_path, &stage).is_err());
+                assert!(
+                    verified_retained_stage(&receipt_path, &stage)
+                        .err()
+                        .is_some()
+                );
             }
         }
         fs::remove_dir_all(root).map_err(io)?;

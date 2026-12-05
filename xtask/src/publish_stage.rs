@@ -859,7 +859,7 @@ mod tests {
         for name in inputs {
             let file = stage.join(name);
             fs::write(&file, "modified\n").map_err(io)?;
-            let err = verify().unwrap_err();
+            let err = verify().err().ok_or("expected a refusal")?;
             assert!(
                 err.contains("bytes differ from Git") && err.contains(name),
                 "{err}"
@@ -870,7 +870,8 @@ mod tests {
         fs::remove_file(&lost).map_err(io)?;
         assert!(
             verify()
-                .unwrap_err()
+                .err()
+                .ok_or("expected a refusal")?
                 .contains("missing clean stage input: Cargo.lock")
         );
         fs::write(lost, "original\n").map_err(io)?;
@@ -878,7 +879,8 @@ mod tests {
         fs::write(&extra, "extra").map_err(io)?;
         assert!(
             verify()
-                .unwrap_err()
+                .err()
+                .ok_or("expected a refusal")?
                 .contains("unexpected clean stage input")
         );
         fs::remove_file(extra).map_err(io)?;
@@ -888,11 +890,21 @@ mod tests {
             let path = stage.join("crates/notice");
             let old_mode = fs::symlink_metadata(&path).map_err(io)?.permissions();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(io)?;
-            assert!(verify().unwrap_err().contains("executable mode differs"));
+            assert!(
+                verify()
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("executable mode differs")
+            );
             fs::set_permissions(&path, old_mode).map_err(io)?;
             fs::remove_file(&path).map_err(io)?;
             symlink("../Cargo.lock", &path).map_err(io)?;
-            assert!(verify().unwrap_err().contains("not a regular file"));
+            assert!(
+                verify()
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("not a regular file")
+            );
             fs::remove_file(&path).map_err(io)?;
             fs::write(path, "original\n").map_err(io)?;
         }
@@ -938,12 +950,16 @@ mod tests {
             fs::Permissions::from_mode(0o644),
         )
         .map_err(io)?;
-        let err = verify_rehearsal_stage(&stage, &report.commit, &report.identity()).unwrap_err();
+        let err = verify_rehearsal_stage(&stage, &report.commit, &report.identity())
+            .err()
+            .ok_or("expected a refusal")?;
         assert!(err.contains("executable mode differs"), "{err}");
         symlink("helper", work.join("tools/link")).map_err(io)?;
         git_output(&work, &["add", "--", "tools/link"])?;
         commit()?;
-        let err = stage_rehearsal_workspace(&work, &root.join("link-stage")).unwrap_err();
+        let err = stage_rehearsal_workspace(&work, &root.join("link-stage"))
+            .err()
+            .ok_or("expected a refusal")?;
         assert!(
             err.contains("unsupported tracked input") && err.contains("tools/link"),
             "{err}"
@@ -998,7 +1014,9 @@ mod tests {
         // Direct files of the ancestor crates/ are selected, including this same basename.
         commit_file("crates")?;
         let stage = root.join("selected");
-        let error = stage_rehearsal_workspace(&work, &stage).unwrap_err();
+        let error = stage_rehearsal_workspace(&work, &stage)
+            .err()
+            .ok_or("expected a refusal")?;
         assert!(stage.join("crates").join(name).is_file());
         assert_eq!(error, r"selected Git path is not UTF-8: crates/caf\xe9.txt");
         fs::remove_dir_all(root).map_err(|e| e.to_string())
@@ -1018,7 +1036,9 @@ mod tests {
             &[],
         )?;
         let stage = root.join("stage");
-        let err = stage_rehearsal_workspace(&work, &stage).unwrap_err();
+        let err = stage_rehearsal_workspace(&work, &stage)
+            .err()
+            .ok_or("expected a refusal")?;
         assert_eq!(
             fs::read(stage.join("crates/ripr/data.dat")).map_err(|e| e.to_string())?,
             b"one\r\ntwo\r\n"
