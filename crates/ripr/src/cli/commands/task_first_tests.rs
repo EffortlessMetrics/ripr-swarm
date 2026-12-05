@@ -648,7 +648,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         &[],
         0,
     );
-    if !one.starts_with("ripr looked at 1 spot in the code under ") || one.contains("spots in") {
+    if !one.starts_with("ripr found 1 spot in the code under ") || one.contains("spots in") {
         return Err(format!("one seam must be singular:\n{one}"));
     }
     if one.contains("Why:") || one.contains('\n') {
@@ -667,7 +667,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         2,
     );
     for expected in [
-        "ripr looked at 3 spots in the code under ",
+        "ripr found 3 spots in the code under ",
         "none is ready for an automatic repair. Next:",
         "\n  - repair route not ready\n  - configured off",
         "`ripr check --root ",

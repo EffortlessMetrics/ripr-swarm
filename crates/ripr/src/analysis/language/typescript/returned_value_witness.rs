@@ -1,0 +1,253 @@
+//! RIPR-SPEC-0243 rule 18 converse (#16325): an exact assertion on an owner
+//! call whose literal inputs make the changed `return` give a different value
+//! witnesses a predicate the boundary reader cannot name.
+//!
+//! The boundary witness (RIPR-SPEC-0027) refuses a changed conditional that
+//! adds a comparison clause (`years >= 5 ? 20 : 0` to
+//! `years > 5 ? 20 : years === 5 ? 15 : 0`, #11442), because no single
+//! `left == right` boundary describes it. When the changed line is the
+//! owner's whole one-line `return`, the call's arguments are all literals,
+//! and `literal_eval` evaluates both versions, the difference is known
+//! exactly: `discount(5)` is `20` before and `15` after. A strict equality
+//! matcher against `20` passes on the old version and fails on the new one;
+//! an expected value that matches neither (`toBe(99)`) fails on both and
+//! tells nothing apart, and two zeros of opposite sign never count. That is
+//! the fact a mutant run would observe for this call, computed instead of
+//! executed. The input must also sit at a comparison of the changed line:
+//! one argument is exactly a literal operand compared with its parameter
+//! (`5` against `years >= 5`). An input away from every compared literal
+//! (`price(150)` for `amount >= 100 ? 120 : amount` to
+//! `amount > 100 ? 130 : amount`) separates the versions only through a
+//! changed arm value, which tells nothing about the predicate.
+//!
+//! Everything here fails closed: an asynchronous or generator owner, any
+//! statement before the return (on the declaration line too), a reassigned parameter, a non-literal or
+//! non-scalar argument, an input off every compared literal, a wrapped or partial read of the result, a negated,
+//! loose, partial or asymmetric matcher, a shadowed owner name, a promise
+//! modifier, a fold of the `String`, `JSON` or `Math` globals, or any
+//! expression the evaluator cannot read grants nothing.
+
+use super::*;
+
+/// Matchers that compare a primitive by `Object.is` semantics, so two
+/// different primitives can never both equal one literal.
+fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
+    matches!(
+        assertion.matcher.as_str(),
+        "toBe" | "toEqual" | "toStrictEqual"
+    ) || assertion.compares_reference_identity
+}
+
+/// Whether some strict exact assertion of an oracle-eligible related test
+/// reads the whole result of an owner call whose literal arguments make the
+/// changed one-line `return` evaluate to a different value before and after
+/// the edit, with the expected literal equal to exactly one of the two, so
+/// the assertion passes on one version and fails on the other. Callers use
+/// it only for a predicate whose boundary did not parse.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_separated_by_exact_assertion(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !single_line_replacement
+        || !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction
+        )
+    {
+        return false;
+    }
+    let Some((old_expression, new_expression)) =
+        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
+    else {
+        return false;
+    };
+    if !changed_return_runs_unconditionally(line, owner, workspace_root)
+        || !changed_return_is_first_statement(line, owner, workspace_root)
+    {
+        return false;
+    }
+    // The evaluator folds `String`, `JSON` and `Math` as the built-in
+    // globals and cannot see a module binding that rebinds one, so a grant
+    // never rests on a fold of them.
+    let mentions_global = |text: &str| {
+        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|token| matches!(token, "String" | "JSON" | "Math"))
+    };
+    if mentions_global(old_expression) || mentions_global(new_expression) {
+        return false;
+    }
+    let separates = |assertion: &TypeScriptAssertion| {
+        matches!(assertion.oracle_kind, OracleKind::ExactValue)
+            && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            && strict_primitive_equality(assertion)
+            && assertion.mock_payload.is_none()
+            && assertion.error_payload.is_none()
+            && assertion
+                .expected_value_or_variant
+                .as_deref()
+                .is_some_and(|expected| is_scalar_literal(expected.trim()))
+    };
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
+            continue;
+        }
+        // The extracted assertion keeps no promise modifier, and a
+        // synchronous value cannot satisfy `.resolves` or `.rejects`. Trivia
+        // may sit between the dot and the modifier, so it is read without
+        // whitespace.
+        let code: String = ts_mask_literals_and_comments(&test.body_text)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if code.contains(".resolves") || code.contains(".rejects") {
+            continue;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        // A bare `f(...)` is the owner only when this file imports `f` by
+        // name from the owner's module.
+        let bare_is_owner = test.imports_in_file.iter().any(|import| {
+            !import.namespace
+                && import.local == owner.name
+                && import.imported.as_deref() == Some(owner.name.as_str())
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        for assertion in test.assertions.iter().filter(|a| separates(a)) {
+            let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
+                continue;
+            };
+            let Some(arguments) =
+                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+            else {
+                continue;
+            };
+            if !arguments
+                .iter()
+                .all(|argument| is_scalar_literal(argument.trim()))
+                || !argument_at_compared_literal(
+                    [old_expression, new_expression],
+                    &owner.params,
+                    &arguments,
+                )
+                || !observes_imported_owner_result(
+                    test,
+                    assertion,
+                    owner,
+                    &receivers,
+                    bare_is_owner,
+                    &aliases,
+                )
+            {
+                continue;
+            }
+            if literal_eval::expected_literal_splits_versions(
+                &owner.file,
+                old_expression,
+                new_expression,
+                &owner.params,
+                &arguments,
+                expected.trim(),
+            ) == Some(true)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the changed `return` is the owner's first statement: only
+/// whitespace and comments sit between the owner's opening brace and the
+/// changed line, so no earlier statement can throw, rebind a parameter or
+/// change what the return reads. A `{` in the signature (a default `{}` or an
+/// object type) leaves code after the first brace and refuses.
+fn changed_return_is_first_statement(
+    line: usize,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(lines) = owner_source_lines(owner, workspace_root) else {
+        return false;
+    };
+    let Some(changed) = line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    let head = lines
+        .iter()
+        .take(changed)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    ts_mask_literals_and_comments(&head)
+        .split_once('{')
+        .is_some_and(|(_, prefix)| prefix.trim().is_empty())
+}
+
+/// Whether a comparison in one of `expressions` has a parameter on one side
+/// and, on the other, exactly the literal passed for that parameter. Only the
+/// operators `===`, `!==`, `==`, `!=`, `>=`, `<=`, `>` and `<` count; an
+/// operand is the text between the operator and the nearest delimiter, so a
+/// compound operand such as `years + 1` never matches.
+fn argument_at_compared_literal(
+    expressions: [&str; 2],
+    params: &[String],
+    arguments: &[String],
+) -> bool {
+    const OPERATORS: [&str; 8] = ["===", "!==", "==", "!=", ">=", "<=", ">", "<"];
+    const DELIMITERS: &[char] = &['(', ')', '?', ':', ',', '&', '|', ';', '=', '<', '>', '!'];
+    let pairs: Vec<(&str, &str)> = params
+        .iter()
+        .zip(arguments)
+        .map(|(param, argument)| (param.trim(), argument.trim()))
+        .collect();
+    expressions.iter().any(|expression| {
+        // A comparison inside a comment compares nothing. Masking also blanks
+        // string contents, so a compared string literal never matches.
+        let masked = ts_mask_literals_and_comments(expression);
+        let expression = masked.as_str();
+        let mut index = 0;
+        while index < expression.len() {
+            let Some(operator) = OPERATORS
+                .iter()
+                .find(|operator| expression[index..].starts_with(**operator))
+            else {
+                index += expression[index..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            };
+            let before = &expression[..index];
+            let after = &expression[index + operator.len()..];
+            index += operator.len();
+            // `=>`, `>>`, `<<` and a generic `<T>` are not comparisons.
+            let previous = before.chars().next_back();
+            if matches!(previous, Some('=' | '<' | '>'))
+                || matches!(after.chars().next(), Some('<' | '>'))
+            {
+                continue;
+            }
+            let left = before.rsplit(DELIMITERS).next().unwrap_or_default().trim();
+            let right = after.split(DELIMITERS).next().unwrap_or_default().trim();
+            if pairs.iter().any(|(param, argument)| {
+                (left == *param && right == *argument) || (left == *argument && right == *param)
+            }) {
+                return true;
+            }
+        }
+        false
+    })
+}

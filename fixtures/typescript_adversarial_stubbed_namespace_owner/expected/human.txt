@@ -44,7 +44,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/input --diff <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/diff.patch --mode fast probe:src_discount.ts:typescript_preview:2396aec1
   ripr context --root <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/input --diff <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/diff.patch --mode fast --at probe:src_discount.ts:typescript_preview:2396aec1
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (related-test link is heuristic-only and cannot safely borrow extracted assertions as proof); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
