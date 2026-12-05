@@ -1959,7 +1959,14 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose own `ripr.toml` explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+An inherited ancestor `ripr.toml`, a config enabling only another language, or
+a tooling-only `pyproject.toml` with no Python source does not admit the root,
+and the `wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a
