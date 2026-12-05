@@ -350,11 +350,14 @@ pub(in crate::analysis) fn enclosing_arms(
             continue;
         };
         let range = expr.syntax().text_range();
-        let (first, last) = (line_at(range.start()), line_at(range.end()));
+        // The arm spans from its head (attributes, pattern and guard) to the
+        // end of its body: a seam in a guard on its own line above the body
+        // runs only when the `match` reaches the arm too (#16945 review).
+        let head = arm.syntax().text_range().start();
+        let (first, last) = (line_at(head), line_at(range.end()));
         if line < first || line > last {
             continue;
         }
-        let head = arm.syntax().text_range().start();
         if let Some(column) = column {
             // The arm's body ends before the seam starts on the shared line,
             // or the whole arm (its pattern and guard included) starts after

@@ -36,6 +36,15 @@ fn return_evidence_in(
     tests: &[(&str, &str)],
     returned: &str,
 ) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    seam_evidence_in(source, tests, SeamKind::ReturnValue, returned)
+}
+
+fn seam_evidence_in(
+    source: &str,
+    tests: &[(&str, &str)],
+    kind: SeamKind,
+    returned: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
     let mut files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source)];
     files.extend(
         tests
@@ -47,8 +56,8 @@ fn return_evidence_in(
     let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
     let seam = seams
         .iter()
-        .find(|seam| seam.kind() == SeamKind::ReturnValue && seam.expression().contains(returned))
-        .ok_or_else(|| format!("expected the `{returned}` return seam: {seams:?}"))?;
+        .find(|seam| seam.kind() == kind && seam.expression().contains(returned))
+        .ok_or_else(|| format!("expected the `{returned}` {kind:?} seam: {seams:?}"))?;
     let full = evidence_for_seam(seam, &index);
     let context = CompactGripContext::new(&index);
     let compact = compact_evidence_for_seam(seam, &context);
@@ -645,17 +654,31 @@ fn an_arm_under_an_unsettled_cfg_may_take_the_input_first() -> Result<(), String
     Ok(())
 }
 
-/// #16945 review: a seam in an arm's own guard, on the line its body starts
-/// on, still sits in that arm: the guard runs only when the `match` reaches
-/// the arm, so a call that takes another arm does not activate it.
-const GUARDED: &str = "pub fn doubled(v: Option<u32>) -> u32 {\n    match v {\n        \
-None => 0,\n        Some(x) if x > 3 => return x * 2,\n        Some(x) => x,\n    }\n}\n";
+/// #16945 review: a seam in an arm's own guard, on the arm's body line or on
+/// a line of its own above the body, still sits in that arm: the guard runs
+/// only when the `match` reaches the arm, so a call that takes another arm
+/// does not activate it.
+fn guarded(guard_line_break: &str) -> String {
+    format!(
+        "pub fn doubled(v: Option<u32>) -> u32 {{\n    match v {{\n        \
+None => 0,\n        Some(x){guard_line_break} if x > 3 => x * 2,\n        \
+Some(x) => x,\n    }}\n}}\n"
+    )
+}
 
 #[test]
 fn a_seam_in_an_arms_guard_keeps_that_arm() -> Result<(), String> {
     let tests = price_tests("    assert_eq!(doubled(None), 0);");
-    let (_, _, class) = return_evidence(GUARDED, &tests, "x * 2")?;
-    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    for line_break in ["", "\n           "] {
+        let source = guarded(line_break);
+        let (_, _, class) = seam_evidence_in(
+            &source,
+            &[("tests/prices.rs", tests.as_str())],
+            SeamKind::PredicateBoundary,
+            "x > 3",
+        )?;
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{source}");
+    }
     Ok(())
 }
 
