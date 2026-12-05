@@ -263,6 +263,9 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
     unresolved_fixture_hint(finding)
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
+            untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
+        })
+        .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
                 .filter(|_| !limit_names_the_reason)
         })
@@ -536,6 +539,24 @@ pub(super) fn untraced_reach_weak_finding(finding: &Finding) -> bool {
             )
         })
 }
+
+/// A `no_static_path` finding whose producer found a test entry that may
+/// reach the owner through a transitive or macro path it could not trace
+/// (RIPR-SPEC-0114/0117/0118). The class keeps its fail-closed name, but the
+/// plain words must not say no test reaches the change.
+pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.stop_reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::domain::StopReason::TransitiveReachUnresolved
+                    | crate::domain::StopReason::MacroReachUnresolved
+            )
+        })
+}
+
+/// The `Why no path` reason for [`untraced_reach_no_path_finding`].
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace, so this does not show that the change is untested";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///
