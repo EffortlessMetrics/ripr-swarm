@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the printed pytest verify command for a `src/`-layout project is no longer labelled `high` when nothing statically puts the package on the import path (no pytest `pythonpath` naming `src`, no `conftest.py` that edits `sys.path`, no install in the project venv). Run from the project directory, that command fails with `found no collectors`, so it now reads `medium` (#15619).

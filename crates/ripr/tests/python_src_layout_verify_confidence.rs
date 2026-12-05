@@ -1,0 +1,207 @@
+//! #15619: a `src/`-layout project imports its package only when it is
+//! installed or put on the import path. Run from the project directory with
+//! neither established, `python -m pytest tests/...` fails with `found no
+//! collectors`, so the printed route must not be labelled `high`.
+//!
+//! The flat layout and three ways of establishing the import (a pytest
+//! `pythonpath` setting, a `conftest.py` that edits `sys.path`, an editable
+//! install in the project venv) are the controls that keep `high`.
+
+// The venv control is POSIX-only (`.venv/bin/python`); the whole target is
+// unconfigured on Windows so its helpers are not dead code there.
+#![cfg(all(feature = "lang-python", not(windows)))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const PRICE_BASE: &str =
+    "def discount(price, qty):\n    if qty >= 10:\n        return price * 0.9\n    return price\n";
+const PRICE_HEAD: &str =
+    "def discount(price, qty):\n    if qty >= 5:\n        return price * 0.9\n    return price\n";
+const TEST: &str =
+    "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+const PYPROJECT: &str = "[project]\nname = \"acme\"\nversion = \"0.0.0\"\n";
+const CONFIG: &str = "[languages]\nenabled = [\"python\"]\n";
+const CONFIDENCE: &str = "suggested_verify_command_confidence: ";
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A git repository whose head commit moves the `qty` boundary of
+/// `<package_dir>/acme/price.py`. `package_dir` is `src` for the src layout
+/// or `""` for the flat layout.
+fn materialize(
+    package_dir: &str,
+    extra: &[(&str, &str)],
+) -> Result<(TempDirGuard, PathBuf), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-src-layout-verify-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(root.clone());
+    let at = |file: &str| {
+        if package_dir.is_empty() {
+            file.to_string()
+        } else {
+            format!("{package_dir}/{file}")
+        }
+    };
+    std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+    write(&root, ".gitignore", ".venv/\n")?;
+    write(&root, "ripr.toml", CONFIG)?;
+    write(&root, "pyproject.toml", PYPROJECT)?;
+    write(&root, &at("acme/__init__.py"), "")?;
+    write(&root, &at("acme/price.py"), PRICE_BASE)?;
+    write(&root, "tests/test_price.py", TEST)?;
+    for (file, text) in extra {
+        write(&root, file, text)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(&root, &at("acme/price.py"), PRICE_HEAD)?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    Ok((guard, root))
+}
+
+/// The printed verify command and its confidence for the weak Python finding.
+fn route(root: &Path) -> Result<(String, String), String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let json = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.status.success() {
+        return Err(format!(
+            "check failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let document: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| format!("check JSON: {error}"))?;
+    let finding = document["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings.iter().find(|finding| {
+                finding["classification"] == "weakly_exposed" && finding["language"] == "python"
+            })
+        })
+        .ok_or_else(|| format!("premise: a weakly exposed python finding:\n{json}"))?;
+    let line = |prefix: &str| {
+        finding["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::to_string)
+            .ok_or_else(|| format!("premise: `{prefix}` line:\n{json}"))
+    };
+    Ok((line("suggested_verify_command: ")?, line(CONFIDENCE)?))
+}
+
+#[test]
+fn src_layout_without_an_established_import_is_not_high() -> Result<(), String> {
+    let (_guard, root) = materialize("src", &[])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "medium");
+    Ok(())
+}
+
+#[test]
+fn flat_layout_keeps_high() -> Result<(), String> {
+    let (_guard, root) = materialize("", &[])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "high");
+    Ok(())
+}
+
+#[test]
+fn src_layout_with_an_established_import_keeps_high() -> Result<(), String> {
+    let site = ".venv/lib/python3.13/site-packages";
+    let pytest_dist = format!("{site}/pytest-9.2.0.dist-info/METADATA");
+    let editable = format!("{site}/_acme.pth");
+    let cases: [(&str, Vec<(&str, &str)>); 4] = [
+        (
+            "pytest pythonpath",
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"acme\"\nversion = \"0.0.0\"\n\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+            )],
+        ),
+        (
+            "pytest.ini pythonpath",
+            vec![("pytest.ini", "[pytest]\npythonpath = src\n")],
+        ),
+        (
+            "conftest sys.path",
+            vec![("conftest.py", "import sys\nsys.path.insert(0, \"src\")\n")],
+        ),
+        (
+            "editable install",
+            vec![
+                (".venv/bin/python", ""),
+                (".venv/pyvenv.cfg", "version = 3.13.1\n"),
+                (pytest_dist.as_str(), ""),
+                (editable.as_str(), "/somewhere/acme/src\n"),
+            ],
+        ),
+    ];
+    for (name, extra) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, "high", "{name}");
+    }
+    // Control: the same venv without the install hook does not establish it.
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            (".venv/bin/python", ""),
+            (".venv/pyvenv.cfg", "version = 3.13.1\n"),
+            (pytest_dist.as_str(), ""),
+        ],
+    )?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        ".venv/bin/python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "medium");
+    Ok(())
+}

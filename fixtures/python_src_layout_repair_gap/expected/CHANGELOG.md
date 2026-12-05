@@ -670,3 +670,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_src_layout_repair_gap (37)
+
+Reason:
+RIPR-SPEC-0028: #15619 src-layout pytest route without an established import path reads medium, not high
+
+Command:
+`cargo xtask goldens bless python_src_layout_repair_gap --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
