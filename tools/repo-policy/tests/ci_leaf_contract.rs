@@ -615,7 +615,7 @@ fn pr_owned_step_allowance_is_exact_and_job_scoped() {
 const VSCODE_PAYLOAD: &[&str] = &[
     "corepack enable npm",
     "npm ci",
-    "sudo apt-get update && sudo apt-get install -y xvfb",
+    "hash xvfb-run Xvfb xauth 2>/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb xauth)",
     "xvfb-run -a npm run setup:verify-editor",
     "npm run compile",
     "npm run package",
