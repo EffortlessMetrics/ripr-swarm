@@ -124,6 +124,12 @@ vector is not by itself `no_assertion`. `assertion_not_credited` is not a
 bucket for unsupported syntax; only a typed established refusal (#5446) may use it. Rust splits
 every such row into `assertion_inert` or `assertion_admission_unproven` from its typed
 refusal (#5446), so the unsplit value is not left on a Rust refused row.
+An `assertion_inert` row whose every refusal names the same conditional
+construct carries that construct as its `miss_support` value (`a \`for\` loop,
+which may run zero times`), and `output::related_test_miss` renders "this
+test's assertion is inside <construct>" (#15337). Refusals that disagree, or
+that name no construct, leave the support absent and the generic sentence in
+place. The support stays evidence only.
 
 ### Minimum evidence per miss
 
@@ -646,8 +652,11 @@ selection.
 
 For Python, a sink-alignment credit identifies its test while the producer
 still holds the file and name. An ambiguous identity supplies no preference.
-A same-diff file-and-line stamp breaks ties within the fallback rank. A test
-with a different strength or observation tier cannot win on a diff stamp.
+A same-diff file-and-line stamp breaks ties within the fallback rank, whose
+first key is the observation tier (#14483). A test with a different strength
+or observation tier cannot win on a diff stamp. The Python adapter writes no
+changed-file marks when the ranked anchor is already in a changed file; a
+changed first row that ranks below the anchor does not suppress them (#14083).
 
 ### Family-relevant assertion selection (TypeScript)
 
@@ -714,7 +723,16 @@ position rules as the witness (#5527):
 1. `not_applicable`: the changed line is not a predicate.
 2. `witnessed`: a strong, pinned, family-matching assertion of this test
    observes an owner call carrying the boundary input, and its expected side
-   is live. The finding-wide witness is "some row is `witnessed`".
+   is live. The finding-wide witness is "some row is `witnessed`". An owner
+   call is spelled with the owner's name, through a namespace receiver bound
+   to the owner module, or as a bare call of a renamed import of the owner
+   (`import { applyDiscount as discount }`, `const { applyDiscount: discount }
+   = require(...)`) whose source resolves to the owner module. The aliases are
+   exactly those that give the test its `ImportAliasOwnerCall` relation, so a
+   body-local, destructured or enclosing-scope shadow of the alias is not an
+   owner call (#16452). A renamed import through a barrel the
+   resolver cannot place, and a re-export that renames the owner (`export {
+   applyDiscount as discount }`), are not owner calls here.
 3. `reached_without_discriminator`: an owner call in this test carries the
    boundary input, but no such assertion witnesses it. The input is present,
    so this is never a missing input.
@@ -756,8 +774,11 @@ position rules as the witness (#5527):
    underived boundary, a computed, absent or spread input, or an owner
    reference that is not a plain call). Never a missing input.
 
-Activation is not serialized and changes no class, stage, missing text,
-actionability or rendered output.
+Activation is not serialized. The per-row split itself changes no class,
+stage, missing text, actionability or rendered output: the finding-wide
+witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
+change to the witness rules (such as the owner-call spellings in state 2,
+#16452) moves a class.
 
 ## Required Evidence
 

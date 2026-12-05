@@ -2117,6 +2117,15 @@ impl TypeScriptAssertionBindings {
         }
     }
 
+    /// Runners such as tap do not supply Jest's ambient `expect`. Explicit
+    /// assertion imports retain their own independently established bindings.
+    pub(crate) fn without_ambient_expect(mut self) -> Self {
+        if self.expect_binding == ExpectBinding::Global {
+            self.expect_binding = ExpectBinding::Other;
+        }
+        self
+    }
+
     /// These bindings minus every local name `is_shadowed` reports as
     /// re-declared closer to the assertion (#4638 review): a test-body
     /// declaration, a test or describe callback parameter, or an enclosing
@@ -2864,6 +2873,7 @@ fn oracle_for_chai_terminal(
             | "below" | "least" | "most" | "lengthOf",
             true,
         ) => (OracleKind::RelationalCheck, OracleStrength::Weak),
+        ("empty", false) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         ("true" | "false" | "ok" | "null" | "undefined" | "exist", false) => {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
@@ -4238,6 +4248,10 @@ pub(crate) fn oracle_metadata_evidence_lines(
 pub(crate) fn collect_oracle_metadata_evidence_lines(
     probe_family: &ProbeFamily,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> Vec<String> {
     // Candidates observing an owner-name call: trusted relations by
     // construction, plus gate-denied relations whose test still calls the
@@ -4253,16 +4267,75 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         .filter_map(|candidate| {
             select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
                 .assertion()
-                .map(|assertion| (assertion, candidate.test))
+                .map(|assertion| (assertion, candidate))
         })
         .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
 
     match strongest_assertion_with_file {
-        Some((assertion, test)) => {
-            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion))
+        Some((assertion, candidate)) => {
+            let test = candidate.test;
+            let mut lines = oracle_metadata_evidence_lines(
+                assertion,
+                &test.file,
+                test.evidence_line(assertion),
+            );
+            if *probe_family == ProbeFamily::Predicate
+                && candidate.relation.uses_oracle()
+                && let Some(observed) = assertion.observed_expression.as_deref()
+                && observed.matches('(').nth(1).is_some()
+                && selected_calls_nested_owner(
+                    observed,
+                    test,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+            {
+                lines.push(format!(
+                    "typescript_oracle_nested_owner_call: {}",
+                    owner.name
+                ));
+            }
+            lines
         }
         None => Vec::new(),
     }
+}
+
+/// Extra refusal evidence for identities the output layer cannot infer from
+/// spelling. Read only the selected oracle's own test and relation rules.
+fn selected_calls_nested_owner(
+    observed: &str,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    root: Option<&Path>,
+) -> bool {
+    if let Some(receivers) = method_call_receivers(test, owner, alias_map, root) {
+        return nested_owner_call(
+            observed,
+            NestedOwnerIdentity::Method {
+                name: &owner.name,
+                receivers: &receivers,
+            },
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    }
+    let mut names = named_import_owner_locals(test, owner, alias_map, root);
+    names.extend(reexport_owner_call_locals(
+        test, owner, index, alias_map, root,
+    ));
+    names.sort_unstable();
+    names.dedup();
+    names.len() > 1
+        && nested_owner_call(observed, NestedOwnerIdentity::Selected(&names))
+            .ok()
+            .flatten()
+            .is_some()
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a
@@ -4366,14 +4439,4 @@ fn js_double_quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod js_literal_tests {
-    use super::js_double_quoted;
-
-    #[test]
-    fn js_double_quoted_writes_javascript_escapes() {
-        assert_eq!(js_double_quoted("a-b"), "\"a-b\"");
-        assert_eq!(js_double_quoted("say \"hi\"\\"), "\"say \\\"hi\\\"\\\\\"");
-        assert_eq!(js_double_quoted("é"), "\"é\"");
-        assert_eq!(js_double_quoted("a\u{0}b\u{2028}"), "\"a\\u0000b\\u2028\"");
-    }
-}
+mod js_literal_tests;

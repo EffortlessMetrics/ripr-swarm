@@ -208,6 +208,40 @@ Updated:
 ## Pending — rust_qualified_foreign_receiver (17)
 
 Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_qualified_foreign_receiver --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_qualified_foreign_receiver (18)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_qualified_foreign_receiver --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_qualified_foreign_receiver (19)
+
+Reason:
+RIPR-SPEC-0090: the all-no-path note no longer calls related tests typed no-call-path "statically linked" (#15051)
+
+Command:
+`cargo xtask goldens bless rust_qualified_foreign_receiver --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_qualified_foreign_receiver (20)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

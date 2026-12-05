@@ -74,7 +74,7 @@ source = "ingest:first-run"
 fn sample(metric: &str, repo: Option<&str>, outcome: SampleOutcome) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: repo.map(str::to_string),
+        repo: repo.map(SampleRepo::named),
         outcome,
         detail: String::new(),
     }
@@ -955,7 +955,7 @@ fn first_run_receipt_counts_install_through_first_successful_check() -> Result<(
     let find = |metric: &str, repo: Option<&str>| {
         samples
             .iter()
-            .find(|s| s.metric == metric && s.repo.as_deref() == repo)
+            .find(|s| s.metric == metric && s.repo_name() == repo)
             .map(|s| s.outcome.clone())
     };
     assert_eq!(
@@ -1474,6 +1474,392 @@ fn mutation_spot_check_receipt_maps_agreement_and_join_coverage() -> Result<(), 
             return Err(format!("accepted pilot scored {scored}"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn strict_recall_of_missed_is_informational_and_flagged_carries_the_target() -> Result<(), String> {
+    // The 0.8 bar belongs only to flagged-or-unknown recall; strict ungripped
+    // recall is informational (target 0, regression floor only), so its
+    // ~11% checked-in value is never reported as below target (#12900).
+    let config = load_config(&committed_config())?;
+    let metric = |id: &str| {
+        config
+            .metric
+            .iter()
+            .find(|metric| metric.id == id)
+            .ok_or_else(|| format!("{id} missing from scoreboards.toml"))
+    };
+    let strict = metric("trust.mutation_recall_of_missed")?;
+    assert!(
+        strict.target.abs() < f64::EPSILON,
+        "strict recall must carry no target bar, got {}",
+        strict.target
+    );
+    assert!(
+        strict.title.contains("informational"),
+        "strict recall title must note it is informational: {}",
+        strict.title
+    );
+    assert!((strict.regression_floor - 0.05).abs() < 1e-9);
+    let flagged = metric("trust.mutation_recall_flagged_or_unknown")?;
+    assert!((flagged.target - 0.8).abs() < 1e-9);
+    assert!((flagged.regression_floor - 0.05).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn mutation_spot_check_receipt_generates_recall_and_no_seam_rows() -> Result<(), String> {
+    // Small fixture mirroring the checked-in receipt's shape (#12900): the
+    // rows must be computed from counts, so removing or miscomputing the
+    // generation changes these exact values and fails.
+    let receipt = json!({
+        "schema_version": "ripr-mutation-spot-check-v2",
+        "scored_families": {
+            "claims_discriminator": {"agreement_rate": 1.0, "mutants_scored": 14},
+            "claims_no_discriminator": {"agreement_rate": 0.043, "mutants_scored": 23},
+        },
+        "repos": [
+            {"name": "atuin", "revision": "90f590b9", "cargo_mutants_version": "27.1.0",
+             "mutant_set_sha256": "aa", "cargo_mutants_args": null,
+             "pairings": {"canonical_precise": 2, "records_total": 86},
+             "calibration_metrics": {"mutants_total": 86}},
+        ],
+        "recall_of_missed": {
+            "missed_total": 322,
+            "ungripped_missed": 34,
+            "ungripped_share_of_missed": 0.106,
+            "flagged_or_unknown_missed": 189,
+            "flagged_or_unknown_share_of_missed": 0.587,
+        },
+        "seam_coverage": {
+            "mutants_total": 1745,
+            "no_containing_seam": 843,
+            "no_containing_seam_share": 0.483,
+        },
+    });
+    let input = mutation_spot_check_to_input(&receipt)?;
+    let value = |id: &str| {
+        input["metrics"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)))
+            .and_then(|row| row["value"].as_f64())
+    };
+    assert!(
+        value("trust.mutation_recall_of_missed").is_some_and(|v| (v - 34.0 / 322.0).abs() < 1e-9),
+        "{input}"
+    );
+    assert!(
+        value("trust.mutation_recall_flagged_or_unknown")
+            .is_some_and(|v| (v - 189.0 / 322.0).abs() < 1e-9),
+        "{input}"
+    );
+    assert!(
+        value("trust.mutation_no_seam_share").is_some_and(|v| (v - 843.0 / 1745.0).abs() < 1e-9),
+        "{input}"
+    );
+    let evidence_of = |id: &str| {
+        input["metrics"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["id"].as_str() == Some(id))
+                .and_then(|row| row["evidence"].as_str().map(str::to_string))
+        })
+    };
+    assert!(
+        evidence_of("trust.mutation_recall_of_missed")
+            .is_some_and(|e| e.contains("34 of 322 runtime-missed mutants flagged ungripped")),
+        "{input}"
+    );
+    assert!(
+        evidence_of("trust.mutation_no_seam_share")
+            .is_some_and(|e| e.contains("843 of 1745 mutants have no containing static seam")),
+        "{input}"
+    );
+
+    // The generated rows must be declared metrics: ingest admits them.
+    let config = load_config(&committed_config())?;
+    let samples = parse_ingest(&receipt, &config)?;
+    assert_eq!(samples.len(), 6, "{samples:?}");
+    for id in [
+        "trust.mutation_recall_of_missed",
+        "trust.mutation_recall_flagged_or_unknown",
+        "trust.mutation_no_seam_share",
+    ] {
+        assert!(samples.iter().any(|s| s.metric == id), "{id}: {samples:?}");
+    }
+
+    // A stored share that disagrees with the counts is hand-derived drift.
+    let mut drifted = receipt.clone();
+    drifted["recall_of_missed"]["ungripped_share_of_missed"] = json!(0.5);
+    assert!(
+        mutation_spot_check_to_input(&drifted).is_err_and(|err| err.contains("disagrees with"))
+    );
+    let mut drifted = receipt.clone();
+    drifted["seam_coverage"]["no_containing_seam"] = json!(2000);
+    assert!(
+        mutation_spot_check_to_input(&drifted)
+            .is_err_and(|err| err.contains("counts 2000 of only 1745"))
+    );
+    let mut missing = receipt.clone();
+    missing["recall_of_missed"]
+        .as_object_mut()
+        .map(|map| map.remove("ungripped_missed"));
+    assert!(
+        mutation_spot_check_to_input(&missing)
+            .is_err_and(|err| err.contains("needs ungripped_missed"))
+    );
+
+    // Older receipts without the sections simply omit the rows.
+    let mut older = receipt.clone();
+    older
+        .as_object_mut()
+        .map(|map| map.remove("recall_of_missed"));
+    older.as_object_mut().map(|map| map.remove("seam_coverage"));
+    let rows = mutation_spot_check_to_input(&older)?;
+    assert!(rows["metrics"].as_array().is_some_and(|rows| {
+        rows.iter().all(|row| {
+            !matches!(
+                row["id"].as_str(),
+                Some(
+                    "trust.mutation_recall_of_missed"
+                        | "trust.mutation_recall_flagged_or_unknown"
+                        | "trust.mutation_no_seam_share"
+                )
+            )
+        })
+    }));
+    // A zero denominator claims no figure.
+    let mut empty = receipt.clone();
+    empty["recall_of_missed"]["missed_total"] = json!(0);
+    empty["recall_of_missed"]["ungripped_missed"] = json!(0);
+    empty["recall_of_missed"]["flagged_or_unknown_missed"] = json!(0);
+    empty["recall_of_missed"]["ungripped_share_of_missed"] = json!(null);
+    empty["recall_of_missed"]["flagged_or_unknown_share_of_missed"] = json!(null);
+    let rows = mutation_spot_check_to_input(&empty)?;
+    assert!(rows["metrics"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .all(|row| row["id"] != "trust.mutation_recall_of_missed")
+    }));
+    // A positive numerator over a zero denominator is impossible, not a
+    // figure to omit: 0/0 above is omitted, 1/0 must fail ingest.
+    let mut impossible = receipt.clone();
+    impossible["recall_of_missed"]["missed_total"] = json!(0);
+    impossible["recall_of_missed"]["ungripped_missed"] = json!(1);
+    assert!(
+        mutation_spot_check_to_input(&impossible)
+            .is_err_and(|err| err.contains("counts 1 of only 0"))
+    );
+    let mut impossible = receipt.clone();
+    impossible["seam_coverage"]["mutants_total"] = json!(0);
+    impossible["seam_coverage"]["no_containing_seam"] = json!(1);
+    assert!(
+        mutation_spot_check_to_input(&impossible)
+            .is_err_and(|err| err.contains("counts 1 of only 0"))
+    );
+    Ok(())
+}
+
+#[test]
+fn genre_keys_do_not_change_mutation_spot_check_ingest() -> Result<(), String> {
+    // Additive-v2 genre retention: a v2 receipt with genre cross-tabs ingests
+    // to exactly the same input (and samples) as the same receipt without them.
+    let receipt = json!({
+        "schema_version": "ripr-mutation-spot-check-v2",
+        "scored_families": {
+            "claims_discriminator": {"agreement_rate": 1.0, "mutants_scored": 14},
+            "claims_no_discriminator": {"agreement_rate": 0.043, "mutants_scored": 23},
+        },
+        "repos": [
+            {"name": "atuin", "revision": "90f590b9", "cargo_mutants_version": "27.1.0",
+             "mutant_set_sha256": "aa", "cargo_mutants_args": null,
+             "pairings": {"canonical_precise": 2, "records_total": 86},
+             "calibration_metrics": {"mutants_total": 86}},
+        ],
+    });
+    let mut with_genre = receipt.clone();
+    with_genre["outcomes_by_disposition_and_genre"] =
+        json!({"canonical_precise": {"BinaryOperator": {"caught": 2}}});
+    with_genre["outcomes_by_grip_class_and_genre"] =
+        json!({"strongly_gripped": {"BinaryOperator": {"caught": 2}}});
+    with_genre["genre_outcomes_by_language"] = json!({"rust": {
+        "outcomes_by_disposition_and_genre": with_genre["outcomes_by_disposition_and_genre"].clone(),
+        "outcomes_by_grip_class_and_genre": with_genre["outcomes_by_grip_class_and_genre"].clone(),
+    }});
+    with_genre["repos"][0]["outcomes_by_disposition_and_genre"] =
+        json!({"canonical_precise": {"BinaryOperator": {"caught": 2}}});
+    with_genre["repos"][0]["outcomes_by_grip_class_and_genre"] =
+        json!({"strongly_gripped": {"BinaryOperator": {"caught": 2}}});
+    with_genre["synthetic_diff_verdict"] = json!({
+        "outcomes_by_disposition_and_genre": {"canonical_precise": {"EqualityOperator": {"caught": 1}}},
+        "outcomes_by_grip_class_and_genre": {"strongly_gripped": {"EqualityOperator": {"caught": 1}}},
+    });
+    assert_eq!(
+        mutation_spot_check_to_input(&with_genre)?,
+        mutation_spot_check_to_input(&receipt)?
+    );
+    let config = load_config(&committed_config())?;
+    let without = parse_ingest(&receipt, &config)?;
+    let with = parse_ingest(&with_genre, &config)?;
+    assert_eq!(with.len(), without.len());
+    for (a, b) in with.iter().zip(&without) {
+        assert_eq!(a.metric, b.metric);
+        assert_eq!(a.detail, b.detail);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receipt_counting_more_ungripped_than_flagged_or_unknown_fails_ingest() {
+    // The producer's flagged-or-unknown class includes ungripped, so this
+    // receipt is contradictory even though each ratio is internally
+    // consistent (#12900).
+    let receipt = json!({
+        "schema_version": "ripr-mutation-spot-check-v2",
+        "scored_families": {
+            "claims_discriminator": {"agreement_rate": 1.0, "mutants_scored": 14},
+            "claims_no_discriminator": {"agreement_rate": 0.043, "mutants_scored": 23},
+        },
+        "repos": [
+            {"name": "atuin", "revision": "90f590b9", "cargo_mutants_version": "27.1.0",
+             "mutant_set_sha256": "aa", "cargo_mutants_args": null,
+             "pairings": {"canonical_precise": 2, "records_total": 86},
+             "calibration_metrics": {"mutants_total": 86}},
+        ],
+        "recall_of_missed": {
+            "missed_total": 10,
+            "ungripped_missed": 2,
+            "ungripped_share_of_missed": 0.2,
+            "flagged_or_unknown_missed": 1,
+            "flagged_or_unknown_share_of_missed": 0.1,
+        },
+        "seam_coverage": {
+            "mutants_total": 1745,
+            "no_containing_seam": 843,
+            "no_containing_seam_share": 0.483,
+        },
+    });
+    assert!(
+        mutation_spot_check_to_input(&receipt)
+            .is_err_and(|error| error.contains("counts 2 ungripped of 1 flagged-or-unknown"))
+    );
+}
+
+#[test]
+fn a_non_object_spot_check_section_fails_with_its_name() {
+    // A present-but-malformed section must name itself. Indexing a string
+    // yields Null, which would otherwise report a missing integer key and
+    // hide that the section itself is the problem.
+    let receipt = json!({
+        "schema_version": "ripr-mutation-spot-check-v2",
+        "scored_families": {
+            "claims_discriminator": {"agreement_rate": 1.0, "mutants_scored": 14},
+            "claims_no_discriminator": {"agreement_rate": 0.043, "mutants_scored": 23},
+        },
+        "repos": [
+            {"name": "atuin", "revision": "90f590b9", "cargo_mutants_version": "27.1.0",
+             "mutant_set_sha256": "aa", "cargo_mutants_args": null,
+             "pairings": {"canonical_precise": 2, "records_total": 86},
+             "calibration_metrics": {"mutants_total": 86}},
+        ],
+        "recall_of_missed": "n/a",
+    });
+    assert!(
+        mutation_spot_check_to_input(&receipt)
+            .is_err_and(|err| err.contains("`recall_of_missed` must be a JSON object")),
+        "a non-object section must name itself"
+    );
+}
+
+#[test]
+fn mutation_spot_check_checked_in_receipt_generates_issue_12900_values() -> Result<(), String> {
+    // Pin the generation against the real checked-in receipt: 34/322 strict
+    // recall (~11%), 189/322 flagged-or-unknown, 843/1745 no-seam (~48%).
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../metrics/public-proof/mutation-spot-check.json");
+    let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let receipt: Value =
+        serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    let input = mutation_spot_check_to_input(&receipt)?;
+    let value = |id: &str| {
+        input["metrics"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)))
+            .and_then(|row| row["value"].as_f64())
+    };
+    assert!(
+        value("trust.mutation_recall_of_missed").is_some_and(|v| (v - 34.0 / 322.0).abs() < 1e-9),
+        "{input}"
+    );
+    assert!(
+        value("trust.mutation_recall_flagged_or_unknown")
+            .is_some_and(|v| (v - 189.0 / 322.0).abs() < 1e-9),
+        "{input}"
+    );
+    assert!(
+        value("trust.mutation_no_seam_share").is_some_and(|v| (v - 843.0 / 1745.0).abs() < 1e-9),
+        "{input}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_config_without_the_generated_rows_still_loads_the_checked_in_receipt() -> Result<(), String> {
+    // #12900 added three trust rows. A `--config` written before them never
+    // declared them, and ingest rejects an undeclared metric, so the
+    // projection must drop exactly those three and keep every other row
+    // strict: an undeclared pre-#12900 metric still fails.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../metrics/public-proof/mutation-spot-check.json");
+    let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let receipt: Value =
+        serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    let mut config = parse_config(include_str!(
+        "../../../../benchmarks/dx_scoreboard/scoreboards.toml"
+    ))?;
+    config
+        .metric
+        .retain(|metric| !GENERATED_RECALL_ROWS.contains(&metric.id.as_str()));
+    let samples = parse_ingest(&receipt, &config)?;
+    let ids: Vec<&str> = samples
+        .iter()
+        .map(|sample| sample.metric.as_str())
+        .collect();
+    for id in GENERATED_RECALL_ROWS {
+        assert!(
+            !ids.contains(&id),
+            "{id} persisted through a config that never declared it: {ids:?}"
+        );
+    }
+    assert!(
+        ids.contains(&"trust.discriminator_claim_agreement"),
+        "the pre-#12900 rows must still load: {ids:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn checked_in_spot_check_receipt_still_yields_its_recorded_figures() -> Result<(), String> {
+    let receipt: Value = serde_json::from_str(include_str!(
+        "../../../../metrics/public-proof/mutation-spot-check.json"
+    ))
+    .map_err(|err| err.to_string())?;
+    assert_eq!(receipt["schema_version"], "ripr-mutation-spot-check-v2");
+    // Genre keys are additive in v2: whether the checked-in receipt has
+    // been refreshed to carry them or not, its recorded figures stand.
+    assert_eq!(receipt["recall_of_missed"]["ungripped_missed"], 34);
+    assert_eq!(receipt["recall_of_missed"]["missed_total"], 322);
+    assert_eq!(
+        receipt["recall_of_missed"]["flagged_or_unknown_missed"],
+        189
+    );
+    assert_eq!(receipt["seam_coverage"]["no_containing_seam"], 843);
+    assert_eq!(receipt["seam_coverage"]["mutants_total"], 1745);
+    // It still ingests, and adding genre keys changes no ingested metric.
+    let plain = mutation_spot_check_to_input(&receipt)?;
+    let mut with_genre = receipt.clone();
+    with_genre["outcomes_by_disposition_and_genre"] =
+        json!({"canonical_precise": {"BinaryOperator": {"caught": 1}}});
+    assert_eq!(mutation_spot_check_to_input(&with_genre)?, plain);
     Ok(())
 }
 
@@ -2680,7 +3066,7 @@ fn measured(timed_out: bool, peak_rss_bytes: Option<u64>) -> MeasuredOutput {
 fn the_peak_of_an_incomplete_run_is_not_a_value() {
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
-        repo: Some("r".to_string()),
+        repo: Some(SampleRepo::named("r")),
         outcome,
         detail,
     };
@@ -2699,8 +3085,67 @@ fn contradictions_from_one_source_are_incomplete() {
     assert_eq!(detail, "not scanned: warm check JSON");
     let (outcome, _) = contradiction_outcome(Some((2, vec!["x".to_string()])), &[]);
     assert!(matches!(outcome, SampleOutcome::Value(n) if (n - 2.0).abs() < 1e-9));
-    let (outcome, _) = contradiction_outcome(None, &["pilot repo-exposure.json"]);
-    assert!(matches!(outcome, SampleOutcome::NotMeasured));
+}
+
+#[test]
+fn missing_pilot_exposure_is_a_trust_gate_completion_loss() -> Result<(), String> {
+    let id = "trust.self_contradictions";
+    let repo = "fixture";
+    let config = load_config(&committed_config())?;
+    let boards = vec!["trust".to_string()];
+    let context = pinned_context("r", &[repo]);
+    let make_sample = |contradictions, missing_sources| {
+        let (outcome, detail) = contradiction_outcome(contradictions, missing_sources);
+        Sample {
+            detail,
+            ..sample(id, Some(repo), outcome)
+        }
+    };
+
+    let pilot = json!({"seams": [{"evidence": {"reach": "yes"}, "related_tests_total": 1}]});
+    let (pilot_count, pilot_examples) = repo_exposure_contradictions(&pilot);
+    let (warm_count, _) = check_contradictions(&json!({"findings": []}))?;
+    let complete = make_sample(Some((pilot_count + warm_count, pilot_examples)), &[]);
+    let baseline = build_report(&config, &boards, &[complete], &context, None, false);
+    assert_eq!(
+        metric(&baseline, id)?["samples"][0]["status"],
+        "meets_target"
+    );
+
+    let missing = make_sample(None, &["pilot repo-exposure.json", "warm check JSON"]);
+    let report = build_report(
+        &config,
+        &boards,
+        &[missing],
+        &context,
+        Some(&baseline),
+        true,
+    );
+    let row = metric(&report, id)?;
+    assert_eq!(row["samples"][0]["status"], "incomplete");
+    assert_eq!(
+        row["samples"][0]["detail"],
+        "not scanned: pilot repo-exposure.json, warm check JSON"
+    );
+    assert_eq!(report["gate"]["status"], "fail");
+    assert_eq!(
+        row["baseline"]["regressed_repos"],
+        json!([{"repo": repo, "reason": "did not complete where the baseline did"}])
+    );
+
+    let skipped = make_sample(None, &[]);
+    let report = build_report(
+        &config,
+        &boards,
+        &[skipped],
+        &context,
+        Some(&baseline),
+        true,
+    );
+    let row = metric(&report, id)?;
+    assert_eq!(row["samples"][0]["status"], "not_measured");
+    assert_eq!(report["gate"]["regressions"], json!([]));
+    Ok(())
 }
 
 #[test]
@@ -3208,7 +3653,7 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     assert!(
         samples
             .iter()
-            .all(|sample| sample.repo.as_deref() == Some("pilot-ranking corpus 2026-10-04.1"))
+            .all(|sample| sample.repo_name() == Some("pilot-ranking corpus 2026-10-04.1"))
     );
     assert!(
         samples
@@ -3282,33 +3727,183 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     Ok(())
 }
 
+fn ranking_receipt(corpus: &str, picks: u64, confirmed: u64, scored: u64) -> Value {
+    let cut = json!({
+        "picks": picks,
+        "confirmed": confirmed,
+        "refuted": scored - confirmed,
+        "unscored": picks - scored,
+        "precision": confirmed as f64 / scored as f64,
+        "scored_share": scored as f64 / picks as f64,
+        "distinct_functions": picks,
+        "distinct_function_share": 1.0,
+    });
+    json!({
+        "schema_version": "ripr-pilot-ranking-v1",
+        "scoring_rule_id": "fixture-rule",
+        "corpus_version": corpus,
+        "status": "complete",
+        "repos_total": 5,
+        "unavailable_repos": 0,
+        "pooled": {"top5": cut.clone(), "top10": cut},
+    })
+}
+
+#[test]
+fn ranking_gate_compares_only_same_scoring_rule() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let boards = vec!["ranking".to_string()];
+    let report = |receipt: &Value, baseline: Option<&Value>| -> Result<Value, String> {
+        let samples = parse_ingest(receipt, &config)?;
+        Ok(build_report_with_options(
+            &config,
+            &boards,
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let receipt = ranking_receipt("same", 10, 4, 8);
+    let base = report(&receipt, None)?;
+    let mut other = receipt.clone();
+    other["scoring_rule_id"] = json!("other-rule");
+    let mut legacy = receipt.clone();
+    legacy
+        .as_object_mut()
+        .ok_or("receipt object")?
+        .remove("scoring_rule_id");
+    let legacy_base = report(&legacy, None)?;
+    let mut mixed_base = base.clone();
+    for row in mixed_base["metrics"].as_array_mut().ok_or("metrics")? {
+        let samples = row["samples"].as_array_mut().ok_or("samples")?;
+        let mut other_sample = samples[0].clone();
+        other_sample["scoring_rule_id"] = json!("other-rule");
+        samples.push(other_sample);
+    }
+    for (current, baseline) in [
+        (&other, &base),
+        (&legacy, &base),
+        (&receipt, &legacy_base),
+        (&legacy, &legacy_base),
+        (&receipt, &mixed_base),
+    ] {
+        let result = report(current, Some(baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+        let metrics = result["metrics"].as_array().ok_or("metrics")?;
+        assert_eq!(metrics.len(), 9);
+        for row in metrics {
+            let pairing = &row["baseline"];
+            assert_eq!(pairing["comparable"], false);
+            assert!(
+                pairing["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("scoring rule"))
+            );
+            assert!(pairing["delta"].is_null());
+        }
+    }
+    let mut better = ranking_receipt("same", 10, 5, 8);
+    better["claim_boundary"] = json!("edited explanation");
+    assert_eq!(report(&better, Some(&base))?["gate"]["status"], "pass");
+    let worse = report(&ranking_receipt("same", 10, 3, 8), Some(&base))?;
+    assert_eq!(worse["gate"]["failure_kind"], "regression");
+    assert!(
+        worse["gate"]["regressions"]
+            .as_array()
+            .ok_or("regressions")?
+            .iter()
+            .any(|r| r["metric"] == "ranking.pilot_precision_top10")
+    );
+    Ok(())
+}
+
+#[test]
+fn ranking_gate_isolates_corpora_and_refuses_ambiguous_samples() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let report = |receipts: &[&Value], baseline: Option<&Value>| -> Result<Value, String> {
+        let mut samples = Vec::new();
+        for receipt in receipts {
+            samples.extend(parse_ingest(receipt, &config)?);
+        }
+        Ok(build_report_with_options(
+            &config,
+            &["ranking".into()],
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let a = ranking_receipt("A", 30, 7, 14);
+    let a_loss = ranking_receipt("A", 29, 6, 13);
+    let mut b = ranking_receipt("B", 30, 7, 14);
+    b["scoring_rule_id"] = json!("B-rule");
+    let base = report(&[&a, &b], None)?;
+    assert_eq!(report(&[&b, &a], Some(&base))?["gate"]["status"], "pass");
+    let control = report(&[&a_loss, &b], Some(&base))?;
+    let expected = &control["gate"]["regressions"];
+    let share = expected
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| r["metric"] == "ranking.pilot_scored_share_top10")
+        })
+        .ok_or("corpus A scored-share regression")?;
+    assert_eq!(share["allowed_worsening"], json!(0.015));
+    assert_eq!(
+        share["regressed_repos"][0]["repo"],
+        "pilot-ranking corpus A"
+    );
+    let mut drift = b.clone();
+    drift["scoring_rule_id"] = json!("new-B-rule");
+    let mut legacy = b.clone();
+    legacy["scoring_rule_id"] = Value::Null;
+    let old_order = report(&[&a, &b, &drift], None)?;
+    let new_order = report(&[&drift, &b, &a], None)?;
+    for (current, baseline) in [
+        (vec![&a_loss, &drift], &base),
+        (vec![&a_loss, &legacy], &base),
+        (vec![&a_loss, &b, &b], &base),
+        (vec![&a_loss, &b], &old_order),
+        (vec![&a_loss, &b], &new_order),
+    ] {
+        let result = report(&current, Some(baseline))?;
+        assert_eq!(&result["gate"]["regressions"], expected);
+        assert_eq!(result["gate"]["failure_kind"], "regression");
+        for row in result["metrics"].as_array().ok_or("metrics")? {
+            let excluded = row["baseline"]["uncompared_repos"]
+                .as_array()
+                .ok_or("exclusions")?;
+            assert_eq!(excluded.len(), 1);
+            assert_eq!(excluded[0]["repo"], "pilot-ranking corpus B");
+        }
+    }
+    assert_eq!(
+        report(&[&a, &drift], Some(&base))?["gate"]["failure_kind"],
+        "completeness_failed"
+    );
+    for name in [Value::Null, json!(""), json!("  ")] {
+        let mut anonymous = a.clone();
+        anonymous["corpus_version"] = name;
+        let baseline = report(&[&anonymous], None)?;
+        let result = report(&[&anonymous], Some(&baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+    }
+    Ok(())
+}
+
 /// The committed floors must fail a single pick moving the wrong way, even
 /// in the tightest case where every top-10 pick is judged (one flip moves
 /// precision by exactly 0.02), and any lost pick.
 #[test]
 fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String> {
-    let receipt_on = |corpus: &str, picks: u64, confirmed: u64, scored: u64| {
-        let cut = json!({
-            "picks": picks,
-            "confirmed": confirmed,
-            "refuted": scored - confirmed,
-            "unscored": picks - scored,
-            "precision": confirmed as f64 / scored as f64,
-            "scored_share": scored as f64 / picks as f64,
-            "distinct_functions": picks,
-            "distinct_function_share": 1.0,
-        });
-        json!({
-            "schema_version": "ripr-pilot-ranking-v1",
-            "corpus_version": corpus,
-            "status": "complete",
-            "repos_total": 5,
-            "unavailable_repos": 0,
-            "pooled": {"top5": cut.clone(), "top10": cut},
-        })
-    };
     let receipt =
-        |picks: u64, confirmed: u64, scored: u64| receipt_on("test", picks, confirmed, scored);
+        |picks: u64, confirmed: u64, scored: u64| ranking_receipt("test", picks, confirmed, scored);
     let config = load_config(&committed_config())?;
     let boards = vec!["ranking".to_string()];
     let report = |value: &Value, baseline: Option<&Value>| -> Result<Value, String> {
@@ -3357,7 +3952,7 @@ fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String>
     // A baseline from another answer key is reported uncompared, never
     // compared as the same population.
     // The run is worse on every axis, so any compared row would regress.
-    let other = report(&receipt_on("other", 50, 3, 50), None)?;
+    let other = report(&ranking_receipt("other", 50, 3, 50), None)?;
     let crossed = report(&receipt(40, 1, 40), Some(&other))?;
     assert!(regressed(&crossed).is_empty(), "{}", crossed["gate"]);
     let uncompared: std::collections::BTreeSet<&str> = crossed["gate"]["uncompared"]
@@ -3394,6 +3989,7 @@ fn ranking_gate_allows_refuted_counts_to_grow_with_admitted_picks_only() -> Resu
     let receipt = |top5: Value, top10: Value| {
         json!({
             "schema_version": "ripr-pilot-ranking-v1",
+            "scoring_rule_id": "fixture-rule",
             "corpus_version": "test",
             "status": "complete",
             "repos_total": 5,
@@ -3487,6 +4083,7 @@ fn pick_growth_allowance_is_judged_per_repository() -> Result<(), String> {
             "status": "below_target",
             "value": refuted as f64,
             "detail": format!("0 confirmed, {refuted} refuted of {picks} picks"),
+            "scoring_rule_id": "fixture-rule",
         })
     };
     let row = |a: (u64, u64), b: (u64, u64)| {
@@ -3606,6 +4203,7 @@ fn measured_checkout_uses_the_pin_not_cached_worktree_inputs() -> Result<(), Str
     fs::create_dir_all(&source).map_err(|err| err.to_string())?;
     let git = |args: &[&str]| super::measure::git(Some(&source), args);
     git(&["init", "--quiet"])?;
+    git(&["config", "core.autocrlf", "false"])?;
     fs::write(source.join(".gitignore"), "ripr.toml\ntarget/\n").map_err(|err| err.to_string())?;
     fs::write(source.join("subject.rs"), "pinned\n").map_err(|err| err.to_string())?;
     git(&["add", "."])?;
@@ -4291,7 +4889,7 @@ fn complete_check_json(findings: usize) -> Value {
 fn repo_sample(metric: &str, outcome: SampleOutcome, detail: String) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: Some("serde".to_string()),
+        repo: Some(SampleRepo::named("serde")),
         outcome,
         detail,
     }
@@ -5889,8 +6487,15 @@ fn a_declared_partial_contradiction_sample_is_out_of_scope_not_incomplete() -> R
         matches!(outcome, SampleOutcome::Incomplete(_)),
         "{outcome:?}"
     );
-    // An undeclared row with nothing to scan keeps its earlier reading.
+    // An attempted pilot whose repo-exposure document is missing was not
+    // scanned: it is incomplete, not out of scope (#15489).
     let (outcome, _) = contradiction_outcome(None, &["pilot repo-exposure.json"]);
+    assert!(
+        matches!(outcome, SampleOutcome::Incomplete(_)),
+        "{outcome:?}"
+    );
+    // With no source missing there is nothing to scan and nothing lost.
+    let (outcome, _) = contradiction_outcome(None, &[]);
     assert!(matches!(outcome, SampleOutcome::NotMeasured), "{outcome:?}");
 
     // The gate: a new repository whose sample is out of scope passes, while

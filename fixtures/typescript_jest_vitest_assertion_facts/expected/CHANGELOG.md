@@ -964,6 +964,39 @@ Updated:
 ## Pending — typescript_jest_vitest_assertion_facts (49)
 
 Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (50)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (51)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (52)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

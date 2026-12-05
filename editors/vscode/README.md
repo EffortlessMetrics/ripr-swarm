@@ -37,9 +37,9 @@ enabled = ["rust", "typescript"]
 After changing `enabled`, run **ripr: Restart Server** (or reload the window).
 With no `ripr.toml`, Python auto-enables on Python project markers or
 detectable `.py` files under root `src/` or `tests/`, and TypeScript
-auto-enables on a `tsconfig.json` or `jsconfig.json`, or detectable
-`.ts`/`.tsx` files under `src/` or `tests/`; a `package.json` or JavaScript
-files alone do not enable it.
+auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
+`deno.jsonc`, or detectable `.ts`, `.tsx`, `.mts` or `.cts` files under
+`src/` or `tests/`; a `package.json` or JavaScript files alone do not enable it.
 [Support tiers](https://github.com/EffortlessMetrics/ripr/blob/main/docs/status/SUPPORT_TIERS.md)
 lists per-language conditions.
 
@@ -70,6 +70,14 @@ its [extension README](https://github.com/EffortlessMetrics/ripr/blob/v0.10.0/ed
 describes that release. A development extension needs a compatible local server
 until matching release assets are available. Do not assume an unreleased server
 can be downloaded.
+
+### Behind a proxy
+
+The managed server download uses VS Code's proxy support: set `http.proxy`
+(or `HTTPS_PROXY` in the environment VS Code starts from), list hosts that
+should go direct in `http.noProxy`, and leave `http.proxySupport` on. The
+download still verifies the archive checksum. If no proxy route works, set
+`ripr.server.path` to a `ripr` binary or install `ripr` on `PATH`.
 
 ## What ripr Does
 

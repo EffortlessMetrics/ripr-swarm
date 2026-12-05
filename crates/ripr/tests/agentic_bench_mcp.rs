@@ -45,7 +45,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
 const REAP_TIMEOUT: Duration = Duration::from_secs(15);
 const UNKNOWN_ATTEMPT_ID: &str = "repair-attempt-000000000000000000000000";
 const UNKNOWN_CANONICAL_ID: &str = "gap:does-not-exist";
-const STALE_SNAPSHOT_ID: &str = "snapshot:stale-probe";
+const STALE_SNAPSHOT_ID: &str =
+    "snapshot:sha256:0000000000000000000000000000000000000000000000000000000000000000";
 const OVERSIZE_ARGUMENT_LEN: usize = 200_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -377,9 +378,9 @@ impl McpSession {
     }
 
     /// Write a batch in immediate succession without awaiting between
-    /// lines, then collect every reply. The transport admits one request
-    /// at a time, so this proves pipelined bytes stay coherent rather
-    /// than overlapping.
+    /// lines, then collect every reply. The transport holds a snapshot or
+    /// repair read written behind a refresh until that refresh replies, so
+    /// this proves pipelined bytes stay coherent rather than overlapping.
     fn call_batch(&mut self, batch: &[(&str, &str, Value)]) -> Result<Vec<Value>, String> {
         for (id, tool, arguments) in batch {
             self.send_call(id, tool, arguments)?;
@@ -866,6 +867,10 @@ fn snapshot_tree(root: &Path) -> Result<BTreeMap<String, String>, String> {
             let relative = path
                 .strip_prefix(root)
                 .map_err(|error| format!("relativize {}: {error}", path.display()))?;
+            // Git can remove its object maintenance lock after read_dir returns.
+            if relative == Path::new(".git/objects/maintenance.lock") {
+                continue;
+            }
             let key = relative.to_string_lossy().replace('\\', "/");
             let file_type = entry
                 .file_type()
@@ -915,6 +920,47 @@ fn require_tree_equal(
         "{context}: fixture tree drifted: {}",
         drift.join(", ")
     ))
+}
+
+#[test]
+fn snapshot_ignores_only_the_git_objects_maintenance_lock() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = install_fixture("snapshot-lock")?;
+    let root = &fixture.root;
+    let before = snapshot_tree(root)?;
+    let lock = root.join(".git/objects/maintenance.lock");
+    std::fs::write(&lock, b"held")?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock present")?;
+    std::fs::remove_file(lock)?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock gone")?;
+
+    for relative in [".git/index", "src/lib.rs"] {
+        let path = root.join(relative);
+        let original = std::fs::read(&path)?;
+        let mut changed = original.clone();
+        *changed
+            .first_mut()
+            .ok_or("expected nonempty fixture file")? ^= 1;
+        std::fs::write(&path, changed)?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "same length");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("modified {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::write(path, original)?;
+    }
+    for relative in [".git/index.lock", "maintenance.lock"] {
+        let path = root.join(relative);
+        std::fs::write(&path, b"held")?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "other lock");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("added {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::remove_file(path)?;
+    }
+    require_tree_equal(&before, &snapshot_tree(root)?, "restored fixture")?;
+    Ok(())
 }
 
 /// The status authority boundary: every capability stays `none`.
@@ -1786,12 +1832,14 @@ fn b3c_mcp_pipelined_coherence() -> Result<(), String> {
     let status = tool_success(&reply, "b3c status")?.clone();
     let bound = response_bound(&status)?;
 
-    // One immediate batch with no delay between lines. The transport
-    // admits a single request at a time (`Admission`: one typed request
-    // stays admitted until its reply frame flushes), so `analysis_in_flight`
-    // is unreachable over one stdio connection by design; the executable
-    // property is that pipelined bytes stay sequential and coherent:
-    // refresh completes and every follower binds that snapshot.
+    // One immediate batch with no delay between lines. Beside a running
+    // refresh the transport answers only status, liveness, the catalog and a
+    // repeated refresh (#15983); a snapshot or repair read is held, with
+    // nothing read behind it, until the refresh reply flushes. So for these
+    // followers `analysis_in_flight` stays unreachable over one stdio
+    // connection, and the executable property is that pipelined bytes stay
+    // sequential and coherent: refresh completes and every follower,
+    // including the status behind the held reads, binds that snapshot.
     let replies = session.call_batch(&[
         ("b3c-refresh", "ripr_refresh", json!({})),
         ("b3c-list", "ripr_list_gaps", json!({})),

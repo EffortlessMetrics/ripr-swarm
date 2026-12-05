@@ -127,6 +127,28 @@ Updated:
 ## Pending — fixture_receiver_extension_iter (11)
 
 Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless fixture_receiver_extension_iter --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — fixture_receiver_extension_iter (12)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless fixture_receiver_extension_iter --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — fixture_receiver_extension_iter (13)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

@@ -389,6 +389,14 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
 /// `None` means "unknown", and the caller keeps the working-tree read it
 /// always did.
 pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
+    tracked_files_matching(root, |path| path.ends_with(".snap"))
+}
+
+/// Select tracked paths under this workspace using the same repository identity checks.
+pub(crate) fn tracked_files_matching(
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Option<HashSet<String>> {
     // An inherited repository selector would make `ls-files` answer for
     // another repository, and a `.git` entry that git does not accept as this
     // directory's own (a stub, a damaged one) would make it answer for a
@@ -430,7 +438,7 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     Some(
         tracked
             .into_iter()
-            .filter(|path| path.ends_with(".snap"))
+            .filter(|path| keep(path))
             .map(str::to_string)
             .collect(),
     )
@@ -440,9 +448,18 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    crate::analysis::input_boundary::observe_module_read(root, &root.join(relative), false);
+    read_selected_bytes(root, relative, |path| std::fs::read(path))
+}
+
+fn read_selected_bytes(
+    root: &Path,
+    relative: &Path,
+    read_worktree: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root.join(relative);
+    crate::analysis::input_boundary::observe_module_read(root, &path, false);
     match lookup(root, relative) {
-        CommittedSourceRead::Worktree => std::fs::read(root.join(relative)).map(Some),
+        CommittedSourceRead::Worktree => read_worktree(&path).map(Some),
         CommittedSourceRead::Committed(bytes) => Ok(Some(bytes)),
         CommittedSourceRead::AbsentAtHead => Ok(None),
     }
@@ -468,7 +485,9 @@ pub(crate) fn read_cargo_manifest(
             _ => {}
         }
     }
-    read_source_bytes(root, relative)
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_with_limit(path, crate::bounded_input::MAX_METADATA_TOML_BYTES)
+    })
 }
 
 pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {

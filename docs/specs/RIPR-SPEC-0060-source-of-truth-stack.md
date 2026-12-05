@@ -159,6 +159,12 @@ should precede blocking CI promotion.
 
 ### Local Rust gate selection roots
 
+Public `check-fast`, `ci-fast`, `precommit` and `shape` calls require the
+RIPR workspace root. They resolve the caller's Cargo workspace, verify its
+`ripr` and `xtask` members and compare canonical directories. From a member or
+documentation directory they report both paths before formatting, sorting
+allowlists or writing gate reports. The caller's working directory stays intact.
+
 The existing local fast gate is discoverable through `cargo xtask help --all`,
 `cargo xtask help check-fast`, and the command catalog. Detailed help names its
 committed-diff selection, live-worktree execution, local reports, compilation
@@ -232,6 +238,16 @@ Other applicable spec/document gates remain necessary. The precommit gate
 table, required hosted policy, advisory source-of-truth workflow and support
 claims are unchanged.
 
+### Release-note CLI inputs to the scoped docs gate
+
+The revision-bound docs gate compares committed release-note command paths and
+flags using the public guide contract's parser. Changed lines containing a ripr command prefix
+and their shell continuations also require the candidate CLI contract, including
+bare commands and bracketed examples outside the flag parser. Surrounding prose
+can change without widening this check. A changed-list invocation lacks the two
+committed inputs and widens for release notes. The protected docs gate runs the
+full precommit table and its Markdown tests.
+
 ### Gemini context pointer parity
 
 The root `GEMINI.md` is a regular file containing only the relative import
@@ -244,6 +260,43 @@ as does switching the otherwise valid pointer between LF and CRLF.
 
 This is a checkout-level structural check. Gemini CLI activation and behavior
 require their own runtime evidence under [#14255](https://github.com/EffortlessMetrics/ripr-swarm/issues/14255).
+
+### Required agent-root policy inventories
+
+Both complete provider roots retain a marked required-precommit command inventory.
+`check-agent-skills` reads the existing literal `PRECOMMIT_GATE_COMMANDS` owner in
+`xtask/src/main.rs` and requires each inventory to name exactly those commands,
+once each, inside its declared Bash block. A missing, empty, duplicate, computed
+or unsupported owner shape refuses; it cannot select zero obligations. Commands
+mentioned outside the block, including comments, do not satisfy membership.
+The existing xtask tests continue to bind that source owner to the report and
+actual precommit execution path. This check does not add or remove executed gates.
+
+The roots also retain identical marked copies of the bounded product-evidence
+contract, including static evidence vocabulary and evidence-promotion invariants.
+The check compares only that shared block, normalizing line endings. Other prose
+and provider routes stay independently authored. Missing, empty, repeated or
+reversed blocks refuse. Byte agreement does not establish semantic correctness,
+loaded-rule equivalence or runtime obedience; those remain separate #3785/#3926
+acceptance. The policy preflight input identity already covers both roots and
+`xtask/src`, so changing the gate owner invalidates an earlier preflight receipt.
+
+### Shared directives and provider boundaries
+
+The [instruction disposition inventory](../AGENT_WORKFLOWS.md#instruction-authority-and-provider-dispositions)
+classifies the applicable root, skill, review-context and provider-configuration
+clauses. Shared candidate custody, changed-surface proof, source/final review,
+request-attempt recovery, package architecture and native queue duties remain
+common in the two complete provider routes. Provider bootstrap and review
+presentation differences retain their explicit scope; they do not add ownership
+reservations or alternate landing authority. Historical helpers and product
+plugin instructions are distinguished from the active repository route.
+
+This source reconciliation adds no mechanical full-prose equivalence check,
+executed gate or runtime qualification. The existing required-gate and shared
+evidence-block checks retain their bounded contracts. Actual loaded files and
+provider behavior, the separate runner-role acceptance, and the current release
+operating-control ruling still require their own evidence and disposition.
 
 ## Non-Goals
 
@@ -317,6 +370,11 @@ Focused tests for `cargo xtask check-goals` source-of-truth coverage include:
 - `rejects_unknown_referenced_artifact`;
 - `rejects_unsupported_policy_field`.
 
+The subprocess test
+`xtask/tests/workspace_gate_root.rs::public_gates_refuse_nested_calls_before_touching_the_workspace`
+checks the four public dispatch arms against a second workspace and a foreign
+workspace with the same directory layout.
+
 Local routing controls in `xtask/tests/support_tier_fast_route.rs` and
 `xtask/src/check_fast_strict.rs` include:
 
@@ -356,6 +414,8 @@ This spec coordinates these accepted source-of-truth surfaces:
 - `cargo xtask check-doc-artifacts`;
 - support-tier claim map in `docs/status/SUPPORT_TIERS.md`;
 - `cargo xtask check-support-tiers`;
+- public maintenance gate root validation in `xtask/src/workspace_gate.rs::from_root`,
+  called by `xtask/src/dispatch.rs::execute`;
 - local applicability and execution in `xtask/src/main.rs::check_fast_gates` and
   `::categorize_changed_files`, with strict dispatch receipt validation in
   `xtask/src/check_fast_strict.rs::validate_fast_report`;

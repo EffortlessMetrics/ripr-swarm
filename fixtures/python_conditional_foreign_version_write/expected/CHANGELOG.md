@@ -231,7 +231,29 @@ Updated:
 ## Pending — python_conditional_foreign_version_write (19)
 
 Reason:
-RIPR-SPEC-0224: bind the headline to the asserted boundary call and retain heuristic preview matches for navigation (#15347).
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless python_conditional_foreign_version_write --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_conditional_foreign_version_write (20)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless python_conditional_foreign_version_write --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_conditional_foreign_version_write (21)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless python_conditional_foreign_version_write --reason "..."`

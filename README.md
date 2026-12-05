@@ -70,11 +70,11 @@ shown) and runs ripr on your change:
 ```bash
 v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
-curl -fsSLO $b/$f && curl -fsSLO $b/$f.sha256
-echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
+curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
+  echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
   && mkdir ripr-bin && tar xzf $f -C ripr-bin \
-  && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
-ripr check
+  && export PATH="$PWD/ripr-bin:$PATH" \
+  && ./ripr-bin/ripr check
 ```
 
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
@@ -121,7 +121,7 @@ published-versus-development split and build times.
 | Write a focused test | Prepare a supported repair, edit the test yourself or with an agent, and compare the static evidence afterward. | [Repair a gap](docs/QUICKSTART.md#agent-or-reviewer-first-hour) |
 | Work in Muse | Install the native plugin, approve its MCP server, and use guided setup and test repair with an MCP-capable development build. | [Muse plugin guide](plugins/muse/ripr/README.md) |
 | Work in VS Code | Inspect saved-workspace diagnostics, open a related test, and copy a test brief. | [Editor quickstart](docs/QUICKSTART.md#vs-code-first-hour) |
-| Review in GitHub | Run `ripr init --ci github` to generate an advisory PR workflow with a summary and downloadable evidence. | [CI quickstart](docs/QUICKSTART.md#ci-first-hour) |
+| Review in GitHub | Preview an advisory PR workflow (summary and downloadable evidence) with `ripr init --ci github --dry-run`. If the preview pins ripr 0.10.0, stop: that workflow fails, because 0.10.0 has no `reports ci-packet`. With a newer pin, write it with `ripr init --ci github`. | [CI quickstart](docs/QUICKSTART.md#ci-first-hour) |
 
 `ripr check` inspects a change. `ripr pilot` is optional broader repository exploration.
 `ripr repair` records a supported before/edit/after attempt, continued with
@@ -194,7 +194,8 @@ and limits; the [capability matrix](docs/CAPABILITY_MATRIX.md) and
 
 ## Docs
 
-[Quickstart](docs/QUICKSTART.md) · [Configuration](docs/CONFIGURATION.md) ·
+[Quickstart](docs/QUICKSTART.md) · [Upgrading from 0.10](docs/INSTALL_CHANNELS.md#upgrading-from-010-to-011) ·
+[Configuration](docs/CONFIGURATION.md) ·
 [Editor extension](docs/EDITOR_EXTENSION.md) · [Agent guide](docs/LLM_OPERATOR_GUIDE.md) ·
 [Output formats](docs/OUTPUT_SCHEMA.md) · [Integrations and Git hooks](docs/INTEGRATIONS.md) ·
 [Proof and limits](docs/PUBLIC_PROOF.md) · [All documentation](docs/README.md)

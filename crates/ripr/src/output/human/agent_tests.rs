@@ -18,6 +18,7 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         id: id.to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId(id.to_string()),
             location: SourceLocation::new("src/lib.rs", line, 1),
             owner: None,
@@ -60,7 +61,9 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -111,6 +114,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2236,6 +2240,25 @@ fn explain_agent_non_current_findings_fail_closed_with_a_currentness_stop() {
             assert!(text.contains("|test=-|"), "{text}");
         }
     }
+}
+
+/// #15335: the `stop=` reason names the old-file line of removed code and
+/// stays a `stop=` line.
+#[test]
+fn explain_agent_stop_names_the_old_line_of_removed_code() {
+    let mut f = weak_gap("probe:old", 5);
+    f.source_currentness = SourceCurrentness::BaseDeleted;
+    let without = explained(&f);
+    assert!(!without.contains("old line"), "{without}");
+    f.base_line = Some(15);
+    let text = explained(&f);
+    assert!(
+        text.contains(
+            "not a candidate edit target (old line 15)); nothing is offered from the test side"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("done=") && !text.contains("open="), "{text}");
 }
 
 #[test]

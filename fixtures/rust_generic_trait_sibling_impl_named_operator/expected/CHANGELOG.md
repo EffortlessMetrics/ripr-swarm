@@ -27,7 +27,41 @@ Updated:
 ## Pending — rust_generic_trait_sibling_impl_named_operator (3)
 
 Reason:
-RIPR-SPEC-0224: project the eligible test into the headline while preserving current-main reach limits, base-side guidance, and JSX owner calls (#15347).
+RIPR-SPEC-0122: the Summary names findings whose reach is a test link ripr could not confirm (#15295)
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_generic_trait_sibling_impl_named_operator (4)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_generic_trait_sibling_impl_named_operator (5)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_generic_trait_sibling_impl_named_operator (6)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`

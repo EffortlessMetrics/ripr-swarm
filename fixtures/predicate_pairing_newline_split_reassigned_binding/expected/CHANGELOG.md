@@ -385,3 +385,80 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (30)
+
+Reason:
+RIPR-SPEC-0186: the repair explanation identifies the missing exact boundary assertion when the fixture has no paired oracle (#15664).
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (31)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (32)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (33)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (34)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (35)
+
+Reason:
+RIPR-SPEC-0094: a possible binding write withholds repo owner-value credit, so repair asks for an exact boundary assertion.
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (36)
+
+Reason:
+RIPR-SPEC-0094:owner-value-masked-guidance
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

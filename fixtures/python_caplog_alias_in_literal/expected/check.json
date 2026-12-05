@@ -146,6 +146,7 @@
       "changed_sink": "log, warning, msgs, msgs: 5",
       "oracle_alignment": "unknown",
       "alignment_reason": "other_behavior_assertion_passed_over",
+      "superseded_alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
     }
   ],

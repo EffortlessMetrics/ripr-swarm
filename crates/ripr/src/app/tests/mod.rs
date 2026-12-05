@@ -51,6 +51,7 @@ pub(super) fn sample_finding(file: &str, line: usize) -> Finding {
         id: "probe:src_lib_rs:42:error_path".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:42:error_path".to_string()),
             family: ProbeFamily::ErrorPath,
             location: SourceLocation::new(file, line, 1),
@@ -105,7 +106,9 @@ pub(super) fn sample_finding(file: &str, line: usize) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -127,6 +130,7 @@ pub(crate) fn check_output_with(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,

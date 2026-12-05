@@ -299,7 +299,42 @@ Updated:
 ## Pending — rust_competing_direct_effect_oracle (24)
 
 Reason:
-RIPR-SPEC-0224: project the eligible test into the headline while preserving current-main reach limits, base-side guidance, and JSX owner calls (#15347).
+RIPR-SPEC-0259: #13037 amendment, a weak finding whose related test already asserts an exact value names the unestablished link instead of the strengthen template; static class unchanged
+
+Command:
+`cargo xtask goldens bless rust_competing_direct_effect_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_competing_direct_effect_oracle (25)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_competing_direct_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_competing_direct_effect_oracle (26)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_competing_direct_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_competing_direct_effect_oracle (27)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_competing_direct_effect_oracle --reason "..."`

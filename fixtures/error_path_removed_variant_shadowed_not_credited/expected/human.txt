@@ -1,0 +1,53 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/error_path_removed_variant_shadowed_not_credited/input
+
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 2 reached but not noticed (2 through a test link ripr could not confirm), 0 no test path. 2 found, 0 suppressed by your settings
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Start here:
+  State: a possible test gap (test reach not confirmed)
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:11
+  Static exposure: unrevealed (severity: note, confidence 0.66)
+  Why unrevealed: no test is confirmed to reach this change; related tests are linked only by a shared file or name
+  Gap ID (for scripts): gap:rust:src/lib.rs:parse_unit:error_variant:error_path:err_uniterror_blank
+  Changed behavior: Err(UnitError::Blank)
+  Missing check (1 of 4): UnitError::Blank
+  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  Next step: The indexed related tests do not establish a call to the changed owner. Inspect
+    existing tests, doctests and examples before changing assertions; they may already constrain the
+    changed behavior. Add or strengthen a test only if that inspection finds a gap
+  Evidence: reach weak · infection yes · propagation yes · observation no · assertion no
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach weak: No test is seen calling parse_unit; tests share only a name token
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/error_path_removed_variant_shadowed_not_credited/input --diff <cwd>/fixtures/error_path_removed_variant_shadowed_not_credited/diff.patch --mode fast probe:src_lib.rs:error_path:be59404c
+  ripr context --root <cwd>/fixtures/error_path_removed_variant_shadowed_not_credited/input --diff <cwd>/fixtures/error_path_removed_variant_shadowed_not_credited/diff.patch --mode fast --at probe:src_lib.rs:error_path:be59404c
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that observes the changed error variant; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/error_path_removed_variant_shadowed_not_credited/input --at src/lib.rs:11 --kind error_path
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:11 (unrevealed); kind: match_arm; reason: No detected assertion observes the changed value, error, field, or effect
+  Hidden classes:
+    unrevealed = linked to a test, with no apparent check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json

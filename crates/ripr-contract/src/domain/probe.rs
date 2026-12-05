@@ -1,3 +1,7 @@
+//! Probes for changed behavior and the static facts recorded about them:
+//! probe family, delta kind, flow sinks, value facts and missing
+//! discriminators.
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -154,17 +158,17 @@ pub enum StopReason {
     /// the ambiguous name but cannot bind it to one workspace function.
     /// Classification is `static_unknown`. See RIPR-SPEC-0159 / #7272.
     HelperIdentityUnresolved,
-    /// The changed line is a compile-time assertion (`const _: () = assert!(..)`,
-    /// `static_assertions::const_assert!`). A violating edit fails to build; it
-    /// is not a test-kill question, so ripr states that instead of placing the
-    /// line in a function. Classification stays `static_unknown`, never
-    /// `exposed` (#11547).
+    /// The change involves a potential compile-time assertion. A violation
+    /// can prevent a build that evaluates the assertion. Classification
+    /// stays `static_unknown` (#11547).
     CompileTimeInvariant,
     /// The changed code states an unsafe contract the compiler does not
     /// check: an `unsafe fn` (callers now carry a safety obligation) or an
     /// unchecked assumption (`unreachable_unchecked`, `assert_unchecked`).
-    /// A safe-code test cannot discharge it. Classification stays
-    /// `static_unknown`, never `exposed` (#11549).
+    /// A safe-code test cannot discharge it. The boundary's own finding
+    /// stays `static_unknown`, never `exposed` (#11549). A classified finding
+    /// that replaced that boundary on its line carries the reason as a note,
+    /// with the class its own evidence gives (#16302).
     UnsafeObligation,
 }
 
@@ -251,8 +255,8 @@ impl StopReason {
                  is not unique"
             }
             StopReason::CompileTimeInvariant => {
-                "the changed line is a compile-time assertion, so a violating edit fails to \
-                 build instead of failing a test"
+                "the change involves a possible compile-time assertion, and a violation can prevent \
+                 builds that evaluate it"
             }
             StopReason::UnsafeObligation => {
                 "the change adds or alters an unsafe contract (an unsafe function or an \
@@ -310,6 +314,13 @@ pub struct Probe {
     /// Head-side text of the change or of the probed source, when the
     /// producer has one. `None` for a removed-only line.
     pub after: Option<String>,
+    /// The old line's `if`/`while` condition, when `before` is the whole old
+    /// line and `after` is the condition of the same head on the new line
+    /// (#15420). The producer sets it from both lines; `None` whenever that
+    /// pairing is not established. Display evidence only: `before` is
+    /// unchanged and no classifier reads this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_condition: Option<String>,
     /// The source expression the probe is about, as the producer read it. For
     /// a probe on a changed line this is the trimmed line; a probe placed on
     /// another site carries that site's expression.
@@ -712,22 +723,41 @@ pub const MISSING_DISCRIMINATOR_VALUE_PREFIX: &str = "Missing check value: ";
 /// [`Finding::is_unreferenced_no_static_path`] reads it back (#14820).
 pub const UNREFERENCED_IN_WORKSPACE: &str = "(unreferenced in workspace)";
 
+/// The identity parts behind a finding's `canonical_gap_id`: a stable,
+/// language-qualified name for a behavioral gap that does not rely on line
+/// numbers alone. The parts are an identity, not a claim that the gap is
+/// established. Producers fill some parts in their own way; for example the
+/// Perl projection stores the selected assertion shape as `probe_kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingCanonicalGap {
+    /// The canonical gap id. Its shape depends on the producer: Rust and
+    /// Python spell the parts out
+    /// (`gap:<language>:<path>:<owner>:<behavior_kind>:<probe_kind>:<normalized_discriminator>`),
+    /// while Perl uses a hash of them (`gap:perl:<hash>`).
     pub id: String,
+    /// The language token in the id, such as `rust` or `python`.
     pub language: String,
+    /// The file the gap is in.
     pub file: String,
+    /// The owner the gap belongs to.
     pub owner: String,
+    /// The kind of behavior the gap is about.
     pub behavior_kind: String,
+    /// The probe-kind part of the identity, as the producer fills it.
     pub probe_kind: String,
+    /// The discriminator the gap is keyed on, in normalized form.
     pub normalized_discriminator: String,
 }
 
+/// Values that related tests were seen to use, as call inputs or assertion
+/// arguments, and discriminators that no related test was seen to supply.
+/// Static evidence read from test source, not execution.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivationEvidence {
     /// Historical field name for source values; see ValueFact's non-execution
     /// contract. Oracle observation remains a separate admitted stage.
     pub observed_values: Vec<ValueFact>,
+    /// Discriminating values or checks no related test was seen to supply.
     pub missing_discriminators: Vec<MissingDiscriminatorFact>,
 }
 
@@ -736,13 +766,24 @@ pub struct ActivationEvidence {
 /// and the preview card reads it, so both stay in step (#12463).
 pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
 
+/// One test related by ripr to a finding's changed behavior, with the
+/// assertion it uses. Relating a test is static evidence; it does not mean the test runs
+/// the changed code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedTest {
+    /// The test's name.
     pub name: String,
+    /// The file the test is in.
     pub file: PathBuf,
+    /// The line the test starts on.
     pub line: usize,
+    /// Assertion text from this test, when ripr kept one. For a row listed
+    /// only to show an examined test, it is the first assertion, kept so a
+    /// reader can check the claim even though it supplies no oracle.
     pub oracle: Option<String>,
+    /// What kind of oracle the assertion is.
     pub oracle_kind: OracleKind,
+    /// How strongly the oracle could discriminate the change.
     pub oracle_strength: OracleStrength,
     /// Why this test was related to the probe. `None` when the match origin
     /// is unknown (legacy callers). `Some` for all diff-check findings that
@@ -769,7 +810,9 @@ pub struct RelatedTest {
     #[serde(default, skip_serializing_if = "RelatedTestRole::is_contributing")]
     pub role: RelatedTestRole,
     /// The one typed fact the producer established for **this row** that
-    /// backs a `missing_input` or `missing_exact_assertion` miss (#5564).
+    /// backs a `missing_input` or `missing_exact_assertion` miss (#5564), or
+    /// the conditional construct every refusal of an `assertion_inert` row
+    /// names (#15337).
     /// `None` when the producer could not establish row ownership; renderers
     /// then use generic wording and never borrow a finding-wide
     /// `missing_discriminators` entry. Evidence only: no decision reads it
@@ -819,6 +862,7 @@ pub enum RelatedTestRole {
 }
 
 impl RelatedTestRole {
+    /// The snake_case wire token for this role.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Contributing => "contributing",
@@ -937,6 +981,7 @@ pub enum RelatedTestMiss {
 }
 
 impl RelatedTestMiss {
+    /// The snake_case wire token for this miss.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NoCallPath => "no_call_path",
@@ -1051,6 +1096,10 @@ pub struct Finding {
     /// Stable snake_case reason token explaining the `oracle_alignment` value.
     /// Additive optional per RIPR-SPEC-0028.
     pub alignment_reason: Option<String>,
+    /// When family selection replaces `alignment_reason`, the strength-only
+    /// sink-alignment reason before the override (#6910).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_alignment_reason: Option<String>,
     /// Producer-owned resolution of this finding's source against the
     /// candidate (head-side) revision (#3212 / #3280). Set by the producer
     /// that observed the diff evidence; `UnresolvedSubject` is the explicit
@@ -1061,6 +1110,17 @@ pub struct Finding {
     /// Neither is a candidate edit target.
     #[serde(default)]
     pub source_currentness: SourceCurrentness,
+    /// Old-file (base revision) line number of the source this finding is
+    /// about, for a finding on code the diff removed (#15335). The producer
+    /// sets it from the diff's removed line when it can name exactly one;
+    /// `None` for a candidate-side finding, and for a removed line whose old
+    /// position the producer could not single out. `probe.location` stays the
+    /// current-file position for every finding, because editor and SARIF
+    /// consumers need a line that exists in the candidate.
+    /// Omitted from serialized `Finding` when `None`; a missing field in an
+    /// older artifact deserializes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_line: Option<usize>,
     /// Typed analysis scope of the run that produced this finding (#5531).
     /// Required in every construction (no `Default` is applied by struct
     /// literals), so a producer must state its scope; repo-mode producers
@@ -1195,7 +1255,9 @@ pub const ORACLE_ALIGNMENT_VALUES: [&str; 5] = [
 /// weak (not a pairing, refusal or unverified-observation limitation), no
 /// related row credits a strong or medium oracle (an exact assertion that is
 /// not paired with the boundary call is a different gap), and no stop reason
-/// says the call may not run.
+/// says the call may not run. `unsafe_obligation` carried onto a classified
+/// finding (#16302) is a note about the unsafe contract, not a reach limit, so
+/// it does not withdraw the flag.
 pub fn boundary_input_observed_with_weak_oracle(
     class: &ExposureClass,
     family: &ProbeFamily,
@@ -1211,7 +1273,9 @@ pub fn boundary_input_observed_with_weak_oracle(
         && discriminate.state == crate::domain::StageState::Weak
         && discriminate.summary.starts_with("Only ")
         && discriminate.summary.contains(" oracle found")
-        && stop_reasons.is_empty()
+        && stop_reasons
+            .iter()
+            .all(|reason| *reason == StopReason::UnsafeObligation)
         && related_tests
             .iter()
             .any(|test| test.oracle_strength == crate::domain::OracleStrength::Weak)
@@ -1270,10 +1334,16 @@ impl Finding {
             .max(self.related_tests.len())
     }
 
+    /// Whether this finding meets the stop-reason rule: true when its class
+    /// needs no stop reason (only the `*_unknown` classes do), or when at
+    /// least one stop reason is recorded.
     pub fn unknown_has_stop_reason(&self) -> bool {
         !self.class.requires_stop_reason() || !self.stop_reasons.is_empty()
     }
 
+    /// The stop reasons to report: the recorded ones, or the generic reason
+    /// from [`StopReason::for_unknown_class`] when an unknown-class finding
+    /// has none recorded.
     pub fn effective_stop_reasons(&self) -> Vec<StopReason> {
         if self.unknown_has_stop_reason() {
             return self.stop_reasons.clone();
@@ -1328,7 +1398,10 @@ impl Finding {
     /// The one sentence every surface uses to say a finding is not a
     /// candidate edit target (#11905). `None` for a candidate-current finding.
     /// Human, hover and any later renderer take the wording from here so a
-    /// base-side finding reads the same on every surface.
+    /// base-side finding reads the same on every surface. When the producer
+    /// named the old-file line (`base_line`, #15335) the sentence ends with
+    /// it, because the location beside it is a current-file position that
+    /// every line of one removed run shares.
     pub fn source_currentness_disclosure(&self) -> Option<String> {
         if self.is_candidate_actionable() {
             return None;
@@ -1340,8 +1413,12 @@ impl Finding {
         } else {
             "source currentness not established, not a candidate edit target"
         };
+        let old_line = self
+            .base_line
+            .map(|line| format!(" (old line {line})"))
+            .unwrap_or_default();
         Some(format!(
-            "{} \u{2014} {reason}",
+            "{} \u{2014} {reason}{old_line}",
             self.source_currentness.as_str()
         ))
     }
@@ -1381,903 +1458,13 @@ impl Finding {
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::{Probe, ProbeFamily};
-    use crate::domain::{DeltaKind, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    fn probe_over(family: ProbeFamily, expression: &str) -> Probe {
-        Probe {
-            id: ProbeId("probe:src_lib_rs:2:static_unknown".to_string()),
-            location: SourceLocation {
-                file: PathBuf::from("src/lib.rs"),
-                line: 2,
-                column: 1,
-            },
-            owner: None,
-            family,
-            delta: DeltaKind::Unknown,
-            before: None,
-            after: None,
-            expression: expression.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn changed_const_name_reads_only_const_and_static_items() {
-        let name = |expression: &str| {
-            probe_over(ProbeFamily::StaticUnknown, expression)
-                .changed_const_name()
-                .map(str::to_string)
-        };
-        for (expression, expected) in [
-            ("const CAP: u64 = 5_000;", "CAP"),
-            ("pub const CAP: u64 = 5;", "CAP"),
-            ("pub(crate) const CAP_2: u64 = 5;", "CAP_2"),
-            ("static LIMIT: u32 = 3;", "LIMIT"),
-            ("pub static mut LIMIT: u32 = 3;", "LIMIT"),
-        ] {
-            assert_eq!(name(expression).as_deref(), Some(expected), "{expression}");
-        }
-        for expression in [
-            "const fn cap() -> u64 { 5 }",
-            "let const_limit = 3;",
-            "const _: () = ();",
-            "pub const",
-            "x = 1;",
-            "const N: usize,",
-        ] {
-            assert_eq!(name(expression), None, "{expression}");
-        }
-        assert_eq!(
-            probe_over(ProbeFamily::Predicate, "const CAP: u64 = 5;").changed_const_name(),
-            None,
-            "only a static_unknown probe names a changed constant"
-        );
-    }
-
-    #[test]
-    fn a_changed_constant_offers_a_stub_route_but_other_static_unknown_probes_do_not() {
-        assert!(probe_over(ProbeFamily::StaticUnknown, "const CAP: u64 = 5;").offers_stub_route());
-        assert!(!probe_over(ProbeFamily::StaticUnknown, "mystery!();").offers_stub_route());
-        assert!(probe_over(ProbeFamily::Predicate, "a > b").offers_stub_route());
-    }
-
-    /// #4323: every stop-reason gloss is one clean clause (no whitespace runs
-    /// from broken literal continuations) and differs from its token.
-    #[test]
-    fn stop_reason_glosses_are_clean_prose() {
-        for reason in [
-            StopReason::MaxDepthReached,
-            StopReason::ExternalCrateBoundary,
-            StopReason::DynamicDispatchUnresolved,
-            StopReason::ProcMacroOpaque,
-            StopReason::FixtureOpaque,
-            StopReason::FeatureUnknown,
-            StopReason::AsyncBoundaryOpaque,
-            StopReason::NoChangedRustLine,
-            StopReason::InfectionEvidenceUnknown,
-            StopReason::PropagationEvidenceUnknown,
-            StopReason::StaticProbeUnknown,
-            StopReason::TransitiveReachUnresolved,
-            StopReason::MacroReachUnresolved,
-            StopReason::GapEvidenceUnresolved,
-            StopReason::HelperIdentityUnresolved,
-            StopReason::CompileTimeInvariant,
-            StopReason::UnsafeObligation,
-        ] {
-            let gloss = reason.describe();
-            assert!(!gloss.contains("  "), "{}: {gloss}", reason.as_str());
-            assert!(!gloss.contains('_'), "{}: {gloss}", reason.as_str());
-            assert!(!gloss.ends_with('.'), "{}: {gloss}", reason.as_str());
-        }
-    }
-    use super::{FlowSinkKind, StopReason, ValueContext};
-    use crate::domain::ExposureClass;
-
-    #[test]
-    fn flow_sink_kind_labels_are_stable_contract_terms() {
-        let cases = [
-            (FlowSinkKind::ReturnValue, "return_value", "returned value"),
-            (FlowSinkKind::ErrorVariant, "error_variant", "error variant"),
-            (
-                FlowSinkKind::StructField,
-                "struct_field",
-                "constructed field",
-            ),
-            (
-                FlowSinkKind::EventCall,
-                "event_call",
-                "event or outbound call",
-            ),
-            (FlowSinkKind::StateWrite, "state_write", "state write"),
-            (
-                FlowSinkKind::Persistence,
-                "persistence",
-                "persistence write",
-            ),
-            (FlowSinkKind::LogMessage, "log_message", "log message"),
-            (
-                FlowSinkKind::ConfigChange,
-                "config_change",
-                "configuration change",
-            ),
-            (FlowSinkKind::CallEffect, "call_effect", "call effect"),
-            (FlowSinkKind::MatchArm, "match_arm", "match arm result"),
-            (FlowSinkKind::Unknown, "unknown", "unknown sink"),
-        ];
-
-        for (kind, value, label) in cases {
-            assert_eq!(kind.as_str(), value);
-            assert_eq!(kind.label(), label);
-        }
-    }
-
-    #[test]
-    fn stop_reason_for_unknown_class_matches_contract() {
-        assert_eq!(
-            StopReason::for_unknown_class(&ExposureClass::PropagationUnknown)
-                .map(|reason| reason.as_str()),
-            Some("propagation_evidence_unknown")
-        );
-        assert_eq!(StopReason::for_unknown_class(&ExposureClass::Exposed), None);
-    }
-
-    #[test]
-    fn value_context_labels_are_stable_contract_terms() {
-        let cases = [
-            (ValueContext::FunctionArgument, "function_argument"),
-            (ValueContext::AssertionArgument, "assertion_argument"),
-            (ValueContext::BuilderMethod, "builder_method"),
-            (ValueContext::TableRow, "table_row"),
-            (ValueContext::EnumVariant, "enum_variant"),
-            (ValueContext::Constant, "constant"),
-            (ValueContext::ReturnValue, "return_value"),
-            (ValueContext::Unknown, "unknown"),
-        ];
-
-        for (context, value) in cases {
-            assert_eq!(context.as_str(), value);
-        }
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod source_currentness_tests {
-    use super::{SOURCE_CURRENTNESS_VALUES, SourceCurrentness};
-
-    #[test]
-    fn source_currentness_labels_are_the_controlled_vocabulary() {
-        // The wire form is pinned where JSON is allowed to be known
-        // (`app::check_artifact` tests); here the stable labels themselves
-        // are the contract.
-        for (value, label) in [
-            (SourceCurrentness::CandidateCurrent, "candidate_current"),
-            (SourceCurrentness::BaseDeleted, "base_deleted"),
-            (SourceCurrentness::MovedOrRenamed, "moved_or_renamed"),
-            (SourceCurrentness::UnresolvedSubject, "unresolved_subject"),
-        ] {
-            assert_eq!(value.as_str(), label);
-            assert!(SOURCE_CURRENTNESS_VALUES.contains(&label));
-        }
-    }
-}
+mod source_currentness_tests;
 
 #[cfg(test)]
-mod candidate_actionable_predicate_tests {
-    use super::SourceCurrentness;
-
-    #[test]
-    fn only_proven_candidate_currentness_permits_action() {
-        // RIPR-SPEC-0152: the single eligibility authority. Class and
-        // severity never upgrade a non-current finding.
-        for (value, eligible) in [
-            (SourceCurrentness::CandidateCurrent, true),
-            (SourceCurrentness::BaseDeleted, false),
-            (SourceCurrentness::MovedOrRenamed, false),
-            (SourceCurrentness::UnresolvedSubject, false),
-        ] {
-            assert_eq!(value.permits_candidate_action(), eligible, "{value:?}");
-        }
-    }
-
-    #[test]
-    fn delta_rule_resolves_head_side_probes_only() {
-        use SourceCurrentness::{BaseDeleted, CandidateCurrent, UnresolvedSubject};
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(None, Some("head text")),
-            CandidateCurrent
-        );
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(Some("base"), Some("head")),
-            CandidateCurrent
-        );
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(None, None),
-            UnresolvedSubject
-        );
-        // The delta-only helper never claims base_deleted: removed-only
-        // probes need the diff-level resolver with movement evidence.
-        assert_eq!(
-            SourceCurrentness::from_probe_delta(Some("base"), None),
-            UnresolvedSubject
-        );
-        assert_ne!(
-            SourceCurrentness::from_probe_delta(Some("base"), None),
-            BaseDeleted
-        );
-    }
-}
+mod candidate_actionable_predicate_tests;
 
 #[cfg(test)]
-mod decision_helper_tests {
-    use super::{
-        ARM_UNSELECTED_REASON_PREFIX, ActivationEvidence, AnalysisScope, DeltaKind,
-        DiscriminatorShape, Finding, GUARD_UNENTERED_REASON_PREFIX, MissingDiscriminatorFact,
-        Probe, ProbeFamily, RelatedTest, RelatedTestMiss, RelatedTestRole, SourceCurrentness,
-        StopReason, UNREFERENCED_IN_WORKSPACE, boundary_input_observed_with_weak_oracle,
-        exact_assertion_fact, first_observing_related_test, input_boundary_fact,
-        is_unselected_input_reason, row_exact_discriminator_fact,
-    };
-    use crate::domain::language_capability::{AnalysisMode, REPO_SCOPE_EVIDENCE_LINE};
-    use crate::domain::{
-        BOUNDARY_INPUT_OBSERVED_SUMMARY, BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP, Confidence,
-        ExposureClass, OracleKind, OracleStrength, ProbeId, RevealEvidence, RiprEvidence,
-        SourceLocation, StageEvidence, StageState, StaticLimitKind,
-    };
-    use std::path::PathBuf;
-
-    const ALL_FAMILIES: [(ProbeFamily, &str); 8] = [
-        (ProbeFamily::Predicate, "predicate"),
-        (ProbeFamily::ReturnValue, "return_value"),
-        (ProbeFamily::ErrorPath, "error_path"),
-        (ProbeFamily::CallDeletion, "call_deletion"),
-        (ProbeFamily::FieldConstruction, "field_construction"),
-        (ProbeFamily::SideEffect, "side_effect"),
-        (ProbeFamily::MatchArm, "match_arm"),
-        (ProbeFamily::StaticUnknown, "static_unknown"),
-    ];
-
-    fn stage(state: StageState, summary: &str) -> StageEvidence {
-        StageEvidence::new(state, Confidence::Medium, summary)
-    }
-
-    fn fact(value: &str, reason: &str, shape: DiscriminatorShape) -> MissingDiscriminatorFact {
-        MissingDiscriminatorFact {
-            value: value.to_string(),
-            reason: reason.to_string(),
-            flow_sink: None,
-            drafted_boundary: None,
-            shape,
-        }
-    }
-
-    fn related(name: &str, strength: OracleStrength) -> RelatedTest {
-        RelatedTest {
-            name: name.to_string(),
-            file: PathBuf::from("tests/limits.rs"),
-            line: 7,
-            oracle: None,
-            oracle_kind: OracleKind::ExactValue,
-            oracle_strength: strength,
-            relation_reason: None,
-            relation_confidence: None,
-            miss: None,
-            role: RelatedTestRole::Contributing,
-            miss_support: None,
-        }
-    }
-
-    /// A weak predicate finding whose one related test reaches the boundary
-    /// input and carries the boundary-observed Next step: every condition of
-    /// the weak-oracle advisory holds.
-    fn boundary_weak_finding() -> Finding {
-        Finding {
-            analysis_scope: AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: "finding:limit".to_string(),
-            canonical_gap: None,
-            probe: Probe {
-                id: ProbeId("probe:limit".to_string()),
-                location: SourceLocation::new("src/lib.rs", 4, 5),
-                owner: None,
-                family: ProbeFamily::Predicate,
-                delta: DeltaKind::Control,
-                before: None,
-                after: None,
-                expression: "n >= limit".to_string(),
-                expected_sinks: Vec::new(),
-                required_oracles: Vec::new(),
-            },
-            class: ExposureClass::WeaklyExposed,
-            ripr: RiprEvidence {
-                reach: stage(StageState::Yes, "Related test at_limit calls over_limit"),
-                infect: stage(StageState::Yes, BOUNDARY_INPUT_OBSERVED_SUMMARY),
-                propagate: stage(StageState::Yes, "value is returned"),
-                reveal: RevealEvidence {
-                    observe: stage(StageState::Yes, "assertion observes the result"),
-                    discriminate: stage(StageState::Weak, "Only weak oracle found"),
-                },
-            },
-            confidence: 0.5,
-            evidence: Vec::new(),
-            missing: Vec::new(),
-            flow_sinks: Vec::new(),
-            activation: ActivationEvidence::default(),
-            stop_reasons: Vec::new(),
-            related_tests_matched_total: None,
-            related_tests: vec![related("at_limit", OracleStrength::Weak)],
-            recommended_next_step: Some(BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP.to_string()),
-            language: None,
-            language_status: None,
-            owner_kind: None,
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: SourceCurrentness::CandidateCurrent,
-        }
-    }
-
-    fn edited(edit: impl FnOnce(&mut Finding)) -> Finding {
-        let mut finding = boundary_weak_finding();
-        edit(&mut finding);
-        finding
-    }
-
-    #[test]
-    fn every_probe_family_token_round_trips_and_unknown_tokens_are_refused() {
-        for (family, token) in ALL_FAMILIES {
-            assert_eq!(family.as_str(), token);
-            assert_eq!(ProbeFamily::from_wire(token), Some(family));
-        }
-        for token in ["", "Predicate", "predicate ", "return-value"] {
-            assert_eq!(ProbeFamily::from_wire(token), None, "{token:?}");
-        }
-    }
-
-    #[test]
-    fn delta_role_and_miss_tokens_are_the_wire_vocabulary() {
-        for (delta, token) in [
-            (DeltaKind::Value, "value"),
-            (DeltaKind::Control, "control"),
-            (DeltaKind::Effect, "effect"),
-            (DeltaKind::Unknown, "unknown"),
-        ] {
-            assert_eq!(delta.as_str(), token);
-        }
-        assert_eq!(RelatedTestRole::Contributing.as_str(), "contributing");
-        assert_eq!(RelatedTestRole::ExaminedOnly.as_str(), "examined_only");
-        for (miss, token, refusal) in [
-            (RelatedTestMiss::NoCallPath, "no_call_path", false),
-            (RelatedTestMiss::NoAssertion, "no_assertion", false),
-            (
-                RelatedTestMiss::AssertionNotObserving,
-                "assertion_not_observing",
-                false,
-            ),
-            (
-                RelatedTestMiss::AssertionNotCredited,
-                "assertion_not_credited",
-                true,
-            ),
-            (RelatedTestMiss::AssertionInert, "assertion_inert", true),
-            (
-                RelatedTestMiss::AssertionAdmissionUnproven,
-                "assertion_admission_unproven",
-                true,
-            ),
-            (RelatedTestMiss::WeakAssertion, "weak_assertion", false),
-            (RelatedTestMiss::MissingInput, "missing_input", false),
-            (
-                RelatedTestMiss::MissingExactAssertion,
-                "missing_exact_assertion",
-                false,
-            ),
-            (
-                RelatedTestMiss::ObservationUnconfirmed,
-                "observation_unconfirmed",
-                false,
-            ),
-        ] {
-            assert_eq!(miss.as_str(), token);
-            assert_eq!(miss.is_assertion_refusal_miss(), refusal, "{token}");
-        }
-    }
-
-    #[test]
-    fn stop_reason_glosses_say_something_distinct_for_every_reason() {
-        let reasons = [
-            StopReason::MaxDepthReached,
-            StopReason::ExternalCrateBoundary,
-            StopReason::DynamicDispatchUnresolved,
-            StopReason::ProcMacroOpaque,
-            StopReason::FixtureOpaque,
-            StopReason::FeatureUnknown,
-            StopReason::AsyncBoundaryOpaque,
-            StopReason::NoChangedRustLine,
-            StopReason::InfectionEvidenceUnknown,
-            StopReason::PropagationEvidenceUnknown,
-            StopReason::StaticProbeUnknown,
-            StopReason::TransitiveReachUnresolved,
-            StopReason::MacroReachUnresolved,
-            StopReason::GapEvidenceUnresolved,
-            StopReason::HelperIdentityUnresolved,
-            StopReason::CompileTimeInvariant,
-            StopReason::UnsafeObligation,
-        ];
-        let glosses: std::collections::BTreeSet<&str> =
-            reasons.iter().map(StopReason::describe).collect();
-        assert_eq!(glosses.len(), reasons.len());
-        for gloss in glosses {
-            assert!(gloss.split(' ').count() >= 6, "{gloss}");
-        }
-        assert_eq!(
-            StopReason::ExternalCrateBoundary.describe(),
-            "the path crosses into another crate, which ripr does not analyze"
-        );
-    }
-
-    #[test]
-    fn each_unknown_class_has_its_own_fallback_stop_reason() {
-        for (class, reason) in [
-            (
-                ExposureClass::InfectionUnknown,
-                Some(StopReason::InfectionEvidenceUnknown),
-            ),
-            (
-                ExposureClass::PropagationUnknown,
-                Some(StopReason::PropagationEvidenceUnknown),
-            ),
-            (
-                ExposureClass::StaticUnknown,
-                Some(StopReason::StaticProbeUnknown),
-            ),
-            (ExposureClass::WeaklyExposed, None),
-            (ExposureClass::NoStaticPath, None),
-        ] {
-            assert_eq!(StopReason::for_unknown_class(&class), reason, "{class:?}");
-        }
-    }
-
-    #[test]
-    fn only_arm_and_guard_reasons_name_an_unselected_input() {
-        assert!(is_unselected_input_reason(&format!(
-            "{ARM_UNSELECTED_REASON_PREFIX} `Mode::Fast`"
-        )));
-        assert!(is_unselected_input_reason(&format!(
-            "{GUARD_UNENTERED_REASON_PREFIX} `n > 10`"
-        )));
-        assert!(!is_unselected_input_reason(
-            "No related test asserts the variant"
-        ));
-        assert!(!is_unselected_input_reason(&format!(
-            "note: {ARM_UNSELECTED_REASON_PREFIX}"
-        )));
-    }
-
-    #[test]
-    fn the_input_boundary_fact_is_chosen_by_family() {
-        let arm = format!("{ARM_UNSELECTED_REASON_PREFIX} `Mode::Fast`");
-        let guard_reason = format!("{GUARD_UNENTERED_REASON_PREFIX} `n > 10`");
-        let facts = [
-            fact("exact", "No test pins the value", DiscriminatorShape::Other),
-            fact("domain", "guard domain", DiscriminatorShape::GuardDomain),
-            fact("n == 10", "boundary", DiscriminatorShape::Boundary),
-            fact("arm", &arm, DiscriminatorShape::Other),
-            fact("guard", &guard_reason, DiscriminatorShape::Other),
-        ];
-        let chosen = |family: ProbeFamily| {
-            input_boundary_fact(&facts, &family).map(|fact| fact.value.as_str())
-        };
-        // The equality boundary wins over the guard domain even when listed later.
-        assert_eq!(chosen(ProbeFamily::Predicate), Some("n == 10"));
-        assert_eq!(chosen(ProbeFamily::ReturnValue), Some("n == 10"));
-        assert_eq!(chosen(ProbeFamily::MatchArm), Some("arm"));
-        assert_eq!(chosen(ProbeFamily::SideEffect), Some("guard"));
-        assert_eq!(chosen(ProbeFamily::CallDeletion), Some("guard"));
-        assert_eq!(chosen(ProbeFamily::ErrorPath), Some("guard"));
-        assert_eq!(chosen(ProbeFamily::FieldConstruction), None);
-        assert_eq!(chosen(ProbeFamily::StaticUnknown), None);
-
-        // Without an equality boundary, predicate and return-value read the guard domain.
-        let without_boundary = &facts[..2];
-        for family in [ProbeFamily::Predicate, ProbeFamily::ReturnValue] {
-            assert_eq!(
-                input_boundary_fact(without_boundary, &family).map(|fact| fact.value.as_str()),
-                Some("domain"),
-                "{family:?}"
-            );
-        }
-        // A reason prefix alone is not a boundary for a predicate.
-        assert_eq!(
-            input_boundary_fact(&facts[3..], &ProbeFamily::Predicate),
-            None
-        );
-        assert_eq!(
-            input_boundary_fact(&facts[..1], &ProbeFamily::MatchArm),
-            None
-        );
-    }
-
-    #[test]
-    fn exact_facts_skip_the_input_boundary_and_row_facts_also_skip_unselected_inputs() {
-        let guard_reason = format!("{GUARD_UNENTERED_REASON_PREFIX} `n > 10`");
-        let facts = [
-            fact("n == 10", "boundary", DiscriminatorShape::Boundary),
-            fact("guard", &guard_reason, DiscriminatorShape::Other),
-            fact(
-                "Error::Full",
-                "No test pins the variant",
-                DiscriminatorShape::Other,
-            ),
-        ];
-        let value = |fact: Option<&MissingDiscriminatorFact>| fact.map(|fact| fact.value.clone());
-
-        // Predicate: the boundary is the input fact, so the exact assertion is
-        // the next fact, and the row fact also steps over the unentered guard.
-        assert_eq!(
-            value(exact_assertion_fact(&facts, &ProbeFamily::Predicate)).as_deref(),
-            Some("guard")
-        );
-        assert_eq!(
-            value(row_exact_discriminator_fact(
-                &facts,
-                &ProbeFamily::Predicate
-            ))
-            .as_deref(),
-            Some("Error::Full")
-        );
-        // Field construction has no input boundary, so the first fact is exact.
-        assert_eq!(
-            value(exact_assertion_fact(
-                &facts,
-                &ProbeFamily::FieldConstruction
-            ))
-            .as_deref(),
-            Some("n == 10")
-        );
-        assert_eq!(
-            value(row_exact_discriminator_fact(
-                &facts,
-                &ProbeFamily::FieldConstruction
-            ))
-            .as_deref(),
-            Some("n == 10")
-        );
-        // Only input facts: nothing exact remains.
-        assert_eq!(
-            exact_assertion_fact(&facts[..1], &ProbeFamily::Predicate),
-            None
-        );
-        assert_eq!(
-            row_exact_discriminator_fact(&facts[..2], &ProbeFamily::Predicate),
-            None
-        );
-        // Identity, not equality, excludes the boundary: an equal twin is still exact.
-        let twins = [facts[0].clone(), facts[0].clone()];
-        let second = exact_assertion_fact(&twins, &ProbeFamily::Predicate);
-        assert!(second.is_some_and(|fact| std::ptr::eq(fact, &twins[1])));
-    }
-
-    #[test]
-    fn related_test_roles_split_decision_rows_from_examined_only_rows() {
-        let contributing = related("at_limit", OracleStrength::Weak);
-        let mut examined = related("elsewhere", OracleStrength::None);
-        examined.role = RelatedTestRole::ExaminedOnly;
-        // The role decides, never the miss.
-        examined.miss = None;
-        let mut contributing_with_miss = contributing.clone();
-        contributing_with_miss.miss = Some(RelatedTestMiss::NoAssertion);
-
-        assert!(RelatedTestRole::Contributing.is_contributing());
-        assert!(!RelatedTestRole::ExaminedOnly.is_contributing());
-        assert!(contributing.is_contributing() && !contributing.is_examined_only());
-        assert!(!examined.is_contributing() && examined.is_examined_only());
-        assert!(contributing_with_miss.is_contributing());
-
-        let finding = edited(|finding| {
-            finding.related_tests = vec![examined.clone(), contributing.clone()];
-        });
-        let names: Vec<&str> = finding
-            .oracle_related_tests()
-            .map(|test| test.name.as_str())
-            .collect();
-        assert_eq!(names, ["at_limit"]);
-    }
-
-    #[test]
-    fn the_related_test_total_never_reads_below_the_retained_rows() {
-        let with_total = |total: Option<usize>, rows: usize| {
-            edited(|finding| {
-                finding.related_tests_matched_total = total;
-                finding.related_tests = (0..rows)
-                    .map(|index| related(&format!("t{index}"), OracleStrength::Weak))
-                    .collect();
-            })
-            .related_tests_total()
-        };
-        assert_eq!(with_total(None, 0), 0);
-        assert_eq!(with_total(None, 3), 3);
-        assert_eq!(with_total(Some(9), 3), 9);
-        assert_eq!(with_total(Some(2), 3), 3);
-    }
-
-    #[test]
-    fn an_unknown_class_without_a_stop_reason_reports_its_fallback() {
-        let weak = boundary_weak_finding();
-        assert!(weak.unknown_has_stop_reason());
-        assert_eq!(weak.effective_stop_reasons(), Vec::new());
-
-        let bare_unknown = edited(|finding| finding.class = ExposureClass::StaticUnknown);
-        assert!(!bare_unknown.unknown_has_stop_reason());
-        assert_eq!(
-            bare_unknown.effective_stop_reasons(),
-            [StopReason::StaticProbeUnknown]
-        );
-
-        let explained = edited(|finding| {
-            finding.class = ExposureClass::StaticUnknown;
-            finding.stop_reasons = vec![StopReason::ProcMacroOpaque, StopReason::FeatureUnknown];
-        });
-        assert!(explained.unknown_has_stop_reason());
-        assert_eq!(
-            explained.effective_stop_reasons(),
-            [StopReason::ProcMacroOpaque, StopReason::FeatureUnknown]
-        );
-    }
-
-    #[test]
-    fn only_a_candidate_current_finding_is_actionable_and_others_disclose_why() {
-        let with = |currentness: SourceCurrentness| {
-            edited(|finding| finding.source_currentness = currentness)
-        };
-        let current = with(SourceCurrentness::CandidateCurrent);
-        assert!(current.is_candidate_actionable());
-        assert_eq!(current.source_currentness_disclosure(), None);
-
-        for (currentness, base_side, disclosure) in [
-            (
-                SourceCurrentness::BaseDeleted,
-                true,
-                "base_deleted \u{2014} base-side evidence, not a candidate edit target",
-            ),
-            (
-                SourceCurrentness::MovedOrRenamed,
-                true,
-                "moved_or_renamed \u{2014} base-side evidence, not a candidate edit target",
-            ),
-            (
-                SourceCurrentness::UnresolvedSubject,
-                false,
-                "unresolved_subject \u{2014} source currentness not established, not a candidate edit target",
-            ),
-        ] {
-            let finding = with(currentness);
-            assert!(!finding.is_candidate_actionable(), "{currentness:?}");
-            assert_eq!(currentness.is_base_side(), base_side, "{currentness:?}");
-            assert_eq!(
-                finding.source_currentness_disclosure().as_deref(),
-                Some(disclosure)
-            );
-        }
-        assert!(!SourceCurrentness::CandidateCurrent.is_base_side());
-    }
-
-    #[test]
-    fn proof_harness_only_needs_both_the_class_and_the_limit_kind() {
-        let harness = |class: ExposureClass, kind: Option<StaticLimitKind>| {
-            edited(|finding| {
-                finding.class = class;
-                finding.static_limit_kind = kind;
-            })
-            .is_proof_harness_only()
-        };
-        let proof = Some(StaticLimitKind::ProofHarnessNotEvaluated);
-        assert!(harness(ExposureClass::NoStaticPath, proof));
-        assert!(!harness(ExposureClass::StaticUnknown, proof));
-        assert!(!harness(ExposureClass::NoStaticPath, None));
-        assert!(!harness(
-            ExposureClass::NoStaticPath,
-            Some(StaticLimitKind::DynamicDispatch)
-        ));
-    }
-
-    #[test]
-    fn marking_repo_scope_sets_the_scope_and_one_evidence_line() {
-        let mut finding = boundary_weak_finding();
-        assert!(finding.analysis_scope.is_diff());
-        assert_eq!(finding.analysis_mode(), Some(AnalysisMode::Diff));
-
-        finding.mark_repo_scoped();
-        finding.mark_repo_scoped();
-        assert_eq!(finding.analysis_scope, AnalysisScope::Repo);
-        assert!(!finding.analysis_scope.is_diff());
-        assert_eq!(finding.evidence, [REPO_SCOPE_EVIDENCE_LINE]);
-        assert_eq!(finding.analysis_mode(), Some(AnalysisMode::Repo));
-
-        // A diff-scoped finding that carries the repo evidence line is
-        // contradictory, so no capability mode is borrowed.
-        let contradictory = edited(|finding| {
-            finding.evidence = vec![REPO_SCOPE_EVIDENCE_LINE.to_string()];
-        });
-        assert_eq!(contradictory.analysis_mode(), None);
-    }
-
-    #[test]
-    fn the_weak_oracle_advisory_holds_only_when_every_condition_does() {
-        assert!(boundary_weak_finding().boundary_input_observed_with_weak_oracle());
-
-        let refused: [(&str, Finding); 12] = [
-            (
-                "class",
-                edited(|finding| finding.class = ExposureClass::ReachableUnrevealed),
-            ),
-            (
-                "family",
-                edited(|finding| finding.probe.family = ProbeFamily::ReturnValue),
-            ),
-            (
-                "infection state",
-                edited(|finding| finding.ripr.infect.state = StageState::Weak),
-            ),
-            (
-                "infection summary",
-                edited(|finding| finding.ripr.infect.summary = "input reaches the change".into()),
-            ),
-            (
-                "discriminator state",
-                edited(|finding| finding.ripr.reveal.discriminate.state = StageState::No),
-            ),
-            (
-                "discriminator summary opening",
-                edited(|finding| {
-                    finding.ripr.reveal.discriminate.summary = "A weak oracle found".into();
-                }),
-            ),
-            (
-                "discriminator summary limitation",
-                edited(|finding| {
-                    finding.ripr.reveal.discriminate.summary = "Only unpaired assertions".into();
-                }),
-            ),
-            (
-                "stop reason",
-                edited(|finding| finding.stop_reasons = vec![StopReason::FixtureOpaque]),
-            ),
-            (
-                "no weak row",
-                edited(|finding| {
-                    finding.related_tests = vec![related("smoke", OracleStrength::Smoke)];
-                }),
-            ),
-            (
-                "strong row",
-                edited(|finding| {
-                    finding
-                        .related_tests
-                        .push(related("exact", OracleStrength::Strong));
-                }),
-            ),
-            (
-                "medium row",
-                edited(|finding| {
-                    finding
-                        .related_tests
-                        .push(related("medium", OracleStrength::Medium));
-                }),
-            ),
-            (
-                "next step",
-                edited(|finding| finding.recommended_next_step = Some("Add a test".into())),
-            ),
-        ];
-        for (condition, finding) in &refused {
-            assert!(
-                !finding.boundary_input_observed_with_weak_oracle(),
-                "{condition}"
-            );
-        }
-
-        // The shared gate ignores the Next step; the finding-level reading adds it.
-        let other_step = &refused[11].1;
-        assert!(boundary_input_observed_with_weak_oracle(
-            &other_step.class,
-            &other_step.probe.family,
-            &other_step.ripr.infect,
-            &other_step.ripr.reveal.discriminate,
-            &other_step.related_tests,
-            &other_step.stop_reasons,
-        ));
-        // A weak row beside a smoke row still qualifies.
-        assert!(
-            edited(|finding| {
-                finding
-                    .related_tests
-                    .push(related("smoke", OracleStrength::Smoke));
-            })
-            .boundary_input_observed_with_weak_oracle()
-        );
-    }
-
-    /// #14820: an unreferenced owner is a test-side gap only when every
-    /// condition holds; dropping any one keeps the finding fail-closed.
-    #[test]
-    fn an_unreferenced_owner_needs_every_condition_of_the_test_side_gap() {
-        let unreferenced = || {
-            edited(|finding| {
-                finding.class = ExposureClass::NoStaticPath;
-                finding.ripr.reach = stage(
-                    StageState::No,
-                    &format!("no caller of over_limit {UNREFERENCED_IN_WORKSPACE}"),
-                );
-            })
-        };
-        assert!(unreferenced().is_unreferenced_no_static_path());
-
-        let mut stale = unreferenced();
-        stale.source_currentness = SourceCurrentness::BaseDeleted;
-        let mut other_class = unreferenced();
-        other_class.class = ExposureClass::StaticUnknown;
-        let mut limited = unreferenced();
-        limited.static_limit_kind = Some(StaticLimitKind::DynamicDispatch);
-        let mut reach_unknown = unreferenced();
-        reach_unknown.ripr.reach.state = StageState::Unknown;
-        let mut unmarked = unreferenced();
-        unmarked.ripr.reach.summary = "no caller of over_limit".to_string();
-        let mut marker_not_last = unreferenced();
-        marker_not_last.ripr.reach.summary =
-            format!("{UNREFERENCED_IN_WORKSPACE} except through a macro");
-        for (label, finding) in [
-            ("stale source", stale),
-            ("another class", other_class),
-            ("a static limit", limited),
-            ("reach not ruled out", reach_unknown),
-            ("no marker", unmarked),
-            ("marker not at the end", marker_not_last),
-        ] {
-            assert!(!finding.is_unreferenced_no_static_path(), "{label}");
-        }
-    }
-
-    /// Higher tiers observe more: a row with no call path ranks below one
-    /// whose assertion misses, which ranks below every other row, and the
-    /// picker takes the first row of the best tier.
-    #[test]
-    fn observation_tiers_rank_no_call_path_lowest_and_pickers_take_the_best() {
-        let with_miss = |name: &str, miss: Option<RelatedTestMiss>| {
-            let mut row = related(name, OracleStrength::Weak);
-            row.miss = miss;
-            row
-        };
-        let cases = [
-            (Some(RelatedTestMiss::NoCallPath), 0),
-            (Some(RelatedTestMiss::AssertionNotObserving), 1),
-            (Some(RelatedTestMiss::NoAssertion), 2),
-            (Some(RelatedTestMiss::WeakAssertion), 2),
-            (None, 2),
-        ];
-        for (miss, tier) in cases {
-            assert_eq!(with_miss("t", miss).observation_tier(), tier, "{miss:?}");
-        }
-        let rows = [
-            with_miss("unreached", Some(RelatedTestMiss::NoCallPath)),
-            with_miss(
-                "not_observing",
-                Some(RelatedTestMiss::AssertionNotObserving),
-            ),
-        ];
-        assert_eq!(
-            first_observing_related_test(&rows).map(|row| row.name.as_str()),
-            Some("not_observing")
-        );
-        assert_eq!(
-            first_observing_related_test(&rows[..1]).map(|row| row.name.as_str()),
-            Some("unreached")
-        );
-        assert_eq!(first_observing_related_test(&[]), None);
-    }
-}
+mod decision_helper_tests;

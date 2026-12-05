@@ -886,3 +886,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (41)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (42)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`

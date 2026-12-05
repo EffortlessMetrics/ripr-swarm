@@ -7,8 +7,8 @@ use crate::workspace_status::{WorkspaceState, WorkspaceStatus};
 use rmcp::{
     RoleServer, ServiceExt,
     model::{
-        ClientJsonRpcMessage, ClientRequest, CustomRequest, GetExtensions, RequestId,
-        ServerJsonRpcMessage,
+        ClientJsonRpcMessage, ClientNotification, ClientRequest, CustomRequest, ErrorCode,
+        GetExtensions, RequestId, ServerJsonRpcMessage,
     },
     transport::{Transport, async_rw::JsonRpcMessageCodec},
 };
@@ -33,42 +33,241 @@ struct TransportFailure {
     wake: Notify,
 }
 type Failure = Arc<TransportFailure>;
-/// One typed request remains admitted until its actual reply frame is flushed.
+/// Requests stay admitted until their actual reply frame is flushed.
+///
+/// Admission is serial with one exception (#15983). A `ripr_refresh` call
+/// admitted while nothing else is pending takes the `refresh` slot, and while
+/// it runs the transport keeps reading. A request whose answer does not
+/// depend on that attempt's outcome ([`Lane::Observer`], and a repeated
+/// refresh, which the session refuses `analysis_in_flight`) is admitted one
+/// at a time into the `serial` slot. Any other request is held unanswered,
+/// with nothing read behind it, until the refresh reply is flushed, so a
+/// pipelined follower still binds the snapshot that refresh commits. At most
+/// two requests and two replies exist at once and only one is an analysis.
 #[derive(Default)]
 struct Admission {
-    pending: StdMutex<Option<RequestId>>,
+    slots: StdMutex<AdmissionSlots>,
     wake: Notify,
+    /// A malformed `initialize` (one the SDK cannot type) and the message
+    /// naming its bad field. The SDK answers it before the handshake with a
+    /// generic `_meta` error; the reply for this id says what is actually
+    /// wrong instead.
+    initialize_hint: StdMutex<Option<(RequestId, String)>>,
+}
+#[derive(Default)]
+struct AdmissionSlots {
+    serial: Option<(RequestId, Lane)>,
+    refresh: Option<RequestId>,
 }
 impl Admission {
-    fn is_pending(&self) -> Result<bool, Error> {
-        self.pending
+    fn note_malformed_initialize(&self, id: RequestId, message: String) {
+        if let Ok(mut hint) = self.initialize_hint.lock() {
+            *hint = Some((id, message));
+        }
+    }
+    /// Rewrites the SDK's pre-handshake `_meta` refusal so it also names the
+    /// session lifecycle (or, for a malformed `initialize`, the bad field).
+    /// The wire code and id are unchanged. The stored hint is taken only by
+    /// the reply for its own request id, so an unrelated refusal cannot
+    /// consume it, and any reply for that id (a refusal or not) clears it.
+    fn clarify(&self, mut item: ServerJsonRpcMessage) -> ServerJsonRpcMessage {
+        let reply_id = match &item {
+            ServerJsonRpcMessage::Response(response) => Some(&response.id),
+            ServerJsonRpcMessage::Error(error) => error.id.as_ref(),
+            _ => None,
+        };
+        let hint = reply_id.and_then(|reply_id| self.take_initialize_hint(reply_id));
+        if let ServerJsonRpcMessage::Error(error) = &mut item
+            && error.error.code == ErrorCode::INVALID_PARAMS
+            && error.error.message.starts_with(META_REFUSAL_PREFIX)
+        {
+            error.error.message = match hint {
+                Some(message) => message.into(),
+                None => format!(
+                    "{}; if no session is established yet, send an `initialize` request first (params: protocolVersion, capabilities, clientInfo) then the `notifications/initialized` notification; a session that already uses the inline lifecycle must complete params._meta with the `io.modelcontextprotocol/...` keys",
+                    error.error.message
+                )
+                .into(),
+            };
+        }
+        item
+    }
+    /// The stored `initialize` hint, removed only when it belongs to `id`.
+    fn take_initialize_hint(&self, id: &RequestId) -> Option<String> {
+        let mut slot = self.initialize_hint.lock().ok()?;
+        if slot
+            .as_ref()
+            .is_some_and(|(hint_id, _message)| hint_id == id)
+        {
+            slot.take().map(|(_id, message)| message)
+        } else {
+            None
+        }
+    }
+    fn slots(&self) -> Result<std::sync::MutexGuard<'_, AdmissionSlots>, Error> {
+        self.slots
             .lock()
-            .map(|id| id.is_some())
             .map_err(|_error| Error::other("MCP admission unavailable"))
     }
-    fn admit(&self, id: RequestId) -> Result<(), Error> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_error| Error::other("MCP admission unavailable"))?;
-        if pending.is_some() {
+    /// Input is not read while the serial slot is occupied.
+    fn serial_pending(&self) -> Result<bool, Error> {
+        self.slots().map(|slots| slots.serial.is_some())
+    }
+    fn refresh_pending(&self) -> Result<bool, Error> {
+        self.slots().map(|slots| slots.refresh.is_some())
+    }
+    /// Nothing admitted: the point where EOF and an idle signal end the session.
+    fn is_idle(&self) -> Result<bool, Error> {
+        self.slots()
+            .map(|slots| slots.serial.is_none() && slots.refresh.is_none())
+    }
+    fn admit(&self, id: RequestId, lane: Lane) -> Result<(), Error> {
+        let mut slots = self.slots()?;
+        if slots.serial.is_some() {
             return Err(Error::other("MCP admission already pending"));
         }
-        *pending = Some(id);
+        if lane == Lane::Refresh && slots.refresh.is_none() {
+            slots.refresh = Some(id);
+        } else {
+            slots.serial = Some((id, lane));
+        }
         Ok(())
     }
+    /// Releases the slot `id` holds, if any: its reply frame was flushed, or
+    /// the client cancelled it and the SDK will drop the reply.
     fn complete(&self, id: Option<RequestId>) -> Result<(), Error> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_error| Error::other("MCP admission unavailable"))?;
-        if id.is_some() && *pending == id {
-            *pending = None;
+        let mut slots = self.slots()?;
+        if id.is_none() {
+            return Ok(());
+        }
+        let mut released = false;
+        if slots.serial.as_ref().map(|(serial_id, _)| serial_id) == id.as_ref() {
+            slots.serial = None;
+            released = true;
+        }
+        if slots.refresh == id {
+            // The client can read a completed refresh reply and send another
+            // refresh before the writer finishes its flush. That unmarked
+            // successor may now be doing analysis in the serial slot. Move
+            // it here so observers and repeated refreshes can reach it.
+            slots.refresh = slots
+                .serial
+                .take_if(|(_, lane)| *lane == Lane::Refresh)
+                .map(|(successor, _)| successor);
+            released = true;
+        }
+        if released {
             self.wake.notify_one();
         }
         Ok(())
     }
 }
+/// The SDK's refusal text for a request that lacks its inline-lifecycle
+/// `_meta` (rmcp `missing_request_metadata_error`).
+const META_REFUSAL_PREFIX: &str = "request _meta is missing or has malformed required fields";
+
+/// The params an `initialize` request must carry, as every refusal names them.
+const INITIALIZE_PARAMS_SHAPE: &str = "`protocolVersion` (string), `capabilities` (object) and `clientInfo` (object with string `name` and `version`)";
+
+/// Names what is wrong with the params of an `initialize` request the SDK
+/// could not type, or `None` when no single field explains it.
+pub(super) fn describe_malformed_initialize(params: Option<&serde_json::Value>) -> Option<String> {
+    let Some(object) = params.and_then(serde_json::Value::as_object) else {
+        return Some(format!(
+            "invalid params for `initialize`: params must be an object with {INITIALIZE_PARAMS_SHAPE}"
+        ));
+    };
+    let problem = if !object
+        .get("protocolVersion")
+        .is_some_and(serde_json::Value::is_string)
+    {
+        "`protocolVersion` is required and must be a string such as \"2025-11-25\""
+    } else if !object
+        .get("capabilities")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        "`capabilities` is required and must be an object (`{}` when the client has none)"
+    } else if !object
+        .get("clientInfo")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        "`clientInfo` is required and must be an object with string `name` and `version`"
+    } else if !object.get("clientInfo").is_some_and(|info| {
+        info.get("name").is_some_and(serde_json::Value::is_string)
+            && info
+                .get("version")
+                .is_some_and(serde_json::Value::is_string)
+    }) {
+        "`clientInfo` must carry string `name` and `version`"
+    } else {
+        // The named fields are well formed, so the SDK refused something
+        // else (for example a nested `capabilities` member): no single
+        // field explains it, and the generic lifecycle text is used.
+        return None;
+    };
+    Some(format!("invalid params for `initialize`: {problem}"))
+}
+
+/// How a request relates to a running refresh.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// A `ripr_refresh` call: the one request other input is read beside.
+    Refresh,
+    /// Answerable while a refresh runs: liveness, the catalog and workspace
+    /// status, none of which reads the snapshot that refresh will commit.
+    Observer,
+    /// Everything else waits for the running refresh, in arrival order.
+    Ordered,
+}
+/// Classified from the SDK-typed request, so the lane and the dispatched
+/// handler never disagree. A tool call or catalog request whose raw params
+/// were preserved as a custom request is refused quickly and stays ordered.
+fn request_lane(request: &ClientRequest) -> Lane {
+    use super::protocol::{REFRESH_TOOL_NAME, STATUS_RESOURCE_URI, STATUS_TOOL_NAME};
+    match request {
+        ClientRequest::CallToolRequest(call) if call.params.name == REFRESH_TOOL_NAME => {
+            Lane::Refresh
+        }
+        ClientRequest::CallToolRequest(call) if call.params.name == STATUS_TOOL_NAME => {
+            Lane::Observer
+        }
+        // The same one-trailing-slash normalization `read_resource` applies.
+        ClientRequest::ReadResourceRequest(read)
+            if super::gaps::trim_one_trailing_slash(&read.params.uri) == STATUS_RESOURCE_URI =>
+        {
+            Lane::Observer
+        }
+        ClientRequest::PingRequest(_)
+        | ClientRequest::ListToolsRequest(_)
+        | ClientRequest::ListResourcesRequest(_)
+        | ClientRequest::ListResourceTemplatesRequest(_) => Lane::Observer,
+        _ => Lane::Ordered,
+    }
+}
+/// The request a typed `notifications/cancelled` names.
+///
+/// The SDK drops the reply of a request it cancelled, so no reply frame would
+/// ever release that request's slot. Only the SDK-typed notification counts:
+/// one whose params do not type (and which the SDK therefore does not act on)
+/// releases nothing. Only reachable while a refresh runs: input is not read
+/// while the serial slot is occupied.
+fn cancelled_request_id(notification: &ClientNotification) -> Option<RequestId> {
+    match notification {
+        ClientNotification::CancelledNotification(cancelled) => cancelled.params.request_id.clone(),
+        _ => None,
+    }
+}
+/// Marks a `ripr_refresh` that was admitted while an attempt was running
+/// (#15983).
+///
+/// The handler refuses it `analysis_in_flight` from this mark, not from the
+/// session flag alone: the running attempt can commit between this request's
+/// admission and its handler, and the repeat must not then start an analysis.
+/// The mark follows the server's attempt flag, not the refresh slot: the slot
+/// stays occupied until the reply frame is flushed, and a client that has
+/// read that reply may already have written its next, legitimate refresh.
+#[derive(Clone, Copy)]
+pub(super) struct BesideRunningRefresh;
 fn record_failure(failure: &Failure, reason: &'static str) {
     if let Ok(mut stored) = failure.reason.lock()
         && stored.is_none()
@@ -118,6 +317,13 @@ struct BoundedTransport<R, W> {
     admission: Arc<Admission>,
     pending_protocol_error: Option<Vec<u8>>,
     writer_needs_drain: bool,
+    /// A request read while a refresh runs whose answer waits for it.
+    held: Option<ClientJsonRpcMessage>,
+    /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
+    attempt_running: Arc<AtomicBool>,
+    /// Input reached EOF while a request was still admitted. Shared across
+    /// handshake attempts like the reader it describes.
+    input_closed: Arc<AtomicBool>,
     idle_interrupt: Option<IdleInterrupt>,
 }
 
@@ -175,11 +381,39 @@ fn unreadable_frame_error(frame: &[u8]) -> std::io::Result<Vec<u8>> {
     if serde_json::from_slice::<serde_json::Value>(frame).is_err() {
         return protocol_error_frame(-32700, "Parse error");
     }
-    protocol_error_frame_with_id(
-        recoverable_request_id(frame).unwrap_or(serde_json::Value::Null),
-        -32600,
-        "Invalid request",
-    )
+    let id = recoverable_request_id(frame);
+    let message = id
+        .as_ref()
+        .and_then(|_id| non_object_params_message(frame))
+        .unwrap_or_else(|| "Invalid request".to_owned());
+    protocol_error_frame_with_id(id.unwrap_or(serde_json::Value::Null), -32600, &message)
+}
+/// The fix for a request the SDK refused only because its `params` is not an
+/// object (for example an array): the SDK decodes params as a map before any
+/// handler sees the request, so neither the initialize hint nor
+/// `on_custom_request` can name the shape. Only a valid `"jsonrpc": "2.0"`
+/// envelope for one of the methods whose params are required gets the
+/// method-specific text; the code and id are those of the generic rejection.
+fn non_object_params_message(frame: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(frame).ok()?;
+    let object = value.as_object()?;
+    if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
+        return None;
+    }
+    let params = object.get("params")?;
+    if params.is_object() {
+        return None;
+    }
+    let method = object.get("method")?.as_str()?;
+    let shape = match method {
+        "initialize" => INITIALIZE_PARAMS_SHAPE,
+        "tools/call" => "`name` (string) and, when present, `arguments` (object)",
+        "resources/read" => "`uri` (string)",
+        _ => return None,
+    };
+    Some(format!(
+        "invalid request for `{method}`: params must be an object with {shape}"
+    ))
 }
 /// The request id of an over-cap message, read from its retained prefix.
 ///
@@ -233,6 +467,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
         let writer = self.writer.clone();
         let failure = self.failure.clone();
         let admission = self.admission.clone();
+        let item = admission.clarify(item);
         async move {
             let result = async {
                 let mut writer = writer.lock().await;
@@ -259,7 +494,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
             {
                 return None;
             }
-            match self.admission.is_pending() {
+            match self.admission.serial_pending() {
                 Err(_) => {
                     record_failure(&self.failure, "MCP admission unavailable");
                     return None;
@@ -287,7 +522,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         }
                     }
                     drop(writer);
-                    if self.admission.is_pending().ok() != Some(true) {
+                    if self.admission.serial_pending().ok() != Some(true) {
                         continue;
                     }
                     tokio::select! {
@@ -325,30 +560,86 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     self.writer_needs_drain = false;
                 }
             }
+            if self.held.is_some() {
+                match self.admission.refresh_pending() {
+                    Ok(true) => {
+                        tokio::select! {
+                            _ = self.failure.wake.notified() => return None,
+                            _ = self.admission.wake.notified() => continue,
+                        }
+                    }
+                    Ok(false) => {
+                        let message = self.held.take()?;
+                        if let ClientJsonRpcMessage::Request(request) = &message
+                            && self
+                                .admission
+                                .admit(request.id.clone(), Lane::Ordered)
+                                .is_err()
+                        {
+                            record_failure(&self.failure, "MCP admission unavailable");
+                            return None;
+                        }
+                        return Some(message);
+                    }
+                    Err(_) => {
+                        record_failure(&self.failure, "MCP admission unavailable");
+                        return None;
+                    }
+                }
+            }
+            let idle = match self.admission.is_idle() {
+                Ok(idle) => idle,
+                Err(_) => {
+                    record_failure(&self.failure, "MCP admission unavailable");
+                    return None;
+                }
+            };
             // The idle point: nothing admitted, every earlier reply flushed.
             // A signal still pending here was not consumed by an attempt, so
-            // it asks the server itself to stop (#14102).
-            if take_idle_interrupt(self.idle_interrupt.as_ref()) {
+            // it asks the server itself to stop (#14102). A running refresh
+            // is not idle: the signal is that attempt's cancellation.
+            if idle && take_idle_interrupt(self.idle_interrupt.as_ref()) {
                 return None;
+            }
+            if self.input_closed.load(Ordering::SeqCst) {
+                // EOF arrived while a refresh was running. Its reply is still
+                // owed, exactly as when EOF could not be read before the
+                // reply was flushed.
+                if idle {
+                    return None;
+                }
+                tokio::select! {
+                    _ = self.failure.wake.notified() => return None,
+                    _ = self.admission.wake.notified() => continue,
+                }
             }
             let read = tokio::select! {
                 _ = self.failure.wake.notified() => return None,
                 // Re-check the flag from the top: an attempt may have
                 // consumed the signal that left this wake behind.
                 _ = idle_interrupt_wake(self.idle_interrupt.as_ref()) => continue,
+                // The refresh reply was flushed while this read was blocked:
+                // return to the top so the idle point is evaluated again.
+                _ = self.admission.wake.notified(), if !idle => continue,
                 read = async {
                     let mut reader = self.reader.lock().await;
                     reader.read_frame().await
                 } => read,
             };
             let frame = match read {
-                Ok(FrameRead::Eof) => return None,
+                Ok(FrameRead::Eof) => {
+                    self.input_closed.store(true, Ordering::SeqCst);
+                    continue;
+                }
                 Ok(FrameRead::Empty) => continue,
                 Ok(FrameRead::Oversized(prefix)) => {
                     match protocol_error_frame_with_id(
                         oversized_request_id(&prefix).unwrap_or(serde_json::Value::Null),
                         -32600,
-                        "MCP message exceeds the configured byte limit",
+                        &format!(
+                            "MCP message exceeds the configured limit of {} bytes; send a smaller message",
+                            super::MAX_MESSAGE_BYTES
+                        ),
                     ) {
                         Ok(frame) => {
                             self.pending_protocol_error = Some(frame);
@@ -408,8 +699,50 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     }
                     preserve_malformed_request_params(&mut message, &frame);
                     if let ClientJsonRpcMessage::Request(request) = &message
-                        && self.admission.admit(request.id.clone()).is_err()
+                        && let ClientRequest::CustomRequest(custom) = &request.request
+                        && custom.method == "initialize"
+                        && let Some(hint) = describe_malformed_initialize(custom.params.as_ref())
                     {
+                        self.admission
+                            .note_malformed_initialize(request.id.clone(), hint);
+                    }
+                    let request = match &message {
+                        ClientJsonRpcMessage::Request(request) => {
+                            Some((request.id.clone(), request_lane(&request.request)))
+                        }
+                        _ => None,
+                    };
+                    let admitted = match request {
+                        Some((id, mut lane)) => match self.admission.refresh_pending() {
+                            Ok(true) if lane == Lane::Ordered => {
+                                self.held = Some(message);
+                                continue;
+                            }
+                            Ok(beside_running) => {
+                                if beside_running
+                                    && lane == Lane::Refresh
+                                    && self.attempt_running.load(Ordering::SeqCst)
+                                    && let ClientJsonRpcMessage::Request(request) = &mut message
+                                {
+                                    request
+                                        .request
+                                        .extensions_mut()
+                                        .insert(BesideRunningRefresh);
+                                    // Its handler returns the in-flight refusal.
+                                    lane = Lane::Observer;
+                                }
+                                self.admission.admit(id, lane)
+                            }
+                            Err(error) => Err(error),
+                        },
+                        None => match &message {
+                            ClientJsonRpcMessage::Notification(notification) => self
+                                .admission
+                                .complete(cancelled_request_id(&notification.notification)),
+                            _ => Ok(()),
+                        },
+                    };
+                    if admitted.is_err() {
                         record_failure(&self.failure, "MCP admission unavailable");
                         return None;
                     }
@@ -588,6 +921,7 @@ where
     let writer = Arc::new(Mutex::new(FrameWriter::new(writer)));
     let reader = Arc::new(Mutex::new(FrameReader::new(reader)));
     let admission = Arc::new(Admission::default());
+    let input_closed = Arc::new(AtomicBool::new(false));
     // A pre-initialize message the SDK refuses (a request without its
     // required `_meta`, or a stray notification) ends one handshake attempt
     // with the typed error already on the wire. ADR 0022's contract is
@@ -598,6 +932,7 @@ where
     loop {
         let server = InitializeSessionService::new(status.clone(), analysis_root.clone())
             .map_err(|_error| "MCP status projection failed; restart `ripr mcp --stdio`, or report this as a ripr bug with the MCP client and ripr version".to_owned())?;
+        let attempt_running = server.attempt_running();
         let transport = BoundedTransport {
             reader: reader.clone(),
             writer: writer.clone(),
@@ -605,6 +940,9 @@ where
             admission: admission.clone(),
             pending_protocol_error: None,
             writer_needs_drain: false,
+            held: None,
+            attempt_running,
+            input_closed: input_closed.clone(),
             idle_interrupt: idle_interrupt.clone(),
         };
         let service = match server.serve(transport).await {

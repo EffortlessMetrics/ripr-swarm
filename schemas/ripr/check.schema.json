@@ -13,6 +13,52 @@
     "summary",
     "findings"
   ],
+  "anyOf": [
+    { "properties": { "root": { "type": "string", "minLength": 1 } } },
+    {
+      "description": "An explicit empty root fails before scope selection or analysis.",
+      "additionalProperties": false,
+      "required": ["status", "error", "analysis_scope", "run_limitations"],
+      "properties": {
+        "schema_version": {},
+        "tool": {},
+        "mode": {},
+        "root": {},
+        "base": { "type": "string" },
+        "rendering": { "const": "terse" },
+        "status": {},
+        "error": { "properties": { "code": { "const": "repository_root_unusable" } } },
+        "findings": { "maxItems": 0 },
+        "summary": {
+          "const": {
+            "changed_rust_files": 0, "probes": 0, "findings": 0, "exposed": 0,
+            "weakly_exposed": 0, "reachable_unrevealed": 0, "no_static_path": 0,
+            "infection_unknown": 0, "propagation_unknown": 0, "static_unknown": 0,
+            "changed_files_by_language": []
+          }
+        },
+        "analysis_scope": {
+          "const": {
+            "scope": "diff", "run_status": "repository_root_unusable",
+            "basis": "repository_root_unusable", "downstream_consumable": false,
+            "limitation": "repository_root_unusable", "repair_route": "analysis/repository-root"
+          }
+        },
+        "run_limitations": {
+          "minItems": 1, "maxItems": 1,
+          "items": {
+            "properties": {
+              "category": { "const": "repository_root_unusable" },
+              "run_status": { "const": "repository_root_unusable" },
+              "basis": { "const": "repository_root_unusable" },
+              "downstream_consumable": { "const": false },
+              "repair_route": { "const": "analysis/repository-root" }
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": { "const": "0.2" },
     "artifact": { "$ref": "#/$defs/check_findings_artifact" },
@@ -23,7 +69,10 @@
     },
     "error": { "$ref": "#/$defs/refusal_error" },
     "mode": { "enum": ["instant", "draft", "fast", "deep", "ready"] },
-    "root": { "type": "string", "minLength": 1 },
+    "root": {
+      "type": "string",
+      "description": "A completed or partial report names a nonempty root. A typed refusal can echo an explicitly empty --root argument."
+    },
     "config_path": { "type": "string", "minLength": 1 },
     "base": { "$ref": "#/$defs/nullable_string" },
     "base_commit": { "type": "string", "minLength": 1 },
@@ -151,6 +200,11 @@
     "ignored_working_tree_source_paths": {
       "type": "array",
       "items": { "type": "string" }
+    },
+    "typescript_repo_scope_excluded_files": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Discovered TypeScript/JavaScript inputs refused by role during repo selection (declarations, docs-site files and tool configs). Omitted when zero or unmeasured. Excludes caps and read failures."
     },
     "preview_languages": {
       "type": "array",
@@ -418,7 +472,11 @@
         "changed_files_by_language"
       ],
       "properties": {
-        "changed_rust_files": { "type": "integer", "minimum": 0 },
+        "changed_rust_files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of changed files admitted by the Rust adapter only. It is 0 for a diff with no Rust files, by design; read changed_files_by_language for the per-language changed-file counts."
+        },
         "probes": { "type": "integer", "minimum": 0 },
         "findings": { "type": "integer", "minimum": 0 },
         "exposed": { "type": "integer", "minimum": 0 },
@@ -665,6 +723,12 @@
         "observed_sink": { "type": "string" },
         "oracle_alignment": { "type": "string" },
         "alignment_reason": { "type": "string" },
+        "superseded_alignment_reason": { "type": "string" },
+        "base_line": {
+          "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the report does not carry.",
+          "type": "integer",
+          "minimum": 1
+        },
         "source_currentness": { "$ref": "#/$defs/source_currentness" }
       }
     },

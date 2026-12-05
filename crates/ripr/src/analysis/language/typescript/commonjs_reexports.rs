@@ -43,6 +43,8 @@ pub(crate) struct CommonJsReExports {
     /// value. A whole-module forward INTO this module resolves only these
     /// names (and the whole value), never an unexported declaration.
     pub(crate) own_names: Vec<String>,
+    /// The reported own names cover every export of a plain class module.
+    pub(crate) names_complete: bool,
 }
 
 /// One forwarded value: the `require()` source and the member picked off it
@@ -50,21 +52,43 @@ pub(crate) struct CommonJsReExports {
 type Forward = (String, Option<String>);
 
 #[derive(Default)]
-struct ModuleUses {
+pub(super) struct ModuleUses {
     /// Identifier references to `module` / `exports`.
     export_roots: usize,
     /// A binding named `require` (the file is not calling Node's loader).
     binds_require: bool,
+    /// A with environment or eval can introduce a name absent from the AST.
+    opaque_bindings: bool,
     /// Every binding of each name anywhere in the file, nested scopes
     /// included: a forwarded local must be bound exactly once.
     bindings: HashMap<String, usize>,
 }
 
+impl ModuleUses {
+    pub(super) fn of_body(body: &[Statement<'_>]) -> Self {
+        use oxc_ast_visit::Visit;
+        let mut uses = Self::default();
+        for statement in body {
+            uses.visit_statement(statement);
+        }
+        uses
+    }
+
+    pub(super) fn binds_once(&self, name: &str) -> bool {
+        !self.opaque_bindings && self.bindings.get(name) == Some(&1)
+    }
+}
+
 impl<'a> oxc_ast_visit::Visit<'a> for ModuleUses {
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.opaque_bindings |= identifier.name == "eval";
         if matches!(identifier.name.as_str(), "module" | "exports") {
             self.export_roots += 1;
         }
+    }
+    fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+        self.opaque_bindings = true;
+        oxc_ast_visit::walk::walk_with_statement(self, statement);
     }
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         if matches!(identifier.name.as_str(), "module" | "exports" | "require") {
@@ -77,21 +101,15 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleUses {
     }
 }
 
-pub(crate) fn commonjs_reexports(
+pub(super) fn commonjs_reexports(
     relative: &Path,
     body: &[Statement<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: &Path,
+    uses: &ModuleUses,
 ) -> CommonJsReExports {
     let mut out = CommonJsReExports::default();
     let module = normalized_module_path(relative);
-    let mut uses = ModuleUses::default();
-    {
-        use oxc_ast_visit::Visit;
-        for statement in body {
-            uses.visit_statement(statement);
-        }
-    }
     // A written `require` (Node's loader is a parameter, so `require = f`
     // declares nothing) is not the loader either.
     let writes = super::owners::identifier_writes(body);
@@ -125,20 +143,33 @@ pub(crate) fn commonjs_reexports(
     // References to `module`/`exports` the recognized statements account for.
     let mut accounted = 0usize;
     for (position, statement) in body.iter().enumerate() {
-        let Statement::ExpressionStatement(statement) = statement else {
-            continue;
+        // TypeScript `export = value;` compiles to `module.exports = value;`
+        // (#16365): the same whole write, naming neither root, so it adds
+        // nothing to `accounted`. Beside a `module.exports =` write it makes
+        // two whole writes, which refuses the file below.
+        let (target, right) = match statement {
+            Statement::TSExportAssignment(assignment) => {
+                (Some(ExportTarget::Whole), &assignment.expression)
+            }
+            Statement::ExpressionStatement(statement) => {
+                let Expression::AssignmentExpression(assign) =
+                    statement.expression.get_inner_expression()
+                else {
+                    continue;
+                };
+                if assign.operator != AssignmentOperator::Assign {
+                    continue;
+                }
+                (export_target(&assign.left), &assign.right)
+            }
+            _ => continue,
         };
-        let Expression::AssignmentExpression(assign) = statement.expression.get_inner_expression()
-        else {
-            continue;
-        };
-        if assign.operator != AssignmentOperator::Assign {
-            continue;
-        }
-        match export_target(&assign.left) {
+        match target {
             Some(ExportTarget::Whole) => {
-                accounted += 1;
-                match assign.right.get_inner_expression() {
+                if !matches!(statement, Statement::TSExportAssignment(_)) {
+                    accounted += 1;
+                }
+                match right.get_inner_expression() {
                     Expression::ObjectExpression(object) => {
                         whole.push((None, position));
                         if object.properties.iter().any(|property| {
@@ -184,7 +215,7 @@ pub(crate) fn commonjs_reexports(
                 if name == "default" {
                     named.push((String::new(), None, bare, position));
                 } else {
-                    named.push((name, forward_of(&assign.right, position), bare, position));
+                    named.push((name, forward_of(right, position), bare, position));
                 }
             }
             None => {}
@@ -239,6 +270,10 @@ pub(crate) fn commonjs_reexports(
         .map(|(name, _)| (*name).to_string())
         .collect();
     out.own_names.sort();
+    out.names_complete = counts
+        .iter()
+        .all(|(name, count)| !name.is_empty() && *name != "__proto__" && *count == 1)
+        && plain_class_export(body);
     let mut seen: HashSet<&str> = HashSet::new();
     for (name, value, _, _) in &named {
         if name.is_empty() || counts.get(name.as_str()) != Some(&1) {
@@ -275,6 +310,58 @@ pub(crate) fn commonjs_reexports(
         }
     }
     out
+}
+
+/// Positive re-export facts alone cannot rule out another key. For absence,
+/// recognize a closed module body: an inert class declaration followed by
+/// one write of the class, or of a plain object whose values are that class.
+/// Any additional statement, computed key, decorator or class initializer
+/// could run code during module evaluation.
+fn plain_class_export(body: &[Statement<'_>]) -> bool {
+    let [
+        Statement::ClassDeclaration(class),
+        Statement::ExpressionStatement(write),
+    ] = body
+    else {
+        return false;
+    };
+    let Some(id) = &class.id else { return false };
+    if class.declare
+        || class.super_class.is_some()
+        || !class.decorators.is_empty()
+        || !class.body.body.iter().all(|element| {
+            matches!(element, oxc_ast::ast::ClassElement::MethodDefinition(method)
+                if !method.computed && method.decorators.is_empty()
+                    && method.value.params.items.iter().all(|param| param.decorators.is_empty())
+                    && method.value.params.rest.as_ref().is_none_or(|rest| rest.decorators.is_empty()))
+        })
+    {
+        return false;
+    }
+    let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
+        return false;
+    };
+    if assign.operator != AssignmentOperator::Assign
+        || !matches!(assign.left, AssignmentTarget::StaticMemberExpression(_))
+    {
+        return false;
+    }
+    let is_class = |value: &Expression<'_>| matches!(value.get_inner_expression(), Expression::Identifier(binding) if binding.name == id.name);
+    match (
+        export_target(&assign.left),
+        assign.right.get_inner_expression(),
+    ) {
+        (Some(ExportTarget::Named { .. }), value) => is_class(value),
+        (Some(ExportTarget::Whole), Expression::ObjectExpression(object)) => {
+            object.properties.iter().all(|property| {
+                matches!(property,
+                ObjectPropertyKind::ObjectProperty(prop)
+                    if !prop.computed && !prop.method && prop.kind == PropertyKind::Init
+                        && is_class(&prop.value))
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Whether a top-level statement reads `this` outside any function or class
@@ -359,6 +446,11 @@ fn require_locals(
 ) -> HashMap<String, (Forward, usize)> {
     let mut locals: HashMap<String, (Forward, usize)> = HashMap::new();
     for (position, statement) in body.iter().enumerate() {
+        // `import x = require('./y')` is `const x = require('./y')` (#16365).
+        if let Some((name, source)) = super::export_equals::import_equals_require(statement) {
+            locals.insert(name.to_string(), ((source, None), position));
+            continue;
+        }
         let Statement::VariableDeclaration(declaration) = statement else {
             continue;
         };

@@ -98,6 +98,17 @@ Updated:
 ## Pending — python_boundary_local_input_credited (9)
 
 Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless python_boundary_local_input_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_boundary_local_input_credited (10)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

@@ -67,6 +67,103 @@ async fn delayed_durable_read_leaves_the_async_executor_and_status_available() -
     Ok(())
 }
 
+/// #15244: prepare reads the durable store on a blocking worker without the
+/// session lock (production runs a current-thread runtime), then re-takes the
+/// lock and refuses `stale_snapshot` when a refresh replaced the snapshot it
+/// admitted. The injected reader is the only substitute; the lookup, its read
+/// and the final step are the production ones.
+#[tokio::test(flavor = "current_thread")]
+async fn delayed_prepare_store_read_releases_the_session_lock_and_revalidates_its_snapshot()
+-> Result<(), String> {
+    for replace_snapshot in [false, true] {
+        let server = Arc::new(healthy_server()?);
+        // Not repair-ready, so the production read touches no store and the
+        // delay below is the whole worker.
+        let mut finding = gaps::test_finding()?;
+        finding.canonical_gap = None;
+        *server.session.lock().await =
+            repair::tests::session_with(&[finding.clone()], "root:sha256:a")?;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let prepare_server = server.clone();
+        let worker = tokio::spawn(async move {
+            prepare_server
+                .prepare_repair_document_with("finding:test:1", None, move |lookup| {
+                    let _ = started_tx.send(());
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .map_err(|error| {
+                            workspace::AttemptFailure::new(
+                                workspace::CODE_ANALYSIS_FAILED,
+                                format!("delayed store read was not released: {error}"),
+                                "test reader release",
+                            )
+                        })?;
+                    lookup.read(std::path::Path::new("."))
+                })
+                .await
+        });
+        let started = tokio::time::timeout(std::time::Duration::from_secs(1), started_rx).await;
+        // The session lock is free while the store is read: status answers,
+        // and a refresh can commit a replacement snapshot.
+        let live = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            server.status_tool(super::super::MAX_RESPONSE_BYTES),
+        )
+        .await;
+        let replaced = if replace_snapshot {
+            // Same item, different committed evidence: a new snapshot id.
+            let mut refreshed = finding;
+            refreshed.evidence.push("refreshed evidence".to_string());
+            let replacement = repair::tests::session_with(&[refreshed], "root:sha256:a")?;
+            let locked =
+                tokio::time::timeout(std::time::Duration::from_millis(250), server.session.lock())
+                    .await;
+            match locked {
+                Ok(mut session) => {
+                    let before = session.last_good.as_ref().map(|s| s.snapshot_id.clone());
+                    session.last_good = replacement.last_good;
+                    let after = session.last_good.as_ref().map(|s| s.snapshot_id.clone());
+                    Some(before != after)
+                }
+                Err(_elapsed) => None,
+            }
+        } else {
+            Some(false)
+        };
+        let completed_early = worker.is_finished();
+        let _ = release_tx.send(());
+        let observed = worker.await.map_err(|error| error.to_string())?;
+        assert!(
+            !completed_early,
+            "the delayed store read ran synchronously or timed out before release"
+        );
+        started
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        live.map_err(|error| format!("async status blocked behind the store read: {error}"))?
+            .map_err(|error| error.to_string())?;
+        let replaced = replaced.ok_or("the session lock was held across the durable store read")?;
+        assert_eq!(
+            replaced, replace_snapshot,
+            "the replacement must change the snapshot id"
+        );
+        if replace_snapshot {
+            let failure = observed
+                .err()
+                .ok_or("a snapshot replaced during the store read must refuse")?;
+            assert_eq!(failure.code, workspace::CODE_STALE_SNAPSHOT);
+        } else {
+            let document = observed.map_err(|failure| failure.detail)?;
+            assert_eq!(document["repair_packet_ready"], false);
+        }
+        if !server.session.lock().await.repairs.is_empty() {
+            return Err("prepare created a session transaction".to_string());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn oversized_status_envelope_gets_typed_too_large_like_every_tool() -> Result<(), String> {
     // `ripr_workspace_status` goes through the shared response bound
@@ -322,6 +419,7 @@ async fn oversized_gap_item_leaves_mcp_through_the_real_routes() -> Result<(), S
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -440,6 +538,7 @@ async fn window_sized_gap_item_refuses_typed_instead_of_dropping_structured_cont
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -692,7 +791,7 @@ async fn list_gaps_accepts_offset_and_limit_at_the_dispatch_edge() -> Result<(),
         serde_json::json!({"offset": 3, "limit": 10}),
         serde_json::json!({"independent_pages": true}),
         serde_json::json!({"independent_pages": false}),
-        serde_json::json!({"snapshot_id": "snapshot:sha256:x", "offset": 0, "limit": 1}),
+        serde_json::json!({"snapshot_id": format!("snapshot:sha256:{}", "a".repeat(64)), "offset": 0, "limit": 1}),
     ] {
         let arguments = serde_json::from_value(arguments).map_err(|error| error.to_string())?;
         let response = server
@@ -2343,6 +2442,55 @@ async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(),
     Ok(())
 }
 
+#[test]
+fn echoed_arguments_escape_control_and_bidi_characters_and_stay_bounded() {
+    let escaped = crate::mcp::escape_echoed_argument("a\u{1b}b\nc\u{202e}d\u{200b}e");
+    assert_eq!(escaped, "a\\u{1b}b\\nc\\u{202e}d\\u{200b}e");
+    // Line and paragraph separators are not `is_control`, but render as line
+    // breaks: escaped so an echo cannot forge a line.
+    assert_eq!(
+        crate::mcp::escape_echoed_argument("a\u{2028}b\u{2029}c"),
+        "a\\u{2028}b\\u{2029}c"
+    );
+    assert_eq!(
+        crate::mcp::escape_echoed_argument("plain/id.rs:1 é"),
+        "plain/id.rs:1 é"
+    );
+    let long = "x".repeat(1000);
+    let bounded = crate::mcp::escape_echoed_argument(&long);
+    assert!(bounded.ends_with("..."), "{bounded}");
+    assert!(bounded.len() < 300, "{}", bounded.len());
+}
+
+#[test]
+fn malformed_snapshot_ids_are_invalid_arguments_and_well_formed_ones_pass() {
+    let args = |value: &str| serde_json::from_value(serde_json::json!({"snapshot_id": value})).ok();
+    for bad in [
+        "",
+        "abc",
+        "snapshot:sha256:x",
+        "snapshot:sha256:ABCDEF",
+        "sha256:aa",
+    ] {
+        let error = super::optional_snapshot_id_argument(&args(bad));
+        assert!(
+            matches!(&error, Err(e) if e.message.contains("snapshot:sha256:<64 lowercase hex")),
+            "{bad:?} must be refused: {error:?}"
+        );
+    }
+    let good = format!("snapshot:sha256:{}", "0123456789abcdef".repeat(4));
+    assert_eq!(
+        super::optional_snapshot_id_argument(&args(&good))
+            .ok()
+            .flatten(),
+        Some(good)
+    );
+    assert_eq!(
+        super::optional_snapshot_id_argument(&None).ok().flatten(),
+        None
+    );
+}
+
 fn invalid_params_data(error: &ErrorData) -> Result<&Value, String> {
     assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     error
@@ -2389,7 +2537,13 @@ fn scalar_argument_parsers_refuse_coercion_and_name_the_argument() -> Result<(),
         let error = optional_string_argument(&arguments, "file")
             .err()
             .ok_or_else(|| format!("{wrong} must not coerce to a string"))?;
-        assert_eq!(error.message, "file must be a string");
+        // Null is the one wrong value whose fix is to send nothing.
+        let expected = if wrong.is_null() {
+            "file must be a string, not null; omit file to use its default"
+        } else {
+            "file must be a string"
+        };
+        assert_eq!(error.message, expected);
         let data = invalid_params_data(&error)?;
         assert_eq!(data["argument"], serde_json::json!("file"));
         assert_eq!(data["expected"], serde_json::json!("string"));
@@ -2408,11 +2562,152 @@ fn scalar_argument_parsers_refuse_coercion_and_name_the_argument() -> Result<(),
         let error = optional_bool_argument(&arguments, "repair_ready")
             .err()
             .ok_or_else(|| format!("{wrong} must not coerce to a boolean"))?;
-        assert_eq!(error.message, "repair_ready must be a boolean");
+        let expected = if wrong.is_null() {
+            "repair_ready must be a boolean, not null; omit repair_ready to use its default"
+        } else {
+            "repair_ready must be a boolean"
+        };
+        assert_eq!(error.message, expected);
         let data = invalid_params_data(&error)?;
         assert_eq!(data["argument"], serde_json::json!("repair_ready"));
         assert_eq!(data["expected"], serde_json::json!("boolean"));
     }
+    Ok(())
+}
+
+/// A fresh canonical directory for one file-filter test, removed on drop.
+struct FilterRoot(std::path::PathBuf);
+impl FilterRoot {
+    fn new(name: &str) -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ripr-mcp-file-filter-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        std::fs::canonicalize(&path)
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+}
+impl Drop for FilterRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An agent usually holds the absolute path its editor gave it, while items
+/// are keyed by repository-relative paths. An absolute filter under the root
+/// narrows as its relative form; one outside the root is refused instead of
+/// matching nothing, which would read as "no gaps in that file".
+#[test]
+fn absolute_file_filter_is_relativized_under_the_root_and_refused_outside() -> Result<(), String> {
+    let temp = FilterRoot::new("lexical")?;
+    let root = temp.0.clone();
+    let nested = root.join("src").join("lib.rs");
+    let spell = |path: &std::path::Path| -> Result<String, String> {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("fixture path is not UTF-8: {path:?}"))
+    };
+
+    // Relative filters pass through untouched, with or without a root.
+    for relative in ["src/lib.rs", "./src/lib.rs", "lib.rs", "src/"] {
+        assert_eq!(
+            workspace_relative_file_filter(relative.to_string(), Some(&root)),
+            Ok(relative.to_string())
+        );
+        assert_eq!(
+            workspace_relative_file_filter(relative.to_string(), None),
+            Ok(relative.to_string())
+        );
+    }
+
+    // Under the root: the relative form, whether or not the file exists.
+    assert_eq!(
+        workspace_relative_file_filter(spell(&nested)?, Some(&root)),
+        Ok("src/lib.rs".to_string())
+    );
+    assert_eq!(
+        workspace_relative_file_filter(spell(&root.join("src"))?, Some(&root)),
+        Ok("src".to_string())
+    );
+
+    // A literal `%` takes the rendering item paths carry, so the absolute
+    // spelling matches the item the relative spelling does.
+    assert_eq!(
+        workspace_relative_file_filter(spell(&root.join("sale%off").join("lib.rs"))?, Some(&root)),
+        Ok("sale%25off/lib.rs".to_string())
+    );
+
+    // Outside the root, a sibling sharing the root's name as a string prefix,
+    // a `..` escape, the root itself and a rootless server are all refused.
+    let sibling = std::path::PathBuf::from(format!("{}-sibling", spell(&root)?)).join("lib.rs");
+    let escape = root.join("..").join("lib.rs");
+    let outside = "does not resolve below this workspace root";
+    for (path, root, needle) in [
+        (spell(&sibling)?, Some(root.as_path()), outside),
+        (spell(&escape)?, Some(root.as_path()), outside),
+        (spell(&nested)?, None, outside),
+        (
+            spell(&root)?,
+            Some(root.as_path()),
+            "omit file to list every item",
+        ),
+    ] {
+        let error = workspace_relative_file_filter(path.clone(), root)
+            .err()
+            .ok_or_else(|| format!("{path} must be refused"))?;
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains(needle), "{}", error.message);
+        // The refusal never echoes a host path.
+        assert!(!error.message.contains(path.as_str()), "{}", error.message);
+        let data = invalid_params_data(&error)?;
+        assert_eq!(data["argument"], serde_json::json!("file"));
+    }
+    Ok(())
+}
+
+/// A symlinked spelling of the canonical root still resolves when the file
+/// exists, which is the macOS `/tmp` versus `/private/tmp` case.
+#[cfg(unix)]
+#[test]
+fn absolute_file_filter_resolves_a_symlinked_root_spelling() -> Result<(), String> {
+    let temp = FilterRoot::new("symlink")?;
+    let base = temp.0.clone();
+    let root = base.join("real");
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src").join("lib.rs"), "").map_err(|error| error.to_string())?;
+    let alias = base.join("alias");
+    std::os::unix::fs::symlink(&root, &alias).map_err(|error| error.to_string())?;
+    let through_alias = alias.join("src").join("lib.rs");
+    let through_alias = through_alias.to_str().ok_or("fixture path is not UTF-8")?;
+    assert_eq!(
+        workspace_relative_file_filter(through_alias.to_string(), Some(&root)),
+        Ok("src/lib.rs".to_string())
+    );
+    // The same spelling for a file that does not exist cannot be resolved and
+    // is refused rather than matched against nothing.
+    let missing = alias.join("src").join("missing.rs");
+    let missing = missing.to_str().ok_or("fixture path is not UTF-8")?;
+    if let Ok(applied) = workspace_relative_file_filter(missing.to_string(), Some(&root)) {
+        return Err(format!("an unresolvable spelling was applied as {applied}"));
+    }
+    Ok(())
+}
+
+/// A required argument has no default, so a null there is never answered
+/// with the optional parser's "omit it" sentence.
+#[test]
+fn required_string_null_refusal_does_not_say_to_omit() -> Result<(), String> {
+    let arguments = argument_map(serde_json::json!({"canonical_id": null}));
+    let error = required_string_argument(&arguments, "canonical_id")
+        .err()
+        .ok_or("a null required argument must be refused")?;
+    assert_eq!(error.message, "canonical_id must be a string");
     Ok(())
 }
 
@@ -2532,5 +2827,42 @@ fn list_cursors_are_refused_and_absent_cursors_pass() -> Result<(), String> {
         data["expected"],
         serde_json::json!("omit; the complete list fits one page")
     );
+    Ok(())
+}
+
+/// #15983: a `ripr_refresh` the transport admitted beside a running one is
+/// refused `analysis_in_flight` from that mark alone. The session here has no
+/// attempt running, which is the state after the first attempt commits
+/// between the repeat's admission and its handler: the repeat must not start
+/// an analysis. The scope is the one `call_tool` enters from the mark.
+#[tokio::test(flavor = "current_thread")]
+async fn refresh_admitted_beside_a_running_one_is_refused_after_it_commits() -> Result<(), String> {
+    let server = healthy_server()?;
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("source".to_string(), Value::String("committed".to_string()));
+    let response = BESIDE_RUNNING_REFRESH
+        .scope(
+            true,
+            server.refresh_tool(Some(arguments), super::super::MAX_RESPONSE_BYTES),
+        )
+        .await
+        .map_err(|error| format!("refresh must answer, not error: {error:?}"))?;
+    let rmcp::model::CallToolResponse::Complete(result) = response else {
+        return Err("refresh did not complete".to_string());
+    };
+    let result = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    if result.pointer("/isError") != Some(&Value::Bool(true))
+        || result
+            .pointer("/structuredContent/failure/code")
+            .and_then(Value::as_str)
+            != Some("analysis_in_flight")
+    {
+        return Err(format!(
+            "the marked refresh was not refused in flight: {result}"
+        ));
+    }
+    if server.session.lock().await.in_flight {
+        return Err("the refused refresh left an attempt in flight".to_string());
+    }
     Ok(())
 }

@@ -140,6 +140,11 @@ actual overlapping writers and consequential changes within existing authority.
 The [paired scenarios](docs/agent-context/delivery-continuation-scenarios.md) challenge
 both useful continuation and genuine stop boundaries.
 
+A user-authorized untouched interval permits takeover investigation, not an
+inference of abandonment or ownership transfer. Read current issue, branch and
+PR activity, coordinate a real handoff and preserve unique work; see
+`prepare-issue` for the shared candidate-custody rule.
+
 Use optional implementation agents for independent ready claims when useful, each
 with a candidate-owned worktree and one writer. Delegate the claim, input
 identity, question, non-goals, write boundary, proof and handback. The root
@@ -177,9 +182,10 @@ admin merge. Native Explore can inspect read-only; general-purpose tasks can
 implement or verify self-contained claims. Do not add a provider-specific role
 conveyor, provider-crossing wrapper or Kiro lifecycle route.
 
-`check-agent-skills` checks declarations, routes and architecture tokens, not
-semantic truth, actual loading or obedience. A fresh runtime observation records
-version, loaded files, working directory, remote/HEAD, parent goal and a real
+`check-agent-skills` checks declarations, routes, architecture tokens, the
+required precommit inventories and equality of the marked shared evidence block.
+Semantic truth, actual loading and obedience require separate evidence. A fresh
+runtime observation records version, loaded files, working directory, remote/HEAD, parent goal and a real
 PR transition. Keep that receipt with the issue; a structural pass is not it.
 
 ## Selected-candidate pre-merge flow
@@ -200,14 +206,20 @@ objectives may proceed concurrently; selection is not a repository-wide max-one
 queue. Complete each focused objective's code, tests and documentation together.
 
 Use the actual installed request interface described in
-[merge flow](docs/MERGE_FLOW.md). The live order is **label PR qualification ->
+[merge flow](docs/MERGE_FLOW.md). The live order is **label PR Result ->
 final published-head review -> native enqueue -> required queue run -> queue-driven
-protected squash**. Apply `merge-ready` to request qualification on the PR; it does
-not enqueue or authorize merge. After inspecting the results and making the current
+protected squash**. Apply `merge-ready` to request the current PR Result; it does
+not enqueue or authorize merge. The protected-base native admission generation
+selects metadata-only H admission; older bases and history-sync retain full H
+qualification. An admission green permits a native queue request, with full
+selected product proof still required on G. After inspecting the results and making the current
 product/integration judgment, enqueue the exact reviewed head for qualification of
 the actual merge composition. GitHub performs the protected squash when the queue's
 conditions pass. Direct expected-head squash is a refused historical route
-(#14247); do not arm generic auto-merge instead. Preserve actual required checks
+(#14247). A REST-only session may enqueue with the auto-merge call under the
+[enqueue interface](docs/MERGE_FLOW.md#enqueue-interface) conditions: every
+required result green on the exact reviewed head and the final review marker
+posted. It is never an armed wait. Preserve actual required checks
 and approvals; this guidance does not change triggers, settings or result producers.
 
 Source review and focused proof can be complete while hosted qualification is
@@ -255,11 +267,6 @@ a discriminator that would notice if that behavior were wrong?
 Do not turn it into a full mutation engine, coverage dashboard, proof system,
 second rust-analyzer or generic test generator. Real mutation testing remains
 a later independent authority.
-
-Static findings use `exposed`, `weakly_exposed`, `reachable_unrevealed`,
-`no_static_path`, `infection_unknown`, `propagation_unknown` and `static_unknown`.
-Do not promote static evidence to `killed`, `survived`, `untested`, `proven` or
-`adequate`. RIPR supplies draft exposure evidence and targeted test intent.
 
 ## Architecture and implementation
 
@@ -322,6 +329,13 @@ are broken.
 
 ### Evidence-promotion invariants
 
+<!-- shared-evidence-contract:start -->
+
+Static findings use `exposed`, `weakly_exposed`, `reachable_unrevealed`,
+`no_static_path`, `infection_unknown`, `propagation_unknown` and `static_unknown`.
+Do not promote static evidence to `killed`, `survived`, `untested`, `proven` or
+`adequate`. RIPR supplies draft exposure evidence and targeted test intent.
+
 - Changed behavior first; evidence paths before scores; unknown is valid.
   Human output must be actionable, JSON versioned, agent context explicit
   about the missing discriminator.
@@ -350,6 +364,8 @@ are broken.
 - Performance is part of honesty. Slow/deferred analysis must disclose its
   state, for example `seams_deferred` (RIPR-SPEC-0105); fast partial work cannot
   present itself as complete.
+
+<!-- shared-evidence-contract:end -->
 
 ## Validation and environment
 
@@ -409,6 +425,10 @@ or transport tempfail rather than changing product code to satisfy it.
 
 ### Targeted command inventory
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 This is a lookup for appropriate reruns, not a sequential per-edit checklist:
 
 ```bash
@@ -423,57 +443,77 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps
 cargo package -p ripr --list
 cargo xtask check-packaged-readme
-cargo publish -p ripr --dry-run
-cargo xtask check-static-language
+cargo xtask publish-dry-run # packages from the publish stage; not plain cargo package/publish
 cargo xtask check-policy-all
+cargo xtask check-evidence-promotion-honesty
+cargo xtask check-ci-lane-whitelist
+cargo xtask check-support-tiers
+cargo xtask check-agent-skills
+```
+
+The required precommit inventory below is checked against
+`PRECOMMIT_GATE_COMMANDS` in `xtask/src/main.rs`, whose tests bind the table to
+the report and execution path. It is a command lookup; `precommit` owns their
+execution order. Other focused and hosted checks retain their own contracts.
+
+<!-- required-precommit-gates:start -->
+
+```bash
+cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
 cargo xtask check-local-context
 cargo xtask check-file-policy
 cargo xtask check-covered-by
 cargo xtask check-executable-files
+cargo xtask check-text-encoding
 cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
 cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
-cargo xtask check-evidence-promotion-honesty
+cargo xtask check-rust-judged-panel
+cargo xtask check-release-challenge-selection
+cargo xtask check-release-challenge-judgments
+cargo xtask check-python-judged-panel
 cargo xtask check-traceability
 cargo xtask check-capabilities
 cargo xtask check-workspace-shape
 cargo xtask check-architecture
-cargo xtask check-rust-judged-panel
-cargo xtask check-python-judged-panel
 cargo xtask check-rust-source-role-authority
 cargo xtask check-public-api
 cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
-cargo xtask check-pr-shape # advisory
+cargo xtask check-doc-roles
+cargo xtask check-changelog-fragments
+cargo xtask check-readme-state
 cargo xtask markdown-links
+cargo xtask check-pr-shape
+cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
-cargo xtask check-ci-lane-whitelist
-cargo xtask check-support-tiers
-cargo xtask check-command-catalog
-cargo xtask check-agent-skills
+cargo xtask check-user-text
 ```
+
+<!-- required-precommit-gates:end -->
 
 `shape` may make safe local format/allowlist edits and reports. `fix-pr` shapes
 then refreshes the summary. `pr-summary`, `pr-triage-report`, `gh-pr-status`,
@@ -506,12 +546,12 @@ not merely the intended resolution order.
 
 ## Review and protected merge
 
-Live label-qualification and native-queue delivery (see
+Live label-request and native-queue delivery (see
 [merge flow](docs/MERGE_FLOW.md)):
 
 ```text
 build/improve -> focused proof and source review -> select candidate to land
--> publish current source-review/proof -> apply merge-ready for PR qualification
+-> publish current source-review/proof -> apply merge-ready for the PR Result
 -> owning lead waits and inspects complete results/current findings
 -> final published-head/integration judgment -> native enqueue
 -> required queue run -> GitHub queue-driven protected squash

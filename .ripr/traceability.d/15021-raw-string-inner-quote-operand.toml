@@ -4,5 +4,5 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/src/analysis/classify/owner_pin/short_circuit.rs::tests::whitespace_inside_a_raw_string_with_an_inner_quote_is_content",
+  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::whitespace_inside_a_raw_string_with_an_inner_quote_is_content",
 ]

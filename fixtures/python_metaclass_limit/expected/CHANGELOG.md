@@ -748,7 +748,18 @@ Updated:
 ## Pending — python_metaclass_limit (37)
 
 Reason:
-RIPR-SPEC-0224: bind the headline to the asserted boundary call and retain heuristic preview matches for navigation (#15347).
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless python_metaclass_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_metaclass_limit (38)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless python_metaclass_limit --reason "..."`

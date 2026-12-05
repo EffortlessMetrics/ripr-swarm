@@ -14,7 +14,9 @@ found, what discriminator is missing, and what test shape should be added.
 test.
 
 Finding selection is a prerequisite for both `context` and its `explain`
-sibling. A missing location-shaped selector such as `src/lib.rs:abc` or
+sibling. Both accept `--at <finding-id|file:line>`. `explain` also accepts the
+selector positionally, and `context` accepts `--finding` as an alias. Pass
+one selector per invocation. A missing location-shaped selector such as `src/lib.rs:abc` or
 `:::` should explain `file:line` syntax and a positive decimal line number.
 Syntax guidance follows unsuccessful selection; it must preserve exact-ID
 matching and location matching. A well-formed missing ID or
@@ -86,6 +88,20 @@ no clause of its own, so it never calls a wrong-case path present but
 finding-free on a case-insensitive filesystem while this sentence names its
 findings (#14676).
 
+A fresh committed-history miss (not a working-tree run) whose base names
+HEAD's own commit on the checked-out branch, with `HEAD~1` resolvable, adds
+one clause after the same-scope listing: that range is empty and the listing
+names no ids, and the last commit's ids are listed by the rooted
+`ripr check --root <root> --committed --base HEAD~1 --format json` (`--committed`
+keeps the retry on committed history when the working tree is dirty; an
+explicit `--base` alone would read the working tree). The decision and the
+command come from the same owner as `ripr check`'s empty-range scope route
+(#14423), so a default or explicit base spelled as the checked-out branch's
+short name (or the `origin/<branch>` form that owner admits) gets the clause,
+while another spelling of the same commit such as `refs/heads/<branch>`, a
+nonempty range, a root commit, or a range emptied by untracked or ignored
+source files does not (#16522).
+
 The packet should include:
 
 - task kind
@@ -114,6 +130,15 @@ underspecified metadata, before applying the packet's display limit. A zero
 display limit preserves the total. Rendering preserves producer evidence,
 witnesses, selection and identity algorithms.
 
+### Missing-discriminator parity with check (#10516)
+
+The packet's top-level `missing_discriminators` entries equal the
+`ripr check --json` finding's entries field for field: `value`, `reason` and
+`flow_sink` (`{kind, text, line}` or `null`), rendered through check's own
+flow-sink writer. The field is additive within packet version `1.1`.
+`witness.missing_discriminators` keeps the full fact, including the sink
+`owner` and the discriminator `shape`.
+
 ### Unknown finding guidance (#7477)
 
 For `infection_unknown`, `propagation_unknown`, and `static_unknown`, explain
@@ -136,7 +161,13 @@ The static classification may remain unknown. Neither macro expansion nor
 fixture/builder value mapping is unlocked by choosing a wider analysis mode or
 an undocumented `ripr.toml` key.
 
-Decidable findings retain their concrete `To change the verdict` recipes.
+Decidable findings retain their concrete `To change the verdict` recipes,
+except where the finding's own Next step rules a test of the owner out: base-side
+evidence (`base_deleted`, `moved_or_renamed`) is not an edit target (#15271), a
+Cargo build script cannot be called by a package test, and a test of an
+assertion-shaped helper would test the oracle (#15538). A finding whose reach
+stops at a named unresolved edge likewise prints that edge's guidance
+instead. Those findings print their Next step and no recipe.
 Unknown explain glosses must preserve the domain's meaning: a changed Rust
 declaration can lack an analyzed function owner, a macro need not be procedural,
 and fixture/async mentions are heuristic limits rather than execution facts.
@@ -186,6 +217,9 @@ Tests:
   with literal finding/class/reason identity, human/JSON section parity, and
   scope-preserving context replay
 - retained boundary, missing-assertion, and no-path verdict-change recipes
+- `crates/ripr/tests/context_json_schema.rs` — every packet of eight committed
+  fixtures and a git fixture conforms to `schemas/ripr/context.schema.json`,
+  and its top-level `missing_discriminators` equal its check finding's array
 - `crates/ripr/tests/cli_smoke/selector_language_recovery.rs` — fresh disabled,
   unavailable-binary and enabled-run scope, exact retry replay from a separate
   Git repository, capped samples, mixed-language hits, and artifact non-invention;

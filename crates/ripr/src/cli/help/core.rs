@@ -28,7 +28,6 @@ Options:
                    and an edited section is kept unless --force refreshes it.
                    A symlink, an unreadable file or an unterminated marker is
                    refused. With cursor, --mcp also writes .cursor/mcp.json.
-                   Guide: docs/AGENT_QUICKSTART.md.
   --dry-run       Show the plan and the file bodies without writing anything.
                    Resolves the same preconditions as the real run, so it
                    fails the same way (existing file without --force, root
@@ -71,6 +70,8 @@ built-in-defaults path; use `ripr init` when you want to materialize those
 defaults into a file. It also checks the suppressions manifest the config
 selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
+Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
+target, languages.*.handwritten_files) must each name a file under the root.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
@@ -172,23 +173,18 @@ unchanged, regressed, new, and removed gaps or seams. Rust `ripr check --json`
 findings carry canonical_gap_id and are compared by it. Check output whose
 findings carry no canonical_gap_id is refused rather than compared; repo
 exposure carries no Python or TypeScript seams, so preview findings without a
-canonical_gap_id have no comparable receipt. When head-identity verification
-matters, capture both snapshots with `ripr check --format repo-exposure-json`,
-because check JSON carries no repository head. The
+canonical_gap_id have no comparable receipt. The
 review receipt summarizes what changed, what RIPR flagged before, which focused
 proof signals moved, what remains weak or unknown, and what reviewers should
 inspect or avoid inferring. It does not run analysis, edit source, generate
 tests, run mutation testing, claim runtime correctness or coverage adequacy,
 approve merges, or decide CI policy.
 
-Limitation: the comparison matches seams/findings by id. Whether ripr can say
-anything about provenance depends on the artifacts. A snapshot written through
-the artifact-identity path, such as `ripr check --format repo-exposure-json`,
-carries the repository head, and ripr reports on stderr whether the two
-snapshots name the same head. A snapshot written without that identity,
-including the `repo-exposure.json` that `ripr pilot` writes, carries no head;
-ripr then says so and cannot verify the pair came from the same repository or
-adjacent commits. Matching heads still do not mean matching working trees.
+The comparison matches seams/findings by id. It reports the commit named by
+head.commit in check JSON or artifact.repository.head in repo-exposure JSON.
+A matching SHA alone cannot establish repository identity or identical working
+trees. Missing, malformed, and conflicting heads are disclosed in the receipt
+and on stderr.
 "#;
 /// The one-screen default for `ripr check --help` (#8158 item 2). The
 /// exhaustive reference stays in [`CHECK_HELP`], reachable with `--help --all`;
@@ -300,8 +296,8 @@ Options:
                            Cost class: whole-workspace modes (deep, ready) can
                            take roughly an order of magnitude longer than the
                            diff-scoped modes (instant, draft, fast) on large
-                           workspaces. See docs/CONFIGURATION.md "Analysis
-                           modes".
+                           workspaces. See the analysis modes guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
   --format FORMAT          Output format. Defaults to human.
                            Choose by task: eye review -> human (the default);
                            every finding with drill-in commands -> human-full;
@@ -358,7 +354,8 @@ Options:
                            writes that file yet; hand-author the documented
                            minimum shape from real test measurements or wait
                            for the portable producer (not shipped yet).
-                           See docs/BADGE_ADOPTION.md.
+                           See the badge adoption guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/BADGE_ADOPTION.md
                            repo-* and agent-seam-packets-json formats render
                            against the full repo baseline; the non-repo badge-*
                            formats remain diff-scoped.
@@ -373,19 +370,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt). exposure_gap
-                           entries select findings by finding_id or by a
-                           path glob (with optional static_class narrowing).
-                           Suppressed findings stay visible in JSON with
-                           suppressed: true; per-class summary counts cover
+                           github, missed-txt) and to sarif and
+                           sarif-compact. exposure_gap entries select
+                           findings by finding_id, by path + function, or by
+                           a path glob (with optional static_class
+                           narrowing). Suppressed findings stay visible in
+                           JSON with suppressed: true and in SARIF with a
+                           suppressions entry; per-class summary counts cover
                            unsuppressed findings only. Relative PATH
                            resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (sarif,
-                           sarif-compact, agent, json-terse, badge and repo
-                           formats) refuses the flag as a usage error. sarif,
+                           policy fails the run. Every other format (agent,
+                           json-terse, badge and repo formats) refuses the
+                           flag as a usage error. Without the flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
-                           ripr.toml (default .ripr/suppressions.toml) instead.
+                           ripr.toml (default .ripr/suppressions.toml); the
+                           flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
                            detail.json and human.txt from one analysis. DIR must
                            be new (parent exists). Verify manifest.json and member
@@ -393,7 +393,8 @@ Options:
                            --format/--json, scope switches, --gap-ledger,
                            --write-artifact or --suppression-policy. Bounded input
                            inventory refuses drift, nonregular files and external
-                           module reads. See docs/OUTPUT_SCHEMA.md.
+                           module reads. See the output schema guide:
+                           https://github.com/EffortlessMetrics/ripr/blob/main/docs/OUTPUT_SCHEMA.md
   --write-artifact PATH    Write a full-fidelity check artifact (schema
                            ripr-check-artifact-v2) for later
                            `ripr explain --from PATH` /
@@ -609,9 +610,12 @@ Exit status:
 "#;
 pub(super) const EXPLAIN_HELP: &str = r#"Print why ripr flagged a specific change.
 
-Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] <finding-id|file:line>
+Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] [--at] <finding-id|file:line>
 
 Options:
+  --at <finding-id|file:line>
+               Pass the finding selector positionally or with --at. Use one
+               finding id from `ripr check --json` or one changed `file:line`.
   --root PATH  Workspace root. Defaults to the current directory, then
                walks up to the enclosing workspace or package, or the git
                top level; `--root .` pins this directory. A member-relative
@@ -696,7 +700,7 @@ Options:
                Required. The finding to describe: an id from
                `ripr check --json`, or a changed `file:line`.
   --finding ID
-               Same as --at.
+               Same as --at. Pass the selector only once.
   --format FORMAT
                JSON presentation: json (default) or json-compact.
   --max-related-tests N
@@ -733,9 +737,10 @@ Options:
   --mode MODE  How much of the workspace is indexed: instant (changed
                files only, cheapest), draft (packages the diff touches; the
                default), fast (same as draft for now), deep and ready (whole
-               workspace, slowest). See docs/CONFIGURATION.md "Analysis
-               modes". With --from, this feeds the identity recomputation
-               (see `ripr explain --help`).
+               workspace, slowest). With --from, this feeds the identity
+               recomputation (see `ripr explain --help`).
+               See the analysis modes guide:
+               https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
   --no-unchanged-tests
                Limit the index to changed Rust files. With --from, feeds
                the identity recomputation (see `ripr explain --help`).
@@ -933,9 +938,11 @@ Server-executed commands (workspace/executeCommand), with their arguments:
   ripr.showRelatedTest          one object: {"uri": "file:///...", "line": N, "input_identity": "..."};
                                 asks the client to open the related test via window/showDocument
 
-  Copy ids and evidence_identity from a ripr diagnostic's data. A shape the
-  server cannot read, or an id missing from the current snapshot, is a
-  -32602 InvalidParams error that names the accepted shapes; it is never null.
+  Copy ids and evidence_identity from a ripr diagnostic's data; a finding
+  diagnostic's data.diagnostic_id (its canonical gap id) is accepted as
+  gap_id without a gap ledger. A shape the server cannot read, or an id
+  missing from the current snapshot, is a -32602 InvalidParams error that
+  names the accepted shapes; it is never null.
   `ripr/listActionableItems` (custom request) lists the delivered and
   omitted diagnostics by canonical id, and under `hidden_gaps` the gaps the
   default actionable profile never publishes because they have no repair

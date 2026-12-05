@@ -34,6 +34,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         id: "probe:src_lib_rs:1:predicate".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:1:predicate".to_string()),
             family: ProbeFamily::Predicate,
             location: SourceLocation::new("src/lib.rs", 1, 1),
@@ -76,7 +77,9 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -115,6 +118,7 @@ fn check_output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -146,6 +150,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
         evidence: TestGripEvidence {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
+                assertion_targets_non_function: None,
                 test_name: "discounted_total_boundary".to_string(),
                 file: PathBuf::from("tests/pricing.rs"),
                 line: 8,
@@ -161,6 +166,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
                 relation_confidence: RelationConfidence::High,
             })],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2089,6 +2095,7 @@ fn check_output_with_preview_advisory(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,

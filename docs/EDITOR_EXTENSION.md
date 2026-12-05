@@ -94,9 +94,34 @@ The extension starts when a Rust, TypeScript, JavaScript or Python file opens,
 when one of its commands runs, or when a workspace folder root holds a project
 marker it can analyze: `Cargo.toml`, `ripr.toml`, a Python marker
 (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`,
-`tox.ini`, `noxfile.py`), or `tsconfig.json`/`jsconfig.json`. The activation
-list and the markers the extension checks before starting analysis are the
+`tox.ini`, `noxfile.py`), or a TypeScript marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json`, `deno.jsonc`). The activation list and the
+markers the extension checks at a folder root before starting analysis are the
 same set.
+
+A project below the root also starts analysis when one of its files opens:
+`Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`,
+`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` up to three
+folders down (for example `backend/Cargo.toml` or `packages/app/tsconfig.json`).
+Hidden folders and `target`, `node_modules`, `vendor`, `dist`, `build`, `venv`,
+`env`, `site-packages` and `__pycache__` are not searched, and the search stops
+after 512 folders read. With no marker at either level the extension stays idle.
+The server enables TypeScript by default for such a project only one folder
+down, or two folders down under a workspace container such as `packages/`; for a
+deeper one, set `languages.enabled` in `ripr.toml` (#16340).
+
+Starting the server and enabling TypeScript are separate decisions. Without
+a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
+the root, in a direct child, or in an eligible package directly under the
+root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
+`packages/api/tsconfig.json` or `services/deno.json` can enable TypeScript. A
+deeper marker such as `services/api/tsconfig.json` still starts the server.
+When such a marker triggers startup, the ripr output channel explains the
+marker depth limit. TypeScript source under `services/src/`, for example, can
+independently enable analysis. Check **ripr: Show Status** for the enabled
+languages. If TypeScript is missing, add `"typescript"` to `[languages] enabled`
+in the root `ripr.toml` and run **ripr: Restart Server**.
 
 When `ripr.server.version` is empty, the expected server version is the
 extension's own version from its manifest.
@@ -141,12 +166,18 @@ editors/vscode/
 This directory is intentionally outside the Cargo workspace. It is a Node/VS
 Code extension package, not a Rust package.
 
-For a local VSIX smoke, `cd editors/vscode` and run `npm ci` and
-`npm run compile` before `npm run package`, then install
-`editors/vscode/dist/ripr-VERSION.vsix`, replacing `VERSION` with the package
-version. `npm run package` does not compile the extension; in a fresh
-checkout it stops with `Extension entrypoint(s) missing` until
-`npm run compile` has built `out/`.
+For a local VSIX smoke, use Node 24 or later and npm 11 or later. These are
+source-build tools, not the extension-host runtime compatibility declared by
+`engines.vscode`. The package manifest pins `npm@11.21.3` through
+`packageManager`, and `editors/vscode/.npmrc` makes unsupported Node/npm
+versions fail as engine errors; run `corepack enable npm` once so plain
+`npm ci` uses the pinned npm.
+
+Then `cd editors/vscode` and run `npm ci` and `npm run compile` before
+`npm run package`, then install `editors/vscode/dist/ripr-VERSION.vsix`,
+replacing `VERSION` with the package version. `npm run package` does not
+compile the extension; in a fresh checkout it stops with
+`Extension entrypoint(s) missing` until `npm run compile` has built `out/`.
 
 ### Managed Download Integrity
 
@@ -209,9 +240,10 @@ The extension passes `ripr.baseRef`, `ripr.check.mode`,
 `ripr.includeUnchangedTests`, `ripr.seamDiagnostics`, and
 `ripr.diagnosticProfile` to the language server as initialization options, and
 serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
-`workspace/configuration`. `ripr.seamDiagnostics` and `ripr.diagnosticProfile` are
-forwarded only when a user, workspace or folder setting sets them, so
-`ripr.toml` `[lsp]` values apply when they are unset. Changing
+`workspace/configuration`. `ripr.check.mode`, `ripr.includeUnchangedTests`,
+`ripr.seamDiagnostics` and `ripr.diagnosticProfile` are forwarded only when a
+user, workspace or folder setting sets them, so `ripr.toml` `[analysis]` and
+`[lsp]` values apply when they are unset. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
 the client so the next diagnostic refresh uses the new configuration.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
@@ -391,9 +423,22 @@ open the best related test, copy the verify command, copy the receipt command,
 or copy a static-limit note. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run
-first (#13636). If only refresh/setup actions are available and the server names
-no reason, the command reports that no current bounded repair action is
-available.
+first (#13636). With `ripr.diagnosticProfile` set to `full` and spot
+diagnostics on, a save runs the quick analysis, which skips repair spots
+until a full refresh, so a gap finding has no start yet; the command then
+says to run **ripr: Refresh Full Analysis** instead of reporting that no
+gap is near the selection. Under the default `actionable` profile (or with
+spot diagnostics off) no repair spots are built at all, so the command names
+the setting instead: set `ripr.diagnosticProfile` to `full` (with
+`ripr.seamDiagnostics` on), then run
+**ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
+server names no reason, the command reports that no current bounded repair
+action is available.
+
+When a saved test makes a gap `exposed`, its diagnostic stops being shown. The
+extension then shows one message naming the gap as now exposed (static
+evidence: a test appears to observe the changed behavior) and lists it in the
+status detail, so the diagnostic does not just vanish (#13636).
 
 ### Actionable Gap Queue Actions
 
@@ -557,7 +602,8 @@ guidance instead of `cargo install ripr`.
 
 When the download never reached its host (no DNS answer, a refused or dropped
 connection, or the 30-second fetch timeout), the message says so and names the
-offline route: check the network connection or proxy and retry, or set
+offline route: check the network connection and retry (behind a proxy, set VS Code
+`http.proxy` and keep `http.proxySupport` on), or set
 `ripr.server.path` to a `ripr` binary already on the machine
 (`ripr.server.downloadBaseUrl` for a mirror).
 
@@ -586,6 +632,9 @@ The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.
 
 ## Local Gates
+
+Use the source-build toolchain above (Node 24 or later, npm 11 or later;
+`corepack enable npm` selects the pinned npm):
 
 ```bash
 cd editors/vscode
@@ -757,7 +806,8 @@ document text has been analyzed.
 
 ## VS Code Extension Tests
 
-Smoke tests run inside a real VS Code instance via `@vscode/test-electron`:
+Smoke tests run inside a real VS Code instance via `@vscode/test-electron`,
+under the source-build toolchain above:
 
 ```bash
 cd editors/vscode

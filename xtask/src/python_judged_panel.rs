@@ -62,7 +62,7 @@ pub(crate) const KNOWN_LIMITATION_QUALITIES: [&str; 4] =
 /// The product-contract StaticLimitKind vocabulary, mirrored exactly from
 /// `crates/ripr-contract/src/domain/language.rs` (`StaticLimitKind::as_str`). Do not
 /// invent kinds here; extend the product enum first, then this mirror.
-const KNOWN_STATIC_LIMIT_KINDS: [&str; 37] = [
+const KNOWN_STATIC_LIMIT_KINDS: [&str; 39] = [
     "dynamic_dispatch",
     "metaprogramming",
     "missing_import_graph",
@@ -75,6 +75,7 @@ const KNOWN_STATIC_LIMIT_KINDS: [&str; 37] = [
     "cross_language_oracle_visibility_unresolved",
     "rust_transitive_reach_unresolved",
     "rust_integration_public_api_path_unresolved",
+    "rust_trait_dispatch_unresolved",
     "rust_macro_reach_unresolved",
     "rust_macro_wrapped_test_call_unresolved",
     "rust_macro_wrapped_assertion_unresolved",
@@ -100,6 +101,7 @@ const KNOWN_STATIC_LIMIT_KINDS: [&str; 37] = [
     "rust_future_never_polled",
     "activation_boundary_input_unresolved",
     "rust_gated_doctest_unread",
+    "rust_unowned_literal_reader_unresolved",
 ];
 /// Historical sweep renditions are hand-trimmed; a retained anchor line within
 /// this distance of the rendition's changed position is disclosed as a warning.
@@ -492,7 +494,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some("adjudicate") => super::python_judged_panel_report::run_adjudicate(&args[1..]),
         Some("feedback") => super::python_judged_panel_feedback::run_feedback(&args[1..]),
         _ => Err(format!(
-            "python-judged-panel requires `check [--check]`, `replay [--check] [--limit <n>] [--network]`, `report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]`, `feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]`, or `adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]`\nrerun: {RERUN_COMMAND}"
+            "python-judged-panel requires `check [--check]`, `replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]`, `report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]`, `feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]`, or `adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]`\nrerun: {RERUN_COMMAND}"
         )),
     }
 }

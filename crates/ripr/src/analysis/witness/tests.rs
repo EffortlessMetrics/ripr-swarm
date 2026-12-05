@@ -132,6 +132,7 @@ impl FindingSpec {
                 normalized_discriminator: self.discriminator.to_string(),
             }),
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:pricing".to_string()),
                 location: SourceLocation::new("src/pricing.rs", self.line, 5),
                 owner: Some(SymbolId(self.owner.to_string())),
@@ -181,7 +182,9 @@ impl FindingSpec {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: self.source_currentness,
+            base_line: None,
         }
     }
 }
@@ -238,6 +241,7 @@ impl SeamSpec {
         with_target: bool,
     ) -> Self {
         self.related.push(RelatedTestGrip {
+            assertion_targets_non_function: None,
             test_name: name.to_string(),
             file: PathBuf::from("tests/pricing.rs"),
             line: 10,
@@ -277,6 +281,7 @@ impl SeamSpec {
                 seam_id,
                 related_tests: self.related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(self.reach),
+                unresolved_reach_limit: None,
                 activate: stage(self.activate),
                 propagate: stage(self.propagate),
                 observe: stage(self.observe),

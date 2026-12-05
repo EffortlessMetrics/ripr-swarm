@@ -51,10 +51,54 @@ The same candidate may receive two deliberate passes:
 Publication adds remote evidence; it does not erase an earlier valid source and
 oracle inspection.
 
+# Source attestation and final review
+
+Keep the source conclusion separate from the final integration conclusion.
+When source, oracle and contract review is complete on the exact head, with
+applicable source proof and no unresolved material finding, its conclusion may
+be `SOURCE_REVIEW_READY` while the overall merge review is `REVIEW_INCOMPLETE`
+for outstanding hosted or integration evidence. Missing claim-essential source
+proof, a material negative finding or stale source review prevents that source
+conclusion. `SOURCE_REVIEW_READY` never authorizes landing: final published-head
+`REVIEW_READY`, actual required native checks and current integration judgment
+remain necessary.
+
+The installed admission consumer reads native reviews on the exact PR head, not
+advisory prose. Publish `SOURCE_REVIEW_READY` only for a source-scope pass that
+still awaits hosted or integration evidence; publish `REVIEW_READY` only for
+the final published-head pass. In either case the first nonblank review line
+must be the bare marker. A legitimate same-account `COMMENT` review is
+supported; it is not a native GitHub approval. Keep the marker body scoped to
+the stated evidence, with no contradictory state text. Put the full inspection
+record and pending final-review evidence in a Conversation comment linked from
+the marker review. It may go in the PR body only when the throttled-write
+description carrier is not needed: its `disposition:` field invalidates the
+fallback. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
+
+Every agent session posts as the same login, and admission selects the latest
+substantive native review per login. A later substantive `COMMENT` review
+supersedes the earlier marker fail-closed, including a source-only follow-up
+marked `REVIEW_INCOMPLETE` and positive-intent narrative such as
+`FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`: neither narrative
+is an accepted first-line carrier, and the verdict's non-`APPROVE` value is a
+negative statement rather than neutral prose. Empty or recognized chatter and a
+malformed-marker body scored neutral add no statement. Post follow-up evidence
+as a Conversation comment, or post a fresh plain marker after it. When
+readiness is withdrawn, use the machine-read negative exit truthful to the
+result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE` for missing
+evidence. Do not invent a state such as `REVIEW_HELD`; other valid exits,
+including bare `NOT_ESTABLISHED`, do not veto a description attestation in the
+installed parser. Never preserve a positive marker over a material finding,
+and repair/review the affected dimensions before restoring one. These are
+instructions for the installed marker-based consumer, not completion of #8157's
+remaining structured-record contract.
+
 # Inspection workspace
 
 Review is a read of a committed Git object. Binding an exact head must not mutate
-a checkout the reviewer does not own.
+a checkout the reviewer does not own. The owning session may inspect committed
+objects in its existing candidate checkout; directed review does not require a
+new worktree or another agent.
 
 Prefer routes that materialize nothing:
 
@@ -66,9 +110,9 @@ git show <sha>:<path>
 git diff <base>...<sha> -- <path>
 ```
 
-When the review genuinely needs a materialized tree — exercising the real CLI,
-LSP, packaging, or generated output under `review_contract:rendered_behavior` —
-take a dedicated worktree or clone and work only inside it:
+When the review needs a materialized tree for the real CLI, LSP, packaging or
+generated output under `review_contract:rendered_behavior`, reuse a suitable
+review-owned tree or create an isolated one. Work only inside that owned tree:
 
 ```bash
 git worktree add --detach <own-path> <sha>
@@ -129,9 +173,10 @@ Perform directed staged review inline in the owning session's main context by de
    - infrastructure failure;
    - not established.
 7. **Post the inspection record on the exact head.** A clean result documents inspected surfaces, risks, invariants, validation, residual assumptions, missing evidence, and disposition. `LGTM` is not a review record.
+   The admission job parses this review ([review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission)). When the result is ready, the review's first line is exactly `SOURCE_REVIEW_READY` or `REVIEW_READY` and no later line carries a `disposition` label or another state token; write the record as prose there, or post the structured record as a Conversation comment. All sessions share one login, so a later refusing review supersedes an earlier admitting one on the same head.
 8. **Handle author self-review honestly.** GitHub does not allow the author to request changes on their own PR. Submit a `COMMENT` review and state whether the current head is blocking or review-ready. Do not treat the platform limitation as an approval.
 9. **Repair through one candidate.** Return valid findings to `build-candidate`; reply to incorrect findings with source-backed evidence; resolve only after repair or reply. Re-enter `review-pr` for dimensions changed by the repair.
-10. **Route the disposition.** Only `REVIEW_READY` proceeds to `finish-pr`. Other outcomes retain the candidate as draft, repair-required, incomplete, or durably in flight.
+10. **Route the disposition.** `REVIEW_READY` may enter `finish-pr` merge convergence. An earned `SOURCE_REVIEW_READY` may support the applicable qualification request while final review remains in flight. A committed `REVIEW_INCOMPLETE` candidate may enter publication to obtain missing hosted evidence; it cannot authorize landing. Follow the source-attestation guidance above and retain all other findings or missing proof explicitly.
 
 # False-confidence rules
 
@@ -185,6 +230,7 @@ Golden drift inherited from a main change has one mainline repair owner. Do not 
 
 # Valid outcomes
 
+- `SOURCE_REVIEW_READY`
 - `REVIEW_READY`
 - `REPAIR_REQUIRED`
 - `REVIEW_INCOMPLETE`

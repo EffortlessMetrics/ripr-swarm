@@ -39,8 +39,10 @@ mod cargo_mutants_diff;
 mod cosmic_ray;
 mod mutmut;
 pub(crate) mod pilot;
+mod python_calibration;
 mod stryker;
 mod synthetic_diff;
+mod typescript_calibration;
 
 use crate::run::{
     capture_bytes_in_dir_with_timeout, capture_output_with_timeout,
@@ -137,14 +139,22 @@ const MIN_SCORED_FOR_ESTABLISHED: usize = 30;
 const RUST_DIFF_MODE: &str = "rust_diff_mode";
 const RUST_DIFF_MODE_SECTION: &str = "rust_diff_mode_verdict";
 const RUST_DIFF_MODE_BOUNDARY: &str = "Advisory and never mixed with the Rust span-join figures, which score the same cargo-mutants mutants against repo-exposure seams. Here each mutant's own recorded cargo-mutants diff is applied to a scratch copy of the checkout and run through `ripr check --diff` (the product path), and the classification on the mutated lines is read back. Only pairs with a caught or missed outcome and exactly one classification and owner on the mutated lines are scored: exposed claims a discriminator (a missed mutant is an overclaim); reachable_unrevealed and no_static_path claim none (a caught mutant is a false gap); weakly_exposed and the unknown classes are counted but not scored. Every other mutant is an exclusion with its reason, and canonical_precise plus the exclusions equals records_total. A line with findings of different classes (a predicate and a return value, say) is excluded as ambiguous. Missed mutants that are excluded (ambiguous, no finding, a recorded diff that no longer matches, beyond the sampling cap) still count in recall_of_missed missed_total as not flagged, so the rust_diff_mode recall is a lower bound that depends on the cap. A mutated line is not a seam; the figures bind to the recorded revisions and cargo-mutants versions and are not suite adequacy.";
-const REDERIVE_USAGE: &str =
-    "usage: cargo xtask mutation-spot-check --rederive-summaries <mutation-spot-check.json>";
-const USAGE: &str = "usage: cargo xtask mutation-spot-check --repo <name>=<checkout> [--repo ...] [--mutants-out <name>=<mutants.out dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>]
+const VALIDATE_STRYKER_USAGE: &str =
+    "usage: cargo xtask mutation-spot-check --validate-stryker-report <mutation.json>";
+const REDERIVE_USAGE: &str = "usage: cargo xtask mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>]";
+const USAGE: &str = "usage: cargo xtask mutation-spot-check [--repo <name>=<checkout> [--repo ...]] [--mutants-out <name>=<mutants.out dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>]
   TypeScript (real Stryker outcomes, synthetic-diff verdict join): --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>]
   Python (real cosmic-ray outcomes, same join): --repo <name>=<checkout> --cosmic-ray-dump <name>=<cosmic-ray dump output> [--cosmic-ray-version <v>] [--max-mutants <n>]
   Python (real mutmut outcomes, same join): --repo <name>=<checkout> --mutmut-dump <name>=<mutmut show JSONL> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>]
-  One run scores one synthetic-diff language and tool; do not mix --stryker-report, --cosmic-ray-dump and --mutmut-dump.
+  One run scores one synthetic-diff language and tool; do not mix --stryker-report, --cosmic-ray-dump and --mutmut-dump. A run with only --limitation entries writes an explicit zero-scored receipt.
   Rust diff mode: add --rust-diff-mode to also score every cargo-mutants mutant through `ripr check --diff` with its recorded diff (capped by --max-mutants), reported apart from the span join.";
+const LIMITATION_REASONS: &[&str] = &[
+    "leg_incomplete",
+    "mutants_timeout",
+    "runner_shutdown",
+    "missing_stryker_report",
+    "invalid_stryker_report",
+];
 
 fn harness_owned_mutants_arg(arg: &str) -> bool {
     if let Some(bundle) = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-')) {
@@ -173,13 +183,40 @@ pub(crate) fn mutation_spot_check(args: &[String]) -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     }
-    if let Some(index) = args.iter().position(|arg| arg == "--rederive-summaries") {
+    if let Some(index) = args
+        .iter()
+        .position(|arg| arg == "--validate-stryker-report")
+    {
         if args.len() != 2 || index != 0 {
             return Err(format!(
-                "--rederive-summaries takes exactly one path and no other argument; {REDERIVE_USAGE}"
+                "--validate-stryker-report takes exactly one path and no other argument; {VALIDATE_STRYKER_USAGE}"
             ));
         }
-        return rederive_summaries(Path::new(&args[1]));
+        return validate_stryker_report(Path::new(&args[1]));
+    }
+    if let Some(index) = args.iter().position(|arg| arg == "--rederive-summaries") {
+        if args.len() < 2 || index != 0 {
+            return Err(format!(
+                "--rederive-summaries needs exactly one path followed only by optional --committed-language flags; {REDERIVE_USAGE}"
+            ));
+        }
+        let mut committed_languages = BTreeSet::new();
+        let mut index = 2;
+        while index < args.len() {
+            if args[index] != "--committed-language" {
+                return Err(format!(
+                    "unexpected --rederive-summaries argument `{}`; {REDERIVE_USAGE}",
+                    args[index]
+                ));
+            }
+            index += 1;
+            committed_languages.insert(
+                parse_evidence_language(required_arg(args, index, "--committed-language")?)?
+                    .to_string(),
+            );
+            index += 1;
+        }
+        return rederive_summaries(Path::new(&args[1]), &committed_languages);
     }
     let options = parse_options(args)?;
     let binary = match &options.ripr {
@@ -255,7 +292,8 @@ pub(crate) fn mutation_spot_check(args: &[String]) -> Result<(), String> {
         repos.push(run.span_join);
         repos.extend(run.diff_mode);
     }
-    let report = build_report(&repos, options.examples, &analyzer);
+    let mut report = build_report(&repos, options.examples, &analyzer);
+    apply_run_envelope(&mut report, &options);
     let json_text = serde_json::to_string_pretty(&report)
         .map_err(|err| format!("serialize mutation spot check: {err}"))?;
     crate::write_report("mutation-spot-check.json", &format!("{json_text}\n"))?;
@@ -289,6 +327,7 @@ fn records_jsonl(repos: &[RepoRun]) -> String {
                 "line": record.line,
                 "expression": record.expression,
                 "mutant": record.mutant,
+                "genre": normalized_genre(&record.genre),
             });
             out.push_str(&line.to_string());
             out.push('\n');
@@ -308,6 +347,8 @@ struct Options {
     cosmic_ray_dumps: BTreeMap<String, PathBuf>,
     /// The cosmic-ray version that produced the dumps; a dump does not say.
     cosmic_ray_version: Option<String>,
+    /// Selected repositories that produced no scoreable run, with the reason.
+    limitations: BTreeMap<String, String>,
     /// Repos scored from a `mutmut show` dump (Python).
     mutmut_dumps: BTreeMap<String, PathBuf>,
     /// The mutmut version that produced the dumps; a dump does not say.
@@ -333,6 +374,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         stryker_reports: BTreeMap::new(),
         cosmic_ray_dumps: BTreeMap::new(),
         cosmic_ray_version: None,
+        limitations: BTreeMap::new(),
         mutmut_dumps: BTreeMap::new(),
         mutmut_version: None,
         mutmut_test_args: BTreeMap::new(),
@@ -401,6 +443,30 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 index += 1;
                 options.cosmic_ray_version = Some(required_arg(args, index, flag)?.to_string());
             }
+            "--limitation" => {
+                index += 1;
+                let value = required_arg(args, index, flag)?;
+                let Some((name, reason)) = value.split_once('=').filter(|(name, reason)| {
+                    is_repo_name(name.trim()) && LIMITATION_REASONS.contains(&reason.trim())
+                }) else {
+                    return Err(format!(
+                        "--limitation expects <name>=<reason>, with reason one of {}; got `{value}`",
+                        LIMITATION_REASONS.join(", ")
+                    ));
+                };
+                if options
+                    .limitations
+                    .insert(name.trim().to_string(), reason.trim().to_string())
+                    .is_some()
+                {
+                    return Err(format!("duplicate --limitation name `{name}`"));
+                }
+            }
+            "--committed-language" => {
+                return Err(format!(
+                    "--committed-language promotes recorded evidence and is only valid with --rederive-summaries; a fresh run is always artifact_only; {REDERIVE_USAGE}"
+                ));
+            }
             "--mutmut-version" => {
                 index += 1;
                 options.mutmut_version = Some(required_arg(args, index, flag)?.to_string());
@@ -456,10 +522,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         }
         index += 1;
     }
-    if options.repos.is_empty() {
+    if options.repos.is_empty() && options.limitations.is_empty() {
         return Err(format!(
-            "mutation-spot-check needs at least one --repo; {USAGE}"
+            "mutation-spot-check needs at least one --repo or --limitation; {USAGE}"
         ));
+    }
+    for name in options.limitations.keys() {
+        if options.repos.iter().any(|(repo, _)| repo == name) {
+            return Err(format!(
+                "--limitation `{name}` also names a scored --repo; a selected repository cannot be both"
+            ));
+        }
     }
     for name in options.mutants_out.keys() {
         if !options.repos.iter().any(|(repo, _)| repo == name) {
@@ -571,6 +644,19 @@ fn is_repo_name(name: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn parse_evidence_language(language: &str) -> Result<&'static str, String> {
+    RECALL_LANGUAGES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == language)
+        .ok_or_else(|| {
+            format!(
+                "--committed-language expects one of {}; got `{language}`",
+                RECALL_LANGUAGES.join(", ")
+            )
+        })
 }
 
 fn parse_positive(value: &str, flag: &str) -> Result<u64, String> {
@@ -1032,6 +1118,14 @@ pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))
 }
 
+/// Validate one raw Stryker report offline before selecting it for scoring.
+/// This rejects malformed JSON, including isolated UTF-16 surrogates that
+/// JavaScript's parser accepts but exact Rust source reconstruction cannot.
+fn validate_stryker_report(path: &Path) -> Result<(), String> {
+    let report = read_json(path)?;
+    stryker::parse_stryker_report(&report).map(|_| ())
+}
+
 fn path_arg(path: &Path) -> String {
     path.display().to_string()
 }
@@ -1055,6 +1149,12 @@ struct Record {
     /// ripr's own classification token for a synthetic-diff record; empty for
     /// the Rust span join, whose `grip_class` is the seam's.
     verdict_token: String,
+    /// The mutation genre retained from the producing tool: the
+    /// cargo-mutants `genre` for a Rust span-join record, or the producing
+    /// tool's mutator name for a synthetic-diff record. Empty when the
+    /// producer named none; renderers normalize an empty genre to
+    /// `unknown_genre`, never inventing one at the source.
+    genre: String,
 }
 
 /// Seam id to source expression, from the repo exposure JSON.
@@ -1196,21 +1296,26 @@ fn classify_records(
             mutant,
             operator_token,
             verdict_token: String::new(),
+            genre: genre.to_string(),
         });
     }
-    let unjoined = |runtime: &Value, disposition: String| Record {
-        disposition,
-        join_method: String::new(),
-        grip_class: String::new(),
-        outcome: text(runtime, "/runtime_outcome"),
-        seam_id: String::new(),
-        seam_kind: String::new(),
-        file: text(runtime, "/file"),
-        line: runtime.get("line").and_then(Value::as_u64).unwrap_or(0),
-        expression: None,
-        mutant: text(runtime, "/mutant_id"),
-        operator_token: "not_applicable",
-        verdict_token: String::new(),
+    let unjoined = |runtime: &Value, disposition: String| {
+        let mutant = text(runtime, "/mutant_id");
+        Record {
+            disposition,
+            join_method: String::new(),
+            grip_class: String::new(),
+            outcome: text(runtime, "/runtime_outcome"),
+            seam_id: String::new(),
+            seam_kind: String::new(),
+            file: text(runtime, "/file"),
+            line: runtime.get("line").and_then(Value::as_u64).unwrap_or(0),
+            expression: None,
+            genre: genres.get(&mutant).cloned().unwrap_or_default(),
+            mutant,
+            operator_token: "not_applicable",
+            verdict_token: String::new(),
+        }
     };
     for (key, disposition) in [
         ("ambiguous_file_line_matches", "ambiguous_file_line"),
@@ -1463,6 +1568,7 @@ fn build_report(all_repos: &[RepoRun], examples: usize, analyzer: &str) -> Value
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    let (by_disposition_genre, by_grip_genre) = merged_genre_cross_tabs(&repos);
     let by_disposition_value = json!(by_disposition);
     let mut language_outcomes: BTreeMap<String, Value> = BTreeMap::new();
     for repo in all_repos {
@@ -1490,6 +1596,9 @@ fn build_report(all_repos: &[RepoRun], examples: usize, analyzer: &str) -> Value
             .cloned()
             .collect::<Vec<_>>(),
         "outcomes_by_disposition_and_grip_class": by_disposition,
+        "outcomes_by_disposition_and_genre": by_disposition_genre,
+        "outcomes_by_grip_class_and_genre": by_grip_genre,
+        "genre_outcomes_by_language": genre_outcomes_by_language(all_repos),
         "scored_families": families,
         "recall_of_missed": recall,
         "seam_coverage": coverage,
@@ -1523,6 +1632,77 @@ fn build_report(all_repos: &[RepoRun], examples: usize, analyzer: &str) -> Value
     report
 }
 
+/// Publication state belongs to this receipt, not to the analyzer. Fresh runs
+/// are artifact-only until a reviewer explicitly promotes their language with
+/// `--committed-language` with `--rederive-summaries` during the public-proof
+/// refresh.
+fn apply_language_evidence(report: &mut Value, committed_languages: &BTreeSet<String>) {
+    let states = RECALL_LANGUAGES
+        .iter()
+        .map(|language| {
+            let state = if committed_languages.contains(*language) {
+                "committed"
+            } else {
+                "artifact_only"
+            };
+            ((*language).to_string(), json!(state))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    report["language_evidence"] = Value::Object(states);
+}
+
+/// Languages a receipt already records as `committed` that the supplied set
+/// would silently demote to `artifact_only`.
+fn demoted_committed_languages(
+    report: &Value,
+    committed_languages: &BTreeSet<String>,
+) -> Vec<String> {
+    RECALL_LANGUAGES
+        .iter()
+        .filter(|language| {
+            report["language_evidence"][**language].as_str() == Some("committed")
+                && !committed_languages.contains(**language)
+        })
+        .map(|language| (*language).to_string())
+        .collect()
+}
+
+fn apply_corpus_envelope(report: &mut Value) {
+    let scored = report
+        .get("repos")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let limitations = report
+        .get("limitations")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    report["corpus"] = json!({
+        "selected": scored + limitations,
+        "scored": scored,
+        "limitations": limitations,
+    });
+}
+
+fn apply_run_envelope(report: &mut Value, options: &Options) {
+    report["limitations"] = json!(
+        options
+            .limitations
+            .iter()
+            .map(|(name, reason)| json!({"name": name, "reason": reason}))
+            .collect::<Vec<_>>()
+    );
+    apply_corpus_envelope(report);
+    apply_language_evidence(report, &BTreeSet::new());
+}
+
+fn apply_recorded_envelope(report: &mut Value, committed_languages: &BTreeSet<String>) {
+    if report.get("limitations").is_none() {
+        report["limitations"] = json!([]);
+    }
+    apply_corpus_envelope(report);
+    apply_language_evidence(report, committed_languages);
+}
+
 /// One repo's entry in the receipt's `repos` array.
 fn repo_entry(repo: &RepoRun) -> Value {
     let methods: &[&str] = if repo.synthetic.is_some() {
@@ -1543,6 +1723,8 @@ fn repo_entry(repo: &RepoRun) -> Value {
         "calibration_metrics": repo.metrics,
         "pairings": pairing_counts(&repo.records, methods),
         "outcomes_by_disposition_and_grip_class": outcome_table(&repo.records),
+        "outcomes_by_disposition_and_genre": disposition_genre_table(&repo.records),
+        "outcomes_by_grip_class_and_genre": grip_genre_table(&repo.records),
     });
     if let (Some(extra), Some(fields)) = (
         repo.synthetic.as_ref().and_then(Value::as_object),
@@ -1620,6 +1802,7 @@ fn synthetic_section(repos: &[&RepoRun], examples: usize) -> Value {
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    let (synthetic_by_disposition_genre, synthetic_by_grip_genre) = merged_genre_cross_tabs(repos);
     let canonical = records_total - exclusions.values().sum::<usize>();
     json!({
         "agreement_method": synthetic_diff::AGREEMENT_METHOD,
@@ -1631,6 +1814,8 @@ fn synthetic_section(repos: &[&RepoRun], examples: usize) -> Value {
         "scored_families": families,
         "verdict_tokens_by_outcome": tokens,
         "outcomes_by_disposition_and_grip_class": outcomes,
+        "outcomes_by_disposition_and_genre": synthetic_by_disposition_genre,
+        "outcomes_by_grip_class_and_genre": synthetic_by_grip_genre,
         "disagreement_examples": disagreement_examples,
     })
 }
@@ -1829,6 +2014,106 @@ fn outcome_table(
     table
 }
 
+/// Genre label a renderer emits for a record: the retained producer genre,
+/// or `unknown_genre` when the producer named none. The record itself keeps
+/// the empty string, so no producer or re-derivation invents a genre the
+/// source never carried.
+fn normalized_genre(genre: &str) -> &str {
+    if genre.is_empty() {
+        "unknown_genre"
+    } else {
+        genre
+    }
+}
+
+/// Disposition, genre and outcome counts of one record set:
+/// `outcomes_by_disposition_and_genre` shaped.
+fn disposition_genre_table(
+    records: &[Record],
+) -> BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>> {
+    let mut table: BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>> = BTreeMap::new();
+    for record in records {
+        *table
+            .entry(record.disposition.clone())
+            .or_default()
+            .entry(normalized_genre(&record.genre).to_string())
+            .or_default()
+            .entry(record.outcome.clone())
+            .or_default() += 1;
+    }
+    table
+}
+
+/// Grip class, genre and outcome counts of one record set:
+/// `outcomes_by_grip_class_and_genre` shaped. A record with no grip class is
+/// `no_joined_seam`, as in `outcome_table`.
+fn grip_genre_table(
+    records: &[Record],
+) -> BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>> {
+    let mut table: BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>> = BTreeMap::new();
+    for record in records {
+        let grip_class = if record.grip_class.is_empty() {
+            "no_joined_seam"
+        } else {
+            record.grip_class.as_str()
+        };
+        *table
+            .entry(grip_class.to_string())
+            .or_default()
+            .entry(normalized_genre(&record.genre).to_string())
+            .or_default()
+            .entry(record.outcome.clone())
+            .or_default() += 1;
+    }
+    table
+}
+
+/// The two genre cross-tabs of a set of repos, merged across those repos.
+fn merged_genre_cross_tabs(repos: &[&RepoRun]) -> (Value, Value) {
+    let mut by_disposition = json!({});
+    let mut by_grip_class = json!({});
+    for repo in repos {
+        merge_outcomes(
+            &mut by_disposition,
+            &json!(disposition_genre_table(&repo.records)),
+        );
+        merge_outcomes(&mut by_grip_class, &json!(grip_genre_table(&repo.records)));
+    }
+    (by_disposition, by_grip_class)
+}
+
+/// Genre cross-tabs merged per language, so each language keeps its own
+/// genre vocabulary (cargo-mutants genres, a Stryker or Python mutator name)
+/// apart from the others. Languages with no records are absent. Rust
+/// diff-mode runs stay out: their genres live in the `rust_diff_mode_verdict`
+/// section, never mixed with the span-join figures.
+fn genre_outcomes_by_language(all_repos: &[RepoRun]) -> Value {
+    let mut by_language: BTreeMap<String, Vec<&RepoRun>> = BTreeMap::new();
+    for repo in all_repos
+        .iter()
+        .filter(|repo| !repo.records.is_empty() && repo.language != RUST_DIFF_MODE)
+    {
+        by_language
+            .entry(repo.language.clone())
+            .or_default()
+            .push(repo);
+    }
+    let languages = by_language
+        .into_iter()
+        .map(|(language, repos)| {
+            let (by_disposition, by_grip_class) = merged_genre_cross_tabs(&repos);
+            (
+                language,
+                json!({
+                    "outcomes_by_disposition_and_genre": by_disposition,
+                    "outcomes_by_grip_class_and_genre": by_grip_class,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    Value::Object(languages)
+}
+
 /// Add every count of `src` into `dst`, both `outcomes_by_disposition_and_grip_class`
 /// shaped.
 fn merge_outcomes(dst: &mut Value, src: &Value) {
@@ -2025,8 +2310,9 @@ fn seam_coverage(outcomes: &Value) -> Value {
 
 /// Offline path: recompute the derived summary rows of a recorded report from
 /// its own `outcomes_by_disposition_and_grip_class`, without re-running
-/// mutation testing. Only `recall_of_missed`, `seam_coverage` and `replacement_criterion` change.
-fn rederive_summaries(path: &Path) -> Result<(), String> {
+/// mutation testing. Derived summaries and the corpus/publication envelope are
+/// refreshed; measured repository outcomes stay unchanged.
+fn rederive_summaries(path: &Path, committed_languages: &BTreeSet<String>) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
     let mut report: Value =
         serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
@@ -2060,6 +2346,22 @@ fn rederive_summaries(path: &Path) -> Result<(), String> {
     );
     report["recall_of_missed"] = recall;
     report["seam_coverage"] = coverage;
+    // Genre cross-tabs are additive in the same v2 schema: re-derive the
+    // per-language merge only from per-repo genre tables a receipt already
+    // records. An old v2 receipt without them keeps every genre key absent;
+    // none is fabricated here, and recorded genre tables stay untouched.
+    if let Some(by_language) = recorded_genre_outcomes_by_language(&report) {
+        report["genre_outcomes_by_language"] = by_language;
+    }
+    let demoted = demoted_committed_languages(&report, committed_languages);
+    if !demoted.is_empty() {
+        eprintln!(
+            "warning: {} records `committed` for {} but --committed-language was not repeated; it is now `artifact_only`. Repeat --committed-language for each language to keep it committed.",
+            path.display(),
+            demoted.join(", ")
+        );
+    }
+    apply_recorded_envelope(&mut report, committed_languages);
     let json_text = serde_json::to_string_pretty(&report)
         .map_err(|err| format!("serialize {}: {err}", path.display()))?;
     fs::write(path, format!("{json_text}\n"))
@@ -2137,6 +2439,61 @@ fn recorded_repo_outcomes(
     ))
 }
 
+/// Per-language merge of the genre cross-tabs a recorded report already
+/// carries on its repos. Returns `None` when no repo records a genre table,
+/// so a caller leaves the receipt's genre keys exactly as they were.
+fn recorded_genre_outcomes_by_language(report: &Value) -> Option<Value> {
+    let mut by_language: BTreeMap<String, (Value, Value)> = BTreeMap::new();
+    let mut recorded = false;
+    // Only the receipt's `repos` (span-join and synthetic-diff repos): Rust
+    // diff-mode repos keep their genre tables in their own section.
+    let repos = report
+        .get("repos")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for repo in repos {
+        if repo.get("language").and_then(Value::as_str) == Some(RUST_DIFF_MODE) {
+            continue;
+        }
+        let language = repo
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or(HARNESS_LANGUAGE)
+            .to_string();
+        let disposition_table = repo.get("outcomes_by_disposition_and_genre");
+        let grip_class_table = repo.get("outcomes_by_grip_class_and_genre");
+        if disposition_table.is_some() || grip_class_table.is_some() {
+            recorded = true;
+            let (by_disposition, by_grip_class) = by_language
+                .entry(language)
+                .or_insert_with(|| (json!({}), json!({})));
+            if let Some(table) = disposition_table {
+                merge_outcomes(by_disposition, table);
+            }
+            if let Some(table) = grip_class_table {
+                merge_outcomes(by_grip_class, table);
+            }
+        }
+    }
+    recorded.then(|| {
+        Value::Object(
+            by_language
+                .into_iter()
+                .map(|(language, (by_disposition, by_grip_class))| {
+                    (
+                        language,
+                        json!({
+                            "outcomes_by_disposition_and_genre": by_disposition,
+                            "outcomes_by_grip_class_and_genre": by_grip_class,
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    })
+}
+
 fn example(repo: &RepoRun, record: &Record) -> Value {
     let mut row = json!({
         "repo": repo.name,
@@ -2190,6 +2547,51 @@ fn rate(numerator: usize, denominator: usize) -> Value {
 
 fn spot_check_markdown(report: &Value) -> String {
     let mut out = String::from("# Mutation spot check\n\n");
+    let repository_count = report
+        .get("repos")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let limitation_count = report
+        .get("limitations")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let scored = report
+        .pointer("/corpus/scored")
+        .and_then(Value::as_u64)
+        .unwrap_or(repository_count as u64);
+    let selected = report
+        .pointer("/corpus/selected")
+        .and_then(Value::as_u64)
+        .unwrap_or((repository_count + limitation_count) as u64);
+    out.push_str(&format!(
+        "Scored {scored} of {selected} selected repositories.\n\n"
+    ));
+    if let Some(languages) = report.get("language_evidence").and_then(Value::as_object) {
+        let states = languages
+            .iter()
+            .map(|(language, state)| format!("{language} {}", state.as_str().unwrap_or("unknown")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "Evidence state for this receipt: {states}. `committed` means promoted into `metrics/public-proof`; `artifact_only` means not established as committed evidence.\n\n"
+        ));
+    }
+    if let Some(limitations) = report.get("limitations").and_then(Value::as_array) {
+        out.push_str("## Selected repositories not scored\n\n");
+        if limitations.is_empty() {
+            out.push_str("None.\n\n");
+        } else {
+            out.push_str("| Repository | Reason |\n| --- | --- |\n");
+            for row in limitations {
+                out.push_str(&format!(
+                    "| {} | `{}` |\n",
+                    row.get("name").and_then(Value::as_str).unwrap_or(""),
+                    row.get("reason").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+            out.push('\n');
+        }
+    }
     if let Some(boundary) = report.get("claim_boundary").and_then(Value::as_str) {
         out.push_str(&format!("{boundary}\n\n"));
     }
@@ -2315,6 +2717,16 @@ fn spot_check_markdown(report: &Value) -> String {
             }
         }
     }
+    out.push_str(&genre_cross_tab_markdown(
+        report.get("outcomes_by_disposition_and_genre"),
+        "Outcomes by disposition and genre",
+        "Disposition",
+    ));
+    out.push_str(&genre_cross_tab_markdown(
+        report.get("outcomes_by_grip_class_and_genre"),
+        "Outcomes by grip class and genre",
+        "Grip class",
+    ));
     out.push_str(&derived_summaries_markdown(report));
     out.push_str("\n## Disagreement examples\n\n");
     let mut any = false;
@@ -2366,6 +2778,32 @@ fn spot_check_markdown(report: &Value) -> String {
         "Rust diff-mode verdicts via ripr check --diff",
     ));
     out.push_str(&pilot::markdown(report));
+    out
+}
+
+/// One genre cross-tab as a Markdown table, or nothing when the receipt
+/// carries no such table (a receipt written before genre retention).
+fn genre_cross_tab_markdown(table: Option<&Value>, heading: &str, first_column: &str) -> String {
+    let Some(rows) = table
+        .and_then(Value::as_object)
+        .filter(|rows| !rows.is_empty())
+    else {
+        return String::new();
+    };
+    let mut out =
+        format!("\n## {heading}\n\n| {first_column} | Genre | Outcomes |\n| --- | --- | --- |\n");
+    for (primary, genres) in rows {
+        for (genre, outcomes) in genres.as_object().into_iter().flatten() {
+            let cells = outcomes
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(outcome, count)| format!("{outcome} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("| {primary} | {genre} | {cells} |\n"));
+        }
+    }
     out
 }
 
@@ -2439,6 +2877,16 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
                 .map_or_else(|| "n/a".to_string(), |rate| format!("{:.1}%", rate * 100.0)),
         ));
     }
+    out.push_str(&genre_cross_tab_markdown(
+        section.get("outcomes_by_disposition_and_genre"),
+        "Outcomes by disposition and genre",
+        "Disposition",
+    ));
+    out.push_str(&genre_cross_tab_markdown(
+        section.get("outcomes_by_grip_class_and_genre"),
+        "Outcomes by grip class and genre",
+        "Grip class",
+    ));
     for (verdict, rows) in section
         .get("disagreement_examples")
         .and_then(Value::as_object)
@@ -2831,7 +3279,7 @@ mod tests {
         };
         // Old receipt, no language recorded: backfilled rust, aggregate used.
         write(json!([{"name": "a"}, {"name": "b"}]))?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -2847,7 +3295,8 @@ mod tests {
         // Mixed languages without per-repo tables cannot be split honestly.
         write(json!([{"name": "a", "language": "rust"}, {"name": "b", "language": "python"}]))?;
         assert!(
-            rederive_summaries(&path).is_err_and(|err| err.contains("per-repo outcome tables"))
+            rederive_summaries(&path, &BTreeSet::new())
+                .is_err_and(|err| err.contains("per-repo outcome tables"))
         );
         // With per-repo tables the split is exact.
         write(json!([
@@ -2856,7 +3305,7 @@ mod tests {
             {"name": "b", "language": "python", "outcomes_by_disposition_and_grip_class":
                 {"canonical_precise": {"opaque": {"missed": 1}}}}
         ]))?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -2902,9 +3351,11 @@ mod tests {
             fs::write(&path, report.to_string()).map_err(|err| err.to_string())
         };
         write("ripr-mutation-spot-check-v1")?;
-        assert!(rederive_summaries(&path).is_err_and(|err| err.contains("expected")));
+        assert!(
+            rederive_summaries(&path, &BTreeSet::new()).is_err_and(|err| err.contains("expected"))
+        );
         write(SCHEMA_VERSION)?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -2967,6 +3418,118 @@ mod tests {
             assert!(err.contains("letters, digits"), "{err}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn offline_stryker_validation_rejects_isolated_surrogates() -> Result<(), String> {
+        let dir =
+            std::env::temp_dir().join(format!("ripr-validate-stryker-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let valid = dir.join("valid.json");
+        let invalid = dir.join("invalid.json");
+        fs::write(
+            &valid,
+            r#"{"files":{"src/a.ts":{"source":"\ud83d\ude00","mutants":[]}}}"#,
+        )
+        .map_err(|err| err.to_string())?;
+        fs::write(
+            &invalid,
+            r#"{"files":{"src/a.ts":{"source":"\ud800","mutants":[]}}}"#,
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&valid)?;
+        let error = validate_stryker_report(&invalid)
+            .err()
+            .ok_or("an isolated surrogate must not reach scoring")?;
+        assert!(error.contains("hex escape"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_envelope_names_unscored_repositories_and_publication_state() -> Result<(), String> {
+        let strings = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        let options = parse_options(&strings(&["--limitation", "ufo=invalid_stryker_report"]))?;
+        let mut report = build_report(&[], 5, TEST_ANALYZER);
+        apply_run_envelope(&mut report, &options);
+        assert_eq!(report["corpus"]["selected"], 1);
+        assert_eq!(report["corpus"]["scored"], 0);
+        assert_eq!(report["limitations"][0]["name"], "ufo");
+        assert_eq!(report["limitations"][0]["reason"], "invalid_stryker_report");
+        for language in RECALL_LANGUAGES {
+            assert_eq!(report["language_evidence"][*language], "artifact_only");
+        }
+        let markdown = spot_check_markdown(&report);
+        assert!(markdown.contains("Scored 0 of 1 selected repositories"));
+        assert!(markdown.contains("ufo"));
+        assert!(!markdown.contains("rust committed"));
+
+        let options = parse_options(&strings(&[
+            "--repo",
+            "hex=/tmp/hex",
+            "--limitation",
+            "glob=leg_incomplete",
+        ]))?;
+        let mut report = build_report(&[repo_run(Vec::new())], 5, TEST_ANALYZER);
+        apply_run_envelope(&mut report, &options);
+        assert_eq!(report["corpus"]["selected"], 2);
+        assert_eq!(report["corpus"]["scored"], 1);
+        assert!(spot_check_markdown(&report).contains("Scored 1 of 2 selected repositories"));
+
+        for bad in [
+            strings(&[
+                "--repo",
+                "hex=/tmp/hex",
+                "--limitation",
+                "hex=leg_incomplete",
+            ]),
+            strings(&["--limitation", "glob=not_a_reason"]),
+            strings(&["--committed-language", "javascript"]),
+            // Fresh scoring can never emit a committed label.
+            strings(&[
+                "--limitation",
+                "ufo=invalid_stryker_report",
+                "--committed-language",
+                "rust",
+            ]),
+        ] {
+            assert!(parse_options(&bad).is_err(), "{bad:?} should be refused");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_envelope_preserves_limitations_and_marks_only_explicit_commits() {
+        let mut report = json!({
+            "repos": [{"name": "hex"}],
+            "limitations": [{"name": "glob", "reason": "runner_shutdown"}],
+        });
+        apply_recorded_envelope(&mut report, &BTreeSet::from(["rust".to_string()]));
+        assert_eq!(report["corpus"]["selected"], 2);
+        assert_eq!(report["limitations"][0]["name"], "glob");
+        assert_eq!(report["language_evidence"]["rust"], "committed");
+        assert_eq!(report["language_evidence"]["typescript"], "artifact_only");
+    }
+
+    #[test]
+    fn rederive_without_flag_reports_the_demoted_committed_languages() {
+        let report = json!({"language_evidence": {"rust": "committed", "python": "artifact_only", "typescript": "committed"}});
+        let keep = BTreeSet::from(["rust".to_string()]);
+        assert_eq!(
+            demoted_committed_languages(&report, &keep),
+            vec!["typescript"]
+        );
+        assert_eq!(
+            demoted_committed_languages(&report, &BTreeSet::new()),
+            vec!["rust", "typescript"]
+        );
+        let all = BTreeSet::from(["rust".to_string(), "typescript".to_string()]);
+        assert!(demoted_committed_languages(&report, &all).is_empty());
     }
 
     #[test]
@@ -3582,6 +4145,7 @@ mod tests {
             mutant: format!("src/a.ts:2:1: M [{outcome}] id=1"),
             operator_token: "not_applicable",
             verdict_token: token.to_string(),
+            genre: "EqualityOperator".to_string(),
         }
     }
 
@@ -3726,6 +4290,7 @@ mod tests {
             mutant: "src/a.rs:3:7: replace > with < in f".to_string(),
             operator_token: "present",
             verdict_token: String::new(),
+            genre: "BinaryOperator".to_string(),
         }
     }
 
@@ -3827,7 +4392,7 @@ mod tests {
         fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         let path = dir.join("report.json");
         fs::write(&path, with.to_string()).map_err(|err| err.to_string())?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -4290,7 +4855,7 @@ mod tests {
             "outcomes_by_disposition_and_grip_class": baseline_outcomes(),
         });
         fs::write(&path, receipt.to_string()).map_err(|err| err.to_string())?;
-        rederive_summaries(&path)?;
+        rederive_summaries(&path, &BTreeSet::new())?;
         let out: Value =
             serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
                 .map_err(|err| err.to_string())?;
@@ -4310,5 +4875,241 @@ mod tests {
         assert!(markdown.contains("agent-chosen: a majority"));
         assert!(!markdown.contains("one crate, one diff, one run"));
         Ok(())
+    }
+
+    #[test]
+    fn genre_is_retained_for_matched_and_unjoined_records() -> Result<(), String> {
+        let calibration = calibration_v2(
+            json!([
+                {"join_method": "span_containment",
+                 "static": {"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "ungripped", "file": "src/a.rs", "line": 3},
+                 "runtime": {"mutant_id": "src/a.rs:3:9: replace > with < in f", "runtime_outcome": "missed"}}
+            ]),
+            json!([{"runtime": {"mutant_id": "src/a.rs:5:5: delete ! in g", "file": "src/a.rs", "line": 5, "runtime_outcome": "caught"}}]),
+            json!([]),
+            json!([
+                {"mutant_id": "src/a.rs:7:5: replace f -> bool with true", "file": "src/a.rs", "line": 7,
+                 "runtime_outcome": "missed", "unmatched_reason": "no_containing_seam"},
+                {"mutant_id": "src/a.rs:9:5: replace * with + in h", "file": "src/a.rs", "line": 9,
+                 "runtime_outcome": "caught", "unmatched_reason": "no_containing_seam"}
+            ]),
+        );
+        let exposure = json!({"seams": [{"seam_id": "s1", "expression": "i > 0"}]});
+        let genres = BTreeMap::from([
+            (
+                "src/a.rs:3:9: replace > with < in f".to_string(),
+                "BinaryOperator".to_string(),
+            ),
+            (
+                "src/a.rs:5:5: delete ! in g".to_string(),
+                "UnaryOperator".to_string(),
+            ),
+            (
+                "src/a.rs:7:5: replace f -> bool with true".to_string(),
+                "FnValue".to_string(),
+            ),
+        ]);
+        let records = classify_records(&calibration, &exposure, &genres)?;
+        let genre_of = |needle: &str| {
+            records
+                .iter()
+                .find(|record| record.mutant.contains(needle))
+                .map(|record| record.genre.as_str())
+        };
+        assert_eq!(genre_of("replace > with <"), Some("BinaryOperator"));
+        assert_eq!(genre_of("delete ! in g"), Some("UnaryOperator"));
+        assert_eq!(genre_of("replace f -> bool"), Some("FnValue"));
+        // Absent from mutants.json: retained as empty, normalized only at render.
+        assert_eq!(genre_of("replace * with +"), Some(""));
+        assert_eq!(normalized_genre(""), "unknown_genre");
+        let report = build_report(&[repo_run(records)], 5, TEST_ANALYZER);
+        assert_eq!(
+            report["outcomes_by_disposition_and_genre"]["unmatched_no_containing_seam"]["unknown_genre"]
+                ["caught"],
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn genre_cross_tabs_sum_to_totals_and_keep_language_vocabularies_apart() {
+        let mut unknown = span_join_record("strongly_gripped", "caught");
+        unknown.genre = String::new();
+        let rust = repo_run(vec![span_join_record("ungripped", "missed"), unknown]);
+        let mut ts = repo_run(vec![
+            synthetic_record(CANONICAL_PRECISE, "exposed", "caught"),
+            synthetic_record(CANONICAL_PRECISE, "exposed", "missed"),
+        ]);
+        ts.name = "pkg".to_string();
+        ts.language = "typescript".to_string();
+        ts.synthetic = Some(json!({"agreement_method": synthetic_diff::AGREEMENT_METHOD}));
+        ts.pilot = Err("n/a".to_string());
+        let report = build_report(&[rust, ts], 5, TEST_ANALYZER);
+        let total = |table: &Value| sum_outcomes(table, |_, _, _| true);
+        // Top level is the Rust span join only: both cross-tabs sum to it.
+        assert_eq!(
+            total(&report["outcomes_by_disposition_and_genre"]),
+            total(&report["outcomes_by_disposition_and_grip_class"])
+        );
+        assert_eq!(total(&report["outcomes_by_disposition_and_genre"]), 2);
+        assert_eq!(
+            report["outcomes_by_disposition_and_genre"][CANONICAL_PRECISE]["BinaryOperator"]["missed"],
+            1
+        );
+        assert_eq!(
+            report["outcomes_by_grip_class_and_genre"]["strongly_gripped"]["unknown_genre"]["caught"],
+            1
+        );
+        // Per-repo tables carry each repo's own records.
+        assert_eq!(
+            total(&report["repos"][0]["outcomes_by_disposition_and_genre"]),
+            2
+        );
+        assert_eq!(
+            total(&report["repos"][1]["outcomes_by_grip_class_and_genre"]),
+            2
+        );
+        // The synthetic section keeps the TypeScript mutator vocabulary.
+        let section = &report["synthetic_diff_verdict"];
+        assert_eq!(total(&section["outcomes_by_disposition_and_genre"]), 2);
+        assert_eq!(
+            section["outcomes_by_disposition_and_genre"][CANONICAL_PRECISE]["EqualityOperator"]["caught"],
+            1
+        );
+        assert!(
+            section["outcomes_by_disposition_and_genre"][CANONICAL_PRECISE]
+                .get("BinaryOperator")
+                .is_none()
+        );
+        // Per-language merges stay apart.
+        let by_language = &report["genre_outcomes_by_language"];
+        assert_eq!(
+            by_language["rust"]["outcomes_by_disposition_and_genre"][CANONICAL_PRECISE]["BinaryOperator"]
+                ["missed"],
+            1
+        );
+        assert!(
+            by_language["rust"]["outcomes_by_disposition_and_genre"][CANONICAL_PRECISE]
+                .get("EqualityOperator")
+                .is_none()
+        );
+        assert_eq!(
+            by_language["typescript"]["outcomes_by_grip_class_and_genre"]["strongly_gripped"]["EqualityOperator"]
+                ["caught"],
+            1
+        );
+        assert!(
+            by_language["typescript"]["outcomes_by_grip_class_and_genre"]["strongly_gripped"]
+                .get("BinaryOperator")
+                .is_none()
+        );
+        let markdown = spot_check_markdown(&report);
+        assert!(markdown.contains("## Outcomes by disposition and genre"));
+        assert!(markdown.contains("| canonical_precise | BinaryOperator | missed 1 |"));
+        assert!(markdown.contains("## Outcomes by grip class and genre"));
+        assert!(markdown.contains("| strongly_gripped | unknown_genre | caught 1 |"));
+    }
+
+    #[test]
+    fn records_jsonl_carries_the_retained_genre() -> Result<(), String> {
+        let mut unknown = synthetic_record(CANONICAL_PRECISE, "exposed", "caught");
+        unknown.genre = String::new();
+        let run = repo_run(vec![
+            synthetic_record(CANONICAL_PRECISE, "exposed", "caught"),
+            unknown,
+        ]);
+        let text = records_jsonl(&[run]);
+        let lines: Vec<Value> = text
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()
+            .map_err(|err| err.to_string())?;
+        assert_eq!(lines[0]["genre"], "EqualityOperator");
+        assert_eq!(lines[1]["genre"], "unknown_genre");
+        Ok(())
+    }
+
+    #[test]
+    fn rederive_preserves_recorded_genre_and_invents_none_for_old_receipts() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("ripr-rederive-genre-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let path = dir.join("report.json");
+        // A receipt with recorded genre tables keeps them exactly.
+        let report = build_report(
+            &[repo_run(vec![span_join_record("ungripped", "missed")])],
+            5,
+            TEST_ANALYZER,
+        );
+        fs::write(&path, report.to_string()).map_err(|err| err.to_string())?;
+        rederive_summaries(&path, &BTreeSet::new())?;
+        let out: Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        assert_eq!(
+            out["outcomes_by_disposition_and_genre"],
+            report["outcomes_by_disposition_and_genre"]
+        );
+        assert_eq!(
+            out["outcomes_by_grip_class_and_genre"],
+            report["outcomes_by_grip_class_and_genre"]
+        );
+        assert_eq!(
+            out["repos"][0]["outcomes_by_disposition_and_genre"],
+            report["repos"][0]["outcomes_by_disposition_and_genre"]
+        );
+        assert_eq!(
+            out["genre_outcomes_by_language"],
+            report["genre_outcomes_by_language"]
+        );
+        // An old v2 receipt without genre tables gains none.
+        let old = json!({
+            "schema_version": SCHEMA_VERSION,
+            "outcomes_by_disposition_and_grip_class": baseline_outcomes(),
+            "repos": [{"name": "demo"}],
+            "status": "advisory",
+        });
+        fs::write(&path, old.to_string()).map_err(|err| err.to_string())?;
+        rederive_summaries(&path, &BTreeSet::new())?;
+        let out: Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        assert!(out.get("outcomes_by_disposition_and_genre").is_none());
+        assert!(out.get("outcomes_by_grip_class_and_genre").is_none());
+        assert!(out.get("genre_outcomes_by_language").is_none());
+        assert!(
+            out["repos"][0]
+                .get("outcomes_by_disposition_and_genre")
+                .is_none()
+        );
+        assert_eq!(out["recall_of_missed"]["ungripped_missed"], 34);
+        assert_eq!(out["recall_of_missed"]["missed_total"], 322);
+        assert_eq!(out["recall_of_missed"]["flagged_or_unknown_missed"], 189);
+        assert_eq!(out["seam_coverage"]["no_containing_seam"], 843);
+        assert_eq!(out["seam_coverage"]["mutants_total"], 1745);
+        fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_genre_merge_adds_no_empty_language_entry() {
+        // A repo without recorded genre tables must not gain an empty
+        // language entry when another repo in the receipt has them.
+        let report = json!({
+            "repos": [
+                {"language": "rust",
+                 "outcomes_by_disposition_and_genre": {"canonical_precise": {"BinaryOperator": {"caught": 2}}},
+                 "outcomes_by_grip_class_and_genre": {"strongly_gripped": {"BinaryOperator": {"caught": 2}}}},
+                {"language": "typescript"},
+            ],
+        });
+        let by_language = recorded_genre_outcomes_by_language(&report).unwrap_or(json!({}));
+        assert_eq!(
+            by_language["rust"]["outcomes_by_disposition_and_genre"]["canonical_precise"]["BinaryOperator"]
+                ["caught"],
+            2
+        );
+        assert!(by_language.get("typescript").is_none());
+        let none = json!({"repos": [{"language": "typescript"}]});
+        assert!(recorded_genre_outcomes_by_language(&none).is_none());
     }
 }

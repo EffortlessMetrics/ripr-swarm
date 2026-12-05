@@ -283,6 +283,13 @@ the process can still write output:
 | Missing git base | Explain the missing base and show the next safe command or config. |
 | Unreadable `ripr.toml` | Report the config as present but unreadable; do not say built-in defaults apply. |
 
+In ordinary artifact-read mode, preserve the preflight reason and its safe
+setup recovery. Do not offer in-place regeneration of an explicitly supplied
+gap ledger that is malformed or could not be inspected. Advise using a fresh
+output path.
+Git recovery reruns and the missing-artifact later-steps line in terminal
+and saved Markdown use the invoked spelling.
+
 These states may appear in CI summaries and report packets. They must not be
 treated as waived, suppressed, improved, clean, or gate-passing states.
 
@@ -399,6 +406,11 @@ both the first-run and recommended-next-test CI-summary sections. Markdown
 punctuation in this field is displayed as data, even when other surfaces use
 the value as prose. Its JSON value and existing field/failure fallbacks remain
 unchanged. Other legacy CI-summary fields are outside this escaping repair.
+
+The start-here Markdown uses the same delimiter-length rule for producer text
+it presents as inline code in the focused proof intent and repair assertion
+detail. Producer text containing backticks keeps the literal text inside the
+span instead of closing it early (#16331).
 
 ## Outputs
 
@@ -526,9 +538,12 @@ Follow-up implementation should add or update:
   conditions, and "do not do" sections;
 - dogfood receipt checks for detect gap, repair, verify, movement, and
   no-action states;
+- start-here Markdown keeps assertion guidance containing backticks inside a
+  widened inline code span:
+  `crates/ripr/src/output/first_pr.rs::tests::start_here_markdown_keeps_backtick_assertion_inside_code_spans`;
 - a foreign-working-directory replay proving every generated artifact command
   reads and writes the selected root when pasted elsewhere (#3948, #4287):
-  `crates/ripr/tests/generated_review_workflow.rs::generated_first_pr_artifact_commands_run_from_a_foreign_working_directory`;
+  `crates/ripr/tests/generated_review_workflow/main.rs::generated_first_pr_artifact_commands_run_from_a_foreign_working_directory`;
 - a dangling `ripr.toml` symlink is present but unreadable in first-pr
   preflight, not built-in defaults:
   `crates/ripr/src/output/first_pr/preflight.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`;
