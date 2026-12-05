@@ -1,6 +1,7 @@
 //! Early failure of the native Rust gate keeps its full checks and custody.
 const WORKFLOW: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const CURRENT: &str = "Check native queue group before goldens";
+const CURRENT_BEFORE_CLIPPY: &str = "Check native queue group before Clippy";
 const GOLDENS: &str = "Golden and fixture contracts";
 const ALL_FEATURES: &str = "Strict all-features ripr Clippy";
 const WORKSPACE: &str = "Strict workspace Clippy";
@@ -47,10 +48,13 @@ fn ordered(source: &str, names: &[&str]) -> bool {
     names
         .iter()
         .try_fold(0, |previous, name| {
-            let needle = marker(name);
-            let position = source.find(&needle)?;
-            (position >= previous && source.matches(&needle).count() == 1)
-                .then_some(position + needle.len())
+            let header = marker(name);
+            let mut positions = source
+                .lines()
+                .enumerate()
+                .filter_map(|(position, line)| (line == header.trim_end()).then_some(position));
+            let position = positions.next()?;
+            (position >= previous && positions.next().is_none()).then_some(position + 1)
         })
         .is_some()
 }
@@ -66,7 +70,7 @@ fn golden_order_is_valid(source: &str) -> bool {
             GOLDENS,
             "Remove fresh goldens worktree",
             "Retain wildcard calibration producer outputs",
-            "Check native queue group before Clippy",
+            CURRENT_BEFORE_CLIPPY,
             "Record lint memory baseline",
             ALL_FEATURES,
             WORKSPACE,
@@ -91,6 +95,14 @@ fn runs_command(step: &str, expected: &str) -> bool {
     }
 }
 
+// These five steps are unconditional and fail-closed in the supported lane.
+// Do not let a required command survive merely as a disabled step.
+fn is_required_step(step: &str) -> bool {
+    step.lines()
+        .filter_map(|line| line.strip_prefix("        "))
+        .all(|line| !line.starts_with("if:") && !line.starts_with("continue-on-error:"))
+}
+
 fn required_proof_is_retained(source: &str) -> bool {
     let steps = gate_steps(source);
     [
@@ -99,9 +111,16 @@ fn required_proof_is_retained(source: &str) -> bool {
         (WORKSPACE, "cargo clippy --workspace --all-targets -- -D warnings"),
     ]
     .into_iter()
-    .all(|(name, command)| runs_command(step_contents(steps, name), command))
+    .all(|(name, command)| {
+        let step = step_contents(steps, name);
+        is_required_step(step) && runs_command(step, command)
+    })
+        && [CURRENT, CURRENT_BEFORE_CLIPPY].into_iter().all(|name| {
+            let step = step_contents(steps, name);
+            is_required_step(step)
+                && has_step_property(step, "uses: ./.github/actions/queue-group-current")
+        })
         && [
-            (CURRENT, "uses: ./.github/actions/queue-group-current"),
             ("Remove fresh goldens worktree", "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
             ("Retain wildcard calibration producer outputs", "if: always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
         ]
@@ -204,4 +223,30 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
         &format!("        run: |\n          # lint unchanged\n          {lint}"),
     );
     assert!(required_proof_is_retained(&block));
+
+    // Matching the ordering by substrings let a commented post-goldens
+    // currentness guard count as an executing step.
+
+    let exact = format!(
+        "{}        uses: ./.github/actions/queue-group-current",
+        marker(CURRENT_BEFORE_CLIPPY)
+    );
+    assert_eq!(WORKFLOW.matches(&exact).count(), 1);
+    let commented = WORKFLOW.replace(
+        &exact,
+        "      #      - name: Check native queue group before Clippy\n        # uses: ./.github/actions/queue-group-current",
+    );
+    assert!(!golden_order_is_valid(&commented));
+    assert!(!required_proof_is_retained(&commented));
+    let no_action = WORKFLOW.replace(
+        &exact,
+        &format!("{}        run: true", marker(CURRENT_BEFORE_CLIPPY)),
+    );
+    assert!(golden_order_is_valid(&no_action));
+    assert!(!required_proof_is_retained(&no_action));
+    for weakening in ["if: ${{ false }}", "continue-on-error: true"] {
+        let disabled = WORKFLOW.replace(&exact, &format!("{exact}\n        {weakening}"));
+        assert!(golden_order_is_valid(&disabled));
+        assert!(!required_proof_is_retained(&disabled));
+    }
 }
