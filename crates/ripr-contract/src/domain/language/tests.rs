@@ -453,53 +453,12 @@ fn static_limit_kind_wire_strings_are_stable() {
 
 #[test]
 fn static_limit_kind_describe_is_present_and_distinct() {
-    let kinds = [
-        StaticLimitKind::DynamicDispatch,
-        StaticLimitKind::Metaprogramming,
-        StaticLimitKind::MissingImportGraph,
-        StaticLimitKind::DecoratorIndirection,
-        StaticLimitKind::MockedModule,
-        StaticLimitKind::OpaqueCustomAssertionHelper,
-        StaticLimitKind::PropertyBasedTest,
-        StaticLimitKind::UnresolvedPytestFixture,
-        StaticLimitKind::UnsupportedSyntax,
-        StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
-        StaticLimitKind::RustTransitiveReachUnresolved,
-        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-        StaticLimitKind::RustTraitDispatchUnresolved,
-        StaticLimitKind::RustMacroReachUnresolved,
-        StaticLimitKind::RustMacroWrappedTestCallUnresolved,
-        StaticLimitKind::RustMacroWrappedAssertionUnresolved,
-        StaticLimitKind::RustValuePropagationUnresolved,
-        StaticLimitKind::RustFieldMatchSelectorUnresolved,
-        StaticLimitKind::RustSubprocessBinaryReachUnresolved,
-        StaticLimitKind::WrapperErrorBindingUnresolved,
-        StaticLimitKind::PythonTransitiveReachUnresolved,
-        StaticLimitKind::RustAssertionContextUnresolved,
-        StaticLimitKind::RustLogCaptureUnresolved,
-        StaticLimitKind::RustPanicOutcomeUnresolved,
-        StaticLimitKind::RustDebugAssertionProfileUnresolved,
-        StaticLimitKind::RustCallFactBudget,
-        StaticLimitKind::RustFrameworkOracleUnresolved,
-        StaticLimitKind::RustPinnedShapeUnresolved,
-        StaticLimitKind::RustImplicitCallUnresolved,
-        StaticLimitKind::RustIndirectOwnerCallUnresolved,
-        StaticLimitKind::RustCallerLoopSelectorUnresolved,
-        StaticLimitKind::ProofHarnessNotEvaluated,
-        StaticLimitKind::RustInherentReceiverUnestablished,
-        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
-        StaticLimitKind::TypescriptWorkspaceReadLimited,
-        StaticLimitKind::RustFutureNeverPolled,
-        StaticLimitKind::ActivationBoundaryInputUnresolved,
-        StaticLimitKind::RustGatedDoctestUnread,
-        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
-    ];
     // Every variant has a non-empty, distinct explanation. Conservative
     // static-language vocabulary is enforced repo-wide by
     // `cargo xtask check-static-language` (which scans this prose too), so it
     // is not re-checked here with literal forbidden terms.
     let mut seen = std::collections::HashSet::new();
-    for kind in kinds {
+    for kind in StaticLimitKind::ALL {
         let described = kind.describe();
         assert!(described.len() > 20, "describe too short for {kind:?}");
         assert!(

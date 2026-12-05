@@ -1609,6 +1609,25 @@ fn validation_rejects_unregistered_static_limit_kind() {
 }
 
 #[test]
+fn static_limit_validation_accepts_go_wire_values_and_rejects_aliases() {
+    let mut artifact = json!({"records": [{}]});
+    for kind in StaticLimitKind::ALL {
+        let token = kind.as_str();
+        if token.starts_with("go_") {
+            artifact["records"][0]["static_limit_kind"] = json!(token);
+            assert_eq!(validate_static_limits(&artifact), Ok(()), "{token}");
+        }
+    }
+    artifact["records"][0]["static_limit_kind"] = json!("go_test_main_gate");
+    assert_eq!(
+        validate_static_limits(&artifact),
+        Err(GapArtifactRejection::UnsupportedStaticLimitKind(
+            "go_test_main_gate".into()
+        ))
+    );
+}
+
+#[test]
 fn validation_accepts_rust_integration_public_api_static_limit_kind() -> Result<(), String> {
     let mut artifact = preview_gap_ledger();
     artifact["records"][0]["language"] = json!("rust");

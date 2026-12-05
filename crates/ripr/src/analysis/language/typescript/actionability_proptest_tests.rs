@@ -56,116 +56,6 @@ fn config() -> Config {
     }
 }
 
-/// Every `StaticLimitKind`. `ripr_contract`'s own `ALL` list is
-/// `#[cfg(test)]` in that crate and not visible here, so this copy is kept in
-/// step by the exhaustive match in `static_limit_kind_ordinal`: a new variant
-/// fails to compile there, and a variant added to the match but not to this
-/// array fails `static_limit_kind_list_is_complete_and_ordered`.
-const STATIC_LIMIT_KINDS: [StaticLimitKind; 39] = [
-    StaticLimitKind::DynamicDispatch,
-    StaticLimitKind::Metaprogramming,
-    StaticLimitKind::MissingImportGraph,
-    StaticLimitKind::DecoratorIndirection,
-    StaticLimitKind::MockedModule,
-    StaticLimitKind::OpaqueCustomAssertionHelper,
-    StaticLimitKind::PropertyBasedTest,
-    StaticLimitKind::UnresolvedPytestFixture,
-    StaticLimitKind::UnsupportedSyntax,
-    StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
-    StaticLimitKind::RustTransitiveReachUnresolved,
-    StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-    StaticLimitKind::RustTraitDispatchUnresolved,
-    StaticLimitKind::RustMacroReachUnresolved,
-    StaticLimitKind::RustMacroWrappedTestCallUnresolved,
-    StaticLimitKind::RustMacroWrappedAssertionUnresolved,
-    StaticLimitKind::RustValuePropagationUnresolved,
-    StaticLimitKind::RustFieldMatchSelectorUnresolved,
-    StaticLimitKind::RustSubprocessBinaryReachUnresolved,
-    StaticLimitKind::WrapperErrorBindingUnresolved,
-    StaticLimitKind::PythonTransitiveReachUnresolved,
-    StaticLimitKind::RustAssertionContextUnresolved,
-    StaticLimitKind::RustLogCaptureUnresolved,
-    StaticLimitKind::RustPanicOutcomeUnresolved,
-    StaticLimitKind::RustDebugAssertionProfileUnresolved,
-    StaticLimitKind::RustCallFactBudget,
-    StaticLimitKind::RustFrameworkOracleUnresolved,
-    StaticLimitKind::RustPinnedShapeUnresolved,
-    StaticLimitKind::RustImplicitCallUnresolved,
-    StaticLimitKind::RustIndirectOwnerCallUnresolved,
-    StaticLimitKind::RustCallerLoopSelectorUnresolved,
-    StaticLimitKind::ProofHarnessNotEvaluated,
-    StaticLimitKind::RustInherentReceiverUnestablished,
-    StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
-    StaticLimitKind::TypescriptWorkspaceReadLimited,
-    StaticLimitKind::RustFutureNeverPolled,
-    StaticLimitKind::ActivationBoundaryInputUnresolved,
-    StaticLimitKind::RustGatedDoctestUnread,
-    StaticLimitKind::RustUnownedLiteralReaderUnresolved,
-];
-
-fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
-    match kind {
-        StaticLimitKind::DynamicDispatch => 0,
-        StaticLimitKind::Metaprogramming => 1,
-        StaticLimitKind::MissingImportGraph => 2,
-        StaticLimitKind::DecoratorIndirection => 3,
-        StaticLimitKind::MockedModule => 4,
-        StaticLimitKind::OpaqueCustomAssertionHelper => 5,
-        StaticLimitKind::PropertyBasedTest => 6,
-        StaticLimitKind::UnresolvedPytestFixture => 7,
-        StaticLimitKind::UnsupportedSyntax => 8,
-        StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => 9,
-        StaticLimitKind::RustTransitiveReachUnresolved => 10,
-        StaticLimitKind::RustIntegrationPublicApiPathUnresolved => 11,
-        StaticLimitKind::RustTraitDispatchUnresolved => 12,
-        StaticLimitKind::RustMacroReachUnresolved => 13,
-        StaticLimitKind::RustMacroWrappedTestCallUnresolved => 14,
-        StaticLimitKind::RustMacroWrappedAssertionUnresolved => 15,
-        StaticLimitKind::RustValuePropagationUnresolved => 16,
-        StaticLimitKind::RustFieldMatchSelectorUnresolved => 17,
-        StaticLimitKind::RustSubprocessBinaryReachUnresolved => 18,
-        StaticLimitKind::WrapperErrorBindingUnresolved => 19,
-        StaticLimitKind::PythonTransitiveReachUnresolved => 20,
-        StaticLimitKind::RustAssertionContextUnresolved => 21,
-        StaticLimitKind::RustLogCaptureUnresolved => 22,
-        StaticLimitKind::RustPanicOutcomeUnresolved => 23,
-        StaticLimitKind::RustDebugAssertionProfileUnresolved => 24,
-        StaticLimitKind::RustCallFactBudget => 25,
-        StaticLimitKind::RustFrameworkOracleUnresolved => 26,
-        StaticLimitKind::RustPinnedShapeUnresolved => 27,
-        StaticLimitKind::RustImplicitCallUnresolved => 28,
-        StaticLimitKind::RustIndirectOwnerCallUnresolved => 29,
-        StaticLimitKind::RustCallerLoopSelectorUnresolved => 30,
-        StaticLimitKind::ProofHarnessNotEvaluated => 31,
-        StaticLimitKind::RustInherentReceiverUnestablished => 32,
-        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 33,
-        StaticLimitKind::TypescriptWorkspaceReadLimited => 34,
-        StaticLimitKind::RustFutureNeverPolled => 35,
-        StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
-        StaticLimitKind::RustGatedDoctestUnread => 37,
-        StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
-    }
-}
-
-/// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
-/// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 38;
-
-#[test]
-fn static_limit_kind_list_is_complete_and_ordered() {
-    for (index, kind) in STATIC_LIMIT_KINDS.iter().enumerate() {
-        assert_eq!(static_limit_kind_ordinal(*kind), index, "{kind:?}");
-    }
-    // Every ordinal is distinct and in 0..len by the loop above; the length
-    // must also cover the largest ordinal, so a kind given a new ordinal in
-    // the match but missing from the array fails here.
-    assert_eq!(STATIC_LIMIT_KINDS.len(), MAX_STATIC_LIMIT_KIND_ORDINAL + 1);
-    assert_eq!(
-        static_limit_kind_ordinal(StaticLimitKind::RustUnownedLiteralReaderUnresolved),
-        MAX_STATIC_LIMIT_KIND_ORDINAL
-    );
-}
-
 #[derive(Clone, Debug)]
 struct Input {
     class: ExposureClass,
@@ -210,7 +100,7 @@ fn discriminator() -> impl Strategy<Value = MissingDiscriminatorFact> {
 
 fn static_limit() -> impl Strategy<Value = TypeScriptStaticLimit> {
     (
-        prop::sample::select(STATIC_LIMIT_KINDS.to_vec()),
+        prop::sample::select(&StaticLimitKind::ALL),
         prop_oneof![
             Just(String::new()),
             "[ -~]{0,24}",

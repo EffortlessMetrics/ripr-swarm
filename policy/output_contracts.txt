@@ -132,6 +132,17 @@ static_limit_kind|rust_unowned_literal_reader_unresolved|Typed static limitation
 static_limit_kind|cross_language_oracle_visibility_unresolved|Typed static limitation value.
 static_limit_kind|decorator_indirection|Typed static limitation value.
 static_limit_kind|dynamic_dispatch|Typed static limitation value.
+static_limit_kind|go_assembly_or_linkname|Typed static limitation value.
+static_limit_kind|go_build_context_unresolved|Typed static limitation value.
+static_limit_kind|go_cgo_boundary|Typed static limitation value.
+static_limit_kind|go_concurrency_observer|Typed static limitation value.
+static_limit_kind|go_dynamic_table_or_subtest|Typed static limitation value.
+static_limit_kind|go_excluded_by_context|Typed static limitation value.
+static_limit_kind|go_function_value|Typed static limitation value.
+static_limit_kind|go_interface_dispatch|Typed static limitation value.
+static_limit_kind|go_module_graph_unresolved|Typed static limitation value.
+static_limit_kind|go_testmain_gate|Typed static limitation value.
+static_limit_kind|go_transitive_helper_unresolved|Typed static limitation value.
 static_limit_kind|metaprogramming|Typed static limitation value.
 static_limit_kind|missing_import_graph|Typed static limitation value.
 static_limit_kind|mocked_module|Typed static limitation value.

@@ -3792,39 +3792,8 @@ JSON fields:
   owner. Values are `function`, `method`, `class_method`, `arrow_function`,
   `component`, or `module_function`.
 - `static_limit_kind` is an additive optional per-finding static limitation
-  discriminator. It is omitted when no structured static limit is known. Values
-  are `dynamic_dispatch`, `metaprogramming`, `missing_import_graph`,
-  `decorator_indirection`, `mocked_module`,
-  `opaque_custom_assertion_helper`, `property_based_test`,
-  `unresolved_pytest_fixture`, `unsupported_syntax`,
-  `cross_language_oracle_visibility_unresolved`,
-  `rust_transitive_reach_unresolved`,
-  `rust_integration_public_api_path_unresolved`, or
-  `rust_macro_reach_unresolved`, or
-  `rust_macro_wrapped_test_call_unresolved`, or
-  `rust_macro_wrapped_assertion_unresolved`, or
-  `rust_value_propagation_unresolved`, or
-  `rust_field_match_selector_unresolved`, or
-  `wrapper_error_binding_unresolved`, or
-  `python_transitive_reach_unresolved`, or
-  `rust_assertion_context_unresolved`, or
-  `rust_log_capture_unresolved`, or
-  `rust_panic_outcome_unresolved`, or
-  `rust_debug_assertion_profile_unresolved`, or
-  `rust_call_fact_budget`, or
-  `rust_framework_oracle_unresolved`, or
-  `rust_implicit_call_unresolved`, or
-  `rust_caller_loop_selector_unresolved`, or
-  `rust_pinned_shape_unresolved`, or
-  `rust_indirect_owner_call_unresolved`, or
-  `proof_harness_not_evaluated`, or
-  `rust_inherent_receiver_unestablished`, or
-  `typescript_workspace_discovery_truncated`, or
-  `typescript_workspace_read_limited`, or
-  `rust_future_never_polled`, or
-  `activation_boundary_input_unresolved`, or
-  `rust_gated_doctest_unread`, or
-  `rust_unowned_literal_reader_unresolved`.
+  discriminator. It is omitted when no structured static limit is known. The
+  closed wire vocabulary is listed in [Enums](#enums).
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4713,6 +4682,17 @@ written by earlier versions, retain the summary-based classification.
 - `activation_boundary_input_unresolved` -- (RIPR-SPEC-0068, additive, #14951) A changed Rust predicate boundary compares an operand that binds to no owner argument ripr can read from a test call (local, computed such as `cents % 100 > 49`, iterator-derived or closure-derived). The repo seam's activate-stage summary leads with this token and the evidence record's static-limitation `category` is read from it, with the sub-case in `repair_route`. A `check` finding carries it only when its owner is `no_static_path` with reach `no`, the reach summary ends with `(unreferenced in workspace)`, at least one test is related, and the shared decision finds the boundary input unresolved; the class, stages and related tests are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
+- `go_build_context_unresolved` — A constrained Go file has no configured build context, so ripr cannot determine whether the file participates.
+- `go_module_graph_unresolved` — The Go module or workspace graph is incomplete, so ripr cannot establish the package identity or dependency edge.
+- `go_interface_dispatch` — The call uses a Go interface method, and ripr cannot establish which concrete implementation it invokes.
+- `go_function_value` — The call uses a Go function or method value, and ripr cannot establish which function body it invokes.
+- `go_cgo_boundary` — The Go source refers to C through cgo, and ripr cannot trace behavior across that boundary.
+- `go_assembly_or_linkname` — The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked implementation.
+- `go_concurrency_observer` — The observation depends on a goroutine or channel, and ripr cannot trace the changed value to the observer.
+- `go_dynamic_table_or_subtest` — The Go table row or subtest cannot be identified statically, so ripr cannot establish which case is selected.
+- `go_testmain_gate` — The package defines `TestMain`, and ripr cannot establish whether control reaches `m.Run`.
+- `go_excluded_by_context` — The configured build context excludes the changed Go file, so ripr cannot analyze its behavior in that context.
+- `go_transitive_helper_unresolved` — The Go call chain exceeds the helper depth limit, so ripr cannot establish whether it reaches the changed owner.
 
 Reserved `flow_sink` values:
 

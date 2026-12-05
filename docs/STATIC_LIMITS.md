@@ -58,6 +58,17 @@ rust_future_never_polled
 activation_boundary_input_unresolved
 rust_gated_doctest_unread
 rust_unowned_literal_reader_unresolved
+go_build_context_unresolved
+go_module_graph_unresolved
+go_interface_dispatch
+go_function_value
+go_cgo_boundary
+go_assembly_or_linkname
+go_concurrency_observer
+go_dynamic_table_or_subtest
+go_testmain_gate
+go_excluded_by_context
+go_transitive_helper_unresolved
 ```
 
 When `static_limit_kind` is absent but stable static-limit text is present,
@@ -107,6 +118,17 @@ action.
 | `activation_boundary_input_unresolved` | A changed Rust predicate boundary compares an operand that binds to no owner argument ripr can read from a test call: local, computed (`cents % 100 > 49`), iterator-derived or closure-derived. The repo seam's activate stage names it and PR guidance withholds the seam as `static_limitation` (#13892). On a `ripr check` finding it is attached only when the producer established that nothing in the workspace names the owner (`(unreferenced in workspace)`) and a test is related to it, so the finding stays `no_static_path` but is a named limit, not an agent `gaps=` row (#14951). The sub-case is the evidence record's repair route, not a separate kind. | Add a test that calls the owner with inputs on each side of the boundary and asserts on its exact result; ripr does not name those inputs because it cannot map the computed operand to them. A boundary whose operand is an owner parameter or a same-file constant keeps today's reading. |
 | `rust_gated_doctest_unread` | A changed Rust function is compiled only under a cfg ripr cannot evaluate (its own or an enclosing `#[cfg(..)]`, such as anyhow's build-script `error_generic_member_access`), no indexed test is seen calling it, and a runnable fenced doc example in the same doctested library is kept out of the doctest admission by a gate on the same custom cfg name: a `#[cfg_attr(.., doc = "..")]` inside the fence (`#[cfg_attr(not(error_generic_member_access), doc = "..")]`) or an item `#[cfg(..)]` that requires the name on. Only custom names count, and the owner's gate must require the name on (every combinator above it a conjunction once negations are pushed inward, under an even number of `not(..)`); a doc-text `cfg_attr` counts only when the example runs just with the name on, and an example in a `#[cfg(test)]` module never counts; `feature`/target pairs and built-in names such as `unix` never match. The `reachable_unrevealed` gap is withheld as `static_unknown` (RIPR-SPEC-0240, #14935). A gate on an enclosing `mod` or `impl` of the example is not collected. | Check the doc examples and tests that run with that cfg on (a nightly-only example, say) for an assertion on the changed behavior; add a test only if none asserts on it. |
 | `rust_unowned_literal_reader_unresolved` | A changed Rust line differs from its base side only inside string literals, sits outside every indexed function (a row of a `static` help table, a `const` array), and every related test is related only by sharing its file or a name token. RIPR does not follow the text to the code that reads it, so a test that compares it (a golden file, rendered help output) is not seen. A `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` is withheld as `static_unknown` (RIPR-SPEC-0240, #13843); nothing is credited. | Check whether a test compares the changed text; add one only if none does. A test whose assertion quotes the changed literal whole is related by `assertion_target_affinity` and keeps its own reading, as does a line whose code outside the literal changed. |
+| `go_build_context_unresolved` | A constrained Go file has no configured build context, so ripr cannot determine whether the file participates. | Check the file's build tags and filename against the intended build context. |
+| `go_module_graph_unresolved` | The Go module or workspace graph is incomplete, so ripr cannot establish the package identity or dependency edge. | Check the applicable `go.mod`, `go.work` and local replacement paths. |
+| `go_interface_dispatch` | The call uses a Go interface method, and ripr cannot establish which concrete implementation it invokes. | Check which concrete receiver is assigned to the interface at this call. |
+| `go_function_value` | The call uses a Go function or method value, and ripr cannot establish which function body it invokes. | Check the assignment of the function or bound method at the call site. |
+| `go_cgo_boundary` | The Go source refers to C through cgo, and ripr cannot trace behavior across that boundary. | Check the C declaration and implementation used by the Go caller. |
+| `go_assembly_or_linkname` | The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked implementation. | Check the assembly symbol or the target named by the linkname directive. |
+| `go_concurrency_observer` | The observation depends on a goroutine or channel, and ripr cannot trace the changed value to the observer. | Check the goroutine and channel operations between the changed value and its observer. |
+| `go_dynamic_table_or_subtest` | The Go table row or subtest cannot be identified statically, so ripr cannot establish which case is selected. | Check the row inputs and the name passed to `t.Run` for the case in question. |
+| `go_testmain_gate` | The package defines `TestMain`, and ripr cannot establish whether control reaches `m.Run`. | Check which paths through the package's `TestMain` call `m.Run`. |
+| `go_excluded_by_context` | The configured build context excludes the changed Go file, so ripr cannot analyze its behavior in that context. | Check which GOOS, GOARCH and build tags select the changed file. |
+| `go_transitive_helper_unresolved` | The Go call chain exceeds the helper depth limit, so ripr cannot establish whether it reaches the changed owner. | Check the remaining calls after the last helper that ripr could trace. |
 
 ## Seam Readings: `opaque` and `activation_unknown`
 

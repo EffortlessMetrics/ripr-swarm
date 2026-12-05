@@ -59,50 +59,6 @@ pub(crate) const KNOWN_CLASSIFICATIONS: [&str; 7] = [
 const KNOWN_ORACLE_ALIGNMENTS: [&str; 3] = ["changed_sink_token", "orthogonal", "unknown"];
 pub(crate) const KNOWN_LIMITATION_QUALITIES: [&str; 4] =
     ["precise", "imprecise", "wrong_kind", "over_limited"];
-/// The product-contract StaticLimitKind vocabulary, mirrored exactly from
-/// `crates/ripr-contract/src/domain/language.rs` (`StaticLimitKind::as_str`). Do not
-/// invent kinds here; extend the product enum first, then this mirror.
-const KNOWN_STATIC_LIMIT_KINDS: [&str; 39] = [
-    "dynamic_dispatch",
-    "metaprogramming",
-    "missing_import_graph",
-    "decorator_indirection",
-    "mocked_module",
-    "opaque_custom_assertion_helper",
-    "property_based_test",
-    "unresolved_pytest_fixture",
-    "unsupported_syntax",
-    "cross_language_oracle_visibility_unresolved",
-    "rust_transitive_reach_unresolved",
-    "rust_integration_public_api_path_unresolved",
-    "rust_trait_dispatch_unresolved",
-    "rust_macro_reach_unresolved",
-    "rust_macro_wrapped_test_call_unresolved",
-    "rust_macro_wrapped_assertion_unresolved",
-    "rust_value_propagation_unresolved",
-    "rust_subprocess_binary_reach_unresolved",
-    "wrapper_error_binding_unresolved",
-    "python_transitive_reach_unresolved",
-    "rust_assertion_context_unresolved",
-    "rust_log_capture_unresolved",
-    "rust_panic_outcome_unresolved",
-    "rust_call_fact_budget",
-    "rust_framework_oracle_unresolved",
-    "rust_implicit_call_unresolved",
-    "rust_caller_loop_selector_unresolved",
-    "rust_debug_assertion_profile_unresolved",
-    "rust_pinned_shape_unresolved",
-    "rust_indirect_owner_call_unresolved",
-    "proof_harness_not_evaluated",
-    "rust_inherent_receiver_unestablished",
-    "rust_field_match_selector_unresolved",
-    "typescript_workspace_discovery_truncated",
-    "typescript_workspace_read_limited",
-    "rust_future_never_polled",
-    "activation_boundary_input_unresolved",
-    "rust_gated_doctest_unread",
-    "rust_unowned_literal_reader_unresolved",
-];
 /// Historical sweep renditions are hand-trimmed; a retained anchor line within
 /// this distance of the rendition's changed position is disclosed as a warning.
 const ANCHOR_DRIFT_WARNING: u64 = 1;
@@ -858,7 +814,10 @@ fn validate_direction(item: &PythonJudgedPanelItem, subject: &str, violations: &
         // registered Python static-limit kind.
         let grandfathered_carryover_timeout =
             row_kind(item) == RowKind::Carryover && kind == "timeout";
-        if !KNOWN_STATIC_LIMIT_KINDS.contains(&kind) && !grandfathered_carryover_timeout {
+        let registered = ripr::domain::StaticLimitKind::ALL
+            .iter()
+            .any(|known| known.as_str() == kind);
+        if !registered && !grandfathered_carryover_timeout {
             violations.push(format!(
                 "{subject}.expected_static_limit_kind: unknown static-limit kind `{kind}`; must be a registered StaticLimitKind from the product contract"
             ));
