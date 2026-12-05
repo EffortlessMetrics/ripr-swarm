@@ -38,6 +38,25 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The shared first-commit route (#16959) bound to the doctor's checked
+/// command root: the same physical-root rule as the recommendation lines, so
+/// a root that cannot be spelled exactly gets no runnable command, only the
+/// commit-first half.
+fn doctor_unborn_first_commit_route(root: &Path) -> String {
+    let bound = match root.canonicalize() {
+        Ok(resolved) => doctor_command_root_display(root, &resolved),
+        Err(_) => absolute_doctor_root_display(root),
+    };
+    match bound {
+        Ok(bound) => crate::domain::unborn_first_commit_route(
+            &crate::domain::unborn_first_commit_check_command(
+                &crate::agent::loop_commands::shell_arg(&bound),
+            ),
+        ),
+        Err(_) => "commit once first".to_string(),
+    }
+}
+
 /// The closing line of a failing `ripr doctor` run.
 ///
 /// It used to end `run `ripr doctor --help` for usage`. Help is not the
@@ -419,26 +438,36 @@ impl DoctorFirstCommand {
                     Ok(resolved) => doctor_command_root_display(root, &resolved),
                     Err(_) => absolute_doctor_root_display(root),
                 };
+                let bound_arg = bound.clone().ok();
                 let bash = bound.and_then(|bound| {
                     let bash = crate::domain::whole_repo_pilot_command(&shell_arg(&bound));
                     require_single_line_command(&bash).map(|()| bash)
                 });
                 match bash {
                     Ok(bash) => {
+                        // #16959: the first-commit route is the one shared
+                        // with `ripr check` and `ripr pilot`.
+                        let check = crate::domain::unborn_first_commit_check_command(
+                            &shell_arg(bound_arg.as_deref().unwrap_or(".")),
+                        );
+                        let route = crate::domain::unborn_first_commit_route(&check);
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; commit once first (then \
-                             `ripr check` analyzes your branch and uncommitted edits), \
-                             or explore the repository without Git history: `{bash}`"
+                             so `ripr check` has no base to diff; {route}; or, without Git \
+                             history, explore the repository: `{bash}`"
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
                         {
+                            let ps_check = match crate::output::markdown::powershell_form(&check) {
+                                crate::output::markdown::PowershellForm::Translated(ps) => ps,
+                                _ => check.clone(),
+                            };
+                            let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; commit \
-                                 once first (then `ripr check` analyzes \
-                                 uncommitted edits), or explore the repository without Git history: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
+                                 Git history, explore the repository: `{powershell}`"
                             ));
                         }
                         lines
@@ -2051,10 +2080,63 @@ fn path_under_root(root: &Path, path: &Path) -> PathBuf {
         .unwrap_or(path)
 }
 
-fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
+/// The located manifest's path, whichever way doctor found it.
+fn cargo_toml_manifest(found: &CargoTomlFound) -> &Path {
+    match found {
+        CargoTomlFound::AtSelectedRoot(manifest)
+        | CargoTomlFound::Ancestor { manifest, .. }
+        | CargoTomlFound::Nested { manifest, .. } => manifest,
+    }
+}
+
+/// Fail evidence for a located Cargo.toml that cannot be read or is not valid
+/// TOML (#17036), or `None` when it parses. Reads through the same bounded
+/// metadata reader as the workspace probe.
+fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<String> {
+    let manifest = cargo_toml_manifest(found);
+    // The same "found at ... via ... root" wording the passing check uses.
+    let found_at = cargo_toml_evidence(root, found);
+    let contents = match crate::bounded_input::read_metadata_toml(manifest) {
+        Ok(contents) => contents,
+        Err(error) => {
+            return Some(format!(
+                "{found_at} but it could not be read: {error}; make it a readable UTF-8 file (check permissions, encoding and size), then run `ripr doctor` again"
+            ));
+        }
+    };
+    let error = toml::from_str::<toml::Value>(&contents).err()?;
+    let cause = error.message().trim().replace('\n', " ");
+    let line = error.span().map(|span| {
+        contents
+            .bytes()
+            .take(span.start)
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
+    });
+    // Bound to the located manifest: from the selected root, a bare
+    // `cargo metadata` does not look down into a nested manifest. The path is
+    // made absolute like every other printed command root, so it still names
+    // this manifest when pasted from another directory.
+    let metadata = format!(
+        "cargo metadata --no-deps --manifest-path {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &manifest.to_string_lossy()
+        ))
+    );
+    let (location, target) = match line {
+        Some(line) => (format!(" (line {line})"), "at that line"),
+        None => (String::new(), "in that file"),
+    };
+    Some(format!(
+        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `{metadata}` for Cargo's own error), then run `ripr doctor` again"
+    ))
+}
+
+fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     match found {
         CargoTomlFound::AtSelectedRoot(manifest) => {
-            format!("Cargo.toml found at {}", human_path(&manifest))
+            format!("Cargo.toml found at {}", human_path(manifest))
         }
         CargoTomlFound::Ancestor {
             manifest,
@@ -2064,11 +2146,11 @@ fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
             manifest,
             workspace,
         } => {
-            let kind = if workspace { "workspace" } else { "package" };
+            let kind = if *workspace { "workspace" } else { "package" };
             let project = manifest.parent().unwrap_or(root);
             format!(
                 "Cargo.toml found at {} via {kind} root {}",
-                human_path(&path_under_root(root, &manifest)),
+                human_path(&path_under_root(root, manifest)),
                 human_path(&path_under_root(root, project))
             )
         }
@@ -2113,11 +2195,17 @@ fn evaluate_doctor_core_with_probe_for_profile(
         // fail only `root_directory` and skip here like the tool checks.
         report.add_skipped_check("cargo_toml", format!("Cargo.toml check skipped: {reason}"));
     } else if let Some(found) = located {
-        report.add_check(
-            "cargo_toml",
-            DoctorStatus::Pass,
-            Some(cargo_toml_evidence(root, found)),
-        );
+        // #17036: finding the file is not enough. `check`, `pilot` and
+        // `repair` all stop on a manifest that does not parse, so doctor must
+        // not report it as a passing setup.
+        match cargo_toml_parse_failure(root, &found) {
+            Some(evidence) => report.add_check("cargo_toml", DoctorStatus::Fail, Some(evidence)),
+            None => report.add_check(
+                "cargo_toml",
+                DoctorStatus::Pass,
+                Some(cargo_toml_evidence(root, &found)),
+            ),
+        }
     } else {
         report.add_check(
             "cargo_toml",
@@ -2147,10 +2235,11 @@ fn evaluate_doctor_core_with_probe_for_profile(
                 match crate::analysis::probe_head_ref_state(root, Some(DOCTOR_TOOL_TIMEOUT)) {
                     crate::analysis::HeadRefState::Unborn => report.add_advisory_check(
                         "git_head",
-                        "this repository has no commits yet (unborn HEAD); `ripr check` has \
-                         no base to diff — commit once first, then analyze uncommitted edits \
-                         with `ripr check`"
-                            .to_string(),
+                        format!(
+                            "this repository has no commits yet (unborn HEAD); `ripr check` has \
+                             no base to diff — {}",
+                            doctor_unborn_first_commit_route(root)
+                        ),
                     ),
                     crate::analysis::HeadRefState::Unreadable(message) => {
                         report.add_check("git_head", DoctorStatus::Fail, Some(message));

@@ -1,4 +1,7 @@
-use super::{binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure};
+use super::{
+    binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
+    deletion_only_scope_sentence,
+};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -27,6 +30,37 @@ fn a_deletion_only_diff_keeps_its_wording_and_names_the_files() -> Result<(), St
     );
     assert_eq!(deleted_files_disclosure(&[], false), None);
     assert_eq!(deleted_files_disclosure(&[], true), None);
+    Ok(())
+}
+
+/// #16977: the MCP empty-scope cause for a deletion-only diff names the
+/// base it was analyzed against and the same deletion fact the stderr line
+/// carries, and says a different base does not help.
+#[test]
+fn a_deletion_only_scope_sentence_names_the_base_and_the_deleted_files() -> Result<(), String> {
+    let named = deletion_only_scope_sentence(Some("main"), &["calc.py".to_string()])
+        .ok_or_else(|| "a deleted file must produce a cause".to_string())?;
+    assert_eq!(
+        named,
+        "the committed diff against requested base `main` only deleted files: diff deleted 1 \
+             file(s) (calc.py); deletion-only diffs produce no probes (deleted behavior has no \
+             new-side code to analyze), so a different base does not make them analyzable. This \
+             is not an all-clear for the deleted behavior or the tests it held"
+    );
+    let stderr = deleted_files_disclosure(&[PathBuf::from("calc.py")], false)
+        .ok_or_else(|| "a deleted file must produce a disclosure".to_string())?;
+    let fact = stderr
+        .strip_prefix("ripr: ")
+        .and_then(|rest| rest.strip_suffix('.'))
+        .ok_or_else(|| format!("stderr shape changed: {stderr}"))?;
+    assert!(named.contains(fact), "{named} / {fact}");
+    let default = deletion_only_scope_sentence(None, &["calc.py".to_string()])
+        .ok_or_else(|| "a deleted file must produce a cause".to_string())?;
+    assert!(
+        default.starts_with("the committed diff against the default base only deleted files"),
+        "{default}"
+    );
+    assert_eq!(deletion_only_scope_sentence(Some("main"), &[]), None);
     Ok(())
 }
 

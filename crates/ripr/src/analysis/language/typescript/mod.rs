@@ -90,6 +90,7 @@ mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
 mod discovery;
+mod dropped_operand_guard;
 mod dropped_term_guard;
 mod enum_member_guard;
 mod error_payload_guard;
@@ -221,6 +222,8 @@ mod boolean_pin_guard;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
+mod issue16244_masker_tests;
+#[cfg(test)]
 #[path = "tests/issue7483_masker_tests.rs"]
 mod issue7483_masker_tests;
 #[cfg(test)]
@@ -230,6 +233,7 @@ mod issue7813_alias_member_tests;
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
 mod rethrow_wrapper;
+mod returned_value_witness;
 #[cfg(test)]
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
@@ -273,6 +277,7 @@ pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
 pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
+pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
@@ -295,6 +300,7 @@ pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
 pub(crate) use returned_state_guard::*;
+pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
 pub(crate) use row_miss::*;
 pub(crate) use spread_override_guard::*;
@@ -808,6 +814,7 @@ impl TypeScriptAdapter {
         // Export facts of every cleanly parsed non-test file, kept for the
         // re-export index: the facts cache clears itself at its entry bound,
         // which a large workspace exceeds within this loop.
+        let mut plain_require_locals = std::collections::HashMap::new();
         let mut export_facts_by_file: std::collections::HashMap<PathBuf, ModuleExportFacts> =
             std::collections::HashMap::new();
         let mut pending_fact_stores: Vec<PendingFactStore> = Vec::new();
@@ -1098,6 +1105,9 @@ impl TypeScriptAdapter {
                         sites: Vec::new(),
                     });
                 }
+                if let Some(local) = &facts.export_facts.plain_require_local {
+                    plain_require_locals.insert(relative.clone(), local.clone());
+                }
                 all_tests.extend(tests);
             } else {
                 // #10071/#10044: owners came out of the same single parse as
@@ -1157,6 +1167,14 @@ impl TypeScriptAdapter {
             &mut all_tests,
         );
 
+        let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        reexport_index.prune_absent_class_imports(
+            &mut all_tests,
+            &plain_require_locals,
+            &classes,
+            &options.root,
+        );
+
         // A named import of `export * as ns from` reads as the namespace import
         // it binds (RIPR-SPEC-0095).
         reexport_index.rewrite_namespace_reexport_imports(
@@ -1169,7 +1187,7 @@ impl TypeScriptAdapter {
         // direct import of the declaring module (#13592 B3).
         reexport_index.rewrite_class_barrel_imports(
             &mut all_tests,
-            &related_tests::ExportedClasses::from_owners(&all_owners),
+            &classes,
             alias_map_ref,
             Some(&options.root),
         );

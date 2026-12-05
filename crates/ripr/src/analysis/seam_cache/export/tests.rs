@@ -221,10 +221,10 @@ fn snapshot_keeps_current_manifest_references_and_file_facts_without_history() -
             fixture.output.clone(),
         );
         assert!(
-            matches!(copied.load_classified_seams_with_fallback(&fixture.key), CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
+            matches!(copied.load_classified_seams_with_fallback(&fixture.key)?, CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
         );
         assert!(matches!(
-            copied.load_classified_seams_with_fallback(&historical),
+            copied.load_classified_seams_with_fallback(&historical)?,
             CacheLoad::Miss
         ));
     }

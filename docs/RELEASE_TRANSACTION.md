@@ -651,7 +651,7 @@ set -euo pipefail
 # [LOCAL-MUTATING] repo=source release-prep checkout at source join result; metadata only
 git -C "$SOURCE_ROOT" switch -c "release/${VERSION}" "$SOURCE_JOIN_HEAD"
 (cd "$SOURCE_ROOT" && cargo xtask bump-version "$VERSION")
-git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs
+git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs editors/vscode/package.json editors/vscode/package-lock.json packaging/npm/launcher/package.json
 git -C "$SOURCE_ROOT" commit -m "chore(release): bump ${VERSION} metadata"
 git -C "$SOURCE_ROOT" push origin "release/${VERSION}"
 SOURCE_METADATA_PR="$(gh pr create --repo EffortlessMetrics/ripr --head "release/${VERSION}" --base main --title "chore(release): bump ${VERSION} metadata" --body "Release metadata only; expected source join ${SOURCE_JOIN_HEAD}")"

@@ -118,6 +118,7 @@ pub(crate) struct ReExportIndex {
     /// Names each module assigns exactly once onto its CommonJS exports: a
     /// whole-module forward into that module resolves only these (#15284).
     commonjs_own_names: HashMap<String, HashSet<String>>,
+    complete_commonjs_files: HashSet<PathBuf>,
     /// Import-then-export forwards (#15922): `import { N as l } from './A';
     /// export { l as M }` (or `export const M = l`) as `(module, M) -> (N,
     /// A_module)`. An import binding is immutable, so the export is the
@@ -294,6 +295,7 @@ impl ReExportIndex {
         let mut outbound_calls: Vec<(PathBuf, OutboundImportCall)> = Vec::new();
         let mut commonjs_forwards: HashMap<String, String> = HashMap::new();
         let mut commonjs_own_names: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut complete_commonjs_files = HashSet::new();
         let mut commonjs_entries: Vec<((String, String), (String, String))> = Vec::new();
         let mut import_forwards: HashMap<(String, String), (String, String)> = HashMap::new();
         let mut class_heritage = Vec::new();
@@ -358,6 +360,9 @@ impl ReExportIndex {
             for (from, to) in file_facts.commonjs_forwards {
                 commonjs_forwards.entry(from).or_insert(to);
             }
+            if file_facts.commonjs_names_complete {
+                complete_commonjs_files.insert(relative.clone());
+            }
             if !file_facts.commonjs_own_names.is_empty() {
                 commonjs_own_names
                     .entry(module.clone())
@@ -409,6 +414,7 @@ impl ReExportIndex {
             rename_aliases: HashMap::new(),
             commonjs_forwards,
             commonjs_own_names,
+            complete_commonjs_files,
             import_forwards,
             class_heritage,
             prototype_writing_modules,
@@ -1896,6 +1902,79 @@ impl ReExportIndex {
         members
     }
 
+    /// Filter only as-written, unique require destructures of a declared class.
+    /// A barrel rewrite may introduce a declaration name the test never requested.
+    pub(super) fn prune_absent_class_imports(
+        &self,
+        tests: &mut [TypeScriptTest],
+        plain_locals: &HashMap<PathBuf, String>,
+        classes: &ExportedClasses,
+        root: &Path,
+    ) {
+        if self.complete_commonjs_files.is_empty() || classes.named.is_empty() {
+            return;
+        }
+        let mut filtered = HashMap::new();
+        for test in tests {
+            if !test.mocks_in_file.is_empty() {
+                continue;
+            }
+            let Some(local) = plain_locals.get(&test.file) else {
+                continue;
+            };
+            let imports = filtered
+                .entry(test.imports_in_file.identity())
+                .or_insert_with(|| {
+                    let mut bindings = test
+                        .imports_in_file
+                        .iter()
+                        .filter(|import| &import.local == local);
+                    let import = bindings.next()?;
+                    let name = import.imported.as_ref()?;
+                    if bindings.next().is_some()
+                        || !is_relative_specifier(&import.source)
+                        || import.namespace
+                        || super::guard_entry_guard::INHERITED_KEYS.contains(&name.as_str())
+                    {
+                        return None;
+                    }
+                    // Match the actual indexed file. A barrel, outDir redirect or
+                    // extension-stripped neighbour cannot establish missing keys.
+                    let base = relative_import_base(&test.file, &import.source)?;
+                    if matches!(import.source.rsplit('/').next(), Some("" | "." | "..")) {
+                        return None;
+                    }
+                    let extensionless = base.extension().is_none();
+                    let file = if extensionless {
+                        base.with_extension("js")
+                    } else {
+                        base.clone()
+                    };
+                    if !self.complete_commonjs_files.contains(&file)
+                        || (extensionless
+                            && !matches!(std::fs::symlink_metadata(root.join(&base)), Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound))
+                    {
+                        return None;
+                    }
+                    let module = normalized_module_path(&file);
+                    let exported = self.commonjs_own_names.get(&module)?;
+                    if self.ambiguous_modules.contains(&module)
+                        || exported.contains(name)
+                        || !classes.named.contains(&(module, name.clone()))
+                    {
+                        return None;
+                    }
+                    let mut kept = test.imports_in_file.to_vec();
+                    kept.retain(|import| &import.local != local);
+                    Some(Shared::from(kept))
+                });
+            if let Some(imports) = imports {
+                test.imports_in_file = imports.clone();
+            }
+        }
+    }
+
     /// Apply [`Self::with_class_barrel_imports`] to every test, one rewritten
     /// list per file's shared import list.
     pub(crate) fn rewrite_class_barrel_imports(
@@ -2264,6 +2343,11 @@ pub(crate) struct ModuleExportFacts {
     /// (#15284).
     #[serde(default)]
     pub(crate) commonjs_own_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) commonjs_names_complete: bool,
+    /// Unique first-statement const binding from a direct, single-key require destructure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plain_require_local: Option<String>,
     /// CommonJS named edges (`exports.n = require('./a').m`), the same shape
     /// as `entries`. A CommonJS member read can be `undefined`, so the index
     /// admits one only when the source is established to export the member
@@ -2301,6 +2385,7 @@ impl ModuleExportFacts {
             pairs.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
         };
         string_pair_bytes(&self.entries)
+            .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
             .saturating_add(
@@ -2382,8 +2467,11 @@ pub(crate) fn module_export_facts(
 ) -> ModuleExportFacts {
     // intermediate module path (normalized, no extension)
     let module = normalized_module_path(relative);
+    let uses = super::commonjs_reexports::ModuleUses::of_body(body);
+    let (enum_imports, plain_require_local) = super::owners::imports_and_plain_require_local(body);
     let mut facts = ModuleExportFacts {
-        enum_imports: extract_imports_for_test_file(body),
+        enum_imports,
+        plain_require_local: plain_require_local.filter(|name| uses.binds_once(name)),
         class_heritage: super::class_heritage::class_heritage_facts(body, source),
         prototype_writes: super::class_heritage::rewires_prototypes(source),
         rebound_classes: super::class_heritage::rebound_class_names(body, source),
@@ -2591,8 +2679,13 @@ pub(crate) fn module_export_facts(
     }
     // CommonJS barrels (#15284): `module.exports = { n: require('./a') }`,
     // `exports.n = require('./a').n`, `module.exports = require('./a')`.
-    let commonjs =
-        super::commonjs_reexports::commonjs_reexports(relative, body, alias_map, workspace_root);
+    let commonjs = super::commonjs_reexports::commonjs_reexports(
+        relative,
+        body,
+        alias_map,
+        workspace_root,
+        &uses,
+    );
     // Every CommonJS edge resolved its `require()` target on disk (a
     // directory's `index`, a `package.json` `main`), so the facts are not
     // persisted across runs, like an ES `export ... from`.
@@ -2602,6 +2695,7 @@ pub(crate) fn module_export_facts(
     facts.commonjs_entries = commonjs.entries;
     facts.commonjs_forwards = commonjs.forwards;
     facts.commonjs_own_names = commonjs.own_names;
+    facts.commonjs_names_complete = commonjs.names_complete;
     facts
 }
 
@@ -6651,6 +6745,23 @@ fn import_source_resolution(
         }
         Some(_) => ImportSourceResolution::OtherModule,
         None => ImportSourceResolution::Unresolved,
+    }
+}
+
+/// Whether `import` names a workspace module other than the owner's: it
+/// resolves to another module, or it is a relative specifier that does not
+/// resolve. A package import (`vitest`) is neither.
+pub(crate) fn import_names_other_workspace_module(
+    import: &TypeScriptImport,
+    test_file: &Path,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    match import_source_resolution(test_file, &import.source, owner, alias_map, workspace_root) {
+        ImportSourceResolution::OwnerModule => false,
+        ImportSourceResolution::OtherModule => true,
+        ImportSourceResolution::Unresolved => import.source.starts_with('.'),
     }
 }
 
