@@ -1351,6 +1351,34 @@ fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<
             false,
         ),
         (
+            "inherent impl through a use rename",
+            format!(
+                "pub struct Meter(u8);\nuse self::Meter as M;\nimpl M {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl with a parenthesized self type",
+            format!(
+                "pub struct Meter(u8);\nimpl (Meter) {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl from a local macro",
+            format!(
+                "pub struct Meter(u8);\nmacro_rules! inh {{ () => {{ impl Meter {{ const N: usize = 9; }} }} }}\ninh!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "item-level macro call in the file",
+            format!(
+                "pub struct Meter(u8);\nsome_crate::declare!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
             "foreign self type with unknown inherent constants",
             format!(
                 "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"

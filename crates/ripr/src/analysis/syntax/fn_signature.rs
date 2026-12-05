@@ -1014,8 +1014,12 @@ const PRIMITIVE_TYPES: &[&str] = &[
 ///
 /// A primitive's inherent constants are a known list. A type declared in the
 /// impl's own module is checked against the inherent impls in this file,
-/// including impls written through any type alias in the file; another
-/// file's inherent impl of it remains outside this file-local read.
+/// including impls written through any type alias in the file. A file with a
+/// `use … as` rename, a non-path inherent self type, an item-level macro
+/// call or a macro body that writes `impl` answers yes. An inherent impl in
+/// another file, or one a statement-position macro call from another crate
+/// expands to, remains outside this file-local read; that leaves a stub that
+/// fails to compile, never one that passes wrongly.
 /// Any other self type (from `std` or another module) has an unknown set of
 /// inherent constants, so the answer stays yes and the stub is refused.
 fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
@@ -1058,6 +1062,30 @@ fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
     let Some(root) = item.syntax().ancestors().last() else {
         return true;
     };
+    // Spellings this file-local read cannot follow make the answer yes: a
+    // `use … as X` rename, an inherent impl whose self type is not a plain
+    // path (`impl (Meter) {}`), an item-level macro call, or a macro body
+    // that writes `impl`, since the parser does not see what it expands to.
+    let unreadable = root.descendants().any(|node| {
+        ast::Rename::can_cast(node.kind())
+            || ast::Impl::cast(node.clone()).is_some_and(|other| {
+                other.trait_().is_none() && !matches!(other.self_ty(), Some(ast::Type::PathType(_)))
+            })
+            || (ast::MacroCall::can_cast(node.kind())
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
+                    )
+                }))
+            || ((ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()))
+                && node
+                    .descendants_with_tokens()
+                    .any(|element| element.kind() == SyntaxKind::IMPL_KW))
+    });
+    if unreadable {
+        return true;
+    }
     let mut spellings = vec![type_name];
     spellings.extend(
         root.descendants()
