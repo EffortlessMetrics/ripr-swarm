@@ -11643,6 +11643,8 @@ pub(crate) fn classify_resolved_owner(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
+            has_heuristic_related_test: !has_oracle_eligible_relation
+                && !related_candidates.is_empty(),
             // The push witness starts from a raw exact assertion. Its
             // change-specific credit is weak because observation is not
             // established, not because the test has no exact assertion.
