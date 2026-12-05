@@ -173,6 +173,7 @@ fn typescript_script_preview_related_test_controls() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
         }
     }
 
@@ -330,6 +331,7 @@ fn typescript_strong_oracle_preview_keeps_at_threshold_related_test() {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
     };
 
     let selected = typescript_script_preview_related_test(&finding);

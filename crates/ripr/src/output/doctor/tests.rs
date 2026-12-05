@@ -3910,7 +3910,7 @@ fn unborn_head_recommendation_names_commit_first_and_pilot() -> Result<(), Strin
         "has no base to diff",
         "commit once first",
         // #16959: the one route doctor, check and pilot all print.
-        "analyze the staged first commit with `ripr check --root",
+        "analyze the files you have `git add`-ed, as they are now in the working tree, with `ripr check --root",
         "--base HEAD --worktree`, or commit once first",
         // Canonical whole-repo route (domain::next_action): pilot.
         "ripr pilot --root",

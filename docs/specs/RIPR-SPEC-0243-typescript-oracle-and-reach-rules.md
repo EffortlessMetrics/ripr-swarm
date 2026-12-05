@@ -54,6 +54,7 @@ Linked issues:
 - #9497 (skipped or unexercised tests credited as exposed; rules 17 and 18)
 - #11196 (start rate: a conditional assertion in an unconsulted test no longer
   marks a finding's analysis incomplete; rule 11)
+- #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
 
 Linked PRs:
 
@@ -1896,6 +1897,37 @@ A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
 
+**A dropped boolean operand needs a tested input it decides (#16969).** When the
+only difference between the old and new changed line is one operand of a `&&`
+or `||` chain, added or dropped (`ArrayBuffer.isView(p) && !(p instanceof
+DataView)` against `ArrayBuffer.isView(p)`), an `exposed` value-seam result
+(return value, field construction or predicate) reads `weakly_exposed`, and the
+missing evidence names the operand, unless a related strong value assertion
+(`exact_value`, whole-object equality or snapshot) of an oracle relation reads
+the whole result of an owner call whose literal arguments make the old and the
+new returned expression evaluate to different values (the rule 18 evaluator).
+The returned expression is a one-line `return`, the multi-line `return` rule 18
+reads, or the body of an expression-bodied arrow owner; it must run on every
+call. Reaching the owner with a `true` and a `false` input says nothing about
+the operand: only an input on which the other operands leave the result open
+and the operand closes it tells the versions apart. Any call, member,
+`instanceof`, non-literal argument or other expression the evaluator cannot
+decide is no witness, so the rule fails closed. A literal operand (`&& true`)
+is not judged, so a literal `x || d` fallback stays with the #15285 input-class
+rule alone; a fallback that names something also needs this witness, because
+a falsy `x` changes nothing when the fallback holds the same value.
+The operand is found at any split of the longer line, so an operand sharing
+text with its neighbour (`x > 0 && x < 10` against `x < 10`, `on && only`
+against `only`) is read, and an optional-chaining member (`b?.c`) is one
+operand. A `||` operand next to `&&` (`a || b && c` against `a && c`) is a
+regrouping, not a dropped operand, and is not read. The evaluator folds only
+literals, parameters, arithmetic, comparisons, conditionals, boolean
+operators over boolean values, the rule 18 `Math` helpers and the `String` /
+`JSON.stringify` folds, so a change inside an `if` condition, an object
+literal, a string or number `x || y` fallback, or an expression with another
+call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
+missing evidence says so.
+
 ### Static limits
 
 `static_limit_for_change` picks at most one limit, in order:
@@ -3655,7 +3687,17 @@ keys); do not take the next number.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
-  position) and no argument of any such call is a spread, the new default
+  position), no argument of any such call is a spread, and every supplied
+  argument evaluates without running code (a literal, plain identifier,
+  negated number, function value, or array or object literal of those;
+  `f(boom())`, a member read or `new` never establishes that `f` runs;
+  type assertions and parentheses are looked through, and an identifier
+  read in its temporal dead zone is not modelled), and every earlier
+  parameter binds a plain identifier with no default or a default of that
+  kind that reads no binding when evaluated (a destructured earlier
+  parameter, an earlier `a = boom()`, or an earlier `a = b` read before
+  `b` is bound may throw before the changed default is read), the new
+  default
   applies on each call read: infection reads `yes`
   (`default_applied`) instead of `infection_unknown` (`default_parameter`).
   The class stays as the ladder read it; no value is evaluated, so an exact
@@ -3717,6 +3759,18 @@ keys); do not take the next number.
   refuses. Corpus rows `ts-trap-rethrown-assert` and `ts-trap-wrapped-through`
   move from `gap` to `credited`; `ts-trap-swallowed-assert` and
   `ts-trap-wrapped-swallow` stay `gap`.
+
+- #16969 (dropped boolean operand):
+  `crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs`
+  pins the operand reader (both directions, chain positions, literal and
+  precedence refusals) and the expression-bodied arrow reader;
+  `crates/ripr/tests/typescript_dropped_boolean_operand.rs` runs `ripr check`
+  on the issue shape (dropped and added, `weakly_exposed`), and on a dropped
+  conjunct (a `return` and a one-line arrow owner) and a dropped disjunct, each
+  `exposed` under a deciding literal input and `weakly_exposed` under an
+  undeciding twin. Fixtures `typescript_vitest_dropped_conjunct_undecided` and
+  `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
+  output and are RIPR-SPEC-0108 honesty-corpus cases.
 
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
@@ -3832,6 +3886,10 @@ keys); do not take the next number.
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
+- #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
+  reads the dropped operand; `ts_dropped_operand_witnessed` in `classifier.rs`
+  evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
+  withdraws the credit unless one decides it.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

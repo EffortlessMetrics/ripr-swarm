@@ -41,6 +41,17 @@ Updated:
 ## Pending — javascript_jest_cjs_unexported_class (3)
 
 Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless javascript_jest_cjs_unexported_class --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_jest_cjs_unexported_class (4)
+
+Reason:
 #16581 (RIPR-SPEC-0088): Retain the exact JavaScript source digest without crediting the unavailable Cart export. The finding remains no_static_path, with no repair packet.
 
 Command:

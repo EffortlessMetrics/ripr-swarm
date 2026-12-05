@@ -1237,6 +1237,14 @@ fn render_pilot_summary_md_with_target(
                 out.push('\n');
                 return out;
             }
+            // #16534: nothing ranked, so no focused test was named and the
+            // snapshot pair would only measure an edit nobody was asked to
+            // make. Close the way the terminal does: checked-clean, cut
+            // scope, declined Rust files or the changed-code check route.
+            if top.is_empty() {
+                push_empty_ranking_follow_up(&mut out, context);
+                return out;
+            }
             match top.first() {
                 Some(entry)
                     if targeted_test_brief_outline_for_classified_seam(entry)
