@@ -347,6 +347,11 @@ Field contract:
   commands that capture static evidence before and after a focused test. Each
   redirects into `target/ripr/workflow` and carries a `mkdir -p` prefix for
   that directory, so each runs verbatim in a fresh checkout (#4592, #7289).
+- When `top_seams` is empty, every `next` command (`inspect_packet`,
+  `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
+  is `null`: no seam names a packet to inspect or a focused test whose effect
+  the snapshot pair would measure. `warnings[]` carries the route instead,
+  such as the diff-first `ripr check` for preview-language code (#17072).
 - `next.write_receipt` — optional handoff command that narrows the verify JSON
   to the selected seam. It records review metadata but does not run tests.
 - `warnings[]` — advisory warnings, such as hidden seams due to configured

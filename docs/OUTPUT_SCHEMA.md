@@ -19236,6 +19236,9 @@ Field contract:
   carries the same prefix so every printed command runs verbatim in document
   order. `suggested_test_command` is a bare
   `cargo test <name>` and runs from the analyzed root.
+- When `top_seams` is empty, every `next` command is `null`: there is no
+  packet to inspect and no focused test for the snapshot pair to measure, and
+  `warnings[]` names the route instead (#17072).
 
 Static examples use abbreviated JSON fragments to show routing behavior.
 
