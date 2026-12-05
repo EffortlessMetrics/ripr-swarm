@@ -352,11 +352,14 @@ pub(super) fn read_mutation_calibration_impl(
         return index;
     };
     let resolved = resolve_root_path(&input.root, path);
-    let value = match consumed.read_json_and_record(&resolved, path) {
-        Ok((v, digest)) => {
-            consumed.mutation_calibration = Some(digest);
-            v
-        }
+    let calibration = consumed
+        .read_json_and_record(&resolved, path)
+        .and_then(|(value, digest)| {
+            crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
+            Ok((value, digest))
+        });
+    let (value, digest) = match calibration {
+        Ok(calibration) => calibration,
         Err(error) => {
             warnings.push(format!(
                 "optional mutation_calibration {} is unavailable: {error}",
@@ -365,6 +368,7 @@ pub(super) fn read_mutation_calibration_impl(
             return index;
         }
     };
+    consumed.mutation_calibration = Some(digest);
     for item in value
         .get("matches")
         .and_then(Value::as_array)
