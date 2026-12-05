@@ -347,17 +347,20 @@ impl RelationReason {
             Self::DirectOwnerCall => 0,
             Self::HelperOwnerCall => 1,
             Self::AssertionTargetAffinity => 2,
-            Self::SameTestFile => 3,
-            Self::SameModule => 4,
-            Self::OwnerNamedTest => 5,
-            Self::ImportPathAffinity => 6,
+            // #5335: a captured callee call is a call fact, so it outranks
+            // name and file proximity; it still establishes no owner reach.
+            Self::SeamCalleeCall => 3,
+            // The classification checks the owner-named reason before the
+            // same-file reason, so a test that is both must not sort after a
+            // same-file-only test (#5335).
+            Self::OwnerNamedTest => 4,
+            Self::SameModule => 5,
+            Self::SameTestFile => 6,
+            Self::ImportPathAffinity => 7,
             // Re-export chain follows: same priority as import-path affinity —
             // the inference is explicit in-source but involves one hop of indirection.
-            Self::ReExportChainFollowed => 6,
-            Self::FixtureOwnerAffinity => 7,
-            // #3714: a captured callee call outranks token-substring
-            // affinity but stays below every owner-anchored signal.
-            Self::SeamCalleeCall => 8,
+            Self::ReExportChainFollowed => 7,
+            Self::FixtureOwnerAffinity => 8,
             Self::WeakTokenSubstring => 9,
         }
     }

@@ -26,13 +26,16 @@ ripr check --root fixtures/error_variant_wrapper_callee_only_pin/input --diff fi
 ## Then
 
 The `error_path` probe for `try_parse_summary(raw).map_err(Into::into)`
-reports `no_static_path` (NOT `exposed`). The callee-only pin supplies
-variant identity but observes nothing about the wrapper: the test relates
-only through its name, which the shared reach-bearing relation rule
-(#5335) does not credit as reach, and nothing calls `parse_summary`, so
-the finding discloses the missing static path instead of a reach claim.
-The discriminate stage reads `no`: no test reaches the changed owner, so
-no test can discriminate this change.
+reports `weakly_exposed` (NOT `exposed`): the test calls the seam's
+converted callee, so it relates as `seam_callee_call` (#5335), which
+outranks the name/file proximity of its owner-shaped name but establishes
+no reach to the wrapper. Reach reads `weak` (low confidence; the changed
+owner is not invoked), discriminate reads `weak` (observation_unverified),
+and the human report renders the callee-only reach as a note (#15336).
+The `call_deletion` probe on the same line still reports `no_static_path`:
+nothing invokes `parse_summary`, so its discriminate stage reads `no`. The
+callee-only pin supplies variant identity but observes nothing about the
+wrapper.
 
 ## Must Not
 
