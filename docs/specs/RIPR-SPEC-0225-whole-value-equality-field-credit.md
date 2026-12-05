@@ -607,10 +607,16 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   honesty-corpus rows. The assertion-operand cases are
   `fixtures/rust_field_construction_closure_operand_shadow` and
   `fixtures/rust_field_construction_match_operand_shadow`. The two closure
-  controls pass an owner result directly or through a custom default. On
-  the composed history-sync tree (#16016) both controls read
-  `weakly_exposed`: the #12010 sink-identity rule does not yet resolve a
-  closure-projected field read (#17109).
+  controls pass an owner result directly or through a custom default. The
+  direct control reads `exposed` for both probes: the owner-value reader
+  reads an immediately applied one-parameter closure as its body with the
+  argument standing for the parameter, and a `return_value` probe on the
+  returned record literal takes identity from a read of the one field it
+  changes (#17109, `an_applied_closure_reads_its_argument_through_the_parameter`
+  in `crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`). The
+  custom-default control stays `weakly_exposed`, a known under-credit: no
+  #12010 identity route follows a test-local alias into a hand-written
+  `default()`.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 

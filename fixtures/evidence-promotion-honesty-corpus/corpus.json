@@ -24758,11 +24758,11 @@
           "count": 1
         },
         {
-          "type": "must_not_promote"
+          "type": "must_promote"
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "exposed"
         }
       ]
     },
@@ -24782,11 +24782,11 @@
           "count": 1
         },
         {
-          "type": "must_not_promote"
+          "type": "must_promote"
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "exposed"
         }
       ]
     },

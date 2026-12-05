@@ -18,10 +18,10 @@ the owner result into an immediately called closure and compares its
 
 ## Then
 
-Both `field_construction` and `return_value` read `weakly_exposed` on the
-composed history-sync tree (#16016): the #12010 sink-identity rule does not
-yet resolve this closure-projected field read. Main read `exposed`; the
-repair is tracked in #17109.
+Both `field_construction` and `return_value` read `exposed`. The closure's
+parameter stands for the argument it is given, the owner's bound result, so
+`p.lift` in its body reads the changed field of that result. That read
+carries the #12010 sink identity (#17109).
 
 ## Must Not
 

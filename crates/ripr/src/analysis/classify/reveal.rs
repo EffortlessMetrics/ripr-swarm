@@ -2760,6 +2760,20 @@ fn analyze_related_assertions(
         ProbeFamily::Predicate => predicate_field,
         _ => None,
     };
+    // #17109: the one field a `return_value` probe's returned record literal
+    // changes, when the owner declares and builds that record. A read of the
+    // owner's record through this field carries the identity a
+    // `field_construction` probe's read of it carries; with two or more
+    // changed fields no one field read stands for the literal.
+    let returned_record_field: Option<String> = match probe.family {
+        ProbeFamily::ReturnValue if return_admission.record_field_line.is_some() => {
+            changed_literal_fields(probe).and_then(|fields| match fields.as_slice() {
+                [(name, _)] => Some(name.clone()),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
     // RIPR-SPEC-0040 builder override (#6613): the fields a changed struct
     // literal (`return_value`) or field initializer (`field_construction`)
     // writes. Such a field's token confirms nothing in an assertion that
@@ -3901,6 +3915,35 @@ fn analyze_related_assertions(
                             })
                         })
                         && record_field_sink_identity)
+                    // #17109: the same read for a `return_value` probe on the
+                    // returned record literal, through the one field it
+                    // changes. Whole-record comparisons already carry
+                    // identity above; a read of any other field, anywhere in
+                    // the operand, masks.
+                    || (!import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        && probe
+                            .owner
+                            .as_ref()
+                            .is_some_and(|symbol| !symbol.0.contains("::impl "))
+                        && returned_record_field.as_deref().is_some_and(|field| {
+                            match_context.owner_callee.is_some_and(|owner| {
+                                owner_field_value_flow(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    Some(field),
+                                    None,
+                                ) == OwnerValueFlow::Reaches
+                                    && !owner_record_read_masked_anywhere(
+                                        test,
+                                        &assertion.text,
+                                        owner,
+                                        field,
+                                    )
+                            })
+                        }))
                     || owner_return_pin_holds(
                         &assertion_context,
                         assertion,
@@ -4594,28 +4637,7 @@ pub(in crate::analysis) fn predicate_initialized_field<'a>(
 /// #14206 reading.
 pub(in crate::analysis) fn owner_returns_record(body: &str) -> bool {
     let masked = mask_comments_and_strings(body);
-    let Some(open) = masked.find('{') else {
-        return false;
-    };
-    let header = &masked[..open];
-    let Some(arrow) = header.find("->") else {
-        return false;
-    };
-    let returned = header[arrow + 2..].trim();
-    let returned = returned
-        .find(" where")
-        .map_or(returned, |at| returned[..at].trim_end());
-    if returned.is_empty()
-        || !returned
-            .bytes()
-            .all(|byte| is_ident_byte(byte) || byte == b':')
-    {
-        return false;
-    }
-    let Some(name) = returned.rsplit("::").next().filter(|name| {
-        name.starts_with(|first: char| first.is_ascii_uppercase())
-            && name.bytes().all(is_ident_byte)
-    }) else {
+    let Some((open, name)) = returned_record_name(&masked) else {
         return false;
     };
     let rest = &masked[open..];
@@ -4628,6 +4650,53 @@ pub(in crate::analysis) fn owner_returns_record(body: &str) -> bool {
                 && rest[at + literal.len()..].trim_start().starts_with('{')
         })
     })
+}
+
+/// The owner header's plain named return type (`-> Opts`, `-> crate::Opts`,
+/// `-> Self`), last segment only, with the offset of the body's `{` in the
+/// masked `body`. `None` for any other return.
+fn returned_record_name(masked: &str) -> Option<(usize, &str)> {
+    let open = masked.find('{')?;
+    let header = &masked[..open];
+    let arrow = header.find("->")?;
+    let returned = header[arrow + 2..].trim();
+    let returned = returned
+        .find(" where")
+        .map_or(returned, |at| returned[..at].trim_end());
+    if returned.is_empty()
+        || !returned
+            .bytes()
+            .all(|byte| is_ident_byte(byte) || byte == b':')
+    {
+        return None;
+    }
+    let name = returned.rsplit("::").next().filter(|name| {
+        name.starts_with(|first: char| first.is_ascii_uppercase())
+            && name.bytes().all(is_ident_byte)
+    })?;
+    Some((open, name))
+}
+
+/// #17109: whether a `return_value` probe's `expression` is a struct literal
+/// of the record the owner `body` declares it returns (`Point { .. }` or
+/// `Self { .. }` in `fn origin_shift(..) -> Point`), and the owner builds
+/// one ([`owner_returns_record`]). Only then is a field the probe's literal
+/// changes a field of the record a test reads off the owner's result.
+pub(in crate::analysis) fn owner_returns_probe_literal(body: &str, expression: &str) -> bool {
+    if !owner_returns_record(body) {
+        return false;
+    }
+    let masked = mask_comments_and_strings(body);
+    let Some((_, name)) = returned_record_name(&masked) else {
+        return false;
+    };
+    let expression = mask_comments_and_strings(expression.trim());
+    let Some(open) = expression.find('{') else {
+        return false;
+    };
+    let head = expression[..open].trim();
+    let head = head.rsplit("::").next().unwrap_or(head);
+    (head == name || head == "Self") && expression.trim_end().ends_with('}')
 }
 
 pub(super) fn constructed_field_name(expression: &str) -> Option<&str> {
