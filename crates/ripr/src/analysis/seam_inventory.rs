@@ -500,8 +500,9 @@ pub(crate) fn inventory_repair_scoped_seams_report(
             shared_context,
         )?;
     cancellation::checkpoint()?;
+    // A subset of the workspace, so the witness input is a partial index.
     let classified =
-        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(false));
+        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(true));
     cancellation::checkpoint()?;
     Ok(ScopedRepairInventory {
         classified,
