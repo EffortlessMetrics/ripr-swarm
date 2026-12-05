@@ -107,7 +107,7 @@ Push the honest limitation message to `Finding.evidence`.
 
 The classification **stays `no_static_path`**. This is a named limitation, not a reach promotion.
 
-Human output must not contradict the limitation (2026-12-05 replay: 14 of 19
+Human output must not contradict the limitation (#17157; 2026-12-05 replay: 14 of 19
 false gaps on nine mid-size crates were such findings). A `no_static_path`
 finding carrying `transitive_reach_unresolved` or `macro_reach_unresolved`
 reads `Why no path: a test may reach this change through a call path ripr does
