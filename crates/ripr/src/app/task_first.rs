@@ -1111,6 +1111,11 @@ pub(crate) fn resolve_repair_start(
                     scoped.require_complete_evidence("seam inventory")?;
                     (scoped.classified, scoped.limit_info, scoped.total_seams)
                 }
+                // A cancelled or expired run stops here rather than paying
+                // for a second, whole-repository pass.
+                Err(error) if crate::analysis::cancellation::current_abort_kind().is_some() => {
+                    return Err(error);
+                }
                 // A scoped discovery that fails (an unreadable path) takes the
                 // whole-repository route, so its refusal text is unchanged.
                 Err(_) => whole_repair_inventory(root, &config)?,
