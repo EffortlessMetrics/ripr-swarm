@@ -12,6 +12,7 @@ fn queue_group_current_phase_controls() -> Result<(), Box<dyn std::error::Error>
         .args(["--kill-after=2s", "90s", "python3"])
         .arg(root.join("tools/ci/test_queue_group_current.py"))
         .arg("-v")
+        .env("REPO_POLICY_TEST_BIN", env!("CARGO_BIN_EXE_repo-policy"))
         .current_dir(root)
         .output()?;
     assert!(

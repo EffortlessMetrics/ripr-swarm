@@ -746,6 +746,43 @@ jobs:
         id: capability_docs
         run: cargo xtask capability-docs --check
 
+      # A terminal failure of a required sibling cannot recover in this attempt.
+      # Only the native two-shard route can stop here. Every inconclusive read
+      # continues into the existing proof, including the queue-ref recheck.
+      - name: Check required shard outcome before verdict corpora
+        if: github.event_name == 'merge_group' && github.event.action == 'checks_requested' && inputs.test-shards == 2 && !inputs.use-scratch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+          GROUP_BASE: ${{ github.event.merge_group.base_ref }}
+        shell: bash
+        run: |
+          repo=EffortlessMetrics/ripr-swarm
+          [[ "$GITHUB_SERVER_URL" == https://github.com && "$GITHUB_REPOSITORY" == "$repo" && -n "$GH_TOKEN" ]] || exit 0
+          [[ "$GROUP_BASE" == refs/heads/main && "$GROUP_REF" == "$GITHUB_REF" && "$GROUP_SHA" == "$GITHUB_SHA" ]] || exit 0
+          [[ "$GROUP_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ && "$GROUP_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          [[ "$GITHUB_WORKFLOW_REF" == "$repo/.github/workflows/routed-rust.yml@$GROUP_REF" ]] || exit 0
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ && -n "$RUNNER_NAME" ]] || exit 0
+          checkout=$(git rev-parse --verify HEAD) && [[ "$checkout" == "$GROUP_SHA" ]] || exit 0
+          grep -qF '    name: Rust tests shard ' .github/workflows/rust-test-shards.yml || exit 0
+          umask 077
+          dir=$(mktemp -d "$RUNNER_TEMP/shard-outcome.XXXXXXXX") || exit 0
+          trap 'rm -rf -- "$dir"' EXIT
+          read_api() (
+            ulimit -f 2048 || exit 1
+            timeout --kill-after=1s 5s gh api --hostname github.com --method GET --include -H "Cache-Control: no-cache" "$1" >"$2" 2>/dev/null
+          )
+          run="repos/$repo/actions/runs/$GITHUB_RUN_ID"
+          read_api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100&page=1" "$dir/jobs" || exit 0
+          grep -q '"failure"' "$dir/jobs" || exit 0
+          read_api "$run" "$dir/run" || exit 0
+          policy="${CARGO_TARGET_DIR:-target}/debug/repo-policy"
+          receipt=$(timeout --kill-after=1s 5s "$policy" terminal-shard "$dir/run" "$dir/jobs") || exit 0
+          [[ "$receipt" =~ ^confirmed-required-shard-failure=([1-9][0-9]*)$ ]] || exit 0
+          echo "::error::Required Rust shard job ${BASH_REMATCH[1]} already failed in run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT at $GROUP_SHA"
+          exit 1
+
       # Scores ripr's verdicts on every labeled verdict corpus
       # (fixtures/<language>-verdict-corpus) against their stored
       # runtime-mutant labels (RIPR-SPEC-0219). Its `cargo build` of ripr

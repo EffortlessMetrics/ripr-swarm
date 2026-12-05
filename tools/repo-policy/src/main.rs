@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
+mod terminal_shard;
+
 fn main() {
     let name = std::env::args().nth(1);
     let command: Option<fn() -> Result<(), String>> = match name.as_deref() {
         Some("python-wheel-applicability") => Some(repo_policy::python_wheel::command),
+        Some("terminal-shard") => Some(|| {
+            repo_policy::verify_executable_identity().and_then(|()| terminal_shard::command())
+        }),
         Some("capture-coverage-failure") => Some(repo_policy::coverage_diagnostics::command),
         Some("check-workflows") => Some(|| {
             repo_policy::verify_executable_identity()
@@ -55,7 +60,7 @@ fn main() {
         (_, Some(command)) => repo_policy::enter_workspace_root()
             .and_then(|()| command())
             .map(|()| 0),
-        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-doc-roles | check-user-text --tree <path> | preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage".into()),
+        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-doc-roles | check-user-text --tree <path> | preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage | terminal-shard <run-frame> <jobs-frame>".into()),
     };
     let code = match result {
         Ok(code) => code,

@@ -493,6 +493,192 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assertNotIn("actions: write", text)
 
 
+
+def workflow_bash(workflow, name):
+    step = named_step(workflow, name)
+    chunk = step.split("        run: |\n", 1)[1]
+    return "\n".join(line[10:] for line in chunk.splitlines() if line.startswith("          "))
+
+
+class TerminalShardControls(unittest.TestCase):
+    gate_workflow = ".github/workflows/rust-gates.yml"
+    checkpoint = "Check required shard outcome before verdict corpora"
+    gate = "Ripr Rust Small on GitHub Hosted / Rust gates"
+    prefix = "Ripr Rust Small tests on GitHub Hosted / Rust tests shard "
+    start = "2026-12-05T08:00:00Z"
+    red = "2026-12-05T08:14:59Z"
+    boundary = "2026-12-05T08:24:47Z"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(dir=SUITE))
+        self.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.branch = "gh-readonly-queue/main/pr-17051-" + "a" * 40
+        self.ref = "refs/heads/" + self.branch
+        self.path = "repos/" + REPOSITORY + "/actions/runs/42"
+        self.jobs_path = self.path + "/attempts/1/jobs?per_page=100&page=1"
+        self.block = workflow_bash(self.gate_workflow, self.checkpoint)
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+        binary = Path(os.environ.get("REPO_POLICY_TEST_BIN", target / "debug/repo-policy")).resolve(strict=True)
+        (self.tmp / "debug").mkdir()
+        (self.tmp / "debug/repo-policy").symlink_to(binary)
+        gh = self.tmp / "gh"
+        gh.write_text(
+            '#!/bin/bash\nset -eu\n'
+            'echo "$*" >> "$RUNNER_TEMP/calls"\n'
+            '[[ $# == 9 && "${*:1:7}" == "api --hostname github.com --method GET --include -H" && "$8" == "Cache-Control: no-cache" ]] || exit 4\n'
+            'case "$9" in\n'
+            '  "$JOBS_PATH") cat "$RUNNER_TEMP/jobs"; exit "${JOBS_EXIT:-0}";;\n'
+            '  "$RUN_PATH") cat "$RUNNER_TEMP/run"; exit "${RUN_EXIT:-0}";;\n'
+            '  *) exit 4;;\nesac\n'
+        )
+        gh.chmod(0o700)
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "BASH_FUNC_"))
+                     and k not in ("GH_TOKEN", "GITHUB_TOKEN", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")}
+        self.env = {**clean_env, "PATH": str(self.tmp) + os.pathsep + os.environ["PATH"],
+                    "GH_TOKEN": "fixture", "CARGO_TARGET_DIR": str(self.tmp), "RUNNER_TEMP": str(self.tmp),
+                    "RUNNER_NAME": "fixture-gate", "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+                    "GROUP_BASE": "refs/heads/main", "GROUP_REF": self.ref, "GITHUB_REF": self.ref,
+                    "GROUP_SHA": self.sha, "GITHUB_SHA": self.sha, "JOBS_PATH": self.jobs_path, "RUN_PATH": self.path,
+                    "GITHUB_WORKFLOW_REF": REPOSITORY + "/.github/workflows/routed-rust.yml@" + self.ref}
+
+    def records(self):
+        repo = {"id": 1243918801, "full_name": REPOSITORY}
+        run = dict(id=42, run_attempt=1, head_sha=self.sha, head_branch=self.branch,
+                   repository=repo, head_repository=repo, workflow_id=279777287,
+                   path=".github/workflows/routed-rust.yml", status="in_progress", conclusion=None,
+                   event="merge_group", run_started_at=self.start, referenced_workflows=[
+                       {"path": f"{REPOSITORY}/.github/workflows/{name}.yml@{self.sha}", "sha": self.sha, "ref": self.ref}
+                       for name in ("rust-gates", "rust-test-shards")])
+        jobs = [dict(run_id=42, run_attempt=1, id=i, head_sha=self.sha, head_branch=self.branch,
+                     html_url=f"https://github.com/{REPOSITORY}/actions/runs/42/job/{i}",
+                     check_run_url=f"{API}/check-runs/{i}", name=name, status="in_progress", conclusion=None,
+                     completed_at=None, runner_name="fixture-gate" if i == 1 else "other", steps=[])
+                for i, name in enumerate((self.gate, self.prefix + "1 of 2", self.prefix + "2 of 2"), 1)]
+        jobs[0]["steps"].append(dict(number=38, name="Capability registry docs block", status="completed", conclusion="success",
+                                     completed_at=self.boundary))
+        jobs[1].update(status="completed", conclusion="failure", completed_at=self.red,
+                       steps=[dict(number=21, name="Required Rust tests (shard 1 of 2)", status="completed",
+                                   conclusion="failure", completed_at=self.red)])
+        return run, {"total_count": 3, "jobs": jobs}
+
+    def replay(self, run, page, stop=False, headers=None, transport=None, cwd=ROOT):
+        header = "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n"
+        for label, body in (("run", run), ("jobs", page)):
+            frame = (headers or {}).get(label, header) + "\r\n" + json.dumps(body)
+            (self.tmp / label).write_bytes(frame.encode())
+        calls = self.tmp / "calls"
+        calls.unlink(missing_ok=True)
+        witness = self.tmp / "start"
+        witness.unlink(missing_ok=True)
+        # Each workflow step has a separate shell with implicit success().
+        p = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.block], cwd=cwd,
+                           env={**self.env, **(transport or {})}, capture_output=True, text=True)
+        if p.returncode == 0:
+            witness.touch()
+        self.assertEqual((p.returncode, witness.exists()), (int(stop), not stop), (p.stdout, p.stderr))
+        self.assertEqual("Required Rust shard job" in p.stdout, stop)
+        return [line.split()[-1] for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    def test_checkpoint_and_protected_result(self):
+        steps = workflow_steps(self.gate_workflow)
+        i = next(i for i, step in enumerate(steps) if step.startswith("name: " + self.checkpoint + "\n"))
+        self.assertTrue(steps[i-1].startswith("name: Capability registry docs block\n"))
+        self.assertIn("uses: ./.github/actions/queue-group-current", steps[i+1])
+        self.assertTrue(steps[i+2].startswith("name: Verdict corpora\n"))
+        self.assertIn("run: cargo xtask verdict-corpus check-all", steps[i+2])
+        self.assertNotRegex(steps[i]+steps[i+1]+steps[i+2], r"(?m)^        continue-on-error:")
+        self.assertNotRegex(steps[i+1]+steps[i+2], r"(?m)^        if:")
+        self.assertIn("if: github.event_name == 'merge_group' && github.event.action == 'checks_requested' && inputs.test-shards == 2 && !inputs.use-scratch", steps[i])
+        run, jobs = self.records()
+        self.assertEqual(self.replay(run, jobs, stop=True), [self.jobs_path, self.path])
+        jobs["jobs"][1].update(conclusion="success", steps=[])
+        self.assertEqual(self.replay(run, jobs), [self.jobs_path])
+        jobs["jobs"][2].update(status="completed", conclusion="failure", completed_at=self.red, steps=[
+            dict(number=21, name="Required Rust tests (shard 2 of 2)", status="completed", conclusion="failure", completed_at=self.red)])
+        self.replay(run, jobs, stop=True)
+        routed = ".github/workflows/routed-rust.yml"
+        summary_step = named_step(routed, "Summarize routed result")
+        for label, job in (("GITHUB_RESULT", "rust-github"), ("GITHUB_TESTS_RESULT", "rust-github-tests")):
+            self.assertIn(label + ": ${{ needs." + job + ".result }}", summary_step)
+        result = workflow_bash(routed, "Summarize routed result")
+        fmt = f"rustfmt-v1:{REPOSITORY}:{self.sha}:42:1:1.95.0"
+        for gate, shards, code in (("success", "success", 0), ("failure", "failure", 1),
+                                   ("failure", "success", 1), ("success", "failure", 1), ("skipped", "success", 1)):
+            with self.subTest(gate=gate, shards=shards):
+                summary = self.tmp / "summary"
+                summary.write_text("")
+                env = dict(GITHUB_STEP_SUMMARY=str(summary), PROOF_PHASE="qualification", EVENT_NAME="merge_group",
+                           ADMISSION_RESULT="success", ADMISSION_STATUS="admitted", SOURCE_REVIEW_RESULT="success",
+                           ELIGIBILITY_RESULT="success", DOCS_DETECT_RESULT="success", DOCS_ONLY="false",
+                           VSCODE_CHECK_RESULT="success", GITHUB_RESULT=gate, GITHUB_TESTS_RESULT=shards,
+                           GITHUB_PR_EVIDENCE="produced" if gate == "success" else "",
+                           FORMATTING_RECEIPT=fmt, EXPECTED_FORMATTING_RECEIPT=fmt)
+                result_code = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", result], env=env).returncode
+                self.assertEqual(result_code, code, summary.read_text())
+
+    def test_foreign_incomplete_or_stale_evidence_continues(self):
+        for record, changes in {
+            "run": {"id": 99, "run_attempt": 2, "head_sha": "f"*40, "head_branch": "main",
+                    "status": "completed", "conclusion": "failure", "workflow_id": 1, "event": "pull_request",
+                    "path": ".github/workflows/foreign.yml", "referenced_workflows": []},
+            "page": {"total_count": 4},
+            "shard": {"run_id": 99, "run_attempt": 2, "head_sha": "f"*40, "id": 38,
+                      "html_url": "other", "check_run_url": "other", "name": "optional shard",
+                      "status": "in_progress", "conclusion": "cancelled", "completed_at": "2026-12-05T08:25:00Z"},
+            "test": {"name": "advisory", "status": "in_progress", "conclusion": "success", "completed_at": "bad"},
+            "other": {"id": 2, "name": "packed tests"},
+            "gate": {"runner_name": "other", "name": "other gate", "status": "completed", "completed_at": self.red},
+            "boundary": {"name": "earlier gate", "status": "in_progress", "conclusion": None, "completed_at": None},
+        }.items():
+            for key, value in changes.items():
+                with self.subTest(record=record, key=key):
+                    run, page = self.records()
+                    gate, shard, other = page["jobs"]
+                    targets = dict(run=run, page=page, shard=shard, test=shard["steps"][0], other=other, gate=gate,
+                                   boundary=gate["steps"][0])
+                    targets[record][key] = value
+                    self.replay(run, page)
+        for name in ("Verdict corpora", self.checkpoint, "PR evidence"):
+            run, page = self.records()
+            page["jobs"][0]["steps"].append(dict(number=39, name=name, status="completed", conclusion="success", completed_at=self.red))
+            self.replay(run, page)
+
+        run, page = self.records()
+        gate = page["jobs"][0]
+        current = dict(number=39, name=self.checkpoint, status="in_progress", conclusion=None, completed_at=None)
+        gate["steps"].append(current)
+        self.replay(run, page, stop=True)
+        current["number"] = 38
+        self.replay(run, page)
+        run, page = self.records()
+        packed = dict(page["jobs"][2], id=4, html_url=f"https://github.com/{REPOSITORY}/actions/runs/42/job/4",
+                      check_run_url=f"{API}/check-runs/4", name="Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace")
+        page["jobs"].append(packed)
+        page["total_count"] = 4
+        self.replay(run, page)
+
+    def test_packed_checkout_avoids_both_api_reads(self):
+        run, page = self.records()
+        path = self.tmp / ".github/workflows/rust-test-shards.yml"
+        path.parent.mkdir(parents=True)
+        path.write_text("jobs:\n  rust-test-shard:\n    name: Rust tests packed workspace\n")
+        git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+        self.assertEqual(self.replay(run, page, cwd=self.tmp, transport={"GIT_DIR": git_dir}), [])
+
+    def test_uncertain_transport_continues(self):
+        run, page = self.records()
+        for endpoint in ("run", "jobs"):
+            for status in ("200 OK\r\nLink: <next>", "200 OK\r\n Link: <next>", "401 Unauthorized", "403 Forbidden", "404 Not Found",
+                           "429 Too Many Requests", "503 Unavailable"):
+                with self.subTest(endpoint=endpoint, status=status):
+                    self.replay(run, page, headers={endpoint: f"HTTP/2.0 {status}\r\nContent-Type: application/json\r\n"})
+            self.replay(run, page, transport={endpoint.upper() + "_EXIT": "1"})
+        self.assertEqual(self.replay(run, page, transport={"GITHUB_SHA": "1"*40}), [])
+        self.assertEqual(self.replay(run, page, transport={"CARGO_TARGET_DIR": str(self.tmp / "missing")}),
+                         [self.jobs_path, self.path])
+
+
 if __name__ == "__main__":
     print("queue currentness fixtures:", SUITE, flush=True)
     program = unittest.main(exit=False)
