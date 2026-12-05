@@ -1331,7 +1331,12 @@ through `withhold_gap`, as `static_unknown` under
   there whose text is the probe expression. Two such lines with the same text
   are no pair;
 - every related test is a proximity relation
-  (`RelationReason::establishes_reach` is false).
+  (`RelationReason::establishes_reach` is false);
+- no test assertion contains, quotes included, a string literal the head
+  side added. The base-side probe relates through the old text, so a test
+  updated to quote the new text relates only to the head-side probe;
+  withholding the base side would then say no test reads a row the head side
+  says a test asserts.
 
 Reach and stages are unchanged. The withheld finding links no test: its
 proximity relations never reach the text, so they are dropped and counted in
