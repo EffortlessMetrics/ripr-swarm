@@ -92,26 +92,53 @@ impl Alternative {
     }
 }
 
-fn alternatives(pattern: &Pattern, text: &str) -> Option<Vec<Alternative>> {
+fn pattern_literal(pattern: &Pattern) -> Option<Constant> {
     match pattern {
-        Pattern::MatchOr(or) => {
-            let mut result = Vec::new();
-            for pattern in &or.patterns {
-                result.extend(alternatives(pattern, text)?);
+        Pattern::MatchValue(p) => literal(&p.value),
+        Pattern::MatchSingleton(p) => Some(p.value.clone()),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Alternatives {
+    literals: Vec<Alternative>,
+    has_nonliteral: bool,
+    unresolved: bool,
+}
+
+impl Alternatives {
+    fn read(pattern: &Pattern, text: &str) -> Self {
+        let mut members = Self::default();
+        members.collect(pattern, text);
+        members
+    }
+
+    fn collect(&mut self, pattern: &Pattern, text: &str) {
+        if let Pattern::MatchOr(or) = pattern {
+            for member in &or.patterns {
+                self.collect(member, text);
             }
-            Some(result)
+            return;
         }
-        leaf => {
-            let value = match leaf {
-                Pattern::MatchValue(p) => literal(&p.value)?,
-                Pattern::MatchSingleton(p) => p.value.clone(),
-                _ => return None,
-            };
-            Some(vec![Alternative {
+        if let Some(value) = pattern_literal(pattern) {
+            self.literals.push(Alternative {
                 value,
-                spelling: text_for_range(text, leaf.range()),
-            }])
+                spelling: text_for_range(text, pattern.range()),
+            });
+        } else {
+            // No built-in scalar read by literal(), including str or bytes,
+            // matches a sequence pattern. Limit the known miss to literal
+            // elements so an invalid binding in an OR never earns credit.
+            let scalar_misses = matches!(pattern, Pattern::MatchSequence(seq)
+                if seq.patterns.iter().all(|p| pattern_literal(p).is_some()));
+            self.unresolved |= !scalar_misses;
+            self.has_nonliteral = true;
         }
+    }
+
+    fn accepts_literal(&self, input: &Constant) -> bool {
+        self.literals.iter().any(|member| member.accepts(input))
     }
 }
 
@@ -119,10 +146,12 @@ struct Case {
     subject: String,
     arm: (usize, usize),
     entered_directly: bool,
-    alternatives: Vec<Alternative>,
+    alternatives: Alternatives,
+    or_pattern: bool,
+    case_count: usize,
     // An earlier nonliteral pattern could already take the row. Even a
     // guarded literal can only be ruled out when its pattern misses.
-    earlier: Vec<Option<Vec<Alternative>>>,
+    earlier: Vec<Alternatives>,
     guarded: bool,
 }
 
@@ -168,15 +197,17 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
                     .contains(&line),
                 CaseLocation::Arm(h, i) => (header, index) == (h, i),
             };
-            if selected && let Some(members) = alternatives(&case.pattern, source) {
+            if selected {
                 found = Some(Case {
                     arm: (header, index),
                     subject: name.id.to_string(),
                     entered_directly: entry == Some(stmt.range()),
-                    alternatives: members,
+                    alternatives: Alternatives::read(&case.pattern, source),
+                    or_pattern: matches!(case.pattern, Pattern::MatchOr(_)),
+                    case_count: stmt.cases.len(),
                     earlier: stmt.cases[..index]
                         .iter()
-                        .map(|prior| alternatives(&prior.pattern, source))
+                        .map(|prior| Alternatives::read(&prior.pattern, source))
                         .collect(),
                     guarded: case.guard.is_some(),
                 });
@@ -188,16 +219,16 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
 
 impl Case {
     fn selects(&self, input: &Constant) -> bool {
-        self.alternatives.iter().any(|member| member.accepts(input))
+        self.alternatives.accepts_literal(input)
     }
 
     fn reaches(&self, input: &Constant) -> bool {
         !self.guarded
-            && self.earlier.iter().all(|prior| {
-                prior
-                    .as_ref()
-                    .is_some_and(|members| !members.iter().any(|member| member.accepts(input)))
-            })
+            && !self.alternatives.unresolved
+            && self
+                .earlier
+                .iter()
+                .all(|prior| !prior.has_nonliteral && !prior.accepts_literal(input))
     }
 }
 
@@ -392,19 +423,30 @@ pub(super) fn missing(
     // shortened pattern now ends before the changed line.
     let old_source = with_line_replaced(source, line, counterpart)?;
     let old = case_at(owner, &old_source, CaseLocation::Arm(new.arm.0, new.arm.1))?;
-    if old.subject != new.subject || (old.alternatives.len() < 2 && new.alternatives.len() < 2) {
+    // For mixed patterns, both sides must contain a structural member and
+    // identify the same arm. A whole case insertion/deletion can leave the
+    // neighboring arm at the old index, even with identical pattern text.
+    if old.subject != new.subject
+        || (!old.or_pattern && !new.or_pattern)
+        || old.alternatives.has_nonliteral != new.alternatives.has_nonliteral
+        || (new.alternatives.has_nonliteral && old.case_count != new.case_count)
+    {
         return None;
     }
     // An alternative changes while no retained one takes its input: beside
     // `case 1` a dropped `True` selects nothing new or lost.
-    let changed = |a: &Alternative, other: &Case| {
-        !other.alternatives.iter().any(|kept| kept.accepts(&a.value))
-    };
+    let changed = |a: &Alternative, other: &Case| !other.selects(&a.value);
     let mut altered = old
         .alternatives
+        .literals
         .iter()
         .filter(|a| changed(a, &new))
-        .chain(new.alternatives.iter().filter(|a| changed(a, &old)))
+        .chain(
+            new.alternatives
+                .literals
+                .iter()
+                .filter(|a| changed(a, &old)),
+        )
         .peekable();
     let any_change = altered.peek().is_some();
     if !any_change {
