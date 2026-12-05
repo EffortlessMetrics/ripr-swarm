@@ -358,7 +358,7 @@ fn agent_repair_start_prints_one_next_command_inside_a_line_budget() -> TestResu
     );
     for field in [
         "Repair prepared for seam ",
-        "edit one test file: tests/pricing.rs",
+        "to tests/pricing.rs; leave production code and existing tests unchanged",
         "fails the repair attempt terminally",
         "assertion shape: ",
     ] {
