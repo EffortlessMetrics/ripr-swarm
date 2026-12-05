@@ -1669,7 +1669,13 @@ mod tests {
         let subject = "fixtures/x";
         // A capture edited after the producer sealed it stays refused.
         let edited = host_capture("/tmp/a").replace("\"seams\": []", "\"seams\": [1]");
-        assert!(portable_capture("edited", &edited, subject).is_err());
+        let refusal = portable_capture("edited", &edited, subject).err();
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("edited after it was generated")),
+            "{refusal:?}"
+        );
         // A second field holding the root makes the rewrite ambiguous.
         let doubled = host_capture("/tmp/a").replace(
             "\"seams\": []",
@@ -1685,6 +1691,12 @@ mod tests {
             1,
         );
         assert_eq!(report_digest_problem("doubled", &resealed), None);
-        assert!(portable_capture("doubled", &resealed, subject).is_err());
+        let refusal = portable_capture("doubled", &resealed, subject).err();
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("exactly one")),
+            "{refusal:?}"
+        );
     }
 }
