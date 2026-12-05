@@ -24,7 +24,10 @@
 //! `reachable_unrevealed` claim none does (a missed mutant agrees, a caught one
 //! is a false gap). `weakly_gripped` and the unknown classes do not make a
 //! claim a single operator mutant can settle, so their outcomes are counted
-//! but not scored. Claims are limited to the recorded checkout revisions, the
+//! but not scored. Before scoring, the classified calibration records must
+//! cover the independent `mutants.json` population exactly; a duplicate merge,
+//! omission or substitution refuses the run rather than shrinking the
+//! denominator. Claims are limited to the recorded checkout revisions, the
 //! cargo-mutants version that produced the outcomes, and this join rule.
 //!
 //! v1 paired a mutant with a seam when its original operator token appeared
@@ -790,6 +793,14 @@ fn spot_check_repo(
         .get("cargo_mutants_version")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let records = classify_complete_records(
+        &calibration,
+        &exposure_json,
+        &mutant_genres(&mutant_records),
+        &mutant_records,
+    )
+    .map_err(|err| format!("`{name}`: {err}"))?;
+
     let diff_mode = if options.rust_diff_mode {
         let read_source = |path: &str| {
             let relative = synthetic_diff::checkout_relative(path)?;
@@ -840,12 +851,7 @@ fn spot_check_repo(
         mutant_set_sha256: mutant_set,
         cargo_mutants_version,
         metrics: calibration.get("metrics").cloned().unwrap_or(Value::Null),
-        records: classify_records(
-            &calibration,
-            &exposure_json,
-            &mutant_genres(&mutant_records),
-        )
-        .map_err(|err| format!("`{name}`: {err}"))?,
+        records,
         synthetic: None,
         pilot: pilot_top.map(|top| {
             pilot::judge_recommendations(
@@ -1180,20 +1186,25 @@ pub(crate) fn seam_expressions(exposure: &Value) -> BTreeMap<&str, &str> {
 ///
 /// A nameless entry would leave the digest short of the real set, so it is
 /// refused rather than skipped.
-fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
+fn mutant_names(mutants: &Value) -> Result<Vec<String>, String> {
     let entries = mutants
         .as_array()
         .ok_or("mutants.json is not an array of mutants")?;
-    let mut names = entries
+    entries
         .iter()
         .enumerate()
         .map(|(index, mutant)| {
             mutant
                 .get("name")
                 .and_then(Value::as_str)
+                .map(str::to_string)
                 .ok_or_else(|| format!("mutants.json entry {} has no string `name`", index + 1))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
+    let mut names = mutant_names(mutants)?;
     names.sort_unstable();
     let mut digest = Sha256::new();
     for name in names {
@@ -1201,6 +1212,73 @@ fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
         digest.update(b"\n");
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+/// The production admission path: classify a calibration document only after
+/// it accounts for the independent cargo-mutants population. Keeping the two
+/// checks in one callee lets tests exercise the same gate `spot_check_repo`
+/// uses instead of a helper the caller can omit.
+fn classify_complete_records(
+    calibration: &Value,
+    exposure: &Value,
+    genres: &BTreeMap<String, String>,
+    mutants: &Value,
+) -> Result<Vec<Record>, String> {
+    let records = classify_records(calibration, exposure, genres)?;
+    require_mutant_population_complete(&records, mutants)?;
+    Ok(records)
+}
+
+/// Refuse to score a population whose calibration rows no longer cover the
+/// independent mutant set cargo-mutants generated. `mutants_total` is derived
+/// from the calibration's own lists, so it cannot catch a duplicate merged by
+/// the importer or a record omitted while the total was edited to match.
+fn require_mutant_population_complete(records: &[Record], mutants: &Value) -> Result<(), String> {
+    let names = mutant_names(mutants)?;
+    if records.len() != names.len() {
+        return Err(format!(
+            "mutation calibration classified {} runtime records, but mutants.json carries {} mutant entries; refusing to score a shrunken population. Re-run cargo-mutants and `ripr calibrate cargo-mutants` on the same mutants.out directory",
+            records.len(),
+            names.len()
+        ));
+    }
+    let count = |values: &[String]| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for value in values {
+            *counts.entry(value.clone()).or_insert(0) += 1;
+        }
+        counts
+    };
+    let expected = count(&names);
+    let actual = count(
+        &records
+            .iter()
+            .map(|record| record.mutant.clone())
+            .collect::<Vec<_>>(),
+    );
+    if expected == actual {
+        return Ok(());
+    }
+    let delta = |left: &BTreeMap<String, usize>, right: &BTreeMap<String, usize>| {
+        left.iter()
+            .filter_map(|(name, count)| {
+                let extra = count.saturating_sub(right.get(name).copied().unwrap_or(0));
+                (extra > 0).then(|| format!("{name} ×{extra}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let missing = delta(&expected, &actual);
+    let unexpected = delta(&actual, &expected);
+    Err(format!(
+        "mutation calibration runtime records do not match the independent mutants.json population (missing: {}; unexpected: {}); refusing to score a partial or substituted join. Re-run cargo-mutants and `ripr calibrate cargo-mutants` on the same mutants.out directory",
+        if missing.is_empty() { "none" } else { &missing },
+        if unexpected.is_empty() {
+            "none"
+        } else {
+            &unexpected
+        }
+    ))
 }
 
 fn mutant_genres(mutants: &Value) -> BTreeMap<String, String> {
@@ -3837,6 +3915,331 @@ mod tests {
                 .is_err_and(|err| err.contains("entry 2 has no string `name`"))
         );
         assert!(mutant_set_sha256(&json!({})).is_err_and(|err| err.contains("not an array")));
+        Ok(())
+    }
+
+    fn refusal<T>(result: Result<T, String>, why: &str) -> Result<String, String> {
+        match result {
+            Ok(_) => Err(format!("{why}: unexpected success")),
+            Err(err) => Ok(err),
+        }
+    }
+
+    #[test]
+    fn mutant_population_completeness_compares_the_independent_mutants_json() -> Result<(), String>
+    {
+        let record = |name: &str| {
+            let mut record = synthetic_record(CANONICAL_PRECISE, "exposed", "caught");
+            record.mutant = name.to_string();
+            record
+        };
+        let population = |names: &[&str]| {
+            Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator"}))
+                    .collect(),
+            )
+        };
+
+        require_mutant_population_complete(
+            &[record("src/a.rs:3:9: replace > with < in f")],
+            &population(&["src/a.rs:3:9: replace > with < in f"]),
+        )?;
+
+        let omitted = refusal(
+            require_mutant_population_complete(
+                &[record("src/a.rs:3:9: replace > with < in f")],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:5:5: replace + with - in g",
+                ]),
+            ),
+            "an omitted runtime record must not keep the calibration-owned total as the denominator",
+        )?;
+        assert!(
+            omitted.contains("classified 1 runtime records")
+                && omitted.contains("carries 2 mutant entries")
+                && omitted.contains("refusing to score a shrunken population"),
+            "{omitted}"
+        );
+
+        let duplicate_merged = refusal(
+            require_mutant_population_complete(
+                &[record("src/a.rs:3:9: replace > with < in f")],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:3:9: replace > with < in f",
+                ]),
+            ),
+            "a duplicate merged by the importer must not shrink the scored population",
+        )?;
+        assert!(
+            duplicate_merged.contains("classified 1 runtime records")
+                && duplicate_merged.contains("carries 2 mutant entries"),
+            "{duplicate_merged}"
+        );
+
+        let substituted = refusal(
+            require_mutant_population_complete(
+                &[
+                    record("src/a.rs:3:9: replace > with < in f"),
+                    record("src/a.rs:9:5: replace * with / in h"),
+                ],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:5:5: replace + with - in g",
+                ]),
+            ),
+            "a same-count substituted population must not score as the cargo-mutants population",
+        )?;
+        assert!(
+            substituted.contains("missing: src/a.rs:5:5: replace + with - in g ×1")
+                && substituted.contains("unexpected: src/a.rs:9:5: replace * with / in h ×1")
+                && substituted.contains("partial or substituted join"),
+            "{substituted}"
+        );
+        Ok(())
+    }
+
+    /// Fixture git runs through the bounded `run_text` owner (no new spawn
+    /// site), with hooks and system/global config disabled so a pre-existing
+    /// path can never execute hooks as the test runner.
+    #[cfg(unix)]
+    fn run_git(checkout: &Path, args: &[&str]) -> Result<(), String> {
+        let mut argv = vec![
+            "-C".to_string(),
+            path_arg(checkout),
+            "-c".to_string(),
+            "core.hooksPath=/dev/null".to_string(),
+        ];
+        argv.extend(args.iter().map(|arg| (*arg).to_string()));
+        run_text("git", &argv, Duration::from_secs(30), "git fixture command").map(|_| ())
+    }
+
+    #[cfg(unix)]
+    fn mutation_spot_test_options(name: &str, checkout: &Path, mutants_out: &Path) -> Options {
+        Options {
+            repos: vec![(name.to_string(), checkout.to_path_buf())],
+            mutants_out: BTreeMap::from([(name.to_string(), mutants_out.to_path_buf())]),
+            mutants_args: BTreeMap::new(),
+            stryker_reports: BTreeMap::new(),
+            cosmic_ray_dumps: BTreeMap::new(),
+            cosmic_ray_version: None,
+            mutmut_dumps: BTreeMap::new(),
+            mutmut_version: None,
+            mutmut_test_args: BTreeMap::new(),
+            max_mutants: synthetic_diff::DEFAULT_MAX_MUTANTS,
+            rust_diff_mode: false,
+            run_mutants: false,
+            jobs: DEFAULT_JOBS,
+            mutant_timeout_secs: DEFAULT_MUTANT_TIMEOUT_SECS,
+            examples: DEFAULT_EXAMPLES,
+            ripr: None,
+        }
+    }
+
+    /// Exercise the caller, not only the admission helper: if `spot_check_repo`
+    /// stops calling the gate, the incomplete population reaches report
+    /// construction and this test fails even though the comparator tests pass.
+    #[cfg(unix)]
+    #[test]
+    fn spot_check_repo_rejects_an_incomplete_mutants_json_population() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        // A fresh, never-reused directory: `create_dir` refuses an existing
+        // (possibly pre-seeded) path instead of adopting it.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-spot-admission-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).map_err(|err| err.to_string())?;
+        let checkout = root.join("checkout");
+        let scratch = root.join("scratch");
+        let mutants_out = root.join("mutants.out");
+        fs::create_dir_all(checkout.join("src")).map_err(|err| err.to_string())?;
+        fs::create_dir_all(&scratch).map_err(|err| err.to_string())?;
+        fs::create_dir_all(&mutants_out).map_err(|err| err.to_string())?;
+        fs::write(
+            checkout.join("src/a.rs"),
+            "fn f(a: u8) -> bool {
+    a > 1
+}
+",
+        )
+        .map_err(|err| err.to_string())?;
+        run_git(&checkout, &["init"])?;
+        run_git(&checkout, &["config", "user.name", "RIPR Test"])?;
+        run_git(&checkout, &["config", "user.email", "ripr@example.invalid"])?;
+        run_git(&checkout, &["add", "src/a.rs"])?;
+        run_git(&checkout, &["commit", "-m", "initial"])?;
+
+        let mutant = "src/a.rs:2:5: replace > with < in f";
+        let omitted = "src/a.rs:2:5: replace > with >= in f";
+        let diff = "--- src/a.rs
++++ src/a.rs
+@@ -1,3 +1,3 @@
+ fn f(a: u8) -> bool {
+-    a > 1
++    a < 1
+ }
+";
+        let write_population = |names: &[&str]| {
+            let population = Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator", "file": "src/a.rs", "diff": diff, "replacement": "<", "span": {"start": {"line": 2, "column": 7}, "end": {"line": 2, "column": 8}}}))
+                    .collect(),
+            );
+            fs::write(mutants_out.join("mutants.json"), population.to_string())
+                .map_err(|err| err.to_string())
+        };
+        write_population(&[mutant, omitted])?;
+        fs::write(
+            mutants_out.join("outcomes.json"),
+            json!({"cargo_mutants_version": "27.1.0", "outcomes": [
+                {"scenario": {"Mutant": {"name": mutant}}, "summary": "CaughtMutant"}
+            ]})
+            .to_string(),
+        )
+        .map_err(|err| err.to_string())?;
+
+        let exposure = json!({
+            "run_status": "ok",
+            "seams": [{"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 2, "expression": "a > 1"}],
+        });
+        fs::write(root.join("exposure.json"), exposure.to_string())
+            .map_err(|err| err.to_string())?;
+        let calibration = calibration_v2(
+            json!([
+                {"join_method": "seam_id",
+                 "static": {"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 2},
+                 "runtime": {"mutant_id": mutant, "runtime_outcome": "caught"}}
+            ]),
+            json!([]),
+            json!([]),
+            json!([]),
+        );
+        fs::write(root.join("calibration.json"), calibration.to_string())
+            .map_err(|err| err.to_string())?;
+        let binary = root.join("fake-ripr");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh
+case \"$1\" in
+  check) echo \"$*\" >> '{}'; cat '{}'; exit 0 ;;
+  calibrate) cat '{}'; exit 0 ;;
+esac
+exit 2
+",
+                root.join("invocations.log").display(),
+                root.join("exposure.json").display(),
+                root.join("calibration.json").display()
+            ),
+        )
+        .map_err(|err| err.to_string())?;
+        let mut permissions = fs::metadata(&binary)
+            .map_err(|err| err.to_string())?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&binary, permissions).map_err(|err| err.to_string())?;
+
+        let mut options = mutation_spot_test_options("demo", &checkout, &mutants_out);
+        // Diff mode on: replay would invoke `check --diff`, so a gate that ran
+        // after replay would leave a trace in the invocation log.
+        options.rust_diff_mode = true;
+        let incomplete = refusal(
+            spot_check_repo(&binary, &scratch, "demo", &checkout, &options),
+            "spot_check_repo must reject a population missing one independent mutant",
+        )?;
+        assert!(
+            incomplete.contains("classified 1 runtime records")
+                && incomplete.contains("carries 2 mutant entries"),
+            "{incomplete}"
+        );
+        let log = fs::read_to_string(root.join("invocations.log")).unwrap_or_default();
+        assert!(
+            !log.contains("--diff"),
+            "the population gate must refuse before any mutant replay: {log}"
+        );
+
+        // Control: with a complete population the same options do reach replay,
+        // so the absence above is the gate's ordering and not an unreachable path.
+        write_population(&[mutant])?;
+        let _ = spot_check_repo(&binary, &scratch, "demo", &checkout, &options);
+        let log = fs::read_to_string(root.join("invocations.log")).unwrap_or_default();
+        assert!(log.contains("--diff"), "replay control not reached: {log}");
+        options.rust_diff_mode = false;
+        let accepted = spot_check_repo(&binary, &scratch, "demo", &checkout, &options)?;
+        assert_eq!(accepted.span_join.records.len(), 1);
+        assert_eq!(accepted.span_join.records[0].mutant, mutant);
+        fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn production_record_admission_rejects_an_incomplete_mutants_json_population()
+    -> Result<(), String> {
+        let mutant = "src/a.rs:3:9: replace > with < in f";
+        let calibration = calibration_v2(
+            json!([
+                {"join_method": "seam_id",
+                 "static": {"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 3},
+                 "runtime": {"mutant_id": mutant, "runtime_outcome": "caught"}}
+            ]),
+            json!([]),
+            json!([]),
+            json!([]),
+        );
+        let exposure = json!({"seams": [{"seam_id": "s1", "expression": "i > 0"}]});
+        let genres = BTreeMap::from([(mutant.to_string(), "BinaryOperator".to_string())]);
+        let population = |names: &[&str]| {
+            Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator"}))
+                    .collect(),
+            )
+        };
+
+        let records =
+            classify_complete_records(&calibration, &exposure, &genres, &population(&[mutant]))?;
+        assert_eq!(records.len(), 1);
+
+        let omitted = refusal(
+            classify_complete_records(
+                &calibration,
+                &exposure,
+                &genres,
+                &population(&[mutant, "src/a.rs:5:5: replace + with - in g"]),
+            ),
+            "the production admission path must reject an omitted runtime record",
+        )?;
+        assert!(
+            omitted.contains("classified 1 runtime records")
+                && omitted.contains("carries 2 mutant entries"),
+            "{omitted}"
+        );
+
+        let duplicate = refusal(
+            classify_complete_records(
+                &calibration,
+                &exposure,
+                &genres,
+                &population(&[mutant, mutant]),
+            ),
+            "the production admission path must reject a duplicate merged by calibration",
+        )?;
+        assert!(
+            duplicate.contains("classified 1 runtime records")
+                && duplicate.contains("carries 2 mutant entries"),
+            "{duplicate}"
+        );
         Ok(())
     }
 
