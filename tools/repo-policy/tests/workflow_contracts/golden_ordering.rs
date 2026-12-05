@@ -1,4 +1,6 @@
 //! Early failure of the native Rust gate keeps its full checks and custody.
+use yaml_rust2::{Yaml, YamlLoader};
+
 const WORKFLOW: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const CURRENT: &str = "Check native queue group before goldens";
 const CURRENT_BEFORE_CLIPPY: &str = "Check native queue group before Clippy";
@@ -10,101 +12,67 @@ fn marker(name: &str) -> String {
     format!("      - name: {name}\n")
 }
 
-/// Read only one indented mapping/list body. A later peer job cannot
-/// contribute text to the selected step, even when it is the last step.
-fn contents_at<'a>(source: &'a str, header: &str, body_indent: usize) -> Option<&'a str> {
-    let mut offset = 0;
-    let start = source.split_inclusive('\n').find_map(|line| {
-        offset += line.len();
-        (line.trim_end_matches(['\n', '\r']) == header).then_some(offset)
-    })?;
-    let rest = &source[start..];
-    let mut length = 0;
-    for line in rest.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if !trimmed.is_empty()
-            && !trimmed.starts_with('#')
-            && line.bytes().take_while(|byte| *byte == b' ').count() < body_indent
-        {
-            break;
-        }
-        length += line.len();
-    }
-    Some(&rest[..length])
+fn gate_steps(source: &str) -> Option<Vec<Yaml>> {
+    let documents = YamlLoader::load_from_str(source).ok()?;
+    let [workflow] = documents.as_slice() else {
+        return None;
+    };
+    workflow["jobs"]["rust-gates"]["steps"].as_vec().cloned()
 }
 
-fn gate_steps(source: &str) -> &str {
-    contents_at(source, "jobs:", 2)
-        .and_then(|jobs| contents_at(jobs, "  rust-gates:", 4))
-        .and_then(|gate| contents_at(gate, "    steps:", 6))
-        .unwrap_or_default()
+fn one_step<'a>(steps: &'a [Yaml], name: &str) -> Option<(usize, &'a Yaml)> {
+    let mut matches = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step["name"].as_str() == Some(name));
+    let found = matches.next()?;
+    matches.next().is_none().then_some(found)
 }
 
-fn step_contents<'a>(steps: &'a str, name: &str) -> &'a str {
-    contents_at(steps, marker(name).trim_end(), 8).unwrap_or_default()
-}
-
-fn ordered(source: &str, names: &[&str]) -> bool {
+fn ordered(steps: &[Yaml], names: &[&str]) -> bool {
     names
         .iter()
         .try_fold(0, |previous, name| {
-            let header = marker(name);
-            let mut positions = source
-                .lines()
-                .enumerate()
-                .filter_map(|(position, line)| (line == header.trim_end()).then_some(position));
-            let position = positions.next()?;
-            (position >= previous && positions.next().is_none()).then_some(position + 1)
+            let (position, _) = one_step(steps, name)?;
+            (position >= previous).then_some(position + 1)
         })
         .is_some()
 }
 
 fn golden_order_is_valid(source: &str) -> bool {
-    ordered(
-        gate_steps(source),
-        &[
-            "Repository policy preflight",
-            "Add swap headroom for the lint builds",
-            CURRENT,
-            "Prepare fresh base merge for goldens",
-            GOLDENS,
-            "Remove fresh goldens worktree",
-            "Retain wildcard calibration producer outputs",
-            CURRENT_BEFORE_CLIPPY,
-            "Record lint memory baseline",
-            ALL_FEATURES,
-            WORKSPACE,
-            "Report lint memory pressure",
-        ],
-    )
+    gate_steps(source).is_some_and(|steps| {
+        ordered(
+            &steps,
+            &[
+                "Repository policy preflight",
+                "Add swap headroom for the lint builds",
+                CURRENT,
+                "Prepare fresh base merge for goldens",
+                GOLDENS,
+                "Remove fresh goldens worktree",
+                "Retain wildcard calibration producer outputs",
+                CURRENT_BEFORE_CLIPPY,
+                "Record lint memory baseline",
+                ALL_FEATURES,
+                WORKSPACE,
+                "Report lint memory pressure",
+            ],
+        )
+    })
 }
 
-fn has_step_property(step: &str, expected: &str) -> bool {
-    step.lines()
-        .any(|line| line.strip_prefix("        ") == Some(expected))
-}
-
-fn runs_command(step: &str, expected: &str) -> bool {
-    let mut lines = step.lines();
-    let run = lines.find_map(|line| line.strip_prefix("        run: "));
-    match run {
-        Some("|") => lines
-            .take_while(|line| line.trim().is_empty() || line.starts_with("          "))
-            .any(|line| line.strip_prefix("          ") == Some(expected)),
-        inline => inline == Some(expected),
-    }
-}
-
-// These five steps are unconditional and fail-closed in the supported lane.
-// Do not let a required command survive merely as a disabled step.
-fn is_required_step(step: &str) -> bool {
-    step.lines()
-        .filter_map(|line| line.strip_prefix("        "))
-        .all(|line| !line.starts_with("if:") && !line.starts_with("continue-on-error:"))
+// These steps are unconditional and fail-closed in this lane. Parse the step
+// keys, so a space before the YAML colon or a quoted key cannot hide a guard.
+fn is_required_step(step: &Yaml) -> bool {
+    step.as_hash().is_some()
+        && step["if"] == Yaml::BadValue
+        && step["continue-on-error"] == Yaml::BadValue
 }
 
 fn required_proof_is_retained(source: &str) -> bool {
-    let steps = gate_steps(source);
+    let Some(steps) = gate_steps(source) else {
+        return false;
+    };
     [
         (GOLDENS, "cargo xtask goldens check-with-fixtures"),
         (ALL_FEATURES, "cargo clippy -p ripr --all-targets --all-features -- -D warnings"),
@@ -112,20 +80,27 @@ fn required_proof_is_retained(source: &str) -> bool {
     ]
     .into_iter()
     .all(|(name, command)| {
-        let step = step_contents(steps, name);
-        is_required_step(step) && runs_command(step, command)
+        one_step(&steps, name).is_some_and(|(_, step)| {
+            is_required_step(step)
+                && step["run"].as_str().is_some_and(|script| {
+                    script.lines().any(|line| line.trim() == command)
+                })
+        })
     })
         && [CURRENT, CURRENT_BEFORE_CLIPPY].into_iter().all(|name| {
-            let step = step_contents(steps, name);
-            is_required_step(step)
-                && has_step_property(step, "uses: ./.github/actions/queue-group-current")
+            one_step(&steps, name).is_some_and(|(_, step)| {
+                is_required_step(step)
+                    && step["uses"].as_str() == Some("./.github/actions/queue-group-current")
+            })
         })
         && [
-            ("Remove fresh goldens worktree", "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
-            ("Retain wildcard calibration producer outputs", "if: always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
+            ("Remove fresh goldens worktree", "always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
+            ("Retain wildcard calibration producer outputs", "always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
         ]
         .into_iter()
-        .all(|(name, property)| has_step_property(step_contents(steps, name), property))
+        .all(|(name, condition)| {
+            one_step(&steps, name).is_some_and(|(_, step)| step["if"].as_str() == Some(condition))
+        })
 }
 
 #[test]
@@ -158,14 +133,17 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
     // job's name, command, or identically named step.
     let adjacent = concat!(
         "jobs:\n  rust-gates:\n    steps:\n",
-        "      - name: Strict workspace Clippy\n        run: true\n",
-        "  peer:\n    name: run: cargo clippy --workspace --all-targets -- -D warnings\n",
+        "      - name: Strict workspace Clippy\n        run: 'true'\n",
+        "  peer:\n    name: 'run: cargo clippy --workspace --all-targets -- -D warnings'\n",
         "    steps:\n      - name: Report lint memory pressure\n        run: true\n",
     );
-    let step = step_contents(gate_steps(adjacent), WORKSPACE);
-    assert_eq!(step.trim(), "run: true");
+    let steps = gate_steps(adjacent).unwrap_or_default();
+    assert_eq!(
+        one_step(&steps, WORKSPACE).and_then(|(_, step)| step["run"].as_str()),
+        Some("true")
+    );
     assert!(!ordered(
-        gate_steps(adjacent),
+        &steps,
         &[WORKSPACE, "Report lint memory pressure"]
     ));
     assert!(!required_proof_is_retained(adjacent));
@@ -178,11 +156,10 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
 
     let lint = "cargo clippy --workspace --all-targets -- -D warnings";
     let original = format!("        run: {lint}");
-    let changed = WORKFLOW.replace(
-        &original,
-        &format!(
-            "        env:\n          EVIDENCE_TEXT: |\n            run: {lint}\n        run: true"
-        ),
+    let lint_env = "          CARGO_BUILD_JOBS:";
+    let changed = WORKFLOW.replace(&original, "        run: true").replace(
+        lint_env,
+        &format!("          EVIDENCE_TEXT: |\n            run: {lint}\n{lint_env}"),
     );
     assert!(golden_order_is_valid(&changed));
     assert!(
@@ -191,10 +168,13 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
     );
 
     let goldens = "cargo xtask goldens check-with-fixtures";
-    let changed = WORKFLOW.replace(
-        &format!("          {goldens}"),
-        &format!("          true\n        env:\n          EVIDENCE_TEXT: |\n            {goldens}"),
-    );
+    let goldens_env = "          FRESH_TREE:";
+    let changed = WORKFLOW
+        .replace(&format!("          {goldens}"), "          true")
+        .replace(
+            goldens_env,
+            &format!("          EVIDENCE_TEXT: |\n            {goldens}\n{goldens_env}"),
+        );
     assert!(golden_order_is_valid(&changed));
     assert!(
         !required_proof_is_retained(&changed),
@@ -244,7 +224,14 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
     );
     assert!(golden_order_is_valid(&no_action));
     assert!(!required_proof_is_retained(&no_action));
-    for weakening in ["if: ${{ false }}", "continue-on-error: true"] {
+    for weakening in [
+        "if: ${{ false }}",
+        "if : ${{ false }}",
+        "'if': ${{ false }}",
+        "continue-on-error: true",
+        "continue-on-error : true",
+        "'continue-on-error': true",
+    ] {
         let disabled = WORKFLOW.replace(&exact, &format!("{exact}\n        {weakening}"));
         assert!(golden_order_is_valid(&disabled));
         assert!(!required_proof_is_retained(&disabled));
