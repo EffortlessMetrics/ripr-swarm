@@ -556,7 +556,7 @@ pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
 }
 
 /// The `Why no path` reason for [`untraced_reach_no_path_finding`].
-pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace, so this does not show that the change is untested";
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///
