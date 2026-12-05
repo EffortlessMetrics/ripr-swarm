@@ -1322,6 +1322,34 @@ fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<
             ),
             false,
         ),
+        (
+            "primitive inherent constant shadows the trait default",
+            format!(
+                "trait Number {{ const BITS: u32 = 3; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the impl's own value",
+            format!(
+                "trait Number {{ const BITS: u32; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ const BITS: u32 = 3; fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant shadows the trait default",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "foreign self type with unknown inherent constants",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"
+            ),
+            false,
+        ),
     ] {
         let seam = seam_at(
             "src/lib.rs",
@@ -1343,6 +1371,23 @@ fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<
             assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported), "{case}");
         }
     }
+    // A local type whose inherent impl declares other constants keeps the stub.
+    let source = format!(
+        "pub struct Meter(u8);\nimpl Meter {{ const M: usize = 9; }}\ntrait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for Meter {{ {method} {body} }}"
+    );
+    let seam = seam_at(
+        "src/lib.rs",
+        &source,
+        "self == 0",
+        SeamKind::PredicateBoundary,
+        boundary("self == 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, &source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text.contains("let buf: [u8; <Meter as Number>::N] ="),
+        "{}",
+        stub.text
+    );
     Ok(())
 }
 

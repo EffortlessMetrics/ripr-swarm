@@ -905,30 +905,44 @@ fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
         .syntax()
         .parent()
         .and_then(ast::AssocItemList::cast);
-    let trait_items = items
+    let owner_impl = items
         .as_ref()
         .and_then(|items| items.syntax().parent())
-        .and_then(ast::Impl::cast)
-        .and_then(|item| implemented_trait_items(&item));
-    let defines_member = |name: &str| {
+        .and_then(ast::Impl::cast);
+    let trait_items = owner_impl.as_ref().and_then(implemented_trait_items);
+    // `Some(is_const)` for an enabled member of that name in the impl or the
+    // implemented trait.
+    let member_kind = |name: &str| {
         items
             .iter()
             .chain(trait_items.iter())
             .flat_map(|items| items.assoc_items())
-            .any(|item| {
+            .filter_map(|item| {
                 // Array lengths and const arguments may also use `Self::NAME`.
-                let (declared, mut attrs) = match item {
-                    ast::AssocItem::TypeAlias(alias) => (alias.name(), alias.attrs()),
-                    ast::AssocItem::Const(constant) => (constant.name(), constant.attrs()),
-                    _ => return false,
+                let (declared, mut attrs, is_const) = match item {
+                    ast::AssocItem::TypeAlias(alias) => (alias.name(), alias.attrs(), false),
+                    ast::AssocItem::Const(constant) => (constant.name(), constant.attrs(), true),
+                    _ => return None,
                 };
-                declared.is_some_and(|declared| {
+                (declared.is_some_and(|declared| {
                     rust_ident_name(declared.text()) == rust_ident_name(name)
                 }) && attrs.all(|attr| {
                     attribute_test_build_availability(&attr.syntax().text().to_string())
                         == Some(true)
-                })
+                }))
+                .then_some(is_const)
             })
+            .reduce(|left, right| left || right)
+    };
+    // `Self::NAME` prefers an inherent constant of the self type over the
+    // trait's, while the stub spells `<T as Trait>::NAME`; associated types
+    // have no stable inherent form, so only constants need this check.
+    let defines_member = |name: &str| match member_kind(name) {
+        Some(false) => true,
+        Some(true) => owner_impl
+            .as_ref()
+            .is_some_and(|item| !inherent_const_may_shadow(item, rust_ident_name(name))),
+        None => false,
     };
     types.all(|ty| {
         // Include projections inside type macros. Ignore comments and literals.
@@ -967,6 +981,95 @@ fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
         }
         true
     })
+}
+
+/// Inherent associated constants of the primitive types on stable Rust.
+const PRIMITIVE_INHERENT_CONSTS: &[&str] = &[
+    "BITS",
+    "DIGITS",
+    "EPSILON",
+    "INFINITY",
+    "MANTISSA_DIGITS",
+    "MAX",
+    "MAX_10_EXP",
+    "MAX_EXP",
+    "MIN",
+    "MIN_10_EXP",
+    "MIN_EXP",
+    "MIN_POSITIVE",
+    "NAN",
+    "NEG_INFINITY",
+    "RADIX",
+    "REPLACEMENT_CHARACTER",
+    "UNICODE_VERSION",
+];
+
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "str", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
+/// Whether the impl's self type may have an inherent constant `name`, which
+/// `Self::name` would reach instead of the trait's member (#17113 review).
+///
+/// A primitive's inherent constants are a known list. A type declared in the
+/// impl's own module is checked against the inherent impls in this file;
+/// another file's inherent impl of it remains outside this file-local read.
+/// Any other self type (from `std` or another module) has an unknown set of
+/// inherent constants, so the answer stays yes and the stub is refused.
+fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
+    let Some(ast::Type::PathType(self_ty)) = item.self_ty() else {
+        return true;
+    };
+    let Some(path) = self_ty.path() else {
+        return true;
+    };
+    if path.qualifier().is_some() {
+        return true;
+    }
+    let Some(type_name) = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .map(|name_ref| rust_ident_name(name_ref.text()).to_string())
+    else {
+        return true;
+    };
+    if PRIMITIVE_TYPES.contains(&type_name.as_str()) {
+        return PRIMITIVE_INHERENT_CONSTS.contains(&name);
+    }
+    let names_type = |node: &ra_ap_syntax::SyntaxNode| {
+        let declared = ast::Struct::cast(node.clone())
+            .and_then(|it| it.name())
+            .or_else(|| ast::Enum::cast(node.clone()).and_then(|it| it.name()))
+            .or_else(|| ast::Union::cast(node.clone()).and_then(|it| it.name()));
+        declared.is_some_and(|declared| rust_ident_name(declared.text()) == type_name)
+    };
+    let declared_here = item
+        .syntax()
+        .parent()
+        .is_some_and(|parent| parent.children().any(|child| names_type(&child)));
+    if !declared_here {
+        return true;
+    }
+    // Count every inherent impl of that name in the file, cfg-disabled ones
+    // included, so the check only errs toward refusal.
+    let Some(root) = item.syntax().ancestors().last() else {
+        return true;
+    };
+    root.descendants()
+        .filter_map(ast::Impl::cast)
+        .filter(|other| other.trait_().is_none())
+        .filter(|other| {
+            matches!(other.self_ty(), Some(ast::Type::PathType(ty))
+                if ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
+                    .is_some_and(|n| rust_ident_name(n.text()) == type_name))
+        })
+        .filter_map(|other| other.assoc_item_list())
+        .flat_map(|list| list.assoc_items())
+        .any(|member| {
+            matches!(member, ast::AssocItem::Const(constant)
+                if constant.name().is_some_and(|n| rust_ident_name(n.text()) == name))
+        })
 }
 
 /// The items of the trait an impl implements, when that trait is declared in

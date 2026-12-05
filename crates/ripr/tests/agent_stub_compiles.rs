@@ -30,6 +30,8 @@ trait Number: sealed::Sealed {
     fn declared(self, buf: &mut Self::Output) -> u32;
     // A trait signature cannot use `Self::N` as a length; the impl can.
     fn defaulted(self, buf: [u8; 3]) -> u32;
+    const BITS: u32 = 3;
+    fn shadowed(self, buf: [u8; 128]) -> u32;
 }
 
 impl Number for u128 {
@@ -43,6 +45,10 @@ impl Number for u128 {
     // `N` is the trait's own default, not restated here.
     fn defaulted(self, buf: [u8; Self::N]) -> u32 {
         if self != 73 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+    // `Self::BITS` here is the inherent `u128::BITS` (128), not the trait's 3.
+    fn shadowed(self, buf: [u8; Self::BITS as usize]) -> u32 {
+        if self != 74 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
     }
 }
 
@@ -504,6 +510,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         ("self != 71", Expect::Refused("parameter_unsupported")),
         ("self != 72", Expect::StopsAtRiprTodo),
         ("self != 73", Expect::StopsAtRiprTodo),
+        ("self != 74", Expect::Refused("parameter_unsupported")),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
     let cases_5471 = [
