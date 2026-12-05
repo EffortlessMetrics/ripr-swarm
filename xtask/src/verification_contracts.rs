@@ -1710,16 +1710,73 @@ const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
 /// into the instance (through `properties`, `items`, `additionalProperties` or
 /// `prefixItems`) is ordinary JSON Schema, as in the OASIS SARIF schema's
 /// `exception.innerExceptions` or `node.children`: each step consumes a value,
-/// so evaluation terminates. A reference cycle that returns to an active
-/// reference without such a descent, such as `{"$ref": "#"}`, never consumes a
-/// value and is refused. Each resolved reference is checked once; the
-/// evaluation budget remains the termination authority for anything the
-/// preflight cannot classify.
+/// so evaluation terminates. A reference cycle that never passes such a
+/// descent, such as `{"$ref": "#"}`, never consumes a value and is refused.
+///
+/// Each reference body is walked once. While walking it, every reference
+/// reached without a descent relative to that body is recorded as a
+/// value-free edge. The edges depend only on the body, not on the order or
+/// context in which it was first reached, so [`RefWalk::has_value_free_cycle`]
+/// decides the refusal on the complete graph after the walk. The evaluation
+/// budget remains the termination authority for anything else.
 #[derive(Default)]
 struct RefWalk {
-    active: BTreeMap<String, usize>,
+    active: BTreeSet<String>,
     checked: BTreeSet<String>,
+    /// Open reference bodies with the descent count at which each opened.
+    frames: Vec<(String, usize)>,
+    value_free_edges: BTreeMap<String, BTreeSet<String>>,
     descents: usize,
+}
+
+impl RefWalk {
+    fn record_edge(&mut self, target: &str) {
+        if let Some((source, opened_at)) = self.frames.last()
+            && *opened_at == self.descents
+        {
+            self.value_free_edges
+                .entry(source.clone())
+                .or_default()
+                .insert(target.to_string());
+        }
+    }
+
+    /// Iterative three-colour depth-first search over the value-free edges.
+    fn has_value_free_cycle(&self) -> bool {
+        let mut finished: BTreeSet<&str> = BTreeSet::new();
+        for start in self.value_free_edges.keys() {
+            if finished.contains(start.as_str()) {
+                continue;
+            }
+            let mut on_path: BTreeSet<&str> = BTreeSet::from([start.as_str()]);
+            let mut stack = vec![(start.as_str(), self.successors(start))];
+            while let Some((node, successors)) = stack.last_mut() {
+                match successors.next() {
+                    Some(next) if on_path.contains(next) => return true,
+                    Some(next) if finished.contains(next) => {}
+                    Some(next) => {
+                        on_path.insert(next);
+                        stack.push((next, self.successors(next)));
+                    }
+                    None => {
+                        let node = *node;
+                        on_path.remove(node);
+                        finished.insert(node);
+                        stack.pop();
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn successors<'a>(&'a self, node: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.value_free_edges
+            .get(node)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
 }
 
 fn supported_numeric_bounds(
@@ -1742,23 +1799,19 @@ fn supported_numeric_bounds(
             return false;
         }
         *remaining -= cost;
-        match refs.active.get(reference) {
-            // Back to an active reference without consuming a value.
-            Some(&descents) if descents == refs.descents => return false,
-            // Recursion through the instance: the active visit checks it.
-            Some(_) => {}
-            None if refs.checked.contains(reference) => {}
-            None => {
-                refs.active.insert(reference.to_string(), refs.descents);
-                let supported = resolve_ref(root, reference).is_some_and(|target| {
-                    supported_numeric_bounds(target, root, refs, depth + 1, remaining)
-                });
-                refs.active.remove(reference);
-                if !supported {
-                    return false;
-                }
-                refs.checked.insert(reference.to_string());
+        refs.record_edge(reference);
+        if !refs.active.contains(reference) && !refs.checked.contains(reference) {
+            refs.active.insert(reference.to_string());
+            refs.frames.push((reference.to_string(), refs.descents));
+            let supported = resolve_ref(root, reference).is_some_and(|target| {
+                supported_numeric_bounds(target, root, refs, depth + 1, remaining)
+            });
+            refs.frames.pop();
+            refs.active.remove(reference);
+            if !supported {
+                return false;
             }
+            refs.checked.insert(reference.to_string());
         }
     }
     for (key, value) in object {
@@ -1770,6 +1823,9 @@ fn supported_numeric_bounds(
         let descends = matches!(
             key.as_str(),
             "properties" | "items" | "additionalProperties" | "prefixItems"
+            // Definitions are not applied to the current value in place, so a
+            // reference inside one is not a value-free edge of the enclosing body.
+            | "$defs" | "definitions"
         );
         if descends {
             refs.descents += 1;
@@ -1924,6 +1980,7 @@ pub(crate) fn validate_exact_value_against_schema(
             &mut preflight_remaining,
         )
         || !supported_numeric_bounds(schema, root_schema, &mut refs, 0, &mut preflight_remaining)
+        || refs.has_value_free_cycle()
     {
         violations.push(format!("{location}: unsupported numeric precision or invalid, recursive, or excessively deep schema reference"));
         return;
@@ -3093,16 +3150,12 @@ mod tests {
             (recursive, r#"{"child":{"child":1}}"#, false),
             (recursive, r#"{"items":[{"deeper":{"n":2}}]}"#, true),
             (recursive, r#"{"items":[{"deeper":{"n":0}}]}"#, false),
-            // A cycle that never consumes a value stays refused.
+            // A reference inside `definitions` is not applied in place, so
+            // walking a body that holds definitions adds no value-free edge.
             (
-                r##"{"definitions":{"a":{"allOf":[{"$ref":"#/definitions/a"}]}},"$ref":"#/definitions/a"}"##,
-                "{}",
-                false,
-            ),
-            (
-                r##"{"properties":{"x":{"$ref":"#/definitions/a"}},"definitions":{"a":{"anyOf":[{"$ref":"#/definitions/b"}]},"b":{"not":{"$ref":"#/definitions/a"}}}}"##,
-                "{}",
-                false,
+                r##"{"properties":{"x":{"$ref":"#"}},"definitions":{"d":{"allOf":[{"$ref":"#"}]}}}"##,
+                r#"{"x":{"x":{}}}"#,
+                true,
             ),
         ] {
             let schema = parse_exact_text(schema_text)?;
@@ -3119,6 +3172,32 @@ mod tests {
                 violations.is_empty(),
                 valid,
                 "{schema_text} / {value_text}: {violations:?}"
+            );
+        }
+        // Cycles that never consume a value are refused by the preflight
+        // itself, never left to the evaluation budget.
+        for schema_text in [
+            r##"{"definitions":{"a":{"allOf":[{"$ref":"#/definitions/a"}]}},"$ref":"#/definitions/a"}"##,
+            r##"{"properties":{"x":{"$ref":"#/definitions/a"}},"definitions":{"a":{"anyOf":[{"$ref":"#/definitions/b"}]},"b":{"not":{"$ref":"#/definitions/a"}}}}"##,
+            // Review of #17136: `additionalProperties` sorts before `allOf`, so
+            // `s` is first reached through a descent and cached before the
+            // value-free `r -> s -> r` cycle is walked.
+            r##"{"$ref":"#/definitions/r","definitions":{"r":{"additionalProperties":{"$ref":"#/definitions/s"},"allOf":[{"$ref":"#/definitions/s"}]},"s":{"allOf":[{"$ref":"#/definitions/r"}]}}}"##,
+        ] {
+            let schema = parse_exact_text(schema_text)?;
+            let value = parse_exact_text("{}")?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "value".into(),
+                &mut violations,
+            );
+            assert_eq!(
+                violations,
+                vec!["value: unsupported numeric precision or invalid, recursive, or excessively deep schema reference".to_string()],
+                "{schema_text}"
             );
         }
         Ok(())
