@@ -18,6 +18,7 @@ fn first_useful_action_matches_actionable_fixture() -> Result<(), String> {
     let ledger =
             repo_root.join("fixtures/boundary_gap/expected/test-oracle-assistant-loop/canonical/pr-evidence-ledger.json");
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: "fixtures/boundary_gap/input".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -71,6 +72,7 @@ fn first_useful_action_actionable_commands_write_every_file_the_receipt_reads() 
     let ledger = repo_root.join(format!("{canonical}/pr-evidence-ledger.json"));
     let root = "fixtures/boundary_gap/input";
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: root.to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -166,6 +168,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
     );
     let receipt = base.join("agent-receipt.json");
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: fixture_path(&repo_root, &repo_root.join("fixtures/boundary_gap/input")),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -205,6 +208,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
 #[test]
 fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: "fixtures/boundary_gap/input".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -245,6 +249,7 @@ fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String
 #[test]
 fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),
@@ -289,6 +294,7 @@ fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
 #[test]
 fn first_useful_action_routes_gap_record_without_assistant_proof() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),
@@ -377,6 +383,7 @@ fn first_useful_action_supports_gap_record_shapes_and_output_routes() -> Result<
     assert!(first_actionable_gap_record(&fixture_cases).is_some());
 
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -450,6 +457,7 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
 
 fn bare_input() -> FirstUsefulActionInput {
     FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-01-01T00:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -2801,6 +2809,7 @@ fn blank_carried_repair_start_is_not_a_repair_start() -> Result<(), String> {
 
 fn gap_route_input(repair_route_extra: &str) -> FirstUsefulActionInput {
     FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),

@@ -166,7 +166,13 @@ The first implementation should start with deterministic routing:
 2. Missing required evidence routes to `generate_missing_artifact`.
 3. Explicit repairable stable Rust `GapRecord` inputs with PR-local new or
    reintroduced policy state can route the first action without requiring a raw
-   assistant-proof chain.
+   assistant-proof chain. At the same routing step, stable Rust takes precedence
+   over Python preview. For Python, first-action uses the first repairable,
+   candidate-current PR-local row eligible for both the agent packet and the CI
+   summary. It checks the ledger and check producer's absolute roots, base,
+   head and named-file digests against the checkout. A repair row with an
+   unconfirmed subject calls for refreshed evidence. The target and verify
+   text are advisory.
 4. New PR-local actionable seams beat baseline-only debt.
 5. Complete test-oracle assistant proof beats a raw artifact chain for the same
    seam.
@@ -175,6 +181,15 @@ The first implementation should start with deterministic routing:
    action unless there is no unsuppressed PR-local work.
 8. No actionable seam returns `no_actionable_seam` and `no_action` rather than
    silence.
+
+The CI packet passes the gap decision ledger to first-action. If the packet's
+repo-exposure stage replaces a current Python check-output ledger with a
+repo-exposure ledger containing only repository-scoped rows or no rows, it
+retains the Python input for the first-run consumers. A retry of either first-run step
+rechecks the saved input. When the event names a base, CI passes it to
+first-action as `--gap-base REV` to check an isolated step against that range.
+The standard ledger still records the repo-exposure result. The CI summary
+continues to prefer start-here and uses first-action when start-here is absent.
 
 The producer must expose why the selected action came first. It must not hide
 lower-priority evidence when it explains the fallback state.

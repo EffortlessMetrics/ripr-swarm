@@ -57,6 +57,7 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
     let mut reads = super::SuppliedInputReads::default();
     let input = output::first_useful_action::FirstUsefulActionInput {
         root: options.root,
+        gap_base: options.gap_base,
         generated_at: first_action_generated_at()?,
         pr_guidance_path,
         assistant_proof_path,
@@ -125,6 +126,7 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
     let mut root_explicit = false;
     let mut pr_guidance = None;
     let mut assistant_proof = None;
+    let mut gap_base = None;
     let mut gap_ledger = None;
     let mut ledger = None;
     let mut baseline_delta = None;
@@ -167,6 +169,10 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
                     "--assistant-proof",
                     "first-action",
                 )?);
+            }
+            "--gap-base" => {
+                i += 1;
+                gap_base = Some(non_empty_string_arg(args, i, "--gap-base", "first-action")?);
             }
             "--gap-ledger" => {
                 i += 1;
@@ -258,6 +264,7 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
         ],
     )?;
     Ok(FirstActionOptions {
+        gap_base,
         root,
         pr_guidance,
         assistant_proof,

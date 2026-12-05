@@ -41,6 +41,7 @@ fn actionable_gap_record(display: &str, verify_specs: Option<Vec<CommandSpec>>) 
 
 fn build_gap_report(ledger: &Value) -> FirstUsefulActionReport {
     build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-08-28T00:00:00Z".to_string(),
         pr_guidance_path: None,
