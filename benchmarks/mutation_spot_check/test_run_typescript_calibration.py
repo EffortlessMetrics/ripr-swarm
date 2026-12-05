@@ -14,12 +14,19 @@ SPEC.loader.exec_module(MOD)
 
 
 class RunTests(unittest.TestCase):
-    def test_timeout_returns_caught_sentinel(self):
+    def test_timeout_returns_the_sentinel_exit(self):
         code, out = MOD.run(
             [sys.executable, "-c", "import time; time.sleep(10)"],
             Path("."), timeout=1)
         self.assertEqual(code, 124)
         self.assertEqual(out, "timeout")
+
+    def test_exit_codes(self):
+        self.assertEqual(MOD.runtime_outcome(0), "missed")
+        self.assertEqual(MOD.runtime_outcome(1), "caught")
+        # A timeout, a crash or a signal is not a test result.
+        for code in (124, 2, -9, None):
+            self.assertEqual(MOD.runtime_outcome(code), "unscoreable")
 
     def test_utf8_output_is_not_mojibake(self):
         code, out = MOD.run(
@@ -62,4 +69,3 @@ class PathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

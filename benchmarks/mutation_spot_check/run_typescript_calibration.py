@@ -3,7 +3,8 @@
 
 For each mutant in typescript-calibration.json: copy the authored subject to
 a scratch tree, apply the real source edit, run the subject's own node:test
-suite (runtime outcome: caught when the suite fails, missed when it passes),
+suite (runtime outcome: caught when the suite fails, missed when it passes,
+unscoreable on any other exit),
 then run `ripr check --diff` on a synthetic one-hunk diff of the same edit and
 read the classification on the mutated line. Unknown / weak / absent ripr
 verdicts are recorded as unscored; they are never counted as successes and
@@ -43,6 +44,15 @@ def resolve_executable(value: str, root: Path) -> str:
     if p.is_absolute() or len(p.parts) <= 1:
         return value
     return str((root / p).resolve())
+
+
+def runtime_outcome(test_exit):
+    """node:test exits 1 when a test fails; any other nonzero exit is not a test result."""
+    if test_exit == 0:
+        return "missed"
+    if test_exit == 1:
+        return "caught"
+    return "unscoreable"
 
 
 def copy_subject(src: Path, dst: Path):
@@ -126,7 +136,7 @@ def main() -> int:
                 runtime, test_exit = "unscoreable", None
             else:
                 test_exit, _out = run([args.node, *subj["test_command"]], work)
-                runtime = "missed" if test_exit == 0 else "caught"
+                runtime = runtime_outcome(test_exit)
 
             # ripr verdict on the same edit (synthetic one-hunk diff).
             diff = (f"diff --git a/{m['file']} b/{m['file']}\n--- a/{m['file']}\n"

@@ -423,14 +423,15 @@ real mutant edits (comparison, arithmetic and constant operators) on three
 authored TypeScript verdict-corpus subjects (`authored-ts-nodetest-pricing`,
 `authored-ts-grid-arithmetic`, `authored-ts-grid-boundary`). Each mutant is
 applied to a scratch copy of its subject, executed against the subject's own
-node:test suite (runtime outcome `caught`/`missed` only), and scored against
+node:test suite (runtime outcome `caught` when it exits 1, `missed` when it
+exits 0, `unscoreable` on any other exit), and scored against
 `ripr check --diff` on a synthetic one-hunk diff of the same edit, using the
 same grip-class map as the synthetic-diff join. Weak, unknown, ambiguous,
 incomplete and absent verdicts are `unscored` — never counted as successes, and
-a static classification is never rewritten as a runtime outcome. The grid
-subjects' loop-registered tests make their ripr analyses incomplete, so their
-10 mutants are runtime-executed but unscored; every denominator is disclosed
-in the receipt.
+a static classification is never rewritten as a runtime outcome. ripr reports
+`typescript_test_extraction_partial` for the two grid subjects, so their
+analyses are incomplete and their 10 mutants are runtime-executed but
+unscored; every denominator is disclosed in the receipt.
 
 ```bash
 cargo build -p ripr
