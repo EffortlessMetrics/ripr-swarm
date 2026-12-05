@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_unread_owner_result_field_repair_start.rs::a_gap_that_cannot_start_reports_not_ready_on_a_dirty_tree",
   "crates/ripr/tests/python_unread_owner_result_field_repair_start.rs::a_startable_gap_still_refuses_a_dirty_tree",
+  "crates/ripr/tests/python_unread_owner_result_field_repair_start.rs::a_startable_gap_keeps_staged_work_through_the_dirty_hold",
 ]
 code = [
   "crates/ripr/src/cli/commands/agent.rs",
