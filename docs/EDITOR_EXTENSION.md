@@ -106,6 +106,18 @@ A project below the root also starts analysis when one of its files opens:
 `site-packages` and `__pycache__` are not searched, and the search stops after
 512 folders read. With no marker at either level the extension stays idle.
 
+Starting the server and enabling TypeScript are separate decisions. Without
+a root `ripr.toml`, a `tsconfig.json` or `jsconfig.json` alone can enable
+TypeScript at the root, in a direct child, or in an eligible package directly
+under the root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
+`packages/api/tsconfig.json` can enable TypeScript. A deeper marker such as
+`services/api/tsconfig.json` still starts the server. When such a marker
+triggers startup, the ripr output channel explains the marker depth limit. TypeScript source under
+`services/src/`, for example, can independently enable analysis.
+Check **ripr: Show Status** for the enabled languages. If TypeScript is
+missing, add `"typescript"` to `[languages] enabled` in the root `ripr.toml`
+and run **ripr: Restart Server**.
+
 When `ripr.server.version` is empty, the expected server version is the
 extension's own version from its manifest.
 
@@ -149,12 +161,18 @@ editors/vscode/
 This directory is intentionally outside the Cargo workspace. It is a Node/VS
 Code extension package, not a Rust package.
 
-For a local VSIX smoke, `cd editors/vscode` and run `npm ci` and
-`npm run compile` before `npm run package`, then install
-`editors/vscode/dist/ripr-VERSION.vsix`, replacing `VERSION` with the package
-version. `npm run package` does not compile the extension; in a fresh
-checkout it stops with `Extension entrypoint(s) missing` until
-`npm run compile` has built `out/`.
+For a local VSIX smoke, use Node 24 or later and npm 11 or later. These are
+source-build tools, not the extension-host runtime compatibility declared by
+`engines.vscode`. The package manifest pins `npm@11.21.3` through
+`packageManager`, and `editors/vscode/.npmrc` makes unsupported Node/npm
+versions fail as engine errors; run `corepack enable npm` once so plain
+`npm ci` uses the pinned npm.
+
+Then `cd editors/vscode` and run `npm ci` and `npm run compile` before
+`npm run package`, then install `editors/vscode/dist/ripr-VERSION.vsix`,
+replacing `VERSION` with the package version. `npm run package` does not
+compile the extension; in a fresh checkout it stops with
+`Extension entrypoint(s) missing` until `npm run compile` has built `out/`.
 
 ### Managed Download Integrity
 
@@ -610,6 +628,9 @@ release archives when `ripr.server.autoDownload` is enabled.
 
 ## Local Gates
 
+Use the source-build toolchain above (Node 24 or later, npm 11 or later;
+`corepack enable npm` selects the pinned npm):
+
 ```bash
 cd editors/vscode
 npm ci
@@ -780,7 +801,8 @@ document text has been analyzed.
 
 ## VS Code Extension Tests
 
-Smoke tests run inside a real VS Code instance via `@vscode/test-electron`:
+Smoke tests run inside a real VS Code instance via `@vscode/test-electron`,
+under the source-build toolchain above:
 
 ```bash
 cd editors/vscode

@@ -41,6 +41,9 @@ pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
 // consumers outside `analysis` ask it instead of matching attribute text.
 pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
+// #16977: the MCP empty-scope hint names a deletion-only diff through the
+// same wording owner as the stderr disclosure.
+pub(crate) use diff_intake_disclosure::deletion_only_scope_sentence;
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;
@@ -91,14 +94,12 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
-pub(crate) use diff::parse_unified_diff_bounded_with_metadata_core;
+pub(crate) use diff::{
+    parse_unified_diff_bounded_with_metadata_core, parse_unified_diff_with_metadata,
+};
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
-/// Test-only construction handle for the deadline-refusal input-facts
-/// publisher (RIPR-SPEC-0241 #10796); production publishers run inside the
-/// analysis tree and name the type through inference.
-#[cfg(test)]
 pub(crate) use diff::LoadedDiff;
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -106,6 +107,7 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;
