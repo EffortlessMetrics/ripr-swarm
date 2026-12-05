@@ -693,6 +693,21 @@ fn non_git_root_warning_stays_quiet_inside_a_work_tree() -> Result<(), String> {
 /// sending the user straight into that failure. The other two states
 /// keep their wording.
 #[test]
+fn first_commit_check_keeps_the_bound_root_and_names_worktree() {
+    // #16959: the PowerShell variant init prints for an unborn HEAD comes
+    // from this command, so it must be the staged-first-commit form, not a
+    // bare `ripr check` that refuses there.
+    assert_eq!(
+        init_first_commit_check("ripr check --root '/my repo'"),
+        "ripr check --root '/my repo' --base HEAD --worktree"
+    );
+    assert_eq!(
+        init_first_commit_check("ripr check"),
+        "ripr check --root . --base HEAD --worktree"
+    );
+}
+
+#[test]
 fn next_step_line_names_commit_first_only_for_a_repository_without_commits() {
     let ready = init_next_step_line(InitNextStep::Ready, "ripr doctor", "ripr check");
     assert!(
@@ -708,11 +723,12 @@ fn next_step_line_names_commit_first_only_for_a_repository_without_commits() {
     );
     assert!(unborn.contains("run `ripr doctor --root /r`"), "{unborn}");
     assert!(unborn.contains("no commits yet"), "{unborn}");
-    let commit = unborn.find("commit once");
-    let check = unborn.find("run `ripr check --root /r`");
+    // #16959: the same shared route doctor/check/pilot print, bound to the root.
     assert!(
-        matches!((commit, check), (Some(commit), Some(check)) if commit < check),
-        "the commit must come before the runnable check: {unborn}"
+        unborn.contains(
+            "analyze the staged first commit with `ripr check --root /r --base HEAD --worktree`, or commit once first"
+        ),
+        "{unborn}"
     );
     assert!(!unborn.contains("git init"), "{unborn}");
 

@@ -535,7 +535,10 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
             out.push_str(&format!("- Target: `{target}`\n"));
         }
         if let Some(assertion) = repair.get("suggested_assertion").and_then(Value::as_str) {
-            out.push_str(&format!("- Assertion: `{assertion}`\n"));
+            out.push_str(&format!(
+                "- Assertion: {}\n",
+                crate::output::markdown::code_span(assertion)
+            ));
             crate::output::placeholder_assertion::push_fill_in_note(out, "  ", assertion);
         }
         out.push('\n');

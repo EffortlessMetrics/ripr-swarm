@@ -2558,6 +2558,45 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
     Ok(())
 }
 
+/// #16494: a line break in an unreadable path is spelled, never printed as a
+/// forged output line in either human inventory surface.
+#[test]
+fn pilot_inventory_limitation_spells_line_breaks_in_paths() -> Result<(), String> {
+    const HOSTILE_PATH: &str = "src/x\n```\necho forged\n.rs";
+    const ESCAPED_PATH: &str = "src/x\\n```\\necho forged\\n.rs";
+
+    let artifacts = pilot_artifacts();
+    let entries = [route_ready_entry(&["tests/pricing.rs"])];
+    let limitations = [AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::Retry,
+            "Restore read access, then re-run.",
+        )?,
+    )
+    .with_path(HOSTILE_PATH)?
+    .with_affected_items(1)?
+    .with_detail("unchanged Rust path could not be read")?];
+    let mut context = pilot_context(&artifacts);
+    context.inventory_evidence_limitations = &limitations;
+
+    for (name, text) in [
+        ("terminal", render_pilot_terminal(&entries, context)),
+        ("markdown", render_pilot_summary_md(&entries, context)),
+    ] {
+        assert!(
+            text.lines().all(|line| line != "echo forged"),
+            "{name} printed the path tail as its own line\n{text}"
+        );
+        assert!(
+            text.contains(ESCAPED_PATH),
+            "{name} must spell the path on one line\n{text}"
+        );
+    }
+    Ok(())
+}
+
 /// #11292: `has_repair_route` mirrors the two conjuncts of
 /// `repair_start_command_for`; this keeps the two from drifting.
 #[test]

@@ -186,6 +186,15 @@ reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
 
+For a changed Rust field assignment, the producer may also account for uses
+of the owner itself (#16213). In a dependency-closed, single-source library with
+no opaque expansion, a unique inherent method can have every use accounted
+for by a direct statement in a private unit test whose name appears only at
+its declaration. An unindexed call in a different test, such as a derived
+constructor or a test helper, then supplies no path to that method. A use as a function value, a test called as a helper, or an
+unread source boundary withholds this evidence. Derived construction alone
+does not establish what code the fields' defaults run.
+
 The classifier marks a `reachable_unrevealed` finding whose observe summary is
 `rust_assertion_context_unestablished` when it has at least one refused related
 `assert_eq!` and every one is an analyzer limit.
