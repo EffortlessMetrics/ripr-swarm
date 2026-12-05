@@ -1449,13 +1449,14 @@ fn gap_record_packet_carries_shared_repair_route_and_stop_conditions() -> Result
         serde_json::json!("activation_evidence_fact")
     );
     assert!(
-        copyable_markdown
-            .contains("- Add or strengthen this check: `assert_eq!(discount(100, 100), 90)`."),
+        copyable_markdown.contains(
+            "- Put this check in the new function: `assert_eq!(discount(100, 100), 90)`."
+        ),
         "copyable packet should name the repair: {copyable_markdown}"
     );
     assert!(
         copyable_markdown.contains(
-            "- Focused proof intent: add one focused assertion or output proof for `assert_eq!(discount(100, 100), 90)`."
+            "- Add one new test function in the allowed test region; leave existing tests unchanged."
         ),
         "copyable packet should name the focused proof intent: {copyable_markdown}"
     );
@@ -5181,4 +5182,44 @@ fn field_write_assertion_guidance_example_follows_receiver_mode() {
         "expected receiver field-write concrete example, got {:?}",
         example
     );
+}
+
+#[test]
+fn structured_strengthen_route_keeps_its_kind_but_obeys_rust_insertion() -> Result<(), String> {
+    for (language, file, expected_task) in [
+        ("rust", "tests/pricing.rs", "write_targeted_test"),
+        (
+            "python",
+            "tests/test_pricing.py",
+            "strengthen_targeted_test",
+        ),
+    ] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or("missing fixture route")?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.target_file = Some(file.to_string());
+        route.related_test = Some("nearby_test".to_string());
+        let json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let json: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+        let p = &json["packets"][0];
+        assert_eq!(p["repair_route"]["route_kind"], "StrengthenExistingTest");
+        assert_eq!(p["task"], expected_task);
+        let copyable = p["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        if language == "rust" {
+            assert!(p["recommended_test"]["name"].is_null());
+            assert!(copyable.contains("leave existing tests unchanged"));
+            assert!(!copyable.contains("Strengthen the existing related test"));
+            assert!(!copyable.contains("Add or strengthen this check"));
+        } else {
+            assert_eq!(p["recommended_test"]["name"], "nearby_test");
+            assert!(copyable.contains("Strengthen the existing related test"));
+        }
+    }
+    Ok(())
 }

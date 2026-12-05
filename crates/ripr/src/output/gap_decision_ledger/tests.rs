@@ -5324,3 +5324,85 @@ fn a_hand_written_minimal_repo_exposure_document_earns_no_coverage() {
     });
     assert!(report.analysis_coverage.is_none());
 }
+
+#[test]
+fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(), String> {
+    let positive = serde_json::json!({
+        "value": "threshold (equality boundary)",
+        "reason": "the existing tests never exercise equality",
+        "flow_sink": null,
+        "drafted_boundary": {"arguments": ["100", "100"], "expected": "90"}
+    });
+    let mut no_expected = positive.clone();
+    no_expected["drafted_boundary"]["expected"] = Value::Null;
+    let mut blank_arg = positive.clone();
+    blank_arg["drafted_boundary"]["arguments"] = serde_json::json!(["100", " "]);
+    for (label, missing, expected) in [
+        (
+            "complete",
+            serde_json::json!([positive.clone()]),
+            Some("threshold (equality boundary)"),
+        ),
+        ("absent", serde_json::json!([]), None),
+        (
+            "ambiguous",
+            serde_json::json!([positive.clone(), positive]),
+            None,
+        ),
+        ("no expected", serde_json::json!([no_expected]), None),
+        ("blank argument", serde_json::json!([blank_arg]), None),
+    ] {
+        let mut seam =
+            make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+        seam["evidence_record"]["missing_discriminators"] = missing;
+        seam["evidence_record"]["canonical_item"]["receipt_command"] = serde_json::json!(
+            "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id seam:test --json"
+        );
+        let records =
+            gap_records_from_repo_exposure_json(&serde_json::json!({"seams": [seam]}).to_string())?;
+        let [record] = records.as_slice() else {
+            return Err(format!("{label}: expected one record"));
+        };
+        let route = record.repair_route.as_ref().ok_or("missing route")?;
+        assert_eq!(route.route_kind, "AddBoundaryAssertion", "{label}");
+        assert_eq!(
+            route.target_file.as_deref(),
+            Some("tests/lib_test.rs"),
+            "{label}"
+        );
+        assert_eq!(route.missing_discriminator.as_deref(), expected, "{label}");
+        let packet = crate::output::agent_seam_packets::render_agent_gap_record_packet_json(
+            "ledger.json",
+            record,
+        )?;
+        let packet: Value = serde_json::from_str(&packet).map_err(|err| err.to_string())?;
+        let p = &packet["packets"][0];
+        let copyable = p["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        if expected.is_some() {
+            assert_eq!(p["task"], "write_targeted_test", "{label}");
+            assert_eq!(
+                p["recommended_test"]["file"], "tests/lib_test.rs",
+                "{label}"
+            );
+            assert!(p["recommended_test"]["name"].is_null(), "{label}");
+            assert!(
+                copyable.contains("leave existing tests unchanged"),
+                "{label}"
+            );
+        } else {
+            assert_eq!(p["task"], "inspect_static_limitation", "{label}");
+            assert!(p["recommended_test"]["file"].is_null(), "{label}");
+            assert!(
+                copyable.contains("Do not write or promote a targeted test"),
+                "{label}"
+            );
+        }
+        assert!(
+            !copyable.contains("Add or strengthen this check"),
+            "{label}"
+        );
+    }
+    Ok(())
+}
