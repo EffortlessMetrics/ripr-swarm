@@ -115,6 +115,7 @@ fn golden_gate_precedes_the_two_unweakened_lint_modes() {
 
 #[test]
 fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
+    lint_report_requires_an_executed_lint_and_guard_is_adjacent();
     let late = WORKFLOW
         .replace(&marker(GOLDENS), &marker("temp-goldens"))
         .replace(&marker(WORKSPACE), &marker(GOLDENS))
@@ -242,7 +243,6 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
     }
 }
 
-#[test]
 fn lint_report_requires_an_executed_lint_and_guard_is_adjacent() {
     let gap = WORKFLOW.replace(
         &marker(ALL_FEATURES),
