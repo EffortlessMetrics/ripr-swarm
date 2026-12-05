@@ -18370,9 +18370,19 @@ fn constructor_returns_self(
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
+    // #16976: a return type spelled through another path (`other_crate::Req`)
+    // is a different type that happens to share the base name, so only `Self`,
+    // the bare name or a `crate::`/`self::`/`super::` path names this type.
     let names_type = |text: &str| {
         let text = text.trim();
-        text == "Self" || path_base_name(text) == Some(type_name)
+        let unqualified = text
+            .strip_prefix(type_name)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with('<'));
+        let own_path = ["crate::", "self::", "super::"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+            && path_base_name(text) == Some(type_name);
+        text == "Self" || unqualified || own_path
     };
     if unwrapped {
         ["Result<", "Option<"].iter().any(|wrapper| {
