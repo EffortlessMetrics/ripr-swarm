@@ -1024,6 +1024,14 @@ pub(in crate::cli) fn translate_seam_id_for(
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; the `ripr check` finding ID is stale or maps to no current seam; run {list}"
                 )
+            } else if seam_id.starts_with("gap:") {
+                // #16355: a `gap:` value is the canonical gap ID shape, so the
+                // reader likely copied it from `ripr check --format json` or a
+                // log. Say which spellings this flag takes instead of only
+                // pointing at another listing.
+                format!(
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; the canonical gap ID is stale or is not one `ripr check --format json` printed for this root. This flag takes the bare repair ID `ripr pilot` prints after `gap`, a current canonical gap ID, or a `file:line` location; run {list}"
+                )
             } else {
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; run {list}"
