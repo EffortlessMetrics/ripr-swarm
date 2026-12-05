@@ -189,7 +189,25 @@ retains the Python input for the first-run consumers. A retry of either first-ru
 rechecks the saved input. When the event names a base, CI passes it to
 first-action as `--gap-base REV` to check an isolated step against that range.
 The standard ledger still records the repo-exposure result. The CI summary
-continues to prefer start-here and uses first-action when start-here is absent.
+prefers a current start-here packet and uses first-action when start-here is
+absent. For a saved Python ledger repair, first-pr records the ledger digest.
+A changed ledger or stale check-output source subject makes the first-run panel
+stale and withholds the saved repair command. A persisted actionable Python
+first-action report is checked independently against its own ledger, revision
+range, named source and test files, and selected action. The optional
+`inputs.gap_base` retains an explicitly supplied base. Absolute and
+checkout-relative paths to the same ledger identify the same input. A current
+blocked start-here packet retains its reason while stale first-action advice
+and its artifact navigation are withheld.
+
+When an actionable Python ledger selection also consumed PR guidance, the
+report records the SHA-256 of the guidance bytes in `inputs.pr_guidance_sha256`
+and identifies the digest basis as `file_bytes` in `inputs.pr_guidance_digest_basis`. CI summary
+requires that digest when reusing the selection. Regenerate older Python
+actions that name guidance but lack a file-byte digest or its basis. BOMs and UTF-16 encodings are part of this byte identity. Python actions without guidance retain their original validation path. Moved-package TypeScript
+guidance can yield to a Python repair only when its original check and ledger
+reproduce the suppressed records for the same checkout and Git range. The
+summary repeats this validation before presenting the saved mixed action.
 
 The producer must expose why the selected action came first. It must not hide
 lower-priority evidence when it explains the fallback state.

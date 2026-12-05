@@ -6,10 +6,14 @@ use std::path::Path;
 
 mod json;
 mod markdown;
+mod mixed_guidance;
 mod model;
 mod parsing;
 mod python_gap;
 pub(crate) use python_gap::current_python_gap;
+pub(super) use python_gap::{
+    checkout_ledger_path, current_record_subject, same_artifact_path, saved_python_action_is_stale,
+};
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -42,6 +46,9 @@ pub(crate) fn build_first_useful_action_report(
 ) -> FirstUsefulActionReport {
     let parsed = parse_sources(&input);
     let inputs = ActionInputs {
+        pr_guidance_sha256: None,
+        pr_guidance_digest_basis: None,
+        gap_base: input.gap_base.clone(),
         pr_guidance: input.pr_guidance_path.clone(),
         assistant_proof: input.assistant_proof_path.clone(),
         gap_ledger: input.gap_ledger_path.clone(),
@@ -60,6 +67,17 @@ pub(crate) fn build_first_useful_action_report(
 
     let mut report = select_report(&input, &parsed, &inputs, &generated_at);
 
+    if report.selected.as_ref().is_some_and(|selected| {
+        selected.source == "gap_ledger"
+            && selected
+                .canonical_gap_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("gap:python:"))
+    }) && let Some(digest) = input.pr_guidance_sha256
+    {
+        report.inputs.pr_guidance_sha256 = Some(digest);
+        report.inputs.pr_guidance_digest_basis = Some("file_bytes");
+    }
     report.warnings.extend(parsed.warnings);
     report
 }
@@ -523,7 +541,7 @@ fn receipt_artifact_path(
     canonical_first_action_path(root, path, name)
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -754,7 +772,10 @@ fn gap_record_report(
         "actionable",
         "developer",
         action_kind_for_gap_route(&route_kind),
-        Some(selected_from_gap_record(input, record)?),
+        Some(selected_from_gap_record(
+            input.gap_ledger_path.as_deref()?,
+            record,
+        )?),
         &format!("Repair {gap_kind} via {route_kind}"),
         &why,
         reasons,
@@ -1253,16 +1274,13 @@ fn gap_records(value: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-fn selected_from_gap_record(
-    input: &FirstUsefulActionInput,
-    record: &Value,
-) -> Option<ActionSelected> {
+fn selected_from_gap_record(source_artifact: &str, record: &Value) -> Option<ActionSelected> {
     let repair_route = record.get("repair_route");
     let anchor = record.get("anchor");
     Some(
         ActionSelected {
             source: "gap_ledger".to_string(),
-            source_artifact: input.gap_ledger_path.clone()?,
+            source_artifact: source_artifact.to_owned(),
             seam_id: None,
             seam_kind: string_path(record, &["evidence_class"]),
             path: string_from_sources(&[(anchor, &["file"]), (repair_route, &["target_file"])]),

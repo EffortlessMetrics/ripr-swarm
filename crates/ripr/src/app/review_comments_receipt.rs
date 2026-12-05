@@ -315,7 +315,7 @@ fn canonical_root_identity(root: &Path) -> String {
         .to_string()
 }
 
-fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {
+pub(crate) fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"ripr-review-comments\0");
     hasher.update(root.as_bytes());

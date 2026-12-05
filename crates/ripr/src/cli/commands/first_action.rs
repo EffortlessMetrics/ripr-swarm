@@ -55,6 +55,23 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::first_useful_action::display_path(path));
     let mut reads = super::SuppliedInputReads::default();
+    let mut pr_guidance_sha256 = None;
+    let pr_guidance_json = options.pr_guidance.as_ref().map(|path| {
+        let read = crate::bounded_input::read_artifact_bytes_and_text(path).map_err(|err| {
+            format!(
+                "read PR guidance {} failed: {}",
+                output::baseline_delta::display_path(path),
+                crate::bounded_input::read_failure_detail(&err)
+            )
+        });
+        if let Err(error) = &read {
+            reads.failures.push(format!("--pr-guidance: {error}"));
+        }
+        read.map(|(bytes, text)| {
+            pr_guidance_sha256 = Some(output::first_useful_action::sha256_bytes(&bytes));
+            text
+        })
+    });
     let input = output::first_useful_action::FirstUsefulActionInput {
         root: options.root,
         gap_base: options.gap_base,
@@ -68,10 +85,8 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         gate_decision_path,
         coverage_frontier_path,
         editor_context_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| reads.read("--pr-guidance", "PR guidance", path)),
+        pr_guidance_json,
+        pr_guidance_sha256,
         assistant_proof_json: options
             .assistant_proof
             .as_ref()
