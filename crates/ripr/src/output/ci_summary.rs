@@ -626,7 +626,10 @@ impl Summary {
         let Some(doc) = self.doc(PILOT_SUMMARY_JSON) else {
             return;
         };
-        if doc.optional(&["status"]) != "partial" || doc.optional(&["reason"]) != "timeout" {
+        let [pilot] = doc.values.as_slice() else {
+            return;
+        };
+        if doc.broken || pilot["status"] != "partial" || pilot["reason"] != "timeout" {
             return;
         }
         let spent = doc.optional(&["timeout_ms"]).parse::<u64>().ok();

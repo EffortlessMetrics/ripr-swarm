@@ -163,6 +163,13 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
+A plain `--base` name that matches no ref here (for example a typo such as
+`--base mian`) leads with `No ref named ... exists here` and a did-you-mean when
+a branch or tag name is close. The widening follows only as the repair for a
+branch that does live on origin, printed as `git -C <root> ...` when `--root`
+selects another directory. The fetch creates the remote-tracking ref, not a
+local branch, so rerun with `--base origin/<name>` as the advice says.
+
 ### A partial clone has no network
 
 ```text

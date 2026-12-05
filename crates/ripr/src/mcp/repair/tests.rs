@@ -317,6 +317,7 @@ fn output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -966,7 +967,10 @@ fn weak_repair_target_prepares_a_packet_naming_the_weak_test() -> Result<(), Str
         || !packet
             .pointer("/fix_site/established_by")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("without pinning the named missing discriminator"))
+            .is_some_and(|text| {
+                text.contains("without pinning the named missing discriminator")
+                    && !text.contains("extend")
+            })
     {
         return Err(format!("weak repair target packet is wrong: {packet}"));
     }
@@ -3148,4 +3152,28 @@ fn must_not_change_swaps_the_production_statement_for_the_inline_module_cage() {
     assert!(inline[0].contains("src/lib.rs"));
     assert!(inline[0].contains("mod tests"));
     assert!(!inline.contains(&EDIT_CAGE_PRODUCTION_STATEMENT.to_string()));
+}
+
+/// #16979: every Rust repair target the edit cage admits is a pure insertion
+/// of new test functions (inline module or external test file), so no
+/// existing-test fix site may tell the agent to extend the named test; each
+/// says to leave it unchanged and add a new test function, agreeing with
+/// `must_not_change`.
+#[test]
+fn existing_fix_site_established_by_never_contradicts_the_pure_insertion_cage() {
+    for (strength, inline) in [
+        ("weak", Some("t")),
+        ("weak", None),
+        ("strong", Some("t")),
+        ("strong", None),
+    ] {
+        let mut site = fix_site(inline, None);
+        site.oracle_strength = strength;
+        let text = existing_fix_site_established_by(&site);
+        assert!(!text.contains("extend"), "{strength}/{inline:?}: {text}");
+        assert!(
+            text.contains("leave it unchanged") && text.contains("add a new test function"),
+            "{strength}/{inline:?}: {text}"
+        );
+    }
 }

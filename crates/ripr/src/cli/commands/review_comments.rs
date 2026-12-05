@@ -828,23 +828,31 @@ fn review_comments_with_admission(
     // Admit before either owner attribution or canonical inventory builds
     // an index. Changed paths can include generated/excluded files the
     // canonical corpus skips, so count their union without dropping owners.
+    // The annotation working set contains added lines only. A removal or a
+    // pure rename still needs a language disclosure in the human report.
+    let parsed = analysis::parse_unified_diff_with_metadata(&diff_text);
+    let python_changed = parsed
+        .changed_files
+        .iter()
+        .map(|file| &file.path)
+        .chain(&parsed.deleted_paths)
+        .chain(&parsed.pure_rename_paths)
+        .chain(&parsed.copy_destination_paths)
+        .chain(&parsed.binary_paths)
+        .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
         // Test-edit disclosure also reads removed-only Rust paths. Admit
         // those inputs without adding them to current placement/selection.
-        .chain(
-            analysis::parse_unified_diff(&diff_text)
-                .into_iter()
-                .filter_map(|file| {
-                    (file
-                        .path
-                        .extension()
-                        .is_some_and(|extension| extension == "rs")
-                        && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
-                    .then_some(file.path)
-                }),
-        )
+        .chain(parsed.changed_files.into_iter().filter_map(|file| {
+            (file
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+                && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
+            .then_some(file.path)
+        }))
         .collect::<Vec<_>>();
     receipt.step("corpus_admission");
     receipt.write_atomic(&receipt_path)?;
@@ -1140,12 +1148,10 @@ fn review_comments_with_admission(
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
     })?;
-    let rendered_md = output::review_comments::render_review_comments_markdown_with_scope(
+    let rendered_md = output::review_comments::render_review_comments_markdown_from_json(
         &render_context,
-        &working_set,
-        &selection,
-        &analysis_scope,
-        analysis_outcome.as_ref(),
+        &rendered_json,
+        python_changed,
     );
     enforce_review_comments_deadline(
         &mut receipt,

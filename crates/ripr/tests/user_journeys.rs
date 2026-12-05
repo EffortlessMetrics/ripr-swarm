@@ -725,15 +725,16 @@ fn start_rust_repair(scratch: &Scratch, gap_id: &str) -> Result<RustRepairStart,
         "repair",
     )?;
 
-    // "edit one test file: tests/pricing.rs (suggested test `NAME`)"
-    let edit = need_printed(&started, "edit one test file:", "repair")?;
-    let (file, rest) = edit
-        .split_once(" (suggested test `")
+    // "add one new test function (suggested `NAME`) to tests/pricing.rs; ..."
+    let edit = need_printed(&started, "add one new test function (suggested `", "repair")?;
+    let (name, rest) = edit
+        .split_once("`) to ")
         .ok_or_else(|| format!("repair named no suggested test: {edit:?}"))?;
-    let name = rest
-        .split_once('`')
-        .map(|(name, _)| name.to_string())
-        .ok_or_else(|| format!("unterminated suggested test name: {edit:?}"))?;
+    let name = name.to_string();
+    let file = rest
+        .split_once(';')
+        .map(|(file, _)| file)
+        .ok_or_else(|| format!("unterminated test file: {edit:?}"))?;
     Ok(RustRepairStart {
         test_file: root.join(file),
         test_name: name,
