@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_unused_method_default (3)
+
+Reason:
+RIPR-SPEC-0243: #17010 repair-start wording after merging main
+
+Command:
+`cargo xtask goldens bless typescript_vitest_unused_method_default --reason "..."`
+
+Updated:
+- `expected/human.txt`
