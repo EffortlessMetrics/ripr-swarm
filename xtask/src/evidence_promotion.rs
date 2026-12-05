@@ -3428,18 +3428,21 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
             format!("{expected_strength} {kind_label} oracle:")
         };
         for (separator, _) in related_test.match_indices(" uses ") {
-            let Some((location, test_name)) = related_test[..separator].rsplit_once(' ') else {
-                continue;
-            };
-            let Some((path, line)) = location.rsplit_once(':') else {
-                continue;
-            };
-            if path.is_empty()
-                || line.is_empty()
-                || !line.bytes().all(|byte| byte.is_ascii_digit())
-                || test_name.is_empty()
-                || test_name.chars().any(char::is_whitespace)
-            {
+            // JavaScript and TypeScript test names can hold spaces
+            // (`escaped receiver`), and paths can too, so the location is the
+            // first prefix that ends in `<path>:<line>` and the name is the rest.
+            let head = &related_test[..separator];
+            let parsed = head.match_indices(' ').find_map(|(space, _)| {
+                let (location, test_name) = (&head[..space], &head[space + 1..]);
+                let (path, line) = location.rsplit_once(':')?;
+                (!path.is_empty()
+                    && !line.is_empty()
+                    && line.bytes().all(|byte| byte.is_ascii_digit())
+                    && !test_name.trim().is_empty()
+                    && test_name.trim() == test_name)
+                    .then_some(())
+            });
+            if parsed.is_none() {
                 continue;
             }
             let phrase = &related_test[separator + " uses ".len()..];

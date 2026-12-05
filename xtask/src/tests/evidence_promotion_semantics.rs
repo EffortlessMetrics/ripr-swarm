@@ -1096,6 +1096,28 @@ fn evidence_promotion_human_oracle_line_accepts_unclassified_ungraded_wording() 
 }
 
 #[test]
+fn evidence_promotion_human_oracle_line_accepts_multi_word_test_names() {
+    let line = "- related test tests/lib.test.js:3 escaped receiver uses no oracle";
+    assert!(crate::evidence_promotion_human_oracle_line_matches(
+        line, "unknown", "none"
+    ));
+    assert!(crate::evidence_promotion_human_oracle_line_matches(
+        "- related test my tests/lib.test.js:3 escaped receiver uses no oracle",
+        "unknown",
+        "none"
+    ));
+    // The location still needs a numeric line before the name.
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        "- related test tests/lib.test.js escaped receiver uses no oracle",
+        "unknown",
+        "none"
+    ));
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        line, "unknown", "weak"
+    ));
+}
+
+#[test]
 fn evidence_promotion_human_oracle_line_accepts_deduplicated_smoke_only_wording() {
     let line = "- related test tests/a.ts:3 t uses smoke only oracle: t.truthy(x)";
     assert!(crate::evidence_promotion_human_oracle_line_matches(
