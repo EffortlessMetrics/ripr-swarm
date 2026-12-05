@@ -13419,6 +13419,7 @@ tests = [
   "crates/ripr/src/analysis/language/rust/tests.rs::an_unreached_file_of_quickcheck_tests_drops",
   "crates/ripr/src/analysis/language/rust/tests.rs::an_unreached_file_of_registered_attribute_tests_drops",
   "crates/ripr/src/analysis/workspace/module_graph/tests.rs::workspace_listing_reads_a_root_given_as_the_current_directory",
+  "crates/ripr/src/analysis/workspace/module_graph/tests.rs::scoped_check_parses_virtual_and_member_manifests_once_for_compiled_files",
   "crates/ripr/src/analysis/syntax/module_tree/tests.rs::scan_reports_default_path_include_and_nested_inline_edges",
   "crates/ripr/src/analysis/syntax/module_tree/tests.rs::scan_is_incomplete_for_edges_it_cannot_resolve",
   "crates/ripr/src/analysis/syntax/module_tree/tests.rs::scan_ignores_non_item_text_and_resolves_raw_identifiers",
