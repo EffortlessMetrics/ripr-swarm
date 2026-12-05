@@ -227,8 +227,9 @@ source below `src` or `tests`, a qualifying package one level down, or a
 a `package.json` alone is not enough). When `ripr doctor` still detects
 TypeScript or JavaScript and none of those selects the root, for example a
 `package.json` whose TypeScript files are only under `lib/`, first-pr reports
-`typescript_project_marker_missing` and tells you to add `tsconfig.json`
-(`jsconfig.json` for a JavaScript-only root) (#10713). A root that also looks
+`typescript_project_marker_missing` and names the markers it accepts:
+`tsconfig.json`, `jsconfig.json`, `deno.json`, or `deno.jsonc` (#10713,
+#15649). A root that also looks
 like a Python project keeps `wrong_root`. When
 the producer root is missing, relative, or cannot be resolved, its identity is
 unknown: first-pr must not offer a regeneration command that can overwrite the
