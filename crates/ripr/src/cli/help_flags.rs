@@ -235,29 +235,68 @@ fn parse_options(body: &str) -> Vec<ParsedOption> {
     options
 }
 
-/// Flags the usage line shows outside square brackets.
-fn required_in_usage(body: &str, name: &str) -> bool {
-    let mut usage = String::new();
+/// Flags every usage form requires: shown outside square brackets and outside
+/// a parenthesised `(A|B)` choice in each `ripr ...` form. A flag that only one
+/// form names, or that is one branch of a choice, is not required on its own.
+/// Where a shared body shows forms for several commands (`gate evaluate` and
+/// `gate check`), only the forms spelled for `path` count.
+fn required_in_usage(path: &str, body: &str, name: &str) -> bool {
+    let forms = usage_forms(body);
+    let prefix = format!("ripr {path}");
+    let own: Vec<&String> = forms
+        .iter()
+        .filter(|form| {
+            form.strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .collect();
+    let scoped: Vec<&String> = if own.is_empty() {
+        forms.iter().collect()
+    } else {
+        own
+    };
+    !scoped.is_empty() && scoped.iter().all(|form| form_requires(form, name))
+}
+
+/// The usage block split into its alternative `ripr ...` forms; an indented
+/// continuation line belongs to the form above it.
+fn usage_forms(body: &str) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
     let mut in_usage = false;
     for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("Usage:") {
+        let rest = if let Some(rest) = line.strip_prefix("Usage:") {
             in_usage = true;
-            usage.push_str(rest);
-            usage.push(' ');
+            rest
         } else if in_usage && !line.trim().is_empty() {
-            usage.push_str(line);
-            usage.push(' ');
+            line
         } else if in_usage {
             break;
+        } else {
+            continue;
+        };
+        let trimmed = rest.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match forms.last_mut() {
+            Some(form) if !trimmed.starts_with("ripr") => {
+                form.push(' ');
+                form.push_str(trimmed);
+            }
+            _ => forms.push(trimmed.to_string()),
         }
     }
+    forms
+}
+
+fn form_requires(usage: &str, name: &str) -> bool {
     let mut depth = 0i32;
     let bytes = usage.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
         match bytes[index] {
-            b'[' => depth += 1,
-            b']' => depth -= 1,
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => depth -= 1,
             b'-' if depth == 0 && usage[index..].starts_with(name) => {
                 let after = usage[index + name.len()..].chars().next();
                 if after.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '-')) {
@@ -296,7 +335,7 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
             .map(|(_, _, env)| *env);
         flags.push(FlagJson {
             takes_value: option.takes_value,
-            required: required_in_usage(body, &option.name),
+            required: required_in_usage(path, body, &option.name),
             name: option.name,
             values,
             repeatable,

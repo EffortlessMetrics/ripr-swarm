@@ -22235,6 +22235,9 @@ their `flags_scope`, and a typed `exit` object whose codes follow
 [EXIT_CODES.md](EXIT_CODES.md). `catalog_digest` is the lowercase hex SHA-256
 of the command rows, the workflow rows and `catalog_contract_version`, so a
 release that only changes `product_version` keeps the digest.
+A flag's `required` is true only when every usage form of that command names
+it outside `[...]` and outside a `(A|B)` choice; a branch of a choice, or a
+flag only one form uses, reads `false`.
 `crates/ripr/tests/help_json_schema.rs` validates the real command's bytes,
 asserts they reach every exit-contract kind, flag scope and workflow next-route
 kind, and checks that broken variants are rejected at the field and for the
