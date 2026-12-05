@@ -1,3 +1,6 @@
+#[path = "default_cap_tests.rs"]
+mod default_cap;
+
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 
@@ -8197,6 +8200,35 @@ fn apply_repo_exposure_seam_limit_below_cap_returns_none() -> Result<(), String>
         return Err(format!(
             "below-cap inventory should produce None limit_info, got {result:?}"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap()
+-> Result<(), String> {
+    let mut input = Vec::new();
+    for offset in 1..=3 {
+        input.push(synthetic_seam(
+            "src/lib.rs",
+            "score",
+            "predicate_boundary",
+            offset,
+        )?);
+    }
+    for count in 1..=3 {
+        let mut seams = input[..count].to_vec();
+        let info = apply_repo_exposure_seam_limit_for_test(
+            &mut seams,
+            Some((2, SeamLimitSource::Default)),
+        );
+        let expected = (count == 3).then_some(SeamLimitInfo {
+            analyzed: 2,
+            total: 3,
+            source: SeamLimitSource::Default,
+        });
+        assert_eq!(info, expected);
+        assert_eq!(seams, input[..count.min(2)]);
     }
     Ok(())
 }
