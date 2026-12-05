@@ -3959,8 +3959,11 @@ fn names_other_crate(
             .filter(|import| import.bound == name)
             .peekable();
         if imports.peek().is_some() {
+            // A `cfg`-gated import may be compiled out and leave the name to
+            // an enclosing scope, so it settles nothing.
             return follow_use
                 && imports.all(|import| match (&import.absolute_path, &import.binding) {
+                    _ if import.conditional => false,
                     // `use ::pricing::discount;` starts in the extern
                     // prelude, which no scope here rebinds.
                     (Some(path), _) => {

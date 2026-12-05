@@ -625,7 +625,8 @@ when:
   attribute makes the import conditional and a `pub use` is not read, so
   both stay mentions;
 - the segment is bound by a local item, a child module, a pattern, a nested
-  block, a renamed or unreadable import (an `extern crate` item included), or
+  block, a renamed, unreadable or `cfg`-gated import (an `extern crate` item
+  included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
   `use super::*;` at the top of a file reads a module another file declares,
   so it keeps the name-only reading too;
@@ -656,6 +657,7 @@ namesake of a public entry there is outside this rule.
 - `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
 - `crates/ripr/tests/foreign_crate_call.rs::a_leading_path_separator_under_edition_2015_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::an_inherited_edition_reads_the_extern_prelude`
+- `crates/ripr/tests/foreign_crate_call.rs::a_conditional_module_import_keeps_its_relation`
 
 ## Implementation Mapping
 

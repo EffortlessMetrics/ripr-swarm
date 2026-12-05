@@ -631,3 +631,23 @@ fn an_inherited_edition_reads_the_extern_prelude() -> Result<(), String> {
     assert_eq!(related, Vec::<String>::new());
     Ok(())
 }
+
+/// A `cfg`-gated import of another crate's function in a module may be
+/// compiled out, leaving the name to the enclosing file's import of the
+/// workspace function through `use super::*;`, so the test keeps its
+/// relation: absolute or relative, the gated import settles nothing.
+#[test]
+fn a_conditional_module_import_keeps_its_relation() -> Result<(), String> {
+    let mut dropped = Vec::new();
+    for import in ["::pricing::discount", "pricing::discount"] {
+        let test = format!(
+            "use wscore::discount;\n\nmod inner {{\n    use super::*;\n    #[cfg(feature = \"foreign\")]\n    use {import};\n\n    #[test]\n    fn t1() {{\n        assert_eq!(discount(1), 3);\n    }}\n}}\n"
+        );
+        let related = across_packages(ROOT_TOML, APP_DEPENDENCIES, &test)?;
+        if related.is_empty() {
+            dropped.push(import);
+        }
+    }
+    assert_eq!(dropped, Vec::<&str>::new());
+    Ok(())
+}
