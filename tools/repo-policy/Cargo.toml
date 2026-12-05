@@ -24,3 +24,7 @@ sha2 = "0.10"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "cargo_edit_report"
+test = true
