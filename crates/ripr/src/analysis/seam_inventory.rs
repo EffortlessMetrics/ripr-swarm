@@ -3189,6 +3189,8 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
             window_size,
         )?)
         .ok_or("review evidence evaluation count overflow")?;
+    #[cfg(test)]
+    evaluation_probe::before_outer_guard(pass.tracked_path_count());
     if !pass.finalize_filesystem_currentness() {
         return Err(
             "filesystem generation changed during evidence pass; no complete guidance is available"
@@ -3299,6 +3301,8 @@ fn classify_evidence_windows(
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
+            #[cfg(test)]
+            evaluation_probe::after_observe();
         }
         evaluated = evaluated
             .checked_add(batch.ordinals.len())

@@ -3305,3 +3305,131 @@ fn review_comments_cli_gap_markdown_path_swaps_only_the_extension() {
         PathBuf::from("out/comments.md")
     );
 }
+
+#[test]
+fn provisional_review_refuses_cancelled_publication() -> Result<(), String> {
+    assert_provisional_review_refusal(false)
+}
+
+#[test]
+fn provisional_review_refuses_stale_publication() -> Result<(), String> {
+    assert_provisional_review_refusal(true)
+}
+
+fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
+    use std::cell::Cell;
+    use std::io::Write as _;
+    use std::rc::Rc;
+
+    let root = unique_command_test_dir(if stale {
+        "review-stale"
+    } else {
+        "review-cancel"
+    });
+    let _cleanup = OwnedDeadlineFixture(root.clone());
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='boundary'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let before = "pub fn eligible(n: i32) -> bool { n >= 10 }";
+    let after = "pub fn eligible(n: i32) -> bool { n > 10 }";
+    let source = format!(
+        "{after}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{ assert!(eligible(11)); }}\n}}\n"
+    );
+    std::fs::write(src.join("lib.rs"), source).map_err(|e| e.to_string())?;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+    );
+    let out = root.join("target/review/comments.json");
+    let run = |head: &str| {
+        review_comments_with_diff_loader(
+            &args(&[
+                "--root",
+                &root.to_string_lossy(),
+                "--base",
+                "BASE",
+                "--head",
+                head,
+                "--out",
+                &out.to_string_lossy(),
+            ]),
+            |_, _, _| Ok(diff.clone()),
+        )
+    };
+    let pair = || -> Result<_, String> {
+        Ok((
+            std::fs::read(&out).map_err(|e| e.to_string())?,
+            std::fs::read(review_comments_markdown_path(&out)).map_err(|e| e.to_string())?,
+        ))
+    };
+    run("seed")?;
+    let prior = pair()?;
+    let seed = read_receipt(&out)?;
+    assert_eq!(seed["status"], "complete");
+    assert_eq!(seed["head_sha"], "seed");
+    assert_eq!(
+        seed["completed_artifacts"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let observed = Rc::new(Cell::new(false));
+    let progress = observed.clone();
+    analysis::evaluation_probe::on_next_observation(move || {
+        progress.set(true);
+        if !stale {
+            let token = analysis::cancellation::current_token().expect("active review token");
+            assert!(token.cancel(analysis::cancellation::AnalysisAbortKind::Cancelled));
+        }
+    });
+    let injected = Rc::new(Cell::new(false));
+    if stale {
+        let injected = injected.clone();
+        let progress = observed.clone();
+        analysis::evaluation_probe::on_next_outer_guard(move |captured_paths| {
+            assert!(
+                progress.get(),
+                "expected a classified seam before the outer guard"
+            );
+            assert!(
+                captured_paths > 0,
+                "this pass must have captured a generation"
+            );
+            // Every captured path includes its ancestor Cargo.toml in the fingerprint.
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(manifest)
+                .unwrap()
+                .write_all(b"\n# new generation\n")
+                .unwrap();
+            injected.set(true);
+        });
+    }
+    let result = run("attempt");
+    assert!(observed.get(), "dispatch must consume a classified seam");
+    if stale {
+        assert!(
+            injected.get(),
+            "expected the edit after the second classifier returned"
+        );
+    }
+    let error = result.expect_err("a provisional review cannot complete after this fault");
+    let expected = if stale {
+        "filesystem generation changed during evidence pass"
+    } else {
+        "analysis cancelled: Cancelled"
+    };
+    assert!(error.contains(expected), "{error}");
+    assert_eq!(prior, pair()?);
+    let receipt = read_receipt(&out)?;
+    assert_eq!(receipt["head_sha"], "attempt");
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["active_phase"], "canonical_analysis");
+    assert_eq!(receipt["completed_artifacts"], serde_json::json!([]));
+    assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
+    assert_eq!(receipt["limitations"][0]["repair_route"], error);
+    Ok(())
+}
