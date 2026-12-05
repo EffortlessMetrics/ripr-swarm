@@ -11190,6 +11190,14 @@ ripr review-comments \
   --out target/ripr/review/comments.json
 ```
 
+For base/head guidance, `analysis_scope.excluded_languages` retains the
+`check --json` language-completeness row for each unsupported changed source
+language. For example, a changed Go file contributes a `go` row with status
+`unsupported`, zero findings and the producer's limitation. Markdown lists
+the exclusion even when all recommendation lanes are empty. Rust comments in
+the same diff retain their identities. The field is omitted when there are no
+such exclusions and on guidance from older producers.
+
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input
 instead of full-repo truth: changed production files plus bounded immediate
