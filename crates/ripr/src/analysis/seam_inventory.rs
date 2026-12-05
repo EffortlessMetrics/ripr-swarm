@@ -426,6 +426,91 @@ pub(crate) fn inventory_repair_seams_report(
     inventory_classified_seams_report_inner(root, config, None, Some(ceiling))
 }
 
+/// A repair start scoped to the seams a change can touch (#17045).
+#[derive(Debug)]
+pub(crate) struct ScopedRepairInventory {
+    /// The classified seams `keep` selected, in inventory order.
+    pub(crate) classified: Vec<ClassifiedSeam>,
+    /// Every seam the repository holds, examined or not.
+    pub(crate) total_seams: usize,
+    pub(crate) limit_info: Option<SeamLimitInfo>,
+    pub(crate) evidence_limitations: Vec<AnalysisLimitation>,
+}
+
+impl ScopedRepairInventory {
+    /// Same fail-closed refusal as [`ClassifiedSeamsReport`].
+    pub(crate) fn require_complete_evidence(&self, consumer: &str) -> Result<(), String> {
+        refuse_failed_evidence(&self.evidence_limitations, consumer)
+    }
+}
+
+/// The repair inventory with evidence and classification only for the seams
+/// `keep` selects. Discovery still counts every seam, so the seam-limit fact,
+/// the widening rule and the total are those of the whole-repository walk; a
+/// cut inventory classifies nothing, because its caller refuses it anyway.
+/// Each seam's evidence is independent of the others, so a kept seam reads
+/// exactly as it does in the whole-repository pass.
+pub(crate) fn inventory_repair_scoped_seams_report(
+    root: &Path,
+    config: &RiprConfig,
+    ceiling: usize,
+    keep: &dyn Fn(&RepoSeam) -> bool,
+) -> Result<ScopedRepairInventory, String> {
+    let limit_and_source = repo_exposure_seam_limit()?;
+    let prepared = prepare_diff_scoped_classified_workspace(root, config, None)?;
+    let index = &prepared.cached.index;
+    let ceiling = Some(ceiling)
+        .filter(|ceiling| {
+            matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
+        })
+        .filter(|_| rust_index::declined_rust_files(index).is_empty());
+    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
+    let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
+        &prepared.production_files,
+        index,
+        ceiling.or(limit),
+    )?;
+    cancellation::checkpoint()?;
+    let total_seams = bounded.total_unique;
+    let cap = ceiling.or(limit);
+    let limit_info = limit_and_source.and_then(|(limit, source)| {
+        cap.filter(|cap| total_seams > *cap).map(|_| SeamLimitInfo {
+            analyzed: bounded.seams.len().min(limit),
+            total: total_seams,
+            source,
+        })
+    });
+    if limit_info.is_some() {
+        return Ok(ScopedRepairInventory {
+            classified: Vec::new(),
+            total_seams,
+            limit_info,
+            evidence_limitations: Vec::new(),
+        });
+    }
+    let kept = bounded
+        .seams
+        .into_iter()
+        .filter(|seam| keep(seam))
+        .collect::<Vec<_>>();
+    let (evidence, evidence_limitations) =
+        test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
+            &kept,
+            index,
+            shared_context,
+        )?;
+    cancellation::checkpoint()?;
+    let classified =
+        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(false));
+    cancellation::checkpoint()?;
+    Ok(ScopedRepairInventory {
+        classified,
+        total_seams,
+        limit_info: None,
+        evidence_limitations,
+    })
+}
+
 /// Diff-aware pilot selection, using ordinary selected-path/byte cache identity.
 pub(crate) fn inventory_pilot_seams_report_at_with_config(
     root: &Path,
