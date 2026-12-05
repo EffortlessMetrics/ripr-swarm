@@ -1648,7 +1648,9 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: a method-call `.expect(..)` in macro arguments is no longer read as
+/// an `expect!` macro binding (#7901); `1.71` facts may carry the stale binding.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
