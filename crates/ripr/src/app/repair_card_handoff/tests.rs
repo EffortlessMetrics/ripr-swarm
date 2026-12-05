@@ -978,6 +978,7 @@ fn rust_producer_gap_does_not_bind_a_seam_witness_by_id_coincidence() -> Result<
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -1076,6 +1077,7 @@ pub(crate) fn producer_gap_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }

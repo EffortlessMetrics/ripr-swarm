@@ -422,7 +422,8 @@ keeps reading input and answers, one at a time, the requests whose answer
 does not depend on that attempt: `ripr_workspace_status` (and
 `ripr://workspace/status`), which reports `attempt_state: "in_flight"`,
 `ping`, and the `tools/list`, `resources/list` and `resources/templates/list`
-catalog. A `ripr_refresh` written while another runs is refused with
+catalog. A refresh that omits `source` is already in flight while Git checks
+for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
 or repair read) is held, with nothing read behind it, until the refresh reply

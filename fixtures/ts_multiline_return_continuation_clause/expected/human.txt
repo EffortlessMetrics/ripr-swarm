@@ -48,7 +48,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/ts_multiline_return_continuation_clause/input --diff <cwd>/fixtures/ts_multiline_return_continuation_clause/diff.patch --mode fast probe:src_f.ts:typescript_preview:620cc5fc
   ripr context --root <cwd>/fixtures/ts_multiline_return_continuation_clause/input --diff <cwd>/fixtures/ts_multiline_return_continuation_clause/diff.patch --mode fast --at probe:src_f.ts:typescript_preview:620cc5fc
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

@@ -10,9 +10,11 @@
 //! exactly. Anything else (a free identifier, a call, a non-literal
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
-//! credit by showing two expressions agree; the one grant is
-//! `returned_value_witness` (#16325), which credits a strict exact assertion
-//! only when the two sides are shown to differ on its literal inputs.
+//! credit by showing two expressions agree. Two rules grant on `Some(false)`
+//! only, when the two sides are shown to differ on the asserted literal
+//! inputs: `returned_value_witness` (#16325) credits a strict exact
+//! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
+//! verdict; an unsupported expression fails closed for both.
 //!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a

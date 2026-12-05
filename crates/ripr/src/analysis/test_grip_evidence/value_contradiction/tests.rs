@@ -1034,3 +1034,280 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
     assert!(!invisible(CAP, "n.min(5)", "n.max(6)", low)?);
     Ok(())
 }
+
+/// #16968: the reached-tail pin's operands, with the own-crate path spelled
+/// bare and a `let` the assertion names resolved, are the bare owner call
+/// and the other compared operand. A path the caller did not establish, a
+/// call not itself spelled with that path, a `let mut` binding, a second
+/// owner call or a non-equality assertion yields none.
+#[test]
+fn reached_tail_pin_operands_spell_the_established_path_bare() -> Result<(), String> {
+    let source = r#"pub fn oneline(n: u32) -> u32 {
+    if n > 9 { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn qualified() {
+        assert_eq!(pkg::oneline(50), 2);
+        assert_eq!(1, pkg::oneline(5));
+        let got = pkg::oneline(50);
+        assert_eq!(got, 2);
+        assert_eq!(pkg::oneline(50), pkg::oneline(51));
+        assert!(pkg::oneline(50) > 1);
+        let _ = pkg::oneline(5);
+        assert_eq!(oneline(50), 2);
+        let mut kept = pkg::oneline(50);
+        assert_eq!(kept, 2);
+    }
+}
+"#;
+    let adapter = RaRustSyntaxAdapter;
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "oneline")
+        .ok_or("owner function is indexed")?;
+    let test = facts
+        .tests
+        .iter()
+        .find(|test| test.name == "qualified")
+        .ok_or("test is indexed")?;
+    let operands =
+        |oracle: &str, path: Option<&str>| reached_tail_pin_operands(owner, oracle, path, test);
+    let pair = |call: &str, expected: &str| Some((call.to_string(), expected.to_string()));
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2")
+    );
+    assert_eq!(
+        operands("assert_eq!(1, pkg::oneline(5));", Some("pkg::oneline")),
+        pair("oneline(5)", "1"),
+        "the expected side may come first"
+    );
+    assert_eq!(
+        operands("assert_eq!(got, 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2"),
+        "a `let` the assertion names is read through its initializer"
+    );
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", None),
+        None,
+        "an unestablished qualified path is not read as the owner call"
+    );
+    assert_eq!(
+        operands(
+            "assert_eq!(pkg::oneline(50), pkg::oneline(51));",
+            Some("pkg::oneline")
+        ),
+        None,
+        "two owner calls leave no fixed expected operand"
+    );
+    assert_eq!(
+        operands("assert!(pkg::oneline(50) > 1);", Some("pkg::oneline")),
+        None,
+        "an ordering assertion has no equality operands"
+    );
+    assert_eq!(
+        operands("assert_eq!(oneline(50), 2);", Some("pkg::oneline")),
+        None,
+        "a bare call does not borrow identity from a qualified call elsewhere"
+    );
+    assert_eq!(
+        operands("assert_eq!(kept, 2);", Some("pkg::oneline")),
+        None,
+        "a `let mut` binding may be rewritten before the assertion"
+    );
+    Ok(())
+}
+
+/// #14840: an integer `as` cast folds only where its operand's own type is
+/// known: a declared-width parameter, that parameter negated, or an earlier
+/// cast in the chain. The value wraps as Rust's cast does.
+#[test]
+fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
+    let folds = [
+        ("fn f(a: i32) -> i64 { -a as i64 }", 0, Some(0)),
+        ("fn f(a: i32) -> i64 { -a as i64 }", 7, Some(-7)),
+        ("fn f(a: i32) -> i64 { a as i64 }", 7, Some(7)),
+        ("fn f(a: i32) -> i64 { -a as i64 * 2 }", 3, Some(-6)),
+        ("fn f(a: u32) -> u8 { a as u8 }", 300, Some(44)),
+        ("fn f(a: u32) -> u8 { a as u16 as u8 }", 65_836, Some(44)),
+        ("fn f(a: i32) -> u8 { a as u8 }", -1, Some(255)),
+        ("fn f(a: u32) -> i8 { a as i8 }", 200, Some(-56)),
+        // The negation runs in the operand's own type, then the cast wraps.
+        ("fn f(a: i32) -> u8 { -a as u8 }", 7, Some(249)),
+        ("fn f(a: i32) -> u8 { -a as u8 }", -7, Some(7)),
+        ("fn f(a: i32) -> u8 { -a as u8 }", 0, Some(0)),
+    ];
+    for (body, argument, expected) in folds {
+        assert_eq!(
+            fold_function_value(body, &[argument]).map(|value| match value {
+                Value::Int(value) => value,
+                Value::Bool(_) => i128::MIN,
+            }),
+            expected,
+            "{body} at {argument}"
+        );
+    }
+    let refused = [
+        // A negation that overflows the parameter's own width panics.
+        ("fn f(a: i32) -> i64 { -a as i64 }", i128::from(i32::MIN)),
+        // A literal's type is inferred, and a parenthesized operand may
+        // overflow a narrower type than the fold checks.
+        ("fn f(a: u32) -> u8 { 300 as u8 }", 1),
+        ("fn f(a: u8) -> u32 { (a + 200) as u32 }", 100),
+        // A cast to a width narrower than the result's: arithmetic on the
+        // cast value runs in its own type, which the fold does not check.
+        (
+            "fn f(a: u32) -> u16 { if a as u8 + 250 > 3 { 1 } else { 2 } }",
+            10,
+        ),
+        ("fn f(a: u32) -> bool { a as u8 + 250 > 300 }", 10),
+        // A cast beside a condition: `a + 1` there runs in `i32`, which the
+        // fold would check against the `i64` return width.
+        (
+            "fn f(a: i32) -> i64 { if a > 5 { a as i64 } else { 0 } }",
+            6,
+        ),
+        ("fn f(a: i32) -> u8 { -a as u8 }", i128::from(i32::MIN)),
+        // An undeclared or unrecognized width, or a non-integer target.
+        ("fn f(a: Count) -> u8 { a as u8 }", 1),
+        ("fn f(a: u32) -> usize { a as usize }", 1),
+        ("fn f(a: u32) -> f64 { a as f64 }", 1),
+    ];
+    for (body, argument) in refused {
+        assert_eq!(
+            fold_function_value(body, &[argument]),
+            None,
+            "{body} at {argument}"
+        );
+    }
+}
+
+/// #14840: the both-versions fold reads a cast and a record parameter's
+/// fields, so an asserted input at which the versions agree withholds
+/// credit, and an input at which they differ keeps it.
+#[test]
+fn a_cast_or_record_field_change_no_asserted_input_separates_is_invisible() -> Result<(), String> {
+    let cast = "pub fn owner(a: i32) -> i64 {\n    a as i64\n}";
+    let at_zero = "#[test]\nfn t() {\n    assert_eq!(owner(0), 0);\n}";
+    let at_two = "#[test]\nfn t() {\n    assert_eq!(owner(2), 2);\n}";
+    assert!(invisible(cast, "-a as i64", "a as i64", at_zero)?);
+    assert!(!invisible(cast, "-a as i64", "a as i64", at_two)?);
+    let record =
+        "pub struct P {\n    pub x: i32,\n}\n\npub fn owner(p: &P) -> i32 {\n    p.x * 1\n}";
+    let at_zero = "#[test]\nfn t() {\n    assert_eq!(owner(&P { x: 0 }), 0);\n}";
+    let at_two = "#[test]\nfn t() {\n    assert_eq!(owner(&P { x: 2 }), 2);\n}";
+    let unspelled = "#[test]\nfn t() {\n    let p = P { x: 0 };\n    assert_eq!(owner(&p), 0);\n}";
+    assert!(invisible(record, "-p.x * 1", "p.x * 1", at_zero)?);
+    assert!(!invisible(record, "-p.x * 1", "p.x * 1", at_two)?);
+    assert!(!invisible(record, "-p.x * 1", "p.x * 1", unspelled)?);
+    // Arithmetic whose type the fold cannot check stays unread: `a + 1` in
+    // `i32` beside an `i64` cast, and `p.x + 250` in the field's own type.
+    let guarded = "pub fn owner(a: i32) -> i64 {\n    if a > 5 { a as i64 } else { 0 }\n}";
+    let at_max = "#[test]\nfn t() {\n    assert_eq!(owner(2147483647), 2147483647);\n}";
+    assert!(!invisible(guarded, "if a + 1 > 5", "if a > 5", at_max)?);
+    let field = "pub struct P {\n    pub x: u8,\n}\n\npub fn owner(p: P) -> i32 {\n    if p.x > 5 { 1 } else { 0 }\n}";
+    let at_ten = "#[test]\nfn t() {\n    assert_eq!(owner(P { x: 10 }), 1);\n}";
+    assert!(!invisible(field, "if p.x + 250 > 5", "if p.x > 5", at_ten)?);
+    Ok(())
+}
+
+fn visibility(owner: &str, baseline: &str, test: &str) -> Result<RangeChangeVisibility, String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!("{owner}\n\n{test}\n");
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    Ok(owner_change_visibility(owner, baseline, &tests, false))
+}
+
+/// #14840: a record argument is read only to withhold credit. A call at
+/// which the versions differ separates them for a plain parameter, but
+/// stays unread when the owner takes a record.
+#[test]
+fn a_record_call_that_differs_is_not_read_as_separating() -> Result<(), String> {
+    let plain = "pub fn owner(x: i32) -> i32 {\n    x * 1\n}";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(2), 2);\n}";
+    assert!(matches!(
+        visibility(plain, "pub fn owner(x: i32) -> i32 {\n    -x * 1\n}", test)?,
+        RangeChangeVisibility::ExactInputSeparates(_)
+    ));
+    let record = "pub fn owner(p: P) -> i32 {\n    p.x * 1\n}";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(P { x: 2 }), 2);\n}";
+    assert_eq!(
+        visibility(record, "pub fn owner(p: P) -> i32 {\n    -p.x * 1\n}", test)?,
+        RangeChangeVisibility::NotEstablished
+    );
+    Ok(())
+}
+
+/// #14840: arithmetic whose type the fold cannot check (`a + 1` in `i32`
+/// beside an `i64` cast, `p.x + 250` in a `u8` field) leaves both versions
+/// unread on the visibility path too: no agreement and no separation.
+#[test]
+fn width_sensitive_condition_arithmetic_is_unread_by_visibility() -> Result<(), String> {
+    let guarded = "pub fn owner(a: i32) -> i64 {\n    if a > 5 { a as i64 } else { 0 }\n}";
+    let guarded_base = "pub fn owner(a: i32) -> i64 {\n    if a + 1 > 5 { a as i64 } else { 0 }\n}";
+    for input in ["2147483647", "5", "6"] {
+        let test = format!("#[test]\nfn t() {{\n    assert_eq!(owner({input}), 0);\n}}");
+        assert_eq!(
+            visibility(guarded, guarded_base, &test)?,
+            RangeChangeVisibility::NotEstablished,
+            "owner({input})"
+        );
+    }
+    let field = "pub struct P {\n    pub x: u8,\n}\n\npub fn owner(p: P) -> i32 {\n    if p.x > 5 { 1 } else { 0 }\n}";
+    let field_base = "pub fn owner(p: P) -> i32 {\n    if p.x + 250 > 5 { 1 } else { 0 }\n}";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(P { x: 10 }), 1);\n}";
+    assert_eq!(
+        visibility(field, field_base, test)?,
+        RangeChangeVisibility::NotEstablished
+    );
+    Ok(())
+}
+
+/// #14840: the gate admits a cast or record field only in a plain
+/// arithmetic tail under a return width; a block with neither is untouched.
+#[test]
+fn width_sensitive_reads_need_a_plain_arithmetic_tail() -> Result<(), String> {
+    let gate = |text: &str, range| -> Result<bool, String> {
+        let tokens = tokenize(text).ok_or("tokenizes")?;
+        Ok(admits_width_sensitive_reads(&tokens, range))
+    };
+    let wide = Some((i128::from(i64::MIN), i128::from(i64::MAX)));
+    assert!(gate("{ a as i64 + b }", wide)?);
+    assert!(gate("{ x * -a as i64 }", wide)?);
+    assert!(gate("{ -ripr_record_field_0_x * 2 }", wide)?);
+    assert!(!gate("{ a as i64 }", None)?);
+    assert!(!gate("{ if a > 5 { a as i64 } else { 0 } }", wide)?);
+    assert!(!gate("{ ripr_record_field_0_x << 1 }", wide)?);
+    assert!(!gate("{ b; a as i64 }", wide)?);
+    // Neither a cast nor a record field: every shape keeps its reading.
+    assert!(gate("{ if a + 1 > 5 { 1 } else { 0 } }", None)?);
+    Ok(())
+}
+
+/// #14840: two versions that read different fields of a record parameter
+/// flatten their arguments differently, so the input grid compares neither.
+#[test]
+fn versions_reading_different_record_fields_are_not_compared() -> Result<(), String> {
+    let current = OwnerFold::read("fn owner(p: P) -> i32 { p.x + p.y }").ok_or("current reads")?;
+    let baseline = OwnerFold::read("fn owner(p: P) -> i32 { p.x }").ok_or("baseline reads")?;
+    assert!(!current.same_record_layout(&baseline));
+    assert!(!versions_differ_on_small_inputs(&current, &baseline));
+    let same = OwnerFold::read("fn owner(p: P) -> i32 { -p.x }").ok_or("same reads")?;
+    assert!(versions_differ_on_small_inputs(&same, &baseline));
+    Ok(())
+}

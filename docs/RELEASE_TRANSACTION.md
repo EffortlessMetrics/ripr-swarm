@@ -634,6 +634,19 @@ git -C "$SOURCE_ROOT" merge-base --is-ancestor "$SWARM_PARENT" "$SOURCE_JOIN_HEA
 test "$(git -C "$SOURCE_ROOT" rev-parse "$SOURCE_JOIN_HEAD^{tree}")" = "$JOIN_TREE"
 ```
 
+### Offline rehearsal stage integrity (not a publication gate)
+
+With an already-built xtask, run `target/debug/xtask publish-stage-verify`
+from the rehearsal workspace. This local check requires the successful rehearsal
+receipt and the retained checkout. It verifies the clean source commit or the
+exact recorded strip using local Git. It does not invoke Cargo, contact a
+registry, repackage archives, or check archive digests.
+
+The publication transaction below is unchanged: its marker gate still applies,
+and a marker-free rehearsal does not satisfy it. Do not create a marker to pass
+that gate. The registry-mode `publish-precheck` remains after companion
+readback and is not replaced by this offline check.
+
 ## 5. Metadata and source artifact qualification
 
 Observed and accepted `A` carries the promoted graph. Version/changelog
@@ -651,7 +664,7 @@ set -euo pipefail
 # [LOCAL-MUTATING] repo=source release-prep checkout at source join result; metadata only
 git -C "$SOURCE_ROOT" switch -c "release/${VERSION}" "$SOURCE_JOIN_HEAD"
 (cd "$SOURCE_ROOT" && cargo xtask bump-version "$VERSION")
-git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs
+git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs editors/vscode/package.json editors/vscode/package-lock.json packaging/npm/launcher/package.json
 git -C "$SOURCE_ROOT" commit -m "chore(release): bump ${VERSION} metadata"
 git -C "$SOURCE_ROOT" push origin "release/${VERSION}"
 SOURCE_METADATA_PR="$(gh pr create --repo EffortlessMetrics/ripr --head "release/${VERSION}" --base main --title "chore(release): bump ${VERSION} metadata" --body "Release metadata only; expected source join ${SOURCE_JOIN_HEAD}")"

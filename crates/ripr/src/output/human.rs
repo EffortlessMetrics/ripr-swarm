@@ -2041,6 +2041,9 @@ mod agent;
 #[cfg(test)]
 mod agent_tests;
 mod evidence_lines;
+/// The glossary rewrite of internal reason phrases, for app-built refusals
+/// that quote a classifier reason in default human text.
+pub(crate) use evidence_lines::plain_internal_wording;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;

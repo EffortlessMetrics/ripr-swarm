@@ -760,7 +760,7 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
     use crate::testing::fixture_git::fixture_git_ok as run_git;
     // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular).
     // A repair start needs a committed base, so the refusal says to commit once
-    // first; the staged-first-commit `ripr check` it names cannot start one, so
+    // first; the first-commit `ripr check` it names cannot start one, so
     // it is not offered as the way to a repair start.
     let root = std::env::temp_dir().join(format!("ripr-16959-unborn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -778,7 +778,7 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
         "{advisory}"
     );
     assert!(
-        advisory.contains(&format!("`{check}` analyzes the staged first commit")),
+        advisory.contains(&format!("`{check}` analyzes your `git add`-ed files")),
         "{advisory}"
     );
     assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");

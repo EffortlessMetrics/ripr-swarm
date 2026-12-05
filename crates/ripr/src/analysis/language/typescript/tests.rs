@@ -22954,6 +22954,7 @@ mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
 mod directory_specifier_tests;
+mod dropped_operand_tests;
 mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
