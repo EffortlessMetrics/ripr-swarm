@@ -3687,7 +3687,17 @@ keys); do not take the next number.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
-  position) and no argument of any such call is a spread, the new default
+  position), no argument of any such call is a spread, and every supplied
+  argument evaluates without running code (a literal, plain identifier,
+  negated number, function value, or array or object literal of those;
+  `f(boom())`, a member read or `new` never establishes that `f` runs;
+  type assertions and parentheses are looked through, and an identifier
+  read in its temporal dead zone is not modelled), and every earlier
+  parameter binds a plain identifier with no default or a default of that
+  kind that reads no binding when evaluated (a destructured earlier
+  parameter, an earlier `a = boom()`, or an earlier `a = b` read before
+  `b` is bound may throw before the changed default is read), the new
+  default
   applies on each call read: infection reads `yes`
   (`default_applied`) instead of `infection_unknown` (`default_parameter`).
   The class stays as the ladder read it; no value is evaluated, so an exact
