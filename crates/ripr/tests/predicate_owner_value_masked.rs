@@ -97,6 +97,8 @@ const MASKED: &[&str] = &[
     "let v = match Some(1) { Some(_) => true, None => over(10) }; assert_eq!(v, true);",
     "assert_eq!(std::iter::repeat_with(|| over(10)).take(0).count(), 0);",
     "assert!(true || over(10));",
+    // A forcing literal beside the call: the comparison passes for either version.
+    "assert_eq!(over(10) && false, false);",
 ];
 
 /// Bodies whose compared value carries the owner call's result.
@@ -120,6 +122,19 @@ const OBSERVING: &[&str] = &[
     "assert_eq!(Some(over(10)).unwrap_or(false), true);",
     "assert_eq!([over(10)].first(), Some(&true));",
     "for (q, e) in [(10, true), (9, false)] { assert_eq!(over(q), e); }",
+    // An identity literal in a conjunction: the call's value stays the compared value.
+    "assert_eq!(over(10) && true, true);",
+    "assert_eq!(true && over(10), true);",
+];
+
+/// Bodies whose comparison depends on the call, with an identity literal in
+/// a disjunction. The owner's value is not masked there; the finding stays
+/// weak because the disjunction is graded a relational check, and the summary
+/// names that reason rather than a masked value. Without the boolean-literal
+/// rule the summary blames a masked value.
+const IDENTITY_IN_DISJUNCTION: &[&str] = &[
+    "assert_eq!(over(10) || false, true);",
+    "assert_eq!(false || over(10), true);",
 ];
 
 #[test]
@@ -149,6 +164,23 @@ fn an_assertion_whose_compared_value_carries_the_owner_call_stays_exposed() -> R
         let finding = predicate_finding(body)?;
         assert_eq!(finding["classification"], "exposed", "{body}: {finding}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_identity_literal_in_a_disjunction_is_not_read_as_masking() -> Result<(), String> {
+    // Every row is read, so one wrong row does not hide the rest.
+    let mut masked = Vec::new();
+    for body in IDENTITY_IN_DISJUNCTION {
+        let finding = predicate_finding(body)?;
+        let summary = finding["ripr"]["discriminate"]["summary"]
+            .as_str()
+            .ok_or("missing discriminate summary")?;
+        if summary.contains("discards or masks the call's value") {
+            masked.push(format!("{body}: {summary}"));
+        }
+    }
+    assert!(masked.is_empty(), "{masked:#?}");
     Ok(())
 }
 
