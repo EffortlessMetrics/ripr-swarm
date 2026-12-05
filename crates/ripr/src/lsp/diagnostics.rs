@@ -2765,8 +2765,11 @@ fn workspace_analysis_error_diagnostics(
     } else {
         AnalysisFailureKind::AnalysisError
     };
+    // `ripr lsp` takes its root from `initialize`, so a root remedy names
+    // the editor workspace instead of the CLI `--root` flag (#16964).
+    let message: String = error.with_context("workspace analysis failed").into();
     Err(WorkspaceAnalysisFailure {
-        message: error.with_context("workspace analysis failed").into(),
+        message: crate::analysis::editor_root_remedies(&message),
         kind,
     })
 }
@@ -5128,3 +5131,6 @@ mod delivery_tests;
 
 #[cfg(test)]
 mod camel_case_words_tests;
+
+#[cfg(test)]
+mod editor_root_remedy_tests;

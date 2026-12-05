@@ -371,7 +371,7 @@ fn a_spot_outside_the_changed_lines_is_not_offered_as_the_start() -> Result<(), 
     on_default.assert_changed_paths(Form::RootOnDefaultBranch, "src/lib.rs")?;
     let unscoped = on_default.ripr(&["repair", "--root", "."])?;
     assert!(
-        unscoped.contains("ripr looked at ") && unscoped.contains("repair route not ready"),
+        unscoped.contains("ripr found ") && unscoped.contains("repair route not ready"),
         "control: with nothing to scope by, repair lists the repository's spots:\n{unscoped}"
     );
 
@@ -403,7 +403,7 @@ fn no_resolvable_base_keeps_the_unscoped_list_and_says_so() -> Result<(), String
     // by the plain statement that nothing could be scoped.
     let repair = repo.ripr(&["repair", "--root", "."])?;
     assert!(
-        repair.contains("ripr looked at ")
+        repair.contains("ripr found ")
             && repair.contains("repair route not ready")
             && repair.contains("could not tell which lines you changed"),
         "no base means no narrowing:\n{repair}"

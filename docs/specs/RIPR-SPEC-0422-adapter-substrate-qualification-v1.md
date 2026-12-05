@@ -15,6 +15,7 @@ Linked authorities:
 
 - [#5531](https://github.com/EffortlessMetrics/ripr-swarm/issues/5531) semantic capability cells
 - Per-ecosystem substrate ADRs (referenced, not duplicated)
+- [Planned ecosystem substrate ADR lineages](../substrate-adr-lineages.md) for the overlapping decisions consumed by #6384
 - [#6512](https://github.com/EffortlessMetrics/ripr-swarm/issues/6512) safety harness receipts (referenced)
 
 ## Problem

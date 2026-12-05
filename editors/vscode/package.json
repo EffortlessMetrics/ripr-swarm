@@ -6,6 +6,7 @@
   "publisher": "EffortlessMetrics",
   "preview": true,
   "license": "MIT OR Apache-2.0",
+  "packageManager": "npm@11.21.3",
   "icon": "icon.png",
   "repository": {
     "type": "git",
@@ -29,6 +30,8 @@
     "lsp"
   ],
   "engines": {
+    "node": ">=24",
+    "npm": ">=11",
     "vscode": "^1.91.0"
   },
   "extensionKind": [
@@ -52,6 +55,8 @@
     "workspaceContains:noxfile.py",
     "workspaceContains:tsconfig.json",
     "workspaceContains:jsconfig.json",
+    "workspaceContains:deno.json",
+    "workspaceContains:deno.jsonc",
     "onCommand:ripr.restartServer",
     "onCommand:ripr.refreshDiagnostics",
     "onCommand:ripr.showStatus",
@@ -97,11 +102,14 @@
     "@types/node": "^24.19.2",
     "@types/vscode": "~1.91.0",
     "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "mocha": "^10.8.2",
     "typescript": "^6.0.3"
   },
   "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.10"
+    },
     "glob": {
       "minimatch": {
         "brace-expansion": "^5.0.6"
