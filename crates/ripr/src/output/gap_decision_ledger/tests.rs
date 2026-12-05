@@ -5337,6 +5337,8 @@ fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(),
     no_expected["drafted_boundary"]["expected"] = Value::Null;
     let mut blank_arg = positive.clone();
     blank_arg["drafted_boundary"]["arguments"] = serde_json::json!(["100", " "]);
+    let mut malformed_reason = positive.clone();
+    malformed_reason["reason"] = serde_json::json!([]);
     for (label, missing, expected) in [
         (
             "complete",
@@ -5351,10 +5353,17 @@ fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(),
         ),
         ("no expected", serde_json::json!([no_expected]), None),
         ("blank argument", serde_json::json!([blank_arg]), None),
+        (
+            "malformed reason",
+            serde_json::json!([malformed_reason]),
+            None,
+        ),
     ] {
         let mut seam =
             make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
         seam["evidence_record"]["missing_discriminators"] = missing;
+        seam["evidence_record"]["recommendation"]["assertion_shape"]["example"] =
+            serde_json::json!("assert_eq!(discount(100, 100), 90)");
         seam["evidence_record"]["canonical_item"]["receipt_command"] = serde_json::json!(
             "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id seam:test --json"
         );

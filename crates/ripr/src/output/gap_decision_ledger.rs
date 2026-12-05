@@ -3462,6 +3462,9 @@ fn unique_drafted_boundary_discriminator(evidence: &Value) -> Option<&str> {
     else {
         return None;
     };
+    if entry.get("reason")?.as_str()?.trim().is_empty() {
+        return None;
+    }
     let drafted = entry.get("drafted_boundary")?;
     let expected = drafted.get("expected")?.as_str()?.trim();
     let arguments = drafted.get("arguments")?.as_array()?;
