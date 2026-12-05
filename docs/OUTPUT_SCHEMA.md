@@ -22011,7 +22011,12 @@ before adopting any proposal.
 `cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
 materializes one canonical repo-exposure snapshot for each requested revision.
 The artifact is producer-owned and versioned independently from the check and
-repo-exposure schemas.
+repo-exposure schemas. In native PR evidence qualification, each pilot can
+build a cold inventory of up to 3,500 selected Rust files. A larger side needs
+an exact classified cache hit. On a miss its revision stays in the artifact
+with unavailable status, incomplete coverage, and a limitation giving the
+file count and bound. The other revision is evaluated independently. The
+ordinary local publisher has no cold-file limit unless explicitly configured.
 
 The top-level contract is:
 
