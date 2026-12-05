@@ -1032,7 +1032,7 @@ pub(in crate::cli) fn translate_seam_id_for(
                 // backticks so `RefusalRemedy::from_prose` keeps the pilot
                 // listing as the one instructed step.
                 format!(
-                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; the canonical gap ID is stale or is not one that ripr check --format json printed for this root. This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown). This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
                 )
             } else {
                 format!(
