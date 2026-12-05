@@ -1020,6 +1020,38 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
     })
 }
 
+/// The one route a ready packet's agent follows to close the item. The test
+/// goal is the plain-language discriminator the card names (the packet's
+/// `discriminator` is the normalized causal token), and the close-out reads
+/// the gap after the re-check: the refresh commits a new snapshot, so this
+/// session attempt then reads `superseded` by design and preparing again
+/// only starts a new transaction, it does not judge the edit.
+fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
+    let goal = super::repair_card::prepared_test_goal(snapshot, item);
+    json!({
+        "kind": "edit_focused_test",
+        "detail": "add a test at fix_site that fails if the changed behavior is wrong (test_goal), run the tests yourself, then follow after_editing_tests and close_out",
+        "test_goal": {
+            "missing": item.evidence_core.get("missing").cloned().unwrap_or(Value::Null),
+            "missing_discriminator": goal["missing_discriminator"],
+            "suggested_assertion": goal["suggested_assertion"],
+            "recommended_next_step": item
+                .evidence_core
+                .get("recommended_next_step")
+                .cloned()
+                .unwrap_or(Value::Null),
+        },
+        "after_editing_tests": verify_after_editing_tests(snapshot.base.as_deref()),
+        "close_out": {
+            "mcp": {
+                "tool": "ripr_get_gap",
+                "arguments": { "canonical_id": item.canonical_id },
+            },
+            "note": "after that refresh, read this canonical_id: its class and missing show whether the edit moved the gap (item_not_found means it is no longer listed). This session attempt then reads superseded by design; do not prepare again to check the edit",
+        },
+    })
+}
+
 /// True when `token` can be pasted into a shell command unquoted.
 fn shell_safe_token(token: &str) -> bool {
     !token
@@ -1654,6 +1686,7 @@ impl WorkspaceSession {
             .pointer("/changed_behavior")
             .cloned()
             .unwrap_or(Value::Null);
+        let next = ready_next(snapshot, item);
         let packet = json!({
             "schema_version": REPAIR_PACKET_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -1697,6 +1730,7 @@ impl WorkspaceSession {
                 "snapshot_id": snapshot_id,
                 "evidence_sha256": item.evidence_sha256,
             },
+            "next": next,
             "command_routes": Value::Array(Vec::new()),
             "command_route_limitation": "concrete typed CommandSpec routes are published only by the durable CLI before phase (`ripr agent repair --phase before`); this session never executes commands and never reconstructs argv from display prose",
             "limitations": prepare_limitations(&fix_site)
@@ -1787,9 +1821,13 @@ impl WorkspaceSession {
             "next": if in_current {
                 json!({
                     "kind": "prepare_again",
-                    "detail": "the session transaction is bound to the snapshot it was prepared against and a refresh replaced that snapshot; prepare a fresh transaction for the same item against the current one",
+                    "detail": "the session transaction is bound to the snapshot it was prepared against and a refresh replaced that snapshot. To judge a test edit, read the gap (close_out); prepare a fresh transaction only to start another repair",
                     "mcp": {
                         "tool": "ripr_prepare_repair",
+                        "arguments": { "canonical_id": transaction.canonical_id },
+                    },
+                    "close_out": {
+                        "tool": "ripr_get_gap",
                         "arguments": { "canonical_id": transaction.canonical_id },
                     },
                 })
