@@ -403,7 +403,7 @@ where
     });
     PARSE_WORKER
         .with(|slot| slot.borrow_mut().submit(job))
-        .map_err(|error| format!("{PARSE_WORKER_UNAVAILABLE}: {error}"))?;
+        .map_err(|err| format!("{PARSE_WORKER_UNAVAILABLE}: {err}"))?;
     match outcome.recv() {
         Ok(Ok(value)) => Ok(value),
         _ => Err(PARSE_WORKER_FAILED.to_string()),
