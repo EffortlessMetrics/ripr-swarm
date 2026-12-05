@@ -142,6 +142,35 @@ fn expect_error<T: Debug, E: Display>(result: Result<T, E>, expected: &str) -> R
     }
 }
 
+/// #16494: the editor's one-line incomplete-scope marker cannot let a
+/// line-break file name print its tail as a separate line.
+#[test]
+fn incomplete_scope_sentence_spells_line_breaks_in_limitation_paths() -> Result<(), String> {
+    const HOSTILE_PATH: &str = "src/x\n```\necho forged\n.rs";
+    const ESCAPED_PATH: &str = "src/x\\n```\\necho forged\\n.rs";
+
+    let limitation =
+        limitation(AnalysisLimitationKind::DiffScopeOversized)?.with_path(HOSTILE_PATH)?;
+    let outcome = outcome(
+        AnalysisOutcomeKind::PartialWithLimitations,
+        AnalysisOutcomeCounts::default(),
+        vec![limitation],
+    )?;
+    let sentence = outcome
+        .incomplete_scope_sentence()
+        .ok_or("an incomplete outcome must produce a scope sentence")?;
+
+    assert!(
+        sentence.lines().all(|line| line != "echo forged"),
+        "the path tail printed as its own line\n{sentence}"
+    );
+    assert!(
+        sentence.contains(ESCAPED_PATH),
+        "the sentence must spell the path on one line\n{sentence}"
+    );
+    Ok(())
+}
+
 #[test]
 fn closed_outcome_kinds_round_trip() -> Result<(), String> {
     let cases = [

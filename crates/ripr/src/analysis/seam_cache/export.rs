@@ -140,7 +140,7 @@ fn copy_classified(
         relocated(&cache.sharded_dir, source, &report.cache_dir)?,
         report.cache_dir.clone(),
     );
-    match copied.load_classified_seams_with_fallback(key) {
+    match copied.load_classified_seams_with_fallback(key)? {
         CacheLoad::Hit(_) => {
             report.classified_entries += 1;
             Ok(true)

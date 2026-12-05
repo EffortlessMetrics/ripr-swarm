@@ -77,6 +77,7 @@ impl RustAdapter {
                 &options.root,
                 analyzable_rust_files.iter().map(|path| path.as_path()),
             );
+            context.resolve_manifest_side_modules(&options.root, rust_config);
             context.production_like_targets = options.production_like_targets.clone();
             context.harness_targets = rust_index::validated_file_wide_harness_targets(
                 &options.root,

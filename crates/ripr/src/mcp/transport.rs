@@ -56,7 +56,7 @@ struct Admission {
 }
 #[derive(Default)]
 struct AdmissionSlots {
-    serial: Option<RequestId>,
+    serial: Option<(RequestId, Lane)>,
     refresh: Option<RequestId>,
 }
 impl Admission {
@@ -129,7 +129,7 @@ impl Admission {
         if lane == Lane::Refresh && slots.refresh.is_none() {
             slots.refresh = Some(id);
         } else {
-            slots.serial = Some(id);
+            slots.serial = Some((id, lane));
         }
         Ok(())
     }
@@ -141,12 +141,19 @@ impl Admission {
             return Ok(());
         }
         let mut released = false;
-        if slots.serial == id {
+        if slots.serial.as_ref().map(|(serial_id, _)| serial_id) == id.as_ref() {
             slots.serial = None;
             released = true;
         }
         if slots.refresh == id {
-            slots.refresh = None;
+            // The client can read a completed refresh reply and send another
+            // refresh before the writer finishes its flush. That unmarked
+            // successor may now be doing analysis in the serial slot. Move
+            // it here so observers and repeated refreshes can reach it.
+            slots.refresh = slots
+                .serial
+                .take_if(|(_, lane)| *lane == Lane::Refresh)
+                .map(|(successor, _)| successor);
             released = true;
         }
         if released {
@@ -706,7 +713,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         _ => None,
                     };
                     let admitted = match request {
-                        Some((id, lane)) => match self.admission.refresh_pending() {
+                        Some((id, mut lane)) => match self.admission.refresh_pending() {
                             Ok(true) if lane == Lane::Ordered => {
                                 self.held = Some(message);
                                 continue;
@@ -721,6 +728,8 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                         .request
                                         .extensions_mut()
                                         .insert(BesideRunningRefresh);
+                                    // Its handler returns the in-flight refusal.
+                                    lane = Lane::Observer;
                                 }
                                 self.admission.admit(id, lane)
                             }

@@ -48,7 +48,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/ts_repair_packet_boundary_constant_unresolved/input --diff <cwd>/fixtures/ts_repair_packet_boundary_constant_unresolved/diff.patch --mode fast probe:src_pricing.ts:typescript_preview:17445ecf
   ripr context --root <cwd>/fixtures/ts_repair_packet_boundary_constant_unresolved/input --diff <cwd>/fixtures/ts_repair_packet_boundary_constant_unresolved/diff.patch --mode fast --at probe:src_pricing.ts:typescript_preview:17445ecf
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
