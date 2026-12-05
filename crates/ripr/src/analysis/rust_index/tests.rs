@@ -145,6 +145,20 @@ fn is_test_file_judges_foreign_separator_forms_like_native_ones() {
 }
 
 #[test]
+fn path_may_hold_unindexed_rust_tests_covers_inline_test_modules() {
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "tests/pricing.rs"
+    )));
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "src/tests.rs"
+    )));
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "src/foo_test.rs"
+    )));
+    assert!(!path_may_hold_unindexed_rust_tests(Path::new("src/lib.rs")));
+}
+
+#[test]
 #[cfg(unix)]
 fn find_owner_function_fails_closed_on_non_utf8_fallback() {
     use std::ffi::OsStr;

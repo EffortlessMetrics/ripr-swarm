@@ -987,5 +987,21 @@ pub(crate) fn is_test_file(path: &Path) -> bool {
     normalized == "tests" || normalized.starts_with("tests/") || normalized.contains("/tests/")
 }
 
+/// Paths that may hold Rust test functions the index did not load (#5316).
+pub(crate) fn path_may_hold_unindexed_rust_tests(path: &Path) -> bool {
+    if is_test_file(path) {
+        return true;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "tests.rs"
+                || name.ends_with("_tests.rs")
+                || name.ends_with("_test.rs")
+                || (name.starts_with("test_") && name.ends_with(".rs"))
+                || name == "integration_tests.rs"
+        })
+}
+
 #[cfg(test)]
 mod tests;
