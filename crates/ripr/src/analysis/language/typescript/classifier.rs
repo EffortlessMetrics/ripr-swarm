@@ -2909,6 +2909,7 @@ impl TsInputClassChange {
                 rebound,
                 ..
             } => {
+                let operand = ts_fallback_operand_display(operand);
                 let class = if *nullish_only {
                     "null or undefined"
                 } else {
@@ -3632,6 +3633,38 @@ fn ts_added_fallback_change(
         }
     }
     None
+}
+
+/// The fallback operand as the limitation names it. A nested callback's
+/// operand keeps its arrow head for target reading (its parameter can shadow
+/// an owner parameter), but the value the fallback tests is the arrow body:
+/// `items.map((i) => i.name || 'none')` names `i.name`, not `(i) => i.name`
+/// (#17028). Only a depth-zero `=>` is cut; an arrow inside a call argument
+/// (`pick((x) => x).name`) is part of the operand's value.
+fn ts_fallback_operand_display(operand: &str) -> &str {
+    let masked: Vec<char> = ts_mask_literals_and_comments(operand).chars().collect();
+    let mut depth = 0usize;
+    let mut body_start = None;
+    for (index, ch) in masked.iter().enumerate() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '>' if depth == 0 && index > 0 && masked[index - 1] == '=' => {
+                body_start = Some(index + 1);
+            }
+            _ => {}
+        }
+    }
+    let Some(body_start) = body_start else {
+        return operand;
+    };
+    // The mask keeps the char count, so cut the original at that char.
+    let cut = operand
+        .char_indices()
+        .nth(body_start)
+        .map_or(operand.len(), |(at, _)| at);
+    let body = operand[cut..].trim();
+    if body.is_empty() { operand } else { body }
 }
 
 /// Whether the masked text before a fallback's operand ends in a
