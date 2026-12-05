@@ -3811,6 +3811,7 @@ fn edge_context<'a>(
     static NONE_UNINDEXED: BTreeSet<String> = BTreeSet::new();
     DependencyEdgeContext {
         test_host_manifests: Default::default(),
+        functions_by_name: Default::default(),
         adjacency,
         manifest_dir_prefixes,
         index,
@@ -3834,6 +3835,38 @@ fn crate_a_dependency_context() -> (PathDependencyAdjacency, Vec<String>) {
         false,
     );
     (adjacency, crate_abc_prefixes())
+}
+
+/// The by-name lookup behind the dependency-edge admit returns, for every
+/// name, exactly the functions a scan of the index returns, in index order,
+/// and nothing for a name no function has.
+#[test]
+fn functions_named_matches_a_scan_of_the_index() {
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("crates/crate_a/src/lib.rs", "score"),
+            function("crates/crate_b/src/lib.rs", "rank"),
+            function("crates/crate_b/src/lib.rs", "score"),
+        ],
+        ..Default::default()
+    });
+    let (adjacency, prefixes) = crate_a_dependency_context();
+    let context = edge_context(&adjacency, &prefixes, &index);
+    for name in ["score", "rank", "missing", ""] {
+        let scanned: Vec<_> = index
+            .functions()
+            .iter()
+            .filter(|function| function.name == name)
+            .map(|function| function.file.clone())
+            .collect();
+        let named: Vec<_> = context
+            .functions_named(name)
+            .iter()
+            .map(|function| function.file.clone())
+            .collect();
+        assert_eq!(named, scanned, "functions named `{name}`");
+    }
+    assert_eq!(context.functions_named("score").len(), 2);
 }
 
 /// #2972 positive control: the owner name `score` is ambiguous (crate_a
@@ -6082,6 +6115,7 @@ fn assert_parsed_reexport_case_with_body(
     );
     let context = DependencyEdgeContext {
         test_host_manifests: Default::default(),
+        functions_by_name: Default::default(),
         adjacency: &adjacency,
         manifest_dir_prefixes: &prefixes,
         index: &index,
@@ -6950,6 +6984,7 @@ fn narrowed_gauge_related(
         .collect();
     let context = DependencyEdgeContext {
         test_host_manifests: Default::default(),
+        functions_by_name: Default::default(),
         adjacency: &adjacency,
         manifest_dir_prefixes: &prefixes,
         index: &index,
