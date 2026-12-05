@@ -11116,10 +11116,13 @@ Success payload (200-level result object, no `protocol_version`,
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
   not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
-  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
-  editor set-a-base recovery route (the `baseRef` initialization option;
-  in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
-  has no base key); `null` for a
+  plus the editor set-a-base recovery route (the `baseRef` initialization
+  option; in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`;
+  `ripr.toml` has no base key). When the saved diff only deleted files
+  (`no_scope`, zero changed files, no other file section; the gate of MCP's
+  deletion-only cause, #16977), the sentence instead names the deleted
+  files against the saved diff and drops the base route, which cannot help
+  (#16992); the empty-scope marker diagnostic and hover say the same; `null` for a
   populated or complete-clean scope (`complete_no_findings` and
   `complete_with_findings` are real answers and stay silent). A different
   fact from `suppression_disclosure` (which names withheld live findings);
