@@ -246,6 +246,7 @@ fn measure_profile(profile: &SyntheticProfile) -> Result<Value, String> {
         workspace_identity: "workspace:measurement",
         currentness: RepairCardSnapshotCurrentness::Current,
         next_command: Some(next_command),
+        analysis_base: None,
     })?;
     let card_wire = render_pretty_with_newline(&card, "repair card usability measurement")?;
     // Measure the default brief a person reads, not the `--verbose` ledger

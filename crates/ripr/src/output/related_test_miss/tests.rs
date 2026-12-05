@@ -173,6 +173,7 @@ fn typescript_script_preview_related_test_controls() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
         }
     }
 
@@ -330,6 +331,7 @@ fn typescript_strong_oracle_preview_keeps_at_threshold_related_test() {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
     };
 
     let selected = typescript_script_preview_related_test(&finding);
@@ -1057,6 +1059,7 @@ mod perl_packet {
             analysis_outcome: None,
             partial_scope: None,
             unlinked_python_tests: None,
+            outside_root_changes: None,
             file_fact_cache: None,
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,
@@ -1311,6 +1314,7 @@ mod python_production {
             analysis_outcome: None,
             partial_scope: None,
             unlinked_python_tests: None,
+            outside_root_changes: None,
             file_fact_cache: None,
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,

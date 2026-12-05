@@ -2850,6 +2850,17 @@ impl RustAdapter {
             })
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
+        // #17008: a changed Rust file whose name is not valid UTF-8 (git
+        // spells it C-quoted, `"src/bad\377.rs"`) can never be compiled:
+        // `mod`, `#[path]` and Cargo target paths are all UTF-8. The source
+        // role and module-graph keys are lossy text, so such a file matched
+        // no orphan verdict and silently seeded nothing. It is refused here,
+        // by its raw identity, and named by a typed limitation instead.
+        let non_utf8_changed_rust_paths = changed_rust_paths
+            .iter()
+            .filter(|path| path.to_str().is_none())
+            .cloned()
+            .collect::<BTreeSet<_>>();
         // Instant/Draft/Fast index nothing without a changed Rust file or an
         // open index document. Walking the workspace is then a fixed cost
         // with no findings (#8547 remaining discovery floor). Deep/Ready
@@ -3249,6 +3260,12 @@ impl RustAdapter {
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
             })
+            // #17008: the shared absent set is keyed by lossy text, so a raw
+            // non-UTF-8 name there would collide with a UTF-8 sibling spelled
+            // with a literal U+FFFD and withhold that sibling's probes. Raw
+            // names are refused before seeding anyway; their absence is
+            // decided by raw identity below.
+            .filter(|file| file.path.to_str().is_some())
             .map(|file| file.path.as_path());
         let absent_changed_files = workspace::changed_source_files_absent_from_worktree(
             &options.root,
@@ -3392,7 +3409,9 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+            if non_utf8_changed_rust_paths.contains(&changed.path)
+                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
+            {
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
@@ -3941,8 +3960,24 @@ impl RustAdapter {
                 )?)
                 .chain(unreached_module_limitations(
                     changed_rust_paths.iter().filter(|path| {
-                        layout_seeded_rust_paths.contains(*path)
+                        // An absent file keeps only its absent-file record; a
+                        // lossy orphan key from a raw sibling must not also
+                        // name it (#17008).
+                        !non_utf8_changed_rust_paths.contains(*path)
+                            && !absent_changed_set.contains(&workspace::normalize_path(path))
+                            && layout_seeded_rust_paths.contains(*path)
                             && source_role_context.module_graph_orphans.contains(*path)
+                    }),
+                )?)
+                .chain(non_utf8_name_limitations(
+                    // Presence by raw identity: the shared absent set is keyed
+                    // by lossy text, so distinct raw names (and a UTF-8 name
+                    // spelled with a literal U+FFFD) collapse there.
+                    non_utf8_changed_rust_paths.iter().map(|path| {
+                        (
+                            path,
+                            workspace::worktree_contains_regular_source_file(&options.root, path),
+                        )
                     }),
                 )?)
                 .chain(unresolved_route_limitations(
@@ -3976,8 +4011,13 @@ fn workspace_index_spans_workspace(
 /// Bounds a path to `max_chars` for a recovery sentence, whose length is
 /// capped: a long path shortens the sentence, never fails the analysis.
 fn bounded_path_display(path: &Path, max_chars: usize) -> String {
+    bounded_display_text(&path.to_string_lossy().replace('\\', "/"), max_chars)
+}
+
+/// [`bounded_path_display`] over already-rendered path text.
+fn bounded_display_text(text: &str, max_chars: usize) -> String {
     // Recovery prose stays on one line for a name with a line break (#16455).
-    let display = crate::terminal_text::prose_path_text(&path.to_string_lossy().replace('\\', "/"));
+    let display = crate::terminal_text::prose_path_text(text);
     if display.chars().count() > max_chars {
         let kept = max_chars.saturating_sub(1);
         let shown = display.chars().take(kept).collect::<String>();
@@ -4078,6 +4118,98 @@ fn unreached_module_limitations<'a>(
                 )
         })
         .collect()
+}
+
+/// One typed limitation per changed Rust file whose name is not valid UTF-8
+/// (#17008). No `mod`, `#[path]` or Cargo target can name such a file, so
+/// rustc never compiles it and ripr analyzes nothing in it; the run names it
+/// instead of reading as complete. The path is spelled in the injective
+/// stable form (each invalid byte as `%XX`), never lossy text that could
+/// merge two distinct names.
+fn non_utf8_name_limitations<'a>(
+    paths: impl Iterator<Item = (&'a std::path::PathBuf, bool)>,
+) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+    };
+    const ESCAPES: &str =
+        "each invalid byte shown as %XX, a literal % as %25 and a literal backslash as %5C";
+    paths
+        .map(|(path, present)| {
+            // No `path` field: every other limitation producer spells a UTF-8
+            // name as plain text, so `src/bad%FF.rs` there is an ordinary file
+            // literally named that, and the shared absent-file producer's
+            // lossy spelling `src/bad\u{FFFD}.rs` is a UTF-8 name too. Either
+            // spelling in the same field would make two files
+            // indistinguishable; the escaped name stays in the recovery prose.
+            let (kind, recovery_kind, template, detail) = if present {
+                (
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisRecoveryKind::InspectFailure,
+                    "The changed Rust file {name} has a name that is not valid UTF-8 \
+                     ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
+                     and its change was not analyzed. Rename the file to a UTF-8 name and \
+                     re-run (`git mv` and commit for a tracked file).",
+                    "This changed Rust file's name is not valid UTF-8, so no Cargo target \
+                     can compile it and its change seeds no finding; it was not analyzed.",
+                )
+            } else {
+                (
+                    AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+                    AnalysisRecoveryKind::Retry,
+                    "The changed Rust file {name} (its name is not valid UTF-8; \
+                     {escapes}) is not a regular file in the working tree. Check it out \
+                     or restore it, then re-run the analysis.",
+                    "changed file is absent from the working tree or is not a discoverable \
+                     regular source file (sparse checkout, local delete, or symlink); probes \
+                     for this file were withheld",
+                )
+            };
+            let frame = template.replace("{escapes}", ESCAPES);
+            // Bound the whole message, not just the name: the name gets what
+            // the fixed frame leaves under the contract cap.
+            let room = MAX_ANALYSIS_LIMITATION_DETAIL_CHARS
+                .saturating_sub(frame.chars().count() - "{name}".len());
+            let name = non_utf8_disclosure_name(path, room);
+            AnalysisLimitation::new(
+                kind,
+                AnalysisStage::LanguageAdapter,
+                AnalysisRecovery::new(recovery_kind, frame.replace("{name}", &name))?,
+            )
+            .with_affected_items(1)?
+            .with_detail(detail)
+        })
+        .collect()
+}
+
+/// The injective escaped name of a non-UTF-8 path, at most `max_chars`
+/// characters. A name that does not fit is cut and tagged with a digest of
+/// its raw bytes, so two long names that differ only past the cut still read
+/// as two files (#17008).
+fn non_utf8_disclosure_name(path: &std::path::Path, max_chars: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let full = crate::terminal_text::prose_path_text(&crate::analysis::stable_path_text(path));
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let tag = format!(
+        "… [name sha256 {}]",
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let kept = max_chars.saturating_sub(tag.chars().count());
+    let shown = full.chars().take(kept).collect::<String>();
+    // A cut must not leave half of an escape behind.
+    let shown = match shown.rfind(['%', '\\']) {
+        Some(at) if shown.len() - at < 3 => shown[..at].to_string(),
+        _ => shown,
+    };
+    format!("{shown}{tag}")
 }
 
 /// Outcome of classifying one seeded probe on the classify pool (#11116).
@@ -4368,5 +4500,7 @@ mod diff_workspace_skip_tests;
 mod facade_reach_tests;
 #[cfg(test)]
 mod handwritten_files_tests;
+#[cfg(all(test, unix))]
+mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;

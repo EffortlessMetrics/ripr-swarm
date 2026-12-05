@@ -258,6 +258,16 @@ const CASES: &[Case] = &[
         stderr: "ripr: unknown help topic \"chekc\". Did you mean `ripr help check`? Run `ripr help` to list commands, or `ripr help workflow` to list workflows.\n",
     },
     Case {
+        args: &["help", "clear"],
+        exit: 2,
+        stderr: "ripr: unknown help topic \"clear\". Did you mean `ripr help cache clear`? Run `ripr help` to list commands, or `ripr help workflow` to list workflows.\n",
+    },
+    Case {
+        args: &["clear"],
+        exit: 2,
+        stderr: "ripr: unknown command \"clear\". Did you mean `ripr cache clear`? Run `ripr --help`.\n",
+    },
+    Case {
         args: &["bogus"],
         exit: 2,
         stderr: "ripr: unknown command \"bogus\". Run `ripr --help`.\n",
