@@ -1071,7 +1071,7 @@ fn stub_body(
         lines.insert(0, "extern crate std;".to_string());
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            discriminator_hint(seam, &[subject.to_string()])
+            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",

@@ -1248,6 +1248,105 @@ impl Number for u128 {{ {assignment}
 }
 
 #[test]
+fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<(), String> {
+    // `Self::N` names the implemented trait's own member whether the impl
+    // restates it or the trait supplies the default; a supertrait's member, a
+    // cfg-disabled default and a trait this file does not declare under the
+    // impl's bare name stay refused.
+    let sealed = "mod sealed { pub trait Sealed { const N: usize = 3; } impl Sealed for u128 {} }";
+    // A trait signature cannot use `Self::N` as an array length; the impl can.
+    let declared = "fn score(self, buf: [u8; 3]) -> u32";
+    let method = "fn score(self, buf: [u8; Self::N]) -> u32";
+    let body = "{ if self == 0 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) } }";
+    for (case, source, can_name) in [
+        (
+            "trait default, no impl override",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "trait declaration without default, impl value",
+            format!(
+                "trait Number {{ const N: usize; {declared}; }}\nimpl Number for u128 {{ const N: usize = 3; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "explicit impl override of a trait default",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ const N: usize = 4; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "raw trait name",
+            format!(
+                "trait r#Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "supertrait-only member",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "cfg-disabled trait default",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ #[cfg(any())] const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "qualified trait path",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nimpl a::Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "imported trait beside a cfg-disabled local namesake",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nuse a::Number;\n#[cfg(any())] trait Number {{ const N: usize = 3; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "trait declared in a sibling module",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nmod b {{ use super::a::Number; impl Number for u128 {{ {method} {body} }} }}"
+            ),
+            false,
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self == 0",
+            SeamKind::PredicateBoundary,
+            boundary("self == 0"),
+        )?;
+        let result = rust_test_stub(&seam, None, &source, None);
+        if can_name {
+            let stub = result.map_err(|e| format!("{case}: {}", e.reason()))?;
+            assert!(
+                stub.text.contains("let buf: [u8; <u128 as Number>::N] =")
+                    || stub.text.contains("let buf: [u8; <u128 as r#Number>::N] ="),
+                "{case}: {}",
+                stub.text
+            );
+        } else {
+            assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported), "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn inherited_result_can_still_use_the_untyped_assertion() -> Result<(), String> {
     let source = "mod private { pub trait Sealed { type Buffer; } impl Sealed for u128 { type Buffer = u32; } }
 trait Number: private::Sealed { fn score(self) -> Self::Buffer; }
@@ -1350,6 +1449,33 @@ mod tests {
 ";
 
 #[test]
+fn format_trait_predicate_prompt_asks_for_the_text_before_the_change() -> Result<(), String> {
+    let source = "use std::fmt;
+pub struct Level(pub u8);
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.0 > 3 { write!(f, \"high\") } else { write!(f, \"low\") }
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 > 3",
+        SeamKind::PredicateBoundary,
+        boundary("self.0 == 3"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let label = stub
+        .fill_ins
+        .iter()
+        .find(|line| line.starts_with("ripr: write the exact text `"))
+        .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
+    assert!(label.ends_with(" before the predicate change"), "{label}");
+    Ok(())
+}
+
+#[test]
 fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter()
 -> Result<(), String> {
     for (needle, rendered) in [
@@ -1380,6 +1506,11 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         );
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
+        assert!(
+            !stub.text.contains("before the predicate change"),
+            "{needle}: {}",
+            stub.text
+        );
         assert!(
             stub.text.contains("extern crate std;"),
             "{needle}: {}",

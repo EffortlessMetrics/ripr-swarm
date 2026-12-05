@@ -891,8 +891,10 @@ fn signature_of(function: &ast::Fn) -> OwnerSignature {
     }
 }
 
-/// A binding in this impl establishes that `<T as Trait>::Name`
-/// names the same item as `Self::Name`. A supertrait can supply that name too.
+/// A binding in this impl, or a declaration in the implemented trait itself,
+/// establishes that `<T as Trait>::Name` names the same item as `Self::Name`.
+/// A supertrait can supply that name too, and `<T as Trait>::Name` does not
+/// reach a supertrait's member, so only those two sources count.
 fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
     let mut types = function
         .param_list()
@@ -903,9 +905,15 @@ fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
         .syntax()
         .parent()
         .and_then(ast::AssocItemList::cast);
+    let trait_items = items
+        .as_ref()
+        .and_then(|items| items.syntax().parent())
+        .and_then(ast::Impl::cast)
+        .and_then(|item| implemented_trait_items(&item));
     let defines_member = |name: &str| {
         items
             .iter()
+            .chain(trait_items.iter())
             .flat_map(|items| items.assoc_items())
             .any(|item| {
                 // Array lengths and const arguments may also use `Self::NAME`.
@@ -959,6 +967,50 @@ fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
         }
         true
     })
+}
+
+/// The items of the trait an impl implements, when that trait is declared in
+/// the impl's own module under the bare name the impl writes.
+///
+/// A trait item in the same module is what a single-segment name resolves to:
+/// a `use` of the same name in that module would not compile beside it, and a
+/// glob import yields to it. A qualified path (`a::Trait`, `crate::a::Trait`)
+/// stays unresolved here, because the same file can be mounted in more than one
+/// target (`#[path]`), where `crate::` names a different module. A trait
+/// imported from elsewhere, declared by a macro, or behind a cfg a plain test
+/// build may not enable also stays unresolved, so its projections keep the
+/// conservative refusal.
+fn implemented_trait_items(item: &ast::Impl) -> Option<ast::AssocItemList> {
+    let ast::Type::PathType(trait_ty) = item.trait_()? else {
+        return None;
+    };
+    // Only a bare identifier: no qualifier, leading `::` or generic arguments.
+    let written = trait_ty.syntax().text().to_string();
+    let name = rust_ident_name(written.trim()).to_string();
+    if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+        return None;
+    }
+    let mut declared = item
+        .syntax()
+        .parent()?
+        .children()
+        .filter_map(ast::Trait::cast)
+        .filter(|candidate| {
+            candidate
+                .name()
+                .is_some_and(|declared| rust_ident_name(declared.text()) == name)
+        });
+    let candidate = declared.next()?;
+    // Two same-named declarations only compile when cfgs choose between them;
+    // do not guess which one a test build sees.
+    if declared.next().is_some()
+        || candidate.attrs().any(|attr| {
+            attribute_test_build_availability(&attr.syntax().text().to_string()) != Some(true)
+        })
+    {
+        return None;
+    }
+    candidate.assoc_item_list()
 }
 
 fn container_of(function: &ast::Fn) -> OwnerContainer {
