@@ -865,7 +865,7 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Frozen routing-contract test identities verify that executable consolidation preserves every original logical case and ignored state (#12914)."
 covered_by = ["cargo xtask check-file-policy"]
-covered_by_unix = ["cargo test -p repo-policy --test routing_contracts conservation"]
+covered_by_linux = ["cargo test -p repo-policy --test routing_contracts conservation"]
 
 [[allow]]
 glob = "docs/agent-context/review-conversations.fixture.json"
