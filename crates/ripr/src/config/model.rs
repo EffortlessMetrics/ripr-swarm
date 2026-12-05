@@ -52,7 +52,8 @@ pub struct RiprConfig {
     pub source_text: Option<String>,
     /// Presence of the typed language selection, even if its value equals the default.
     pub(crate) languages_enabled_explicit: bool,
-    /// Migration advice for accepted legacy spellings, separate from effective policy.
+    /// Migration advice for accepted legacy spellings and notes for tables an
+    /// explicit `[languages].enabled` leaves inert; separate from effective policy.
     pub(crate) deprecation_warnings: Vec<String>,
     /// Passive VP29A compile output when configuration is loaded from disk (#6428).
     pub(crate) verification_contract_decision:

@@ -129,3 +129,82 @@ fn config_validate_accepts_the_override_repair_it_suggests() -> Result<(), Strin
         ))
     }
 }
+
+/// A language-scoped table that an explicit `[languages].enabled` leaves
+/// inert still validates, so `config validate` used to report the file valid
+/// while ripr ignored the table. It now stays valid (exit 0) and names the
+/// table, the missing language and both repairs. Controls: the same table
+/// with its language listed, or with no explicit list (marker detection can
+/// still enable the language), and `[perl]`, whose managed producer runs
+/// regardless of the list, carry no note.
+#[test]
+fn config_validate_names_language_tables_the_enabled_list_leaves_inert() -> Result<(), String> {
+    const WARNED: &[(&str, &str)] = &[
+        (
+            "[languages]\nenabled = [\"rust\"]\n[typescript]\nresolve_tsconfig_paths = false\n",
+            "warning: [typescript] has no effect because languages.enabled does not list `typescript`; add `typescript` to languages.enabled or remove the [typescript] table",
+        ),
+        (
+            "[languages]\nenabled = [\"rust\"]\n[languages.typescript]\nexcluded_file_patterns = [\"gen/**\"]\n",
+            "warning: [languages.typescript] has no effect because languages.enabled does not list `typescript`; add `typescript` to languages.enabled or remove the [languages.typescript] table",
+        ),
+        (
+            "[languages]\nenabled = [\"rust\"]\n[languages.python]\nexcluded_file_patterns = [\"gen/**\"]\n",
+            "warning: [languages.python] has no effect because languages.enabled does not list `python`; add `python` to languages.enabled or remove the [languages.python] table",
+        ),
+    ];
+    const QUIET: &[&str] = &[
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n[typescript]\nresolve_tsconfig_paths = false\n",
+        "[languages]\nenabled = [\"rust\", \"javascript\"]\n[languages.typescript]\nexcluded_file_patterns = [\"gen/**\"]\n",
+        "[languages]\nenabled = [\"rust\", \"python\"]\n[languages.python]\nexcluded_file_patterns = [\"gen/**\"]\n",
+        "[typescript]\nresolve_tsconfig_paths = false\n",
+        // A managed `[perl].producer` runs whatever `enabled` lists.
+        "[languages]\nenabled = [\"rust\"]\n[perl]\ntimeout_ms = 5\n",
+    ];
+    let validate = |toml: &str| -> Result<(Option<i32>, String), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "ripr-config-inert-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _guard = ScratchDir(dir.clone());
+        std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch dir: {error}"))?;
+        std::fs::write(dir.join("ripr.toml"), toml)
+            .map_err(|error| format!("write ripr.toml: {error}"))?;
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&dir)
+            .args(["config", "validate", "--root", "."])
+            .output()
+            .map_err(|error| format!("spawn ripr: {error}"))?;
+        Ok((
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ))
+    };
+    let mut failures = Vec::new();
+    for (toml, expected) in WARNED {
+        let (code, text) = validate(toml)?;
+        if code != Some(0) || !text.contains(expected) {
+            failures.push(format!(
+                "ripr.toml:\n{toml}expected exit 0 and `{expected}`, got {code:?}:\n{text}"
+            ));
+        }
+    }
+    for toml in QUIET {
+        let (code, text) = validate(toml)?;
+        if code != Some(0) || text.contains("has no effect") {
+            failures.push(format!(
+                "ripr.toml:\n{toml}expected exit 0 and no inert-table note, got {code:?}:\n{text}"
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n---\n"))
+    }
+}

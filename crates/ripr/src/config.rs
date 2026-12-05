@@ -952,10 +952,56 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let (raw, warnings) = keys.deserialize(text)?;
+    let (raw, mut warnings) = keys.deserialize(text)?;
+    let inert = inert_language_table_warnings(&raw);
     let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
+    warnings.extend(inert);
     config.deprecation_warnings = warnings;
     Ok(config)
+}
+
+/// Language-scoped tables that an explicit `[languages].enabled` leaves with
+/// no effect. Every key in them still parses and validates, so without this
+/// note `ripr config validate` called the file valid while ripr ignored the
+/// table. Only an explicit list makes the table inert: without one, marker
+/// detection can still enable the language. `[perl]` and `[profiles.bun_ub]`
+/// are not listed: a managed `[perl].producer` runs whatever the list says,
+/// and doctor reports the bun profile on its own.
+fn inert_language_table_warnings(raw: &RawConfig) -> Vec<String> {
+    let Some(enabled) = raw
+        .languages
+        .as_ref()
+        .and_then(|languages| languages.enabled.as_ref())
+    else {
+        return Vec::new();
+    };
+    let lists = |names: &[&str]| enabled.iter().any(|value| names.contains(&value.as_str()));
+    let typescript = ["typescript", "javascript"];
+    let tables: [(&str, bool, &[&str]); 3] = [
+        (
+            "[languages.python]",
+            raw.languages.as_ref().is_some_and(|l| l.python.is_some()),
+            &["python"],
+        ),
+        (
+            "[languages.typescript]",
+            raw.languages
+                .as_ref()
+                .is_some_and(|l| l.typescript.is_some()),
+            &typescript,
+        ),
+        ("[typescript]", raw.typescript.is_some(), &typescript),
+    ];
+    tables
+        .into_iter()
+        .filter(|(_, present, names)| *present && !lists(names))
+        .map(|(table, _, names)| {
+            format!(
+                "{table} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled or remove the {table} table",
+                language = names[0]
+            )
+        })
+        .collect()
 }
 
 fn raw_config_error(err: toml::de::Error) -> Box<ConfigDiagnostic> {
