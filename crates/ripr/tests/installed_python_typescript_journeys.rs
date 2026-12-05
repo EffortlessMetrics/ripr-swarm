@@ -673,8 +673,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         return Err("a refused start left an attempt manifest".to_string());
     }
 
-    // Replay the printed start, add the missing boundary test, and let the
-    // after phase judge closure.
+    // Follow the before phase into the same existing test that check verifies.
     let (before_ok, before) = ripr(
         &decoy,
         &[
@@ -693,16 +692,20 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         "tests/test_pricing.py",
         "the packet names the test file",
     )?;
+    need(
+        &before,
+        "strengthen the existing test `test_above_boundary_gets_discount`",
+        "before names the same test as the printed verify command",
+    )?;
+    if before.contains("add or strengthen one focused test") {
+        return Err(format!(
+            "before also invites adding a sibling test:\n{before}"
+        ));
+    }
     if attempt_manifests(&root)? != 1 {
         return Err(format!("the start published no single attempt:\n{before}"));
     }
-    let test_file = root.join("tests").join("test_pricing.py");
-    let mut tests =
-        std::fs::read_to_string(&test_file).map_err(|error| format!("read test file: {error}"))?;
-    tests.push_str(
-        "\n\ndef test_exact_boundary_gets_discount():\n    assert bulk_discount_rate(20) == 0.15\n",
-    );
-    std::fs::write(&test_file, tests).map_err(|error| format!("write test file: {error}"))?;
+    strengthen_printed_python_test(&root)?;
     fixture_git_ok(&root, &["add", "tests/test_pricing.py"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "boundary test"])?;
     let continue_command = before
@@ -744,6 +747,19 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
     }
 
     decoy_untouched(&decoy)
+}
+
+#[cfg(feature = "lang-python")]
+fn strengthen_printed_python_test(root: &Path) -> Result<(), String> {
+    let path = root.join("tests/test_pricing.py");
+    let tests = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let selected = "def test_above_boundary_gets_discount():\n";
+    if tests.matches(selected).count() != 1 {
+        return Err("the fixture no longer has the selected existing test".to_string());
+    }
+    let strengthened = format!("{selected}    assert bulk_discount_rate(20) == 0.15\n");
+    std::fs::write(path, tests.replacen(selected, &strengthened, 1))
+        .map_err(|error| error.to_string())
 }
 
 /// #4518: receipt consumption for the Python gap-bound journey. After the
@@ -2511,8 +2527,8 @@ fn typescript_excluded_by_config_is_not_a_clean_result() -> Result<(), String> {
     need(&out, "analysis incomplete", "incomplete analysis")?;
     need(
         &out,
-        "enabled = [\"rust\", \"typescript\"]",
-        "names the enabling config",
+        "To enable, append \"typescript\" to the existing `languages.enabled` array in the configuration listed above.",
+        "names the adapter to append to the selected config",
     )?;
     Ok(())
 }
@@ -2841,9 +2857,19 @@ fn check_findings_refuses_consumed_perl_packet() -> Result<(), String> {
         ));
     }
     let findings = run("check-findings-json")?;
-    if findings.status.success() || !findings.stdout.is_empty() {
-        return Err("unbound packet produced a findings artifact".to_string());
-    }
+    assert_eq!(findings.status.code(), Some(2));
+    let refusal: serde_json::Value =
+        serde_json::from_slice(&findings.stdout).map_err(|error| error.to_string())?;
+    assert_eq!(refusal["status"], "refused");
+    assert_eq!(refusal["analysis_scope"]["downstream_consumable"], false);
+    assert_eq!(refusal["error"]["code"], "analysis_failed");
+    assert_eq!(refusal["findings"], serde_json::json!([]));
+    assert!(refusal.get("artifact").is_none(), "{refusal}");
+    need(
+        refusal["error"]["message"].as_str().unwrap_or_default(),
+        "cannot bind the consumed Perl facts packet",
+        "packet refusal document",
+    )?;
     need(
         &String::from_utf8_lossy(&findings.stderr),
         "cannot bind the consumed Perl facts packet",
@@ -3540,6 +3566,17 @@ fn gap_bound_after_phase_closes_the_gap_on_positive_evidence() -> Result<(), Str
     let status_doc: serde_json::Value =
         serde_json::from_str(&status).map_err(|error| format!("status json: {error}\n{status}"))?;
     let attempt_view = &status_doc["repair_attempts"][0];
+    assert_eq!(attempt_view["attempt_id"], attempt.attempt_id);
+    assert_eq!(attempt_view["head_current"], true);
+    assert_eq!(status_doc["status"], "complete");
+    assert_eq!(status_doc["test_run"]["status"], "not_recorded");
+    let (ok, human) = ripr(
+        &attempt.decoy,
+        &["agent", "status", "--root", &attempt.root_arg],
+    )?;
+    expect_exit(ok, true, "human status after a gap-bound finish")?;
+    need(&human, "Status: complete\n", "aggregate completion")?;
+    need(&human, "Test run: none recorded", "test-run disclosure")?;
     if attempt_view["receipt"]["issued_for_attempt"] != true
         || attempt_view["receipt"]["shows_gap_closed"] != true
         || attempt_view["receipt"]["status"] != "advisory"
@@ -4689,6 +4726,8 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
         ("node_modules/.vitest-cache", "transformed"),
         ("node_modules/.vite/vitest/abc", "results.json"),
         ("packages/app/node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+        ("packages/app/node_modules/.vitest", ".vitest-secret-token"),
     ] {
         let cache = attempt.root.join(dir);
         std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
@@ -4698,8 +4737,23 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
     if status_current()? != Some(true) {
         return Err("Vitest cache written after the receipt staled the attempt".to_string());
     }
+    // The named control file is ordinary output only while it stays ignored.
+    fixture_git_ok(
+        &attempt.root,
+        &["add", "-f", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(false) {
+        return Err("a staged Vitest token did not stale the attempt".to_string());
+    }
+    fixture_git_ok(
+        &attempt.root,
+        &["reset", "--", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(true) {
+        return Err("unstaging the ignored Vitest token did not restore currentness".to_string());
+    }
     // Control: a non-cache ignored path still moves the bound delta.
-    let other = attempt.root.join("node_modules/pkg");
+    let other = attempt.root.join("node_modules/.vitest");
     std::fs::create_dir_all(&other).map_err(|error| format!("control directory: {error}"))?;
     std::fs::write(other.join("index.js"), "module.exports = 1")
         .map_err(|error| format!("control file: {error}"))?;
@@ -5636,14 +5690,9 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
         "bare-console missing fixture package",
     )?;
 
-    let test_file = root.join("tests/test_pricing.py");
-    let mut tests = std::fs::read_to_string(&test_file).map_err(|error| error.to_string())?;
-    tests.push_str(
-        "\n\ndef test_at_boundary_gets_discount():\n    assert bulk_discount_rate(20) == 0.15\n",
-    );
-    std::fs::write(&test_file, tests).map_err(|error| error.to_string())?;
-    let focused = "python -m pytest -q -p no:cacheprovider tests/test_pricing.py::test_at_boundary_gets_discount";
-    let passed = run(&root, focused)?;
+    // Replay the literal selector after strengthening the test it names.
+    strengthen_printed_python_test(&root)?;
+    let passed = run(&decoy, action)?;
     expect_exit(passed.status.success(), true, "real equality assertion")?;
     need(
         &String::from_utf8_lossy(&passed.stdout),
@@ -5660,7 +5709,7 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
     }
     std::fs::write(&source, original.replacen("units >= 20", "units > 20", 1))
         .map_err(|error| error.to_string())?;
-    let wrong = run(&root, focused);
+    let wrong = run(&decoy, action);
     // Restore before inspecting the result, including subprocess setup errors.
     std::fs::write(&source, original).map_err(|error| error.to_string())?;
     let wrong = wrong?;
@@ -5674,7 +5723,7 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
         "AssertionError",
         "equality oracle rejects wrong source",
     )?;
-    let restored = run(&root, focused)?;
+    let restored = run(&decoy, action)?;
     expect_exit(
         restored.status.success(),
         true,

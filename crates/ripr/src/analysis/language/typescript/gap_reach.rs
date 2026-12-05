@@ -210,6 +210,12 @@ impl<'a> GapReach<'a> {
             if map.workspace_package_dir_for(specifier).is_some() {
                 return Follow::MayReach;
             }
+            // A `paths` key claims the specifier but names no single file
+            // (a tie, or projects that disagree). The compiler still takes
+            // the alias, not the manifest export, so the target is unknown.
+            if map.has_tsconfig() && map.paths_key_matches(specifier) {
+                return Follow::MayReach;
+            }
         }
         let Some(exports) = &self.package_exports else {
             return Follow::MayReach;
@@ -412,8 +418,11 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
                 // bases it followed, are visible. A sibling such as
                 // `tsconfig.spec.json`, or the unselected `jsconfig.json`,
                 // can remap resolution without the map knowing (#12760).
-                let loaded_root =
-                    depth == 0 && alias_map.is_some_and(|map| map.models_config(&path));
+                // An inherited `baseUrl` is the exception: it resolves bare
+                // specifiers no key matches, which the map does not model.
+                let loaded_root = depth == 0
+                    && alias_map
+                        .is_some_and(|map| map.models_config(&path) && !map.base_url_in_effect());
                 if resolves && !loaded_root {
                     if depth == 0 {
                         return ConfigHiding::everywhere();
