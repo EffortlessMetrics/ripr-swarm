@@ -425,7 +425,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         workspace_root: Some(PathBuf::from(".")),
         framework_hint: Some(TsFramework::Ava),
         runner_hint: None,
-        test_script_is_placeholder: false,
+        test_script_rejects_file_arg: false,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -444,7 +444,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         workspace_root: None,
         framework_hint: None,
         runner_hint: None,
-        test_script_is_placeholder: false,
+        test_script_rejects_file_arg: false,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -839,7 +839,7 @@ fn make_discovery(
         workspace_root: package_root.map(PathBuf::from),
         framework_hint,
         runner_hint,
-        test_script_is_placeholder: false,
+        test_script_rejects_file_arg: false,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -915,7 +915,7 @@ fn verify_command_never_routes_through_the_npm_init_placeholder_script() {
         Some(TsRunner::Yarn),
     ] {
         let mut discovery = make_discovery(Some("."), None, runner);
-        discovery.test_script_is_placeholder = true;
+        discovery.test_script_rejects_file_arg = true;
         assert_eq!(
             verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts")),
             None,
@@ -924,7 +924,7 @@ fn verify_command_never_routes_through_the_npm_init_placeholder_script() {
     }
     // Bun's `bun test` does not run `scripts.test`.
     let mut bun = make_discovery(Some("."), None, Some(TsRunner::Bun));
-    bun.test_script_is_placeholder = true;
+    bun.test_script_rejects_file_arg = true;
     assert_eq!(
         verify_command_for_discovery(&bun, Path::new("tests/math.test.ts")),
         Some("bun test tests/math.test.ts".to_string())
@@ -1259,4 +1259,29 @@ fn gap3_vitest_pnpm_lockfile_no_limitation() {
 
     let cmd = verify_command_for_discovery(&result, &test_file);
     assert!(cmd.is_some(), "verify command must be available");
+}
+
+#[test]
+fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
+    // #15624: `<pm> test -- <file>` appends the file to the script string.
+    for script in [
+        "pnpm run /^test:/",
+        "npm run test:unit",
+        "yarn run test",
+        "pnpm -r test",
+        "pnpm --filter web test",
+        "npm-run-all test:*",
+        "run-s lint test:unit",
+        "ng test ngx-translate --code-coverage",
+        "nx test app",
+        "turbo run test",
+        "xo && ava",
+        "tsc; uvu tests",
+        "cat list | xargs uvu",
+    ] {
+        assert!(test_script_cannot_forward_file(script), "{script}");
+    }
+    for script in ["uvu tests", "tap", "node --test", "c8 uvu tests", ""] {
+        assert!(!test_script_cannot_forward_file(script), "{script}");
+    }
 }
