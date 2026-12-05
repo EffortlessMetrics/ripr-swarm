@@ -336,4 +336,3 @@ jobs:
           set -euo pipefail
           mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
           cargo xtask release-authority publish-crates-io "${args[@]}" --out "$RUNNER_TEMP/release-publication"
-
