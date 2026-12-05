@@ -12,17 +12,23 @@
     "authored-ts-nodetest-pricing": {
       "exit_code": 0,
       "passed": true,
-      "summary_tail": "\u2139 duration_ms 219.4388"
+      "tests": 9,
+      "tests_digest": "260c5ba262f33ecc",
+      "summary_tail": "# duration_ms 164.8271"
     },
     "authored-ts-grid-arithmetic": {
       "exit_code": 0,
       "passed": true,
-      "summary_tail": "\u2139 duration_ms 149.9427"
+      "tests": 5,
+      "tests_digest": "6eddb03ee6b74acc",
+      "summary_tail": "# duration_ms 140.741"
     },
     "authored-ts-grid-boundary": {
       "exit_code": 0,
       "passed": true,
-      "summary_tail": "\u2139 duration_ms 171.1553"
+      "tests": 8,
+      "tests_digest": "09d464b4aed5e1d8",
+      "summary_tail": "# duration_ms 155.799"
     }
   },
   "summary": {

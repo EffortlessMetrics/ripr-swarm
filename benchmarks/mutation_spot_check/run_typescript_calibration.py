@@ -3,19 +3,23 @@
 
 For each mutant in typescript-calibration.json: copy the authored subject to
 a scratch tree, apply the real source edit, run the subject's own node:test
-suite (runtime outcome: caught when the suite fails, missed when it passes,
-unscoreable on any other exit),
-then run `ripr check --diff` on a synthetic one-hunk diff of the same edit and
-read the classification on the mutated line. Unknown / weak / absent ripr
-verdicts are recorded as unscored; they are never counted as successes and
-never rewritten as runtime outcomes.
+suite, then run `ripr check --diff` on a synthetic one-hunk diff of the same
+edit and read the classification on the mutated line.
+
+A run counts as a test result only when it collected the baseline's tests, by
+title, with none cancelled: then some failed is `caught` and none failed is
+`missed`. Any other run is `unscoreable`: a timeout, a crash, a test file that
+does not load or holds no test (node:test reports either as one test named
+after the file), a different set of tests.
+Unknown / weak / absent ripr verdicts are recorded as unscored; they are
+never counted as successes and never rewritten as runtime outcomes.
 
 Usage:
   python benchmarks/mutation_spot_check/run_typescript_calibration.py \
       --ripr target/debug/ripr --node node
 Writes typescript-calibration-receipt.{json,md} beside this script by default.
 """
-import argparse, json, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 GRIP = {
@@ -28,6 +32,14 @@ GRIP = {
     "static_unknown": "opaque",
 }
 SCORED_GRIPS = {"strongly_gripped", "ungripped"}
+# Grips that flag a missed mutant or call it unknown; an incomplete analysis
+# is neither and counts in that share's denominator only.
+FLAGGED_GRIPS = ("ungripped", "weakly_gripped", "activation_unknown", "opaque")
+# node:test is run with its tap reporter so the output has one shape: a
+# `# Subtest: <title>` line for every test it collected and a summary.
+TAP_REPORTER = "--test-reporter=tap"
+SUMMARY_LINE = re.compile(r"^# (tests|pass|fail|cancelled) (\d+)\s*$", re.M)
+SUBTEST = re.compile(r"^ *# Subtest: (.*)$", re.M)
 
 
 def run(cmd, cwd, timeout=180):
@@ -39,18 +51,56 @@ def run(cmd, cwd, timeout=180):
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
+def suite_command(node, test_command):
+    """The subject's own test command with the reporter pinned."""
+    return [node, TAP_REPORTER, *test_command]
+
+
 def resolve_executable(value: str, root: Path) -> str:
+    """A bare name is left to PATH; any other spelling is a path from the repository root."""
     p = Path(value)
-    if p.is_absolute() or len(p.parts) <= 1:
+    if p.is_absolute() or (len(p.parts) <= 1 and not value.startswith(".")):
         return value
     return str((root / p).resolve())
 
 
-def runtime_outcome(test_exit):
-    """node:test exits 1 when a test fails; any other nonzero exit is not a test result."""
-    if test_exit == 0:
+def completed_counts(output):
+    """The tests, pass, fail and cancelled counts of a run; None without a summary."""
+    found = dict(SUMMARY_LINE.findall(output))
+    if not {"tests", "pass", "fail"} <= found.keys():
+        return None
+    return {name: int(found.get(name, 0)) for name in ("tests", "pass", "fail", "cancelled")}
+
+
+def tests_digest(output):
+    """A digest of the titles of the tests a run collected, in printed order; None when it
+    collected none."""
+    titles = SUBTEST.findall(output)
+    if not titles:
+        return None
+    return hashlib.sha256("\n".join(titles).encode("utf-8")).hexdigest()[:16]
+
+
+def suite_completed(exit_code, output):
+    """Whether a baseline ran tests to the end: a summary, at least one test, none failed
+    or cancelled."""
+    counts = completed_counts(output)
+    return (exit_code == 0 and counts is not None and counts["tests"] >= 1
+            and counts["fail"] == 0 and counts["cancelled"] == 0
+            and tests_digest(output) is not None)
+
+
+def runtime_outcome(test_exit, output, baseline_tests):
+    """`caught` when the suite collected the baseline's tests and some failed, `missed` when
+    it collected them and none did, `unscoreable` for any other run. A test file that fails
+    to load, or holds no test, is reported as one test named after the file, so its title
+    is not among the baseline's."""
+    counts = completed_counts(output)
+    if counts is None or counts["cancelled"] or tests_digest(output) != baseline_tests:
+        return "unscoreable"
+    if test_exit == 0 and counts["fail"] == 0:
         return "missed"
-    if test_exit == 1:
+    if test_exit == 1 and counts["fail"] >= 1:
         return "caught"
     return "unscoreable"
 
@@ -113,10 +163,13 @@ def main() -> int:
             src = root / subj["path"]
             dst = scratch_root / f"baseline-{name}"
             copy_subject(src, dst)
-            code, out = run([args.node, *subj["test_command"]], dst)
-            baselines[name] = {"exit_code": code, "passed": code == 0,
+            code, out = run(suite_command(args.node, subj["test_command"]), dst)
+            counts = completed_counts(out)
+            baselines[name] = {"exit_code": code, "passed": suite_completed(code, out),
+                               "tests": counts["tests"] if counts else None,
+                               "tests_digest": tests_digest(out),
                                "summary_tail": out.strip().splitlines()[-1] if out.strip() else ""}
-            if code != 0:
+            if not baselines[name]["passed"]:
                 print(f"baseline FAILED for {name}:\n{out[-2000:]}", file=sys.stderr)
 
         for m in manifest["mutants"]:
@@ -135,8 +188,8 @@ def main() -> int:
             if not baselines[m["subject"]]["passed"]:
                 runtime, test_exit = "unscoreable", None
             else:
-                test_exit, _out = run([args.node, *subj["test_command"]], work)
-                runtime = runtime_outcome(test_exit)
+                test_exit, out = run(suite_command(args.node, subj["test_command"]), work)
+                runtime = runtime_outcome(test_exit, out, baselines[m["subject"]]["tests_digest"])
 
             # ripr verdict on the same edit (synthetic one-hunk diff).
             diff = (f"diff --git a/{m['file']} b/{m['file']}\n--- a/{m['file']}\n"
@@ -180,8 +233,8 @@ def main() -> int:
     fn = sum(1 for r in scored_rows if r["grip_class"] == "ungripped" and r["runtime_outcome"] == "caught")
     tn = sum(1 for r in scored_rows if r["grip_class"] == "ungripped" and r["runtime_outcome"] == "missed")
     missed_all = [r for r in rows if r["runtime_outcome"] == "missed"]
-    flagged_missed = sum(1 for r in missed_all if r["grip_class"] in
-                         ("ungripped", "weakly_gripped", "activation_unknown", "opaque"))
+    flagged_missed = sum(1 for r in missed_all if r["grip_class"] in FLAGGED_GRIPS)
+    missed_incomplete = sum(1 for r in missed_all if r["disposition"] == "analysis_incomplete")
     def rate(n, d): return (n / d) if d else None
     summary = {
         "mutants_total": len(rows),
@@ -224,7 +277,9 @@ def main() -> int:
              f"- Discriminator precision: {summary['discriminator_precision']} ({summary['discriminator_precision_counts']})",
              f"- Missed recall (strict, ungripped of scored missed): {summary['missed_recall_strict']} ({summary['missed_recall_strict_counts']})",
              f"- Caught recall (strong of scored caught): {summary['caught_recall']} ({summary['caught_recall_counts']})",
-             f"- Flagged-or-unknown share of missed: {summary['flagged_or_unknown_share_of_missed']} ({summary['flagged_or_unknown_counts']})", "",
+             f"- Flagged-or-unknown share of missed: {summary['flagged_or_unknown_share_of_missed']} ({summary['flagged_or_unknown_counts']}): "
+             "missed mutants ripr graded `ungripped`, `weakly_gripped`, `activation_unknown` or `opaque` over all missed mutants; "
+             f"the {missed_incomplete} with an incomplete analysis {'count' if missed_incomplete != 1 else 'counts'} in the denominator only.", "",
              "| Mutant | Operator | Runtime | ripr | Grip | Agreement |", "| --- | --- | --- | --- | --- | --- |"]
     for r in rows:
         lines.append(f"| {r['id']} | {r['operator_family']} | {r['runtime_outcome']} | {r['ripr_classification'] or r['disposition']} | {r['grip_class'] or '-'} | {r['agreement']} |")

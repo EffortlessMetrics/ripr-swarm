@@ -423,8 +423,10 @@ real mutant edits (comparison, arithmetic and constant operators) on three
 authored TypeScript verdict-corpus subjects (`authored-ts-nodetest-pricing`,
 `authored-ts-grid-arithmetic`, `authored-ts-grid-boundary`). Each mutant is
 applied to a scratch copy of its subject, executed against the subject's own
-node:test suite (runtime outcome `caught` when it exits 1, `missed` when it
-exits 0, `unscoreable` on any other exit), and scored against
+node:test suite (runtime outcome `caught` when the suite ran the baseline's
+tests and some failed, `missed` when it ran them and none failed,
+`unscoreable` for any other run, such as a timeout, a crash or a test file
+that does not load), and scored against
 `ripr check --diff` on a synthetic one-hunk diff of the same edit, using the
 same grip-class map as the synthetic-diff join. Weak, unknown, ambiguous,
 incomplete and absent verdicts are `unscored` — never counted as successes, and

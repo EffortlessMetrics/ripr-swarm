@@ -11,7 +11,7 @@ weak verdicts are unscored, never successes.
 - Discriminator precision: 1.0 (3/3)
 - Missed recall (strict, ungripped of scored missed): 1.0 (1/1)
 - Caught recall (strong of scored caught): 1.0 (3/3)
-- Flagged-or-unknown share of missed: 0.625 (5/8)
+- Flagged-or-unknown share of missed: 0.625 (5/8): missed mutants ripr graded `ungripped`, `weakly_gripped`, `activation_unknown` or `opaque` over all missed mutants; the 3 with an incomplete analysis count in the denominator only.
 
 | Mutant | Operator | Runtime | ripr | Grip | Agreement |
 | --- | --- | --- | --- | --- | --- |
