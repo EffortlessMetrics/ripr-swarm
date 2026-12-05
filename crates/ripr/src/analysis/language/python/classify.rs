@@ -1325,6 +1325,19 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            // A changed numeric literal inside arithmetic over stable
+            // parameters (#16973) differs only for inputs the two
+            // expressions evaluate differently.
+            .or_else(|| {
+                super::constant_arithmetic::python_constant_arithmetic_evidence(
+                    old,
+                    line_text,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
         });
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only

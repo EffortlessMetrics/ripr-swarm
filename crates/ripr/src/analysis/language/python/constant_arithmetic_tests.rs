@@ -1,0 +1,212 @@
+//! Tests for the numeric-literal arithmetic gate (#16973): a changed literal
+//! inside arithmetic over the owner's parameters is discriminated only by an
+//! input the two expressions evaluate differently.
+
+use super::owners_tests::{extract_owners, extract_tests};
+use super::*;
+
+/// Classifies `line` of `old_source` changed to `new_line`, with the
+/// new-side source the diff path passes, against one test file.
+fn classify_edit(
+    old_source: &str,
+    line: usize,
+    new_line: &str,
+    test_source: &str,
+) -> Result<Finding, String> {
+    let old_line = old_source
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| "the changed line should exist".to_string())?;
+    let new_source = old_source.replacen(old_line, new_line, 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let tests = extract_tests(Path::new("tests/test_lib.py"), test_source);
+    classify_change_with_source(
+        Path::new("src/lib.py"),
+        line,
+        new_line,
+        Some(old_line),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())
+}
+
+const MONTHS: &str = "def months(days):\n    return round(days / 30.5)\n";
+
+fn classify_months(asserts: &str) -> Result<Finding, String> {
+    classify_edit(
+        MONTHS,
+        2,
+        "    return round(days / 30.4)",
+        &format!("from src.lib import months\n\n\ndef test_months():\n{asserts}"),
+    )
+}
+
+#[test]
+fn inputs_both_divisors_round_alike_do_not_expose_a_divisor_change() -> Result<(), String> {
+    let finding = classify_months("    assert months(31) == 1\n    assert months(61) == 2\n")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Weak);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value
+                == "call `months` with `days` with a value that `round(days / 30.5)` and `round(days / 30.4)` evaluate differently, such as `137`"),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+#[test]
+fn one_input_the_divisors_round_differently_keeps_the_change_exposed() -> Result<(), String> {
+    let finding = classify_months("    assert months(31) == 1\n    assert months(137) == 5\n")?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Yes);
+    Ok(())
+}
+
+#[test]
+fn an_assigned_value_both_versions_compute_alike_is_not_exposed() -> Result<(), String> {
+    let finding = classify_edit(
+        "def months(days):\n    n = round(days / 30.5)\n    return n\n",
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn integer_and_two_parameter_arithmetic_is_evaluated_per_call() -> Result<(), String> {
+    let source = "def scale(a, b):\n    return a * 2 + b // 10\n";
+    let agree = classify_edit(
+        source,
+        2,
+        "    return a * 3 + b // 11",
+        "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0, 5) == 0\n",
+    )?;
+    assert_eq!(agree.class, ExposureClass::WeaklyExposed);
+    let differ = classify_edit(
+        source,
+        2,
+        "    return a * 3 + b // 11",
+        "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0, 5) == 0\n    assert scale(1, 5) == 3\n",
+    )?;
+    assert_eq!(differ.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// Every shape the rule cannot evaluate both ways keeps the verdict the
+/// other rules give: here `exposed`, as on main.
+#[test]
+fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), String> {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        // A module constant the expression reads.
+        (
+            "K = 2\n\n\ndef f(a):\n    return a * 2 + K\n",
+            "    return a * 3 + K",
+            "f",
+            "    assert f(0) == 2\n",
+        ),
+        // A call the evaluator does not model.
+        (
+            "def f(a):\n    return abs(a * 2)\n",
+            "    return abs(a * 3)",
+            "f",
+            "    assert f(0) == 0\n",
+        ),
+        // `2` and `2.0` are equal but print differently.
+        (
+            "def f(a):\n    return a * 2\n",
+            "    return a * 2.0",
+            "f",
+            "    assert f(1) == 2\n",
+        ),
+        // `0.0` and `-0.0` are equal but print differently.
+        (
+            "def f(a):\n    return a * 0.0\n",
+            "    return a * -0.0",
+            "f",
+            "    assert f(1) == 0\n",
+        ),
+        // The parameter is rebound before the changed line.
+        (
+            "def f(a):\n    a = a + 1\n    return a * 2\n",
+            "    return a * 3",
+            "f",
+            "    assert f(-1) == 0\n",
+        ),
+        // The old version raises for the test input.
+        (
+            "def f(x):\n    return 10 / (x - 1)\n",
+            "    return 10 / (x - 2)",
+            "f",
+            "    assert f(1) == -10.0\n",
+        ),
+        // A string argument the arithmetic does not model.
+        (
+            "def f(x):\n    return x * 2\n",
+            "    return x * 3",
+            "f",
+            "    assert f(\"\") == \"\"\n",
+        ),
+        // A recursive owner can pass the line a value no test spells.
+        (
+            "def f(x):\n    return f(x - 1) if x > 0 else x * 2\n",
+            "    return f(x - 1) if x > 0 else x * 3",
+            "f",
+            "    assert f(0) == 0\n",
+        ),
+        // A literal-only expression differs on every input.
+        (
+            "def f(a):\n    return 2\n",
+            "    return 3",
+            "f",
+            "    assert f(1) == 3\n",
+        ),
+    ];
+    for (source, new_line, name, asserts) in cases {
+        let finding = classify_edit(
+            source,
+            source
+                .lines()
+                .position(|line| line.trim_start().starts_with("return"))
+                .map(|index| index + 1)
+                .ok_or_else(|| format!("{source:?} should hold a return"))?,
+            new_line,
+            &format!("from src.lib import {name}\n\n\ndef test_it():\n{asserts}"),
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source:?} -> {new_line:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_round_is_not_read_as_the_builtin() -> Result<(), String> {
+    let finding = classify_edit(
+        "from helpers import round\n\n\ndef months(days):\n    return round(days / 30.5)\n",
+        5,
+        "    return round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        !finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("evaluate differently")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
