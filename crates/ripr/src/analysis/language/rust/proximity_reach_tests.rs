@@ -554,8 +554,8 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
 }
 
 #[test]
-fn an_unindexed_generator_beside_a_dropped_literal_test_keeps_the_macro_limit()
--> Result<(), String> {
+fn an_unindexed_generator_beside_a_dropped_literal_test_keeps_the_macro_limit() -> Result<(), String>
+{
     // #14968 positive guard: a `$input:literal` arm stays outside the
     // closure-callback shape the expander indexes (#6649), so the generated
     // test is not indexed and the only related test is the hand-written one
@@ -571,7 +571,12 @@ fn an_unindexed_generator_beside_a_dropped_literal_test_keeps_the_macro_limit()
         "{:?}",
         finding.related_tests
     );
-    assert_eq!(finding.related_tests.len(), 1, "{:?}", finding.related_tests);
+    assert_eq!(
+        finding.related_tests.len(),
+        1,
+        "{:?}",
+        finding.related_tests
+    );
     assert!(
         finding
             .related_tests
