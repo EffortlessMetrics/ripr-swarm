@@ -1052,6 +1052,11 @@ fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
     })
 }
 
+/// Recovery for a superseded session attempt or receipt. The refresh that
+/// follows a test edit is the usual cause, so the edit is judged by reading
+/// the item's gap, not by preparing again (which only opens a new attempt).
+const SUPERSEDED_RECOVERY: &str = "if you refreshed after editing tests, read the item with ripr_get_gap on its canonical_id (data.next.close_out when present) to see whether the edit moved the gap; prepare a fresh transaction only to start another repair";
+
 /// True when `token` can be pasted into a shell command unquoted.
 fn shell_safe_token(token: &str) -> bool {
     !token
@@ -1724,7 +1729,7 @@ impl WorkspaceSession {
             "must_not_change": must_not_change(&fix_site),
             "stop_conditions": [
                 "stop if the focused test edit requires changing any file outside allowed_edit_surface",
-                "stop if the repository moves away from the prepared snapshot; re-run ripr_refresh and prepare a fresh transaction",
+                "stop if the repository moves away from the prepared snapshot for any reason other than your test edit. The after_editing_tests refresh supersedes this session attempt by design; judge the edit with next.close_out, not by preparing again",
             ],
             "before_evidence": {
                 "snapshot_id": snapshot_id,
@@ -1869,7 +1874,7 @@ impl WorkspaceSession {
                         "repair attempt `{attempt_id}` was prepared against snapshot `{}`, which is no longer the current completed snapshot",
                         transaction.snapshot_id
                     ),
-                    "re-read ripr_workspace_status for the current snapshot identity and prepare a fresh transaction"
+                    SUPERSEDED_RECOVERY
                 )
                 .with_data(self.superseded_data(transaction, current)));
             }
@@ -1888,7 +1893,7 @@ impl WorkspaceSession {
                 format!(
                     "repair attempt `{attempt_id}` was prepared against snapshot `{old_snapshot}`, which is no longer the current completed snapshot"
                 ),
-                "re-read ripr_workspace_status for the current snapshot identity and prepare a fresh transaction"
+                SUPERSEDED_RECOVERY
             )
             .with_data(json!({ "current_snapshot_id": current })));
         }
@@ -1930,7 +1935,7 @@ impl WorkspaceSession {
                         "receipt `{receipt_id}` was bound to snapshot `{}`, which is no longer the current completed snapshot",
                         transaction.snapshot_id
                     ),
-                    "re-read ripr_workspace_status for the current snapshot identity"
+                    SUPERSEDED_RECOVERY
                 )
                 .with_data(self.superseded_data(transaction, current)));
             }
@@ -1949,7 +1954,7 @@ impl WorkspaceSession {
                 format!(
                     "receipt `{receipt_id}` was bound to snapshot `{old_snapshot}`, which is no longer the current completed snapshot"
                 ),
-                "re-read ripr_workspace_status for the current snapshot identity"
+                SUPERSEDED_RECOVERY
             )
             .with_data(json!({ "current_snapshot_id": current })));
         }

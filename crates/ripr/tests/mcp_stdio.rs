@@ -9756,6 +9756,12 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
     {
         return Err(format!("next must name the re-check and close-out: {next}"));
     }
+    // No stop condition may tell the agent to prepare again after its own
+    // re-check; the move away from the snapshot it names excludes the edit.
+    let stops = packet["stop_conditions"].to_string();
+    if !stops.contains("close_out") || stops.contains("and prepare a fresh transaction") {
+        return Err(format!("stop conditions contradict the close-out: {stops}"));
+    }
     let attempt_id = packet
         .pointer("/attempt/attempt_id")
         .and_then(Value::as_str)
@@ -9786,16 +9792,30 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
         json!({ "attempt_id": attempt_id }),
         REPLY_TIMEOUT,
     )?;
-    let data = attempt
-        .pointer("/result/structuredContent/failure/data")
-        .ok_or_else(|| format!("the session attempt must read superseded: {attempt}"))?;
-    if attempt.pointer("/result/structuredContent/failure/code") != Some(&json!("superseded"))
-        || data.pointer("/next/close_out")
-            != Some(
-                &json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } }),
-            )
-    {
-        return Err(format!("superseded must route to the close-out: {attempt}"));
+    let receipt = session.call_tool(
+        "receipt",
+        "ripr_get_receipt_status",
+        json!({ "receipt_id": attempt_id }),
+        REPLY_TIMEOUT,
+    )?;
+    // Both reads of the superseded session attempt route to the close-out,
+    // in data and in the recovery text a text-only host reads.
+    let close_out =
+        json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } });
+    for (label, reply) in [("attempt", &attempt), ("receipt", &receipt)] {
+        let failure = reply
+            .pointer("/result/structuredContent/failure")
+            .ok_or_else(|| format!("the session {label} must read superseded: {reply}"))?;
+        let recovery = failure["recovery"].as_str().unwrap_or_default();
+        if failure["code"] != "superseded"
+            || failure.pointer("/data/next/close_out") != Some(&close_out)
+            || !recovery.contains("ripr_get_gap")
+            || recovery.contains("and prepare a fresh transaction")
+        {
+            return Err(format!(
+                "superseded {label} must route to the close-out: {reply}"
+            ));
+        }
     }
     let gap = session.call_tool(
         "gap",
