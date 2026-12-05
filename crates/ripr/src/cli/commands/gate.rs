@@ -79,13 +79,9 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
     // config_error after writing reports (#7741). Refuse both up front and
     // name the inputs that actually feed candidates.
     if options.input.pr_guidance.is_none() && options.input.gap_ledger.is_none() {
-        return Err(CommandError::from(
-            missing_candidate_input_message(
-                options.input.baseline.is_some(),
-                options.input.repo_exposure.is_some(),
-            )
-            .to_string(),
-        ));
+        return Err(CommandError::from(missing_candidate_input_message(
+            &options.input,
+        )));
     }
     let report = output::gate::build_gate_decision_report(&options.input)?;
     // Mode disclosure is only meaningful after a completed evaluation (#7447).
@@ -598,28 +594,25 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
     })
 }
 
-fn missing_candidate_input_message(
-    baseline_present: bool,
-    repo_exposure_present: bool,
-) -> &'static str {
-    // The named requirement mirrors the producer's candidate-feed check
-    // (`output::gate`: only `--pr-guidance` and `--gap-ledger` feed
-    // candidates). `--repo-exposure` is advisory context, never a candidate
-    // source, so it is acknowledged like `--baseline` instead of satisfying
-    // the requirement (#7654, #7741).
-    match (baseline_present, repo_exposure_present) {
+fn missing_candidate_input_message(input: &output::gate::GateEvaluateInput) -> String {
+    let received = match (input.baseline.is_some(), input.repo_exposure.is_some()) {
         (true, true) => {
-            "gate evaluate received --baseline and --repo-exposure but neither is a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
+            "gate evaluate received --baseline and --repo-exposure but neither is a candidate source; "
         }
-        (true, false) => {
-            "gate evaluate received --baseline but it is not a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
-        }
+        (true, false) => "gate evaluate received --baseline but it is not a candidate source; ",
         (false, true) => {
-            "gate evaluate received --repo-exposure but it is not a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
+            "gate evaluate received --repo-exposure but it is not a candidate source; "
         }
-        (false, false) => {
-            "gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
-        }
+        (false, false) => "",
+    };
+    let requirement =
+        "gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>";
+    if input.agent_receipt.is_some() || input.agent_verify.is_some() {
+        format!(
+            "{received}{requirement}. The --agent-receipt and --agent-verify inputs only attach evidence to existing candidates. From the repository root, run `ripr gate check --base <rev>` with your review base to write guidance for the committed diff. Then add `--pr-guidance {DEFAULT_GATE_CHECK_GUIDANCE}` to your `gate evaluate` command, even if `gate check` reports a blocking gap (exit 3)."
+        )
+    } else {
+        format!("{received}{requirement}; see `ripr gate --help` for all options")
     }
 }
 

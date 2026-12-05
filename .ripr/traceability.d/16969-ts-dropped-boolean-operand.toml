@@ -1,0 +1,22 @@
+# Registers the dropped `&&` / `||` operand witness (#16969) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::dropped_boolean_operand_reads_both_directions_and_positions",
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::expression_bodied_arrow_owner_is_read_from_the_first_top_level_arrow",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::the_issue_shape_reads_weak_in_both_directions",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_conjunct_keeps_credit_only_with_a_deciding_literal_input",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_disjunct_keeps_credit_only_with_a_deciding_literal_input",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_dropped_operand_sharing_text_with_its_neighbour_is_read",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_parameter_rebound_on_the_declaration_line_is_no_witness",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::an_unrelated_import_of_the_owner_name_is_no_witness",
+]
+fixtures = [
+  "fixtures/typescript_vitest_dropped_conjunct_undecided",
+  "fixtures/typescript_vitest_dropped_conjunct_deciding",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_dropped_boolean_operand",
+  "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_owner_is_expression_bodied_arrow",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_dropped_operand_witnessed",
+]

@@ -753,6 +753,17 @@ const CONTRACTS: &[VerificationContract] = &[
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["--seam-id", "write_targeted_test"],
     },
+    // `ripr repair --json` start stdout. The fixture is a capture with the
+    // host's absolute root replaced by `.`; the producer-byte authority is
+    // `repair_start_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/agent-packet.schema.json",
+        schema_pointer: Some("/$defs/repair_start"),
+        fixture_path: "tests/fixtures/verification/ripr/repair-start.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["repair_attempt", "repair_after_command"],
+    },
     // `ripr check --format agent-seam-packets-json`. The fixture is a capture
     // of a one-packet run with the host's absolute root made portable; the
     // producer-byte authority is `agent_packet_json_schema.rs`.

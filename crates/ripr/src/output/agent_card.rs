@@ -143,6 +143,13 @@ pub(crate) fn agent_card_plain_lines(
         }) => {
             lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
         }
+        // #17030: every Rust test-file target is caged the same way (a pure
+        // insertion of new test functions, #8710), so its anchor is a model
+        // too. Only a non-Rust target (Python strengthens the named test in
+        // place) keeps "Test to extend".
+        Some(RepairCardTarget::Existing { file, line, .. }) if file.ends_with(".rs") => {
+            lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
+        }
         Some(RepairCardTarget::Existing { file, line, .. }) => {
             lines.push(format!("  Test to extend: {file}:{line}"));
         }
