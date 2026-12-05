@@ -603,7 +603,8 @@ pub(crate) fn render_human_triage(
                 // behind or already merged. Name that, then the two real moves.
                 if head_has_parent(&output.root) {
                     out.push_str(&format!(
-                        "  Safe next action: HEAD is already contained in `{base}` (it has no commit that `{base}` lacks), so there is no diff; switch to the branch that has your change, or to check the last commit run `ripr check --base HEAD~1`\n"
+                        "  Safe next action: HEAD is already contained in `{base}` (it has no commit that `{base}` lacks), so there is no diff; switch to the branch that has your change, or to check the last commit run `ripr check --base HEAD~1{}`\n",
+                        last_commit_retry_mode_flag(output)
                     ));
                 } else {
                     out.push_str(&format!(
@@ -635,7 +636,8 @@ pub(crate) fn render_human_triage(
                     ));
                 } else if last_commit_retry_applies(output) {
                     out.push_str(&format!(
-                        "  Safe next action: you are on `{base}`, which is the comparison base, so there is no diff; to check the last commit run `ripr check --base HEAD~1` (or edit a tracked source file, or switch to a feature branch)\n"
+                        "  Safe next action: you are on `{base}`, which is the comparison base, so there is no diff; to check the last commit run `ripr check --base HEAD~1{}` (or edit a tracked source file, or switch to a feature branch)\n",
+                        last_commit_retry_mode_flag(output)
                     ));
                 } else {
                     out.push_str(&format!(
@@ -1025,7 +1027,7 @@ pub(crate) fn render_human_triage(
             // so the remainder names its own class mix: the reader can see
             // whether anything beyond the window is still a gap.
             out.push_str(&format!(
-                "    - … and {remaining} more omitted finding(s): {}; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n",
+                "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
                 unlisted_class_mix(&triage.omitted)
             ));
         }
@@ -1706,7 +1708,7 @@ pub(crate) fn canonical_next_action_for_triage(
         check_scope_route: (check_case_for_triage(triage, output)
             == NextActionCheckCase::ScopeMissing
             && last_commit_retry_applies(output))
-        .then(|| last_commit_retry_command(output, false, None)),
+        .then(|| last_commit_retry_command(output, last_commit_retry_is_committed(output), None)),
         doctor_recovery: None,
         pilot_delegation: None,
         alternatives,
@@ -1735,6 +1737,26 @@ pub(crate) fn last_commit_retry_applies(output: &CheckOutput) -> bool {
         return false;
     }
     crate::analysis::base_is_checked_out_head_with_parent(&output.root, base, None)
+}
+
+/// #17001: whether the last-commit retry must pin committed history. A run
+/// that read committed history while uncommitted source sat in the working
+/// tree (`unanalyzed_working_tree`) was a committed read; `--base HEAD~1`
+/// alone would read that dirty working tree instead, so the retry carries
+/// `--committed`. A clean tree reads the same either way and keeps the
+/// shorter command.
+pub(crate) fn last_commit_retry_is_committed(output: &CheckOutput) -> bool {
+    output.unanalyzed_working_tree
+}
+
+/// The ` --committed` suffix for the unrooted human retry sentence, from
+/// [`last_commit_retry_is_committed`].
+fn last_commit_retry_mode_flag(output: &CheckOutput) -> &'static str {
+    if last_commit_retry_is_committed(output) {
+        " --committed"
+    } else {
+        ""
+    }
 }
 
 /// The `ripr check` rerun for [`last_commit_retry_applies`], rooted like the

@@ -66,7 +66,13 @@ const PARSE_WORKER_FAILED: &str = "static limit parse_worker_failed: TypeScript 
 /// could not run, which depends on the environment rather than on the source.
 /// The nesting-budget refusal is deterministic and returns false.
 pub(crate) fn is_worker_failure(reason: &str) -> bool {
-    reason == PARSE_WORKER_FAILED || reason.starts_with(PARSE_WORKER_UNAVAILABLE)
+    reason == PARSE_WORKER_FAILED || is_worker_unavailable(reason)
+}
+
+/// Whether `reason` means the worker thread could not be started at all: an
+/// environment failure, unlike a worker panic, which follows from the source.
+pub(crate) fn is_worker_unavailable(reason: &str) -> bool {
+    reason.starts_with(PARSE_WORKER_UNAVAILABLE)
 }
 
 pub(crate) fn parse_error_reason(file: &Path, source: &str) -> Option<String> {
@@ -219,6 +225,7 @@ pub(crate) fn unsupported_syntax_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
     }
@@ -321,6 +328,7 @@ pub(crate) fn enum_member_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
     }

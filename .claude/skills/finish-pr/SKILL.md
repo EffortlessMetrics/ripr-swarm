@@ -41,13 +41,16 @@ A committed candidate with `REVIEW_INCOMPLETE` may enter so the procedure can pu
 
 Routine publication and convergence inside the selected repository claim—push ordinary branch, open/update PR, reply to review, repair CI, resolve addressed threads, use protected squash merge, and clean lane-created state—do not require another owner approval. Separate authorization remains required for force-push/shared-history rewriting, settings/rulesets/secrets, public tags, releases, registry or marketplace package publication, signing or release credentials, durable-evidence deletion, or work outside the selected goal.
 
-Preserve the review-pr marker ordering before labelling or enqueueing. A later
-substantive same-account native review supersedes an earlier positive marker in
-the installed admission consumer, including positive-intent narrative that is
-not the bare marker. Put evidence-only follow-ups in Conversation comments or
-post a fresh plain marker after them. Material findings still withdraw
-readiness and require affected proof and review, recorded with the machine-read
-negative `review-pr` exit truthful to the result rather than an invented marker.
+Preserve the review-pr marker ordering and the separate
+[source attestation](../review-pr/SKILL.md#source-attestation-and-final-review)
+when final review awaits hosted or integration evidence, before labelling or
+enqueueing. A later substantive same-account native review supersedes an earlier
+positive marker in the installed admission consumer, including positive-intent
+narrative that is not the bare marker. Put evidence-only follow-ups in
+Conversation comments or post a fresh plain marker after them. Material findings
+still withdraw readiness and require affected proof and review, recorded with
+the machine-read negative `review-pr` exit truthful to the result rather than an
+invented marker.
 
 # Procedure
 
@@ -77,6 +80,12 @@ selects metadata-only H admission; an older base or history-sync retains full H
 qualification. An admission green establishes eligibility to enqueue, with full
 selected product proof still required on actual G. It is not product proof or
 permission to merge directly. Follow the [phase contract](../../../docs/MERGE_FLOW.md#native-h-admission-and-g-qualification); do not add settings reads to routine PR progression.
+
+Before retrying a terminal Result, inspect its original request and native
+run/attempt binding under [CI eligibility semantics](../../../docs/CI.md#merge-queue-request-cutover).
+A Result-only retry cannot reuse an older attempt's admission. Follow the
+installed recovery route; passing child jobs remain evidence, not permission
+to bypass binding or duplicate a queued/running current-subject request.
 
 1. Reuse the PR that already owns the claim. Search current source, all-state PRs, recently merged PRs, and the controlling issue immediately before publishing a new PR. Publish a new PR only when no equivalent candidate exists. Coordinate actual ownership and preserve unique work as described in `prepare-issue`.
 2. Write a complete body:
