@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Unit tests for run_typescript_calibration helpers (#12901)."""
 import importlib.util
 import sys
