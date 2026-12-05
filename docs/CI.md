@@ -993,7 +993,8 @@ normalization behavior surfaced only on a maintainer's local run.
   30 Nov the cold build ran past 37 minutes on three of four nightlies, so
   its step may now run for 57 minutes. Clippy takes 18 to over 37 minutes
   (it ran past its former 37-minute step on 4 Dec), so its step may also run
-  for 57. Both jobs have a 60-minute limit; the test job keeps 40. A slower
+  for 57. The clippy and build jobs have a 60-minute limit; the test job
+  keeps 40. A slower
   night fails that job as missing evidence. The integration suites are not part of this lane.
 - **Contract.** Clippy and test outcomes are advisory and appear in the job
   summary. A missing log or exit status, a missing test executable, or a

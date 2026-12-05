@@ -638,8 +638,9 @@ jobs:
   # does fail it. Nightly runs from 24 Nov to 5 Dec took 26 to 41 minutes,
   # and the 5 Dec run hit the former 45-minute limit while its selector
   # recovery step was still running; the 70-minute ceiling leaves room for a
-  # slow runner while a stuck runner stays bounded. `windows-ci`/`full-ci` remain unchanged: they opt into the full
-  # suite above and are not needed here. Not promoting this job to required
+  # slow runner while a stuck runner stays bounded. `windows-ci`/`full-ci`
+  # remain unchanged: they opt into the full suite above and are not needed
+  # here. Not promoting this job to required
   # leaves native-Windows verification of new product behavior an author and
   # audit responsibility (docs/CI.md, Advisory Windows Lane).
   windows-advisory-subset:
