@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -5,1 +5,1 @@
+-func Value() int { return int(C.native()) }
++func Value() int { return int(C.native()) + 1 }
