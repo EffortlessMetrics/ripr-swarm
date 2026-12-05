@@ -67,7 +67,9 @@ jobs:
     name: macos-advisory-${{ matrix.check }}
     if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: macos-15
-    timeout-minutes: 40
+    # lib-build gets 60 minutes: since 30 Nov the cold library test build has
+    # run past 37 minutes on three of four nightlies (#8391).
+    timeout-minutes: ${{ matrix.check == 'lib-build' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,20 +112,38 @@ jobs:
           mkdir -p "$RUNNER_TEMP/macos-advisory"
           set +e
           cargo clippy -p ripr -p xtask --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/macos-advisory/clippy.log"
-          echo "${PIPESTATUS[0]}" > "$RUNNER_TEMP/macos-advisory/clippy.status"
+          pipe_status=("${PIPESTATUS[@]}")
+          printf '%s\n' "${pipe_status[0]}" > "$RUNNER_TEMP/macos-advisory/clippy.status" || {
+            echo "::error::clippy evidence status write failed" >&2
+            exit 1
+          }
+          if [ "${pipe_status[1]}" -ne 0 ]; then
+            echo "::error::clippy evidence capture failed: tee exited ${pipe_status[1]}" >&2
+            exit 1
+          fi
           exit 0
 
-      # Same deadline as clippy. The one `rustc` needs about 14 GB on a 7 GB
-      # runner; observed builds took 24 to 36 minutes.
+      # 57 minutes, under the 60-minute lib-build job limit. The one `rustc`
+      # needs about 14 GB on a 7 GB runner; observed builds took 24 to 36
+      # minutes until late November, then ran past 37 minutes on the 30 Nov,
+      # 2 Dec and 3 Dec nightlies (the 1 Dec build took 35 minutes).
       - name: Build the library test executable (advisory outcome)
         if: matrix.check == 'lib-build'
-        timeout-minutes: 37
+        timeout-minutes: 57
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/macos-advisory" "$RUNNER_TEMP/macos-lib-binary"
           set +e
           cargo test -p ripr --lib --no-run 2>&1 | tee "$RUNNER_TEMP/macos-advisory/lib-build.log"
-          echo "${PIPESTATUS[0]}" > "$RUNNER_TEMP/macos-advisory/lib-build.status"
+          pipe_status=("${PIPESTATUS[@]}")
+          printf '%s\n' "${pipe_status[0]}" > "$RUNNER_TEMP/macos-advisory/lib-build.status" || {
+            echo "::error::lib-build evidence status write failed" >&2
+            exit 1
+          }
+          if [ "${pipe_status[1]}" -ne 0 ]; then
+            echo "::error::lib-build evidence capture failed: tee exited ${pipe_status[1]}" >&2
+            exit 1
+          fi
           # Cargo names the one executable it built for `--lib`:
           # `Executable unittests src/lib.rs (target/debug/deps/ripr-<hash>)`.
           # The hosted log colors the word `Executable`, so the pattern does
@@ -263,7 +283,15 @@ jobs:
           cd "$CARGO_MANIFEST_DIR"
           set +e
           "$RUNNER_TEMP/macos-lib-binary/ripr-lib-tests" 2>&1 | tee "$RUNNER_TEMP/macos-advisory/lib-tests.log"
-          echo "${PIPESTATUS[0]}" > "$RUNNER_TEMP/macos-advisory/lib-tests.status"
+          pipe_status=("${PIPESTATUS[@]}")
+          printf '%s\n' "${pipe_status[0]}" > "$RUNNER_TEMP/macos-advisory/lib-tests.status" || {
+            echo "::error::lib-tests evidence status write failed" >&2
+            exit 1
+          }
+          if [ "${pipe_status[1]}" -ne 0 ]; then
+            echo "::error::lib-tests evidence capture failed: tee exited ${pipe_status[1]}" >&2
+            exit 1
+          fi
           exit 0
 
       - name: Summarize and enforce library test evidence

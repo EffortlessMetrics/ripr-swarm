@@ -1199,6 +1199,7 @@ jobs:
           $owner = $owner | ConvertFrom-Json
           New-Item -ItemType Junction -Path $owner.alias -Target $owner.target -ErrorAction Stop | Out-Null
           "CARGO_TARGET_DIR=$($owner.target)" >> $env:GITHUB_ENV
+          "CARGO_BUILD_BUILD_DIR=$($owner.target)" >> $env:GITHUB_ENV
           "SELECTOR_TARGET_OWNER=$($owner.target | Split-Path)/owner.json" >> $env:GITHUB_ENV
 
       # Distinct cache key on purpose: this job and the full suite build

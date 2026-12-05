@@ -71,8 +71,9 @@ tool, service or security denials; route genuine doubt to the user.
 Development checks and review belong in the owning session. Ordinary PR
 publication, Draft/Ready transitions, updates and review comments must not start
 Actions, including cheap or skipped-job wrappers. #4842 retires auxiliary
-subscribers; the explicit legacy label route and its main cache writer remain
-bootstrap debt under #4838, not an exception in the final design. Do not restore
+subscribers; the explicit legacy label route remains bootstrap debt under
+#4838, not an exception in the final design. Ordinary main-push product replay
+is retired; cache misses recompute within the retained H/G qualification. Do not restore
 an automated advisory reviewer to compensate for the retirement.
 
 Keep development cheap: focused warm proof, substantive review and joined repairs
@@ -156,14 +157,20 @@ Real mutation testing remains a later independent authority.
 
 ## Architecture
 
-Keep one published package:
-
-```text
-Package: ripr
-Binary:  ripr
-Library: ripr
-Automation: xtask, unpublished
-```
+Keep one user-facing published package/library/binary `ripr`, plus unpublished
+`xtask`. Internal support crates may be published in lockstep with `ripr` when
+compiler-unit evidence requires a split (ADR 0027, #8382/#12726); they are
+implementation packages, re-exported at their established `ripr::` paths, and
+do not expose a product API. The first is `ripr-contract` (domain DTOs and
+adapter result shells).
+The unpublished `repo-policy` package is the bounded #7158/#7324 automation
+exception: it owns workflow-policy, agent-skill, Git-index executable-file
+checks and the shared user-text matcher (#8198), with no normal/build dependency
+on the product or its parser stack.
+It does not expose a product API.
+Do not split into `ripr-core`, `ripr-cli`, `ripr-lsp`, `ripr-engine` or
+`ripr-schema` without a real external contract; ADR 0027 support crates are
+the measured exception, not a general decomposition licence.
 
 Internal responsibilities:
 
@@ -348,8 +355,50 @@ owning validator be the only authority.
 
 A gate, field, or command whose stated contract exceeds its real enforcement is
 a false-confidence surface. Bind every control to a negative experiment and the
-actual required decision path. `check-agent-skills` checks declared markers and
-routes, not semantic consistency, actual runtime loading or model compliance.
+actual required decision path. `check-agent-skills` checks declared markers,
+routes, the required precommit inventories and equality of the marked shared
+evidence block. Semantic consistency, actual runtime loading and model compliance
+require separate evidence.
+
+### Evidence-promotion invariants
+
+<!-- shared-evidence-contract:start -->
+
+Static findings use `exposed`, `weakly_exposed`, `reachable_unrevealed`,
+`no_static_path`, `infection_unknown`, `propagation_unknown` and `static_unknown`.
+Do not promote static evidence to `killed`, `survived`, `untested`, `proven` or
+`adequate`. RIPR supplies draft exposure evidence and targeted test intent.
+
+- Changed behavior first; evidence paths before scores; unknown is valid.
+  Human output must be actionable, JSON versioned, agent context explicit
+  about the missing discriminator.
+- Reach plus a strong oracle is not `exposed` unless the oracle observes the
+  changed sink (`docs/STATIC_EXPOSURE_MODEL.md`, Discrimination vs Coverage).
+- Align entity identity, not token coincidence: substrings, bare method names
+  and the right string on the wrong receiver can falsely credit another owner.
+  Audit related matching sites when changing one; pin confirmed over-credit as
+  should-stay-`weakly_exposed` controls (`docs/LEARNINGS.md`).
+- Use real producers. Do not turn unavailable into invented taxonomy or fake
+  zero. Until a production condition populates a field, retain the limitation
+  honestly rather than manufacturing evidence.
+- A wrong actionable repair signal is worse than missed advisory findings.
+  Keep `repair_packet_ready` fail-closed, owned by the shared validator.
+- Reuse shared enforcement/rendering/route layers across surfaces. Reconcile
+  derived messaging at its final semantic owner (ADR 0019).
+- Graduate confirmed false-promotions into
+  `fixtures/evidence-promotion-honesty-corpus/corpus.json` and
+  `cargo xtask check-evidence-promotion-honesty` (RIPR-SPEC-0108), not only a unit
+  test. Independent invariants must reject dishonest golden re-blessing.
+  Share the contract/corpus across languages, not their distinct matchers.
+- A gate or field must not claim more than it enforces. A dated-readiness claim
+  must inspect the date, `analyzed` must reflect actual work, a test pointer
+  must resolve, and a network-policy claim must cover its actual surface.
+  Bind control claims to a negative experiment and the required decision path.
+- Performance is part of honesty. Slow/deferred analysis must disclose its
+  state, for example `seams_deferred` (RIPR-SPEC-0105); fast partial work cannot
+  present itself as complete.
+
+<!-- shared-evidence-contract:end -->
 
 ## Review and currentness
 
@@ -434,39 +483,79 @@ unrelated processes. Report lock, timeout, runner or capacity failures as
 infrastructure state rather than source failure. Diagnose background work by
 its retained task/driver identity rather than a guessed process name.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Focused and fixed-candidate commands include, as appropriate:
 
 ```bash
-cargo fmt --check
 cargo xtask precommit
 cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
+cargo xtask check-agent-skills
+```
+
+The required precommit inventory below is checked against
+`PRECOMMIT_GATE_COMMANDS` in `xtask/src/main.rs`, whose tests bind the table to
+the report and execution path. It is a command lookup; `precommit` owns their
+execution order. Other focused and hosted checks retain their own contracts.
+
+<!-- required-precommit-gates:start -->
+
+```bash
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
 cargo xtask check-local-context
 cargo xtask check-file-policy
 cargo xtask check-covered-by
+cargo xtask check-executable-files
+cargo xtask check-text-encoding
 cargo xtask check-workflows
+cargo xtask check-droid-review-config
 cargo xtask check-spec-format
+cargo xtask check-spec-numbering
+cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
+cargo xtask check-rust-judged-panel
+cargo xtask check-release-challenge-selection
+cargo xtask check-release-challenge-judgments
+cargo xtask check-python-judged-panel
 cargo xtask check-traceability
+cargo xtask check-capabilities
+cargo xtask check-workspace-shape
 cargo xtask check-architecture
+cargo xtask check-rust-source-role-authority
 cargo xtask check-public-api
 cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
+cargo xtask check-doc-roles
+cargo xtask check-changelog-fragments
+cargo xtask check-readme-state
+cargo xtask markdown-links
+cargo xtask check-pr-shape
+cargo xtask check-command-catalog
+cargo xtask check-generated
+cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
+cargo xtask check-proof-packs
+cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
-cargo xtask check-command-catalog
-cargo xtask check-agent-skills
+cargo xtask check-lint-policy
+cargo xtask check-user-text
 ```
+
+<!-- required-precommit-gates:end -->
 
 Do not claim a gate passed when it did not run, timed out, or consumed zero
 subjects.

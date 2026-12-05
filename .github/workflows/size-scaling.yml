@@ -8,16 +8,16 @@ name: Size Scaling
 # run over run. Wall time only; peak memory is not measured (docs/SIZE_SCALING.md).
 #
 # The warm-ab job (#10639) times a warm `ripr check` of two pinned diffs of this
-# repository with a baseline build and a candidate build on the same runner and
-# fails when the candidate costs more than 1.5x the baseline, so runner class
-# and load cancel. The pins are fixed commits; the pinned trees do not drift
-# with main.
+# repository on the same runner, baseline first in every pair. The timing gate
+# fails when the candidate median exceeds 1.5x the baseline median and is over
+# 2,000 ms slower, or when the candidate median exceeds 300 s. The pins are
+# fixed commits.
 
 on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: "Ref built as the warm-ab baseline (default: newest first-parent commit at least 24 hours older than the candidate)"
+        description: "Ref built as the warm-ab baseline (default: newest commit in the candidate's first-parent history before the job's 24-hours-ago cutoff)"
         required: false
         default: ""
       candidate_ref:

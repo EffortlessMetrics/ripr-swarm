@@ -10,8 +10,9 @@ Claude:           CLAUDE.md + .claude/skills/**
 
 Select the provider's own skill file. Do not route one provider through the
 other provider's files. A runtime that selects AGENTS.md and ignores CLAUDE.md
-uses the AGENTS route; absence of native skill import does not prevent reading
-the applicable procedure directly.
+uses the [AGENTS provider entrypoints](../AGENTS.md#provider-entrypoints);
+absence of native skill import does not prevent reading the applicable procedure
+directly.
 
 The normal outer flow is:
 
@@ -49,7 +50,7 @@ Use `deliver-goal` when the user states an outcome rather than one scoped issue.
    Resume an equivalent existing issue or PR before creating new work.
 4. Advance a ready coherent claim with `deliver-pr`; use independent candidate
    worktrees and implementation agents when useful and available.
-5. When a PR reaches CI, review, auto-merge or merge queue, retain it in flight
+5. When a PR reaches CI, review or the native merge queue, retain it in flight
    and advance another ready claim. A build blocks its own transition, not the
    whole goal.
 6. Reconcile after merge or deliberate closure, then select the next ready
@@ -134,6 +135,46 @@ rather than polling unchanged remote state. Revisit after a material event.
 Each provider's skill file contains the full procedure. This page is routing and
 shared contract context, not a second implementation of every procedure.
 
+## Instruction authority and provider dispositions
+
+The #3785 directive census distinguishes common operating duties from actual
+provider setup and review presentation. The two complete skill trees retain
+their own entrypoints and wording; a difference is not automatically a provider
+exception. The following are source dispositions, not runtime-loading evidence
+or an additional prerequisite document chain.
+
+| Surface or clause family | Category and applicable authority |
+|---|---|
+| `AGENTS.md`, `CLAUDE.md` and their seven skills | Shared delivery, evidence, review and finish duties. Each provider reads its own complete procedure; shared duties do not become optional because the prose differs. The marked precommit inventories and evidence block have the separate structural contract in [RIPR-SPEC-0060](specs/RIPR-SPEC-0060-source-of-truth-stack.md#required-agent-root-policy-inventories). |
+| Candidate custody in both `prepare-issue` and `deliver-pr` routes | Shared all-state claim search before publication and immediately after opening, current owner/activity inspection, real handoff and preservation of an advanced head or unique residual. Concurrent candidates are compared by actual acceptance and coordinated custody, not creation order alone. A user-authorized untouched interval permits investigation, not abandonment or ownership transfer. Claim comments communicate facts; no mandatory reservation comment or literal `State:` field is imposed. |
+| Changelog and changed-surface proof in both `build-candidate` routes | Shared conditional duties: fragment/exemption/defer disposition before publication or Ready, retained CLI and native-path controls for affected rerun admission, process-policy proof for command builders, and focused proof before the aggregate. Unavailable local execution keeps its existing evidence limit; this is not an unconditional full matrix. |
+| Both `review-pr` and `finish-pr` routes | Shared committed-subject and review-owned workspace law, separate source attestation and final review, latest-review carrier semantics, original request/run/attempt binding, and native queue landing. Reuse a suitable owned tree; isolate mutating controls and preserve the submitted candidate. Source readiness can obtain qualification, while final review and actual required checks govern enqueue. |
+| Architecture and package examples in roots and Factory context | Shared one-product boundary, ADR 0027 lockstep internal support packages and bounded unpublished automation exception. Source package listing is distinct from retained publish-stage rehearsal under the existing release owners. SARIF is an existing output surface. |
+| `AGENTS.override.md` and `GEMINI.md` | Provider bootstrap: Codex selects the canonical AGENTS route; Gemini has its checked relative AGENTS import. The files introduce no new merge or ownership authority and do not prove a live runtime loaded them. |
+| `.github/copilot-instructions.md` | Explicit Copilot setup delta: supported online Linux Actions preparation and the pinned toolchain in the invoking Bash shell, with setup-receipt diagnostics when needed. This is not installation authority for unrelated environments. |
+| `.factory/skills/review-guidelines/SKILL.md` and Rust/security/Actions rules | Shared conditional review context selected by the affected surface. Native queue law governs ordinary landing. Factory severity/record format, English output, notification hygiene and suggestion limits are provider presentation; Droid workflow retirement and normal-output settings remain explicit provider constraints. |
+| `.ub-review.toml` | Provider tool configuration and substantive-output policy. Its internal gate name neither declares a live required-status setting nor requests an Actions subscription or grants merge authority. |
+| The guarded-merge helper and its tests | Explicitly superseded historical implementation and fixture context. Its help identifies the refused direct-merge route; it is not an alternate operating instruction. |
+| Product-distributed Muse setup and repair skills | Conditional installed-plugin workflows, including their own tool/root and repair-attempt contracts. They do not govern ordinary repository release merges merely because their source is tracked here. |
+| `.github/settings.yml` and `.pre-commit-hooks.yaml` | Settings-App input and consumer hook manifest, respectively. Neither is an agent instruction root, evidence of live enforcement, or permission to apply settings. |
+
+The tracked-tree census found no nested `AGENTS.md`/`CLAUDE.md`, no additional
+`.agents`/`.claude` settings or hooks, and no separate competing provider policy
+tree beyond the entrypoints above. Retain that observation with its reviewed
+commit; a future file needs its own applicable-authority classification. This
+table does not mechanically prove that all prose is equivalent.
+
+The source correction removes the stale direct-merge, single-package and
+main-cache-writer instructions, restores the missing common skill clauses, and
+retains the useful elapsed-time custody rule in both provider routes. It proves
+neither actual loaded files nor obedience. #3785/#3926 runtime acceptance and the
+separate #3825 runner-role contract are not established by this source correction.
+The release operating-control decision under
+[#2766 comment 6890074672](https://github.com/EffortlessMetrics/ripr-swarm/issues/2766#issuecomment-6890074672)
+still needs current provider/runtime evidence or an explicit bounded accepted
+disposition. A source checker, an older two-tree acceptance, or an unrelated
+successful PR cannot substitute for that decision.
+
 ## Exact-head review contract
 
 An exact review subject is a committed Git object. An uncommitted worktree cannot
@@ -171,10 +212,17 @@ wrong-implementation experiment, or an explicit reason it is impractical. A
 clean review records what was inspected and what remains unverified. Naked LGTM,
 green CI and an empty thread list are not semantic review.
 
-Valid dispositions are `REVIEW_READY`, `REPAIR_REQUIRED`, `REVIEW_INCOMPLETE`,
-`INSTRUMENT_FAILURE`, `INFRASTRUCTURE_FAILURE`, `EXTERNAL_BLOCKER` and
-`NOT_ESTABLISHED`. Missing hosted evidence prevents merge readiness, not
-publication to obtain that evidence.
+Valid dispositions include `SOURCE_REVIEW_READY`, `REVIEW_READY`,
+`REPAIR_REQUIRED`, `REVIEW_INCOMPLETE`, `INSTRUMENT_FAILURE`,
+`INFRASTRUCTURE_FAILURE`, `EXTERNAL_BLOCKER` and `NOT_ESTABLISHED`. Complete
+source/oracle/contract review with applicable source proof may earn source
+readiness for qualification while final review remains incomplete. Missing
+claim-essential source proof or a material finding prevents that source
+judgment. Missing hosted evidence prevents merge readiness, not publication to
+obtain that evidence. Follow the provider's source-attestation procedure and
+the [installed review marker](MERGE_FLOW.md#review-marker-read-by-admission);
+keep evidence-only follow-ups in Conversation comments so they do not replace
+the current native review carrier.
 On the author's own PR, use a `COMMENT` review with explicit disposition; the
 platform's author-review constraint is not approval.
 
@@ -256,11 +304,16 @@ generated, conflict, integration and head-identity dimensions. Unrelated main
 movement is not automatic invalidation.
 
 `finish-pr` publishes coherent `REVIEW_INCOMPLETE` candidates to obtain hosted
-evidence. It arms merge only with current published-head `REVIEW_READY`, actual
-required proof and addressed material findings. For routine progression inspect
+evidence. After current-head required qualification is green, final published-head
+`REVIEW_READY` admits, and findings/threads are addressed, use the installed
+[native queue interface](MERGE_FLOW.md#enqueue-interface). Its permitted
+auto-merge call enqueues an already-green reviewed head; it is never an armed
+wait. Inspect the actual merge-group subject and its required proof before
+claiming protected queue-driven landing. Direct expected-head squash and the
+historical guarded helper are refused routes. For routine progression inspect
 PR-visible checks and reviews, not branch-protection or ruleset settings. Unknown
-checks are not passed; a forbidden settings read is not a blanket blocker. Use
-the normal merge endpoint for server enforcement; never weaken rules or bypass it.
+checks are not passed; a forbidden settings read is not a blanket blocker.
+Preserve native enforcement without weakening or bypassing it.
 
 After merge/closure, verify the actual repository object, reconcile delivered
 and remaining issue acceptance, update the parent, preserve residual work,

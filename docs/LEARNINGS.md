@@ -3694,3 +3694,34 @@ not execute the Rust control. The original bare error therefore remains
 unlocalized; the source repair removes a demonstrated unowned-write path,
 and hosted qualification must establish the resulting test behavior. Other
 direct Git probes and broader Windows/load acceptance remain separate work.
+
+## 2026-12-04: An owned deadline hid an artifact-directory lock wait (#17052)
+
+Three release-harness tests reported `exceeded owned process deadline` on
+every Windows host that ran them, hosted and local, and passed in WSL. Since
+#16584 the owned Cargo configuration pinned `build.build-dir` to the canonical
+target while the `--target-dir` operand kept the caller's spelling. On
+Windows the canonical form adds the `\\?\` verbatim prefix, so the two named
+one directory with different texts. Under the pinned Cargo 1.95.0 a qualified
+install then printed `Blocking waiting for file lock on artifact directory`
+and waited: one idle thread, no child process, and the deadline as the only
+visible symptom. One test alone on a quiet host reproduced the fifteen-minute
+stop. By hand the same install finished in seconds under 1.95.0 with different
+build and target directories, with one spelling for both, and under 1.100.0 in
+every shape. The four tests pass on Linux with either spelling, where
+`canonicalize` returns the operand's own text when the operand is already
+resolved. Why 1.95.0 waits on two spellings of one directory was not
+established; the repair keeps the operands alike instead.
+
+The deadline message carried neither the deadline, the measured time nor the
+child's last stderr line, so the daily Windows advisory, which reports and
+does not fail, recorded a timing symptom in every run checked from 2026-12-01
+to 2026-12-04. The roster fixture had the same blind spot in miniature:
+`git -c` before `clone` configures that one process only, and the stage's own
+later `reset --hard` followed the host's `core.autocrlf=true`.
+
+Read an owned deadline as "the child is waiting" until a process sample shows
+work, and name the wait in the message. Keep two operands that name one
+directory spelled alike. Give a fixture's later Git commands the configuration
+its first one had, and prove it under a simulated host setting on every
+platform.

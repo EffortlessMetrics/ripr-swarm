@@ -67,13 +67,17 @@ first Ready, validate the body offline and fix every line it names:
 
 Publish a coherent candidate as Draft. The review, repair and evidence boundaries
 below apply to candidate preparation. Ordinary development does not request CI.
-The selected, reviewed candidate uses the installed qualification route. Apply
-`merge-ready` to request PR qualification, inspect its results, make the final
+The selected, reviewed candidate requests the installed PR Result with
+`merge-ready`. Read its [proof phase](MERGE_FLOW.md#native-h-admission-and-g-qualification):
+the protected-base native admission generation selects metadata-only H admission;
+older bases and history-sync retain full H qualification. Admission establishes
+eligibility to enqueue. Inspect the current Result and findings, make the final
 integration judgment, then use
 [the native-queue procedure](MERGE_FLOW.md#native-queue-landing-procedure)
-for conditional landing and actual-G qualification. Auxiliary event retirement
-does not replace that producer with cheap H admission. Retire its label request
-only after the replacement is qualified and enforced.
+for full selected actual-G qualification and conditional protected landing. The
+label remains the H request until its replacement is qualified and enforced.
+Auxiliary event retirement does not change this phase contract.
+
 The delivery owner completes this preparation order:
 
 1. Bind the exact candidate head and integration basis. Complete directed
@@ -137,14 +141,15 @@ repair/proof/review wave. Preserve unaffected evidence.
 
 ### Retained label-request reconciliation
 
-These details apply while the installed qualification producer still needs its
+These details apply while the installed H Result producer still needs its
 label request. A selected, reviewed candidate may use that route; it is not
 development feedback and cannot restore a retired auxiliary subscriber. Before a label request,
 read the current head, label and admitted run state, including the run subject:
 
 - Preserve a queued or running current-subject run and its link; reapplying the
   label cancels it. Yield the remote wait.
-- A retained label and conflict notice with no admitted run is not qualification.
+- A retained label and conflict notice with no admitted run do not establish a
+  successful H Result.
   Once the conflict and prerequisites are resolved, remove and re-add the label
   to request the current subject. Confirm admission.
 - A terminal infrastructure failure requires diagnosis and the supported retry
@@ -1372,10 +1377,12 @@ remaining policy checks; it does not add another nine-scan pass.
 command's five acceptance cases to its actual-driver tests and production owner.
 
 The policy inventory (the maintained execution authority is `PRECOMMIT_GATE_COMMANDS`
-and `precommit_policy` in `xtask/src/main.rs`) is:
+and `precommit_policy` in `xtask/src/main.rs`) starts with the bounded
+formatting check. Run `cargo xtask precommit` from the repository root on
+native Windows to check formatting and continue through the policy gates below.
+On Unix, `cargo fmt --check` runs the formatting check alone.
 
 ```bash
-cargo fmt --check
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
@@ -1431,6 +1438,34 @@ pre-existing hook is already ripr-managed, the command updates it idempotently.
 If a pre-existing hook is not ripr-managed, the command refuses to overwrite it
 so local user hooks are not clobbered.
 
+## Compare a declared release retention obligation
+
+From the swarm checkout, capture one PR observation and compare it with the
+0.11.0 cut checklist. For example, #16434 accepted an explicit amendment of the
+W7 row for #3529. Its squash commit is the receipt for that amendment.
+
+```bash
+gh pr view 3529 --repo EffortlessMetrics/ripr-swarm --json number,state,url > pr-state.json &&
+cargo xtask check-release-targets --retention-pr pr-state.json --accepted-amendment d6beee1f578fbad331fbc28b3bd4c13431feabae
+```
+
+For an outstanding obligation, omit `--accepted-amendment`. A closed or
+merged PR with its “Retain PR #…” row unchecked produces a nonzero mismatch.
+An open PR passes the closure comparison. Missing, ambiguous or unreadable
+inputs produce an error. The result describes the supplied observation.
+
+For a checked row, supply the full commit named by the release owner's
+accepted consumption or supersession decision. The checker verifies local
+`origin/main` ancestry, the unchecked-to-checked change, a changed record
+explicitly consuming or superseding the linked PR, and agreement with the
+row in the checkout. The compact form is a single affirmative sentence such
+as `[PR #3529](https://github.com/EffortlessMetrics/ripr-swarm/pull/3529) is explicitly superseded by [successor](https://github.com/EffortlessMetrics/ripr/issues/1768).`
+The checker also recognizes the recorded 0.11.0 transaction form in #16434.
+Other wording remains unverified. Choosing the accepted decision requires
+reading the owner's record. The checker does not establish live successor
+or artifact availability or grant approval. It reads one
+declared checklist form and prints its finding without contacting GitHub.
+
 ## Release milestone fixture comparison
 
 Run `cargo xtask check-release-targets --fixture <path>` to compare a local JSON
@@ -1462,6 +1497,12 @@ depends on the capture preserving the observed links and IDs. The command writes
 only when the local comparison is `in_sync`. The report is evidence about the
 supplied fixture alone. See the [fixture comparison contract](specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md)
 for comparison and refusal rules.
+
+Run `cargo xtask check-release-targets --live` for a bounded read of
+EffortlessMetrics/ripr-swarm through the authenticated GitHub CLI. The live
+report includes all milestones, all issues and open pull requests. A partial
+connection or unavailable repository produces a nonzero exit. Read the result
+in `target/ripr/reports/release-milestone-live.{json,md}`.
 
 ## CI Reports
 

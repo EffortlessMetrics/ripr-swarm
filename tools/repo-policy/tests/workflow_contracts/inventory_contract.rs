@@ -1,5 +1,5 @@
 //! Frozen native baseline identities prevent silent omission during consolidation.
-//! #14500 explicitly replaces the temporary main-writer hold with six current
+//! #14500 explicitly replaces the temporary main-writer hold with seven current
 //! cache-lifecycle controls. #14200 replaces the retired inventory route with
 //! four hosted-routing controls. Every historical identity remains accounted for.
 
@@ -54,6 +54,7 @@ const CURRENT_CACHE: &[&str] = &[
     "neither_gate_nor_shard_can_broaden_write_authority",
     "missing_changed_or_duplicate_cache_domains_refuse",
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
+    "supervised_test_selection_remains_mandatory",
     "absent_proof_or_rebound_caller_is_not_cache_continuity",
 ];
 

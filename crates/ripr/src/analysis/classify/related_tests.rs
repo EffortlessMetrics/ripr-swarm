@@ -6940,7 +6940,7 @@ fn inherent_receiver_call_resolves_with(
     };
     let unit_variant = |name: &str| {
         index.is_some_and(|index| {
-            super::owner_pin::imported_enum_variant_value(name, impl_type, &test.file, index)
+            super::owner_pin::imported_enum_variant_value(name, impl_type, test, index, pin_syntax)
         })
     };
     // The file-local claims below speak of the test file's own root `ty`, so
@@ -7033,13 +7033,13 @@ fn inherent_receiver_call_resolves_with(
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
-    let resolves = |node: SyntaxNode, scope: Option<&SyntaxNode>| {
+    let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
         inherent_call_node_resolves(
             node.clone(),
             scope,
             method,
             impl_type,
-            (&unit_struct, &unit_variant),
+            (&unit_struct, variant),
             &factory,
             &owner_unrebound,
         ) || (ast::MethodCallExpr::cast(node.clone())
@@ -7056,6 +7056,7 @@ fn inherent_receiver_call_resolves_with(
                     deref_wrapper_call_resolves(node, scope, method, wrapper, test, index)
                 }))
     };
+    let resolves = |node, scope: Option<&SyntaxNode>| resolve(node, scope, &unit_variant);
     if let Some(assertion) = assertion {
         assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
     } else {
@@ -7072,7 +7073,9 @@ fn inherent_receiver_call_resolves_with(
             index,
             pin_syntax,
             trust_unplaced_standard_root,
-            &resolves,
+            // The copied helper call has its own module scope. The test's
+            // imports cannot establish a bare variant in the helper.
+            &|node, scope| resolve(node, scope, &|_| false),
         )
     }
 }

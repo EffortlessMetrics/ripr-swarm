@@ -1224,6 +1224,53 @@ fn clean_default_branch_repair_stub_and_pilot_follow_checks_last_commit() -> Res
     Ok(())
 }
 
+/// #16146: count the real classifier calls for the finding on the last
+/// commit. The default range itself is empty. Repeating the default check
+/// therefore classifies this exact probe twice, even with warm file facts.
+#[test]
+fn clean_default_branch_consumers_classify_the_changed_probe_once() -> Result<(), String> {
+    let repo = Repo::create(SUM_OLD, SUM_NEW, SUM_TEST)?;
+    let check = repo.ripr_output(&["check", "--format", "json", "--base", "HEAD~1"], &[])?;
+    assert!(check.status.success());
+    let document: serde_json::Value =
+        serde_json::from_slice(&check.stdout).map_err(|e| e.to_string())?;
+    let id = document["findings"][0]["id"]
+        .as_str()
+        .ok_or("missing changed finding")?;
+    for (args, code) in [
+        (vec!["repair"], 3),
+        (vec!["repair", id], 3),
+        (
+            vec![
+                "agent",
+                "stub",
+                "--at",
+                "src/lib.rs:2",
+                "--kind",
+                "return_value",
+            ],
+            0,
+        ),
+        (vec!["pilot"], 0),
+    ] {
+        let output = repo.ripr_output(&args, &[("RIPR_PROBE_READ_TRACE", "1")])?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        let mut classified = 0;
+        for row in String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix("ripr_probe_read_trace "))
+        {
+            let row: serde_json::Value = serde_json::from_str(row).map_err(|e| e.to_string())?;
+            if row["probe_id"].as_str() == Some(id) {
+                assert_eq!(row["classification_returned"], true, "{args:?}: {id}");
+                classified += 1;
+            }
+        }
+        assert_eq!(classified, 1, "{args:?}: completed classifications of {id}");
+    }
+    Ok(())
+}
+
 /// #16082 control: an explicit `--base` names the range, so a clean
 /// checkout compared with itself is not rescoped. Repair keeps the empty
 /// range and says nothing differs from that base.
@@ -3537,6 +3584,56 @@ fn a_tracked_symlink_outside_the_diff_keeps_the_changed_constant_finding() -> Re
             && check.contains("no repair start offered: this finding has no gap ID"),
         "a directory symlink still refuses the reader scan:\n{check}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_declared_example_must_be_covered_for_a_sole_reader_repair() -> Result<(), String> {
+    for (path, source, qualifies) in [
+        (
+            "demo.txt",
+            "fn main() { println!(\"{}\", ar::GREETING); }",
+            false,
+        ),
+        ("demo.rs", "fn main() {}", true),
+    ] {
+        let manifest = format!("{CARGO_TOML}\n[[example]]\nname='demo'\npath='{path}'\n");
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_NEW,
+            CONST_TEST,
+            true,
+            &[("Cargo.toml", &manifest), (path, source)],
+        )?;
+        let cache = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let (status, check) = repo.ripr_status_env(
+            &["check", "--base", "HEAD~1", "--legend"],
+            &[("RIPR_CACHE_DIR", &cache.path().to_string_lossy())],
+        )?;
+        assert_eq!(status, Some(0), "{check}");
+        assert_eq!(
+            check.contains("probe:src_lib.rs:return_value:"),
+            qualifies,
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .any(|line| line.trim_start().starts_with("ripr repair ")),
+            qualifies,
+            "{check}"
+        );
+        if !qualifies {
+            assert!(
+                check.contains("no repair start offered: this finding has no gap ID"),
+                "{check}"
+            );
+        }
+        assert!(
+            repo.git_stdout(&["status", "--porcelain", "--ignored"])?
+                .is_empty()
+        );
+    }
     Ok(())
 }
 

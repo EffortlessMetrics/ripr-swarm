@@ -20,7 +20,7 @@ use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
 
 use crate::analysis::diff_intake_disclosure::{
     BINARY_SOURCE_RECOVERY, binary_rendered_source_paths, binary_source_detail,
-    deleted_files_disclosure,
+    deleted_files_disclosure, deleted_path_text,
 };
 use crate::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, diff_scope_label,
@@ -1616,6 +1616,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
     let deleted_paths = parsed_diff.deleted_paths;
+    let non_deletion_section_count = parsed_diff.non_deletion_section_count;
     let binary_paths = parsed_diff.binary_paths;
     let submodule_file_count = parsed_diff.submodule_file_count;
     let symlink_file_count = parsed_diff.symlink_file_count;
@@ -2545,6 +2546,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
     }
+    // #16977: the deletion fact the stderr disclosure above names, kept on the
+    // run-local index so a structured consumer (the MCP empty-scope hint)
+    // can say a deletion-only diff is why nothing was analyzed.
+    for path in &deleted_paths {
+        changed_line_index.record_deleted(deleted_path_text(path));
+    }
+    if non_deletion_section_count > 0 {
+        changed_line_index.record_other_file_sections();
+    }
     let kind = if limitations.iter().any(|limitation| {
         matches!(
             limitation.kind,
@@ -2805,6 +2815,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     // The shared TypeScript adapter serves both ids; merge its result once
     // per family while recording an outcome per label (#10013).
     let mut typescript_family_merged = false;
+    let mut typescript_repo_scope_excluded_files = None;
     for language in languages {
         cancellation::checkpoint()?;
         // Non-abort contract (see the diff loop above): preview-language
@@ -2890,6 +2901,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                     matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
                         && std::mem::replace(&mut typescript_family_merged, true);
                 if !repeat_typescript_pass {
+                    if matches!(language, LanguageId::TypeScript | LanguageId::JavaScript) {
+                        typescript_repo_scope_excluded_files = result.file_accounting.skipped;
+                    }
                     value_origins.extend(result.value_origins);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
@@ -2933,7 +2947,12 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     let mut preview_advisories = preview_advisories_from_discovered(
         &discovered_preview_files,
         languages,
-        &crate::config::LanguagesConfig::default(),
+        // The TypeScript repo adapter receives these path rules. Other repo
+        // adapters above still select their inputs with default path rules.
+        &crate::config::LanguagesConfig {
+            typescript: language_config.typescript.clone(),
+            ..Default::default()
+        },
     );
     attach_nested_python_packages(&mut preview_advisories, &options.root);
     for outcome in repo_not_selected_outcomes(&discovered_preview_files, languages) {
@@ -2962,6 +2981,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_production_files, &findings);
+    summary_result.typescript_repo_scope_excluded_files = typescript_repo_scope_excluded_files;
     for (language, files) in files_by_language {
         summary_result.record_changed_files_by_language(language.as_str(), files);
     }

@@ -20,6 +20,9 @@ jobs:
     name: vscode
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Match the existing test profile throughout editor Rust preparation.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
         working-directory: editors/vscode
@@ -37,6 +40,8 @@ jobs:
         with:
           toolchain: 1.100.0
 
+      - name: Activate the pinned npm package manager
+        run: corepack enable npm
       - run: npm ci
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       # Source observations and one native host smoke precede RIPR/xtask builds.

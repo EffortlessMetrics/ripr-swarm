@@ -11,7 +11,7 @@ use crate::run as shared_run;
 
 use super::{Options, report};
 
-/// How far back the default baseline is taken from the candidate.
+/// Age cutoff for the candidate’s first-parent history, relative to the job clock.
 const BASELINE_AGE: &str = "24 hours ago";
 
 /// Where the scoreboard declares the external repositories and their pins.
@@ -193,7 +193,7 @@ pub(crate) fn git_within(args: &[&str], cwd: &Path, deadline: Duration) -> Resul
 }
 
 /// Candidate: the given ref or HEAD. Baseline: the given ref or the newest
-/// first-parent commit at least a day older than the candidate.
+/// commit in its first-parent history before the job’s one-day cutoff.
 fn resolve(plan: &Plan, repo: &Path) -> Result<(String, String), String> {
     let candidate = git(
         &[

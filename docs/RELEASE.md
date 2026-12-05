@@ -127,19 +127,18 @@ in #16012, while the other accepted Path A+ deferrals retain their scope.
 
 ## Preparing a version bump
 
-From a clean swarm checkout, use the gated version command instead of editing
-the three release manifests independently:
+From a clean checkout, set `VERSION` to the intended new version and run:
 
 ```bash
-cargo xtask bump-version 0.11.0
+cargo xtask bump-version "${VERSION:?set VERSION to the intended release version}"
 ```
 
-The command requires the workspace version, editors/vscode/package.json, and
-both root version fields in editors/vscode/package-lock.json to agree before
-it writes. It preserves the existing JSON formatting, validates the resulting
-Cargo workspace with cargo metadata, and restores the original files if a
-write or validation step fails. It changes files only; review and commit the
-result as a normal release-prep PR.
+If the workspace already has that version, skip the bump. The command updates
+the workspace version, both exact `ripr-contract` dependency requirements in
+`crates/ripr/Cargo.toml`, the VS Code manifest and lockfile, and the npm launcher
+manifest. Cargo resolves the local crate pair and refreshes `Cargo.lock` offline.
+Review and commit those files together. If a write or dependency resolution
+fails, the command restores the original files.
 
 ## Checking release state (audit contract)
 
@@ -200,10 +199,11 @@ public vocabulary, asset verification) that the v0.5.0 release surfaced.
 
 ## Local Gates
 
-Run from the repository root:
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone. Run the remaining gates from the repository root.
 
 ```bash
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

@@ -113,6 +113,7 @@
       "changed_sink": "Bad, level, text, longer, than, limit, Bad level: {text!r} is longer than {limit}",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_family_relevant_assertion",
+      "superseded_alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
     }
   ],

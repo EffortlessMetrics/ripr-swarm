@@ -37,7 +37,8 @@ function nextestMetadata(version = '0.9.121', host = HOST) {
 
 // One small native tool model owns independent installed state. Unknown commands
 // fail so a new build/download path cannot silently become a successful no-op.
-function nativeToolMain() {
+function nativeToolMain(runtime = {}) {
+  const process = runtime.process ?? globalThis.process;
   const fs = require('node:fs');
   const path = require('node:path');
   const crypto = require('node:crypto');
@@ -305,6 +306,38 @@ function writeFile(filename, content, mode) {
   fs.writeFileSync(filename, content, mode === undefined ? undefined : { mode });
 }
 
+// Most controls inject a tool runner already. Execute only this exact fixture
+// model without repeatedly starting Node; the command's argv, cwd, environment,
+// files, output and exit still pass through the same model as the native arm.
+// Shells, permission-constrained calls and changed/unknown executables remain
+// native. The CLI and owned-process controls below never use this adapter.
+function runFixtureModel(command, args, settings, toolScript) {
+  if (settings.env?.NODE_OPTIONS) return null;
+  const tool = path.basename(command);
+  if (!['rustup', 'rustc', 'cargo', 'llvm-cov', 'llvm-profdata', 'curl', 'tar',
+    'ldconfig', 'apt-get', 'apt-cache', 'git', 'cc', 'make', 'pkg-config'].includes(tool)
+    || (tool === 'cargo' && args[0] === 'nextest')) return null;
+  try {
+    fs.accessSync(command, fs.constants.X_OK);
+    if (!fs.statSync(command).isFile() || fs.readFileSync(command, 'utf8') !== toolScript) return null;
+  } catch { return null; }
+  let stdout = '';
+  let stderr = '';
+  let status = 0;
+  const exited = Symbol('fixture tool exit');
+  const context = {
+    argv: [process.execPath, command, ...args],
+    env: { ...(settings.env ?? process.env) },
+    cwd: () => settings.cwd ?? process.cwd(),
+    stdout: { write: text => { stdout += text; return true; } },
+    stderr: { write: text => { stderr += text; return true; } },
+    exit: code => { status = code ?? 0; throw exited; },
+  };
+  try { nativeToolMain({ process: context }); }
+  catch (error) { if (error !== exited) throw error; }
+  return { status, signal: null, stdout, stderr };
+}
+
 function makeFixture(t, options = {}) {
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ripr-provision-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -376,20 +409,26 @@ function makeFixture(t, options = {}) {
     PATH: cargoHome + '/bin' + path.delimiter + bin,
     RIPR_PROVISION_TEST_STATE: statePath,
   };
+  const executions = { model: 0, native: 0 };
   const deps = { root, env, platform: 'linux', arch: FIXTURE_ARCH,
     nodeVersion: process.versions.node, uid: 1000, glibcVersion: '2.39',
     print: () => {},
-    run: (command, args, settings) => cp.spawnSync(command, args, {
-      cwd: settings.cwd, env: settings.env, encoding: 'utf8',
-      timeout: Math.min(settings.timeoutMs ?? 10000, 10000), maxBuffer: 1024 * 1024,
-    }) };
+    run: (command, args, settings) => {
+      const modeled = !options.native && runFixtureModel(command, args, settings, toolScript);
+      if (modeled) { executions.model++; return modeled; }
+      executions.native++;
+      return cp.spawnSync(command, args, {
+        cwd: settings.cwd, env: settings.env, encoding: 'utf8',
+        timeout: Math.min(settings.timeoutMs ?? 10000, 10000), maxBuffer: 1024 * 1024,
+      });
+    } };
   const read = () => JSON.parse(fs.readFileSync(statePath, 'utf8'));
   const update = mutate => { const next = read(); mutate(next); fs.writeFileSync(statePath, JSON.stringify(next)); };
   const run = argv => provision(parseArgs(argv), deps);
   const cli = argv => cp.spawnSync(process.execPath,
     [path.join(root, 'tools/provision-dev.cjs'), ...argv],
     { cwd: temp, env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
-  return { root, cargoHome, rustupHome, bin, env, deps, put, read, update, run, cli,
+  return { root, cargoHome, rustupHome, bin, env, deps, put, read, update, run, cli, executions,
     manifest: path.join(root, 'Cargo.toml'),
     lock: path.join(root, 'editors/vscode/package-lock.json'),
     modules: path.join(root, 'editors/vscode/node_modules') };
@@ -1348,4 +1387,75 @@ test('Given a parent that exits on TERM, cancellation still stops the same-group
     assert.equal(fs.readFileSync(f.pulseFile, 'utf8'), pulseAtReturn,
       'the descendant heartbeat continued after nativeRun returned');
     f.observe();
+  });
+
+test('The fixture model preserves native provisioning events, files and failure status',
+  { skip: !UNIX }, async t => {
+    const normalize = (fixture, value) => JSON.stringify(value)
+      .replaceAll(path.dirname(fixture.root), '<fixture>')
+      .replaceAll(/\/target\/provision-[A-Za-z0-9]{6}/g, '/target/provision-<owned>');
+    const files = fixture => {
+      const base = path.dirname(fixture.root);
+      const entries = [];
+      const visit = directory => {
+        for (const name of fs.readdirSync(directory).sort()) {
+          const file = path.join(directory, name);
+          const stat = fs.lstatSync(file);
+          const row = [path.relative(base, file), stat.mode & 0o777];
+          if (stat.isSymbolicLink()) entries.push([...row, 'link', fs.readlinkSync(file)]);
+          else if (stat.isDirectory()) { entries.push([...row, 'directory']); visit(file); }
+          else entries.push([...row, 'file', fs.readFileSync(file, 'utf8')]);
+        }
+      };
+      visit(base);
+      return entries;
+    };
+    for (const injected of [null, { command: 'rustup', includes: 'install', status: 77 }]) {
+      const native = makeFixture(t, { native: true });
+      const modeled = makeFixture(t);
+      const outcomes = [];
+      for (const fixture of [native, modeled]) {
+        if (injected) fixture.update(state => { state.failure = injected; });
+        try { outcomes.push(await fixture.run(['--ensure'])); }
+        catch (error) { outcomes.push({ status: error.exitCode, message: error.message }); }
+      }
+      assert.deepEqual(normalize(modeled, outcomes[1]), normalize(native, outcomes[0]));
+      assert.deepEqual(normalize(modeled, modeled.read()), normalize(native, native.read()));
+      assert.deepEqual(normalize(modeled, files(modeled)), normalize(native, files(native)));
+      assert.ok(modeled.executions.model > 0, 'known fixture tools must avoid repeated Node startup');
+      assert.equal(native.executions.model, 0);
+      if (injected) assert.equal(outcomes[1].status, 77);
+      else {
+        assert.ok(modeled.executions.native > 0, 'activation and the npm permission boundary remain native');
+        assert.equal(outcomes[1].editor_host, 'passed');
+      }
+    }
+  });
+
+test('Changed, nonexecutable and permission-constrained fixture tools retain native refusal',
+  { skip: !UNIX }, t => {
+    const f = makeFixture(t);
+    const command = path.join(f.bin, 'git');
+    const script = f.read().toolScript;
+    const marker = path.join(f.root, 'native-fallback');
+    fs.appendFileSync(command, '\nrequire("node:fs").writeFileSync('
+      + JSON.stringify(marker) + ', "native"); process.exit(73);\n');
+    const changed = f.deps.run(command, ['--version'], { cwd: f.root, env: f.env });
+    assert.equal(changed.status, 73);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'native');
+    assert.equal(f.executions.model, 0);
+
+    fs.writeFileSync(command, script);
+    fs.chmodSync(command, 0o644);
+    const nonexecutable = f.deps.run(command, ['--version'], { cwd: f.root, env: f.env });
+    assert.equal(nonexecutable.error?.code, 'EACCES');
+    assert.equal(f.executions.model, 0);
+
+    fs.chmodSync(command, 0o755);
+    const restricted = f.deps.run(command, ['--version'],
+      { cwd: f.root, env: { ...f.env, NODE_OPTIONS: '--permission --allow-fs-read=*' } });
+    assert.notEqual(restricted.status, 0);
+    assert.match(restricted.stderr, /ERR_ACCESS_DENIED/);
+    assert.equal(f.executions.model, 0);
+    assert.equal(f.executions.native, 3);
   });
