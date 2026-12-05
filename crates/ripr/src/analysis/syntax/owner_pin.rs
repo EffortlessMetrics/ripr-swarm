@@ -9249,7 +9249,8 @@ fn closure_invocation(
     let expression = unparenthesized(closure);
     if let Some(call) = expression.parent().and_then(ast::CallExpr::cast) {
         return (call.expr().is_some_and(|expr| expr.syntax() == &expression)
-            && call_argument_count(&call) == Some(params))
+            && call_argument_count(&call) == Some(params)
+            && arguments_complete_normally(&call))
         .then_some(call);
     }
     let binding = expression.parent().and_then(ast::LetStmt::cast)?;
@@ -9310,6 +9311,7 @@ fn closure_invocation(
                     .as_ref()
                     == Some(&scope)
                 && call_argument_count(call) == Some(params)
+                && arguments_complete_normally(call)
                 && call.expr().is_some_and(|expr| {
                     matches!(expr, ast::Expr::PathExpr(_))
                         && expr.syntax().text().to_string() == name
@@ -9321,8 +9323,41 @@ fn call_argument_count(call: &ast::CallExpr) -> Option<usize> {
     call.arg_list().map(|args| args.args().count())
 }
 
+/// Arguments are evaluated before the closure runs, so an argument that may
+/// leave the test first (`check(return)`, `check(value?)`, `check(panic!())`)
+/// means the closure body is not established to run. Tokens are matched by
+/// kind or whole identifier, never by substring, and any such token anywhere
+/// in the arguments refuses: a diverging argument earns no credit.
+fn arguments_complete_normally(call: &ast::CallExpr) -> bool {
+    call.arg_list().is_some_and(|args| {
+        !args
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                matches!(
+                    token.kind(),
+                    SyntaxKind::RETURN_KW
+                        | SyntaxKind::BREAK_KW
+                        | SyntaxKind::CONTINUE_KW
+                        | SyntaxKind::LOOP_KW
+                        | SyntaxKind::BECOME_KW
+                        | SyntaxKind::YIELD_KW
+                        | SyntaxKind::QUESTION
+                ) || (token.kind() == SyntaxKind::IDENT
+                    && matches!(
+                        token.text().trim_start_matches("r#"),
+                        "panic" | "todo" | "unimplemented" | "unreachable" | "exit" | "abort"
+                    ))
+            })
+    })
+}
+
 #[cfg(test)]
 mod binding_free_index_tests;
+
+#[cfg(test)]
+mod closure_invocation_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;

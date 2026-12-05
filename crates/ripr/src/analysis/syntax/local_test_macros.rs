@@ -411,9 +411,8 @@ fn closure_callback_matcher(matcher: &SyntaxNode) -> Option<ClosureCallbackMatch
         if index >= elements.len() {
             break;
         }
-        if elements.get(index)?.kind() == SyntaxKind::PIPE {
-            break;
-        }
+        // The binder splits the invocation at commas, so a callback without
+        // the comma before its `|` is outside the shape and refuses.
         if elements.get(index)?.kind() != SyntaxKind::COMMA {
             return None;
         }
@@ -474,50 +473,50 @@ fn parse_metavariable(
     Some(name)
 }
 
-/// Parses `|ident| { .. }` from one invocation argument.
-fn closure_callback_tail(text: &str) -> Option<(String, Argument)> {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    if bytes.get(index) != Some(&b'|') {
+/// Parses `|ident| { .. }` from one invocation argument, reading its
+/// top-level tokens with trivia skipped. The outer `None` means ripr cannot
+/// tell whether rustc matches (a keyword parameter, a comment inside the
+/// shape) and the invocation is refused; `Some(None)` is a shape rustc
+/// rejects, so it tries the next arm.
+fn closure_callback_tail(argument: &Argument) -> Option<Option<(String, Argument)>> {
+    let [
+        SyntaxKind::PIPE,
+        param_kind,
+        SyntaxKind::PIPE,
+        SyntaxKind::TOKEN_TREE,
+    ] = argument.kinds.as_slice()
+    else {
+        return Some(None);
+    };
+    if param_kind.is_keyword(ra_ap_syntax::Edition::CURRENT) {
         return None;
     }
-    index += 1;
-    let start = index;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte.is_ascii_alphanumeric() || byte == b'_' {
-            index += 1;
-            continue;
-        }
-        break;
+    if *param_kind != SyntaxKind::IDENT {
+        return Some(None);
     }
-    let param = text.get(start..index)?.trim();
-    if param.is_empty()
-        || !param
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
+    // The argument text starts at its first token, the opening `|`. An
+    // identifier holds no `|`, so the next one closes the parameter unless
+    // a comment sits between them, which is refused below.
+    let rest = argument.text.strip_prefix('|')?;
+    let (param, body_text) = rest.split_once('|')?;
+    let param = param.trim();
+    if param.is_empty() || param.contains(|ch: char| ch.is_whitespace() || ch == '/') {
         return None;
     }
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    if bytes.get(index) != Some(&b'|') {
+    // Exactly one token tree follows the parameter; a comment before it
+    // is refused, and only a brace-delimited tree is a `block`.
+    let body_text = body_text.trim_start();
+    if body_text.starts_with('/') {
         return None;
     }
-    index += 1;
-    let body_text = text.get(index..)?.trim();
     if !body_text.starts_with('{') {
-        return None;
+        return Some(None);
     }
     let body = Argument {
         text: body_text.to_string(),
         kinds: vec![SyntaxKind::TOKEN_TREE],
     };
-    Some((param.to_string(), body))
+    Some(Some((param.to_string(), body)))
 }
 
 /// Binds the closure-callback matcher to the invocation's arguments. The
@@ -533,7 +532,7 @@ fn closure_callback_bindings(
     if arguments.len() != expected {
         return Some(None);
     }
-    let Some((param, body)) = closure_callback_tail(&arguments[matcher.variables.len()].text)
+    let Some((param, body)) = closure_callback_tail(arguments.get(matcher.variables.len())?)?
     else {
         return Some(None);
     };
