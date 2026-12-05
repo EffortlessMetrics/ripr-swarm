@@ -468,7 +468,7 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, is_test_file, resolve_package_discovery, verify_command_for_test_file,
+        TsPackageConfidence, is_test_file, resolve_package_discovery, verify_command_for_discovery,
     };
 
     let files = workspace_preview_language_files(root)
@@ -512,7 +512,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             package_roots.insert(display_readiness_path(package_root));
         }
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
-        if file_is_test && verify_command_for_test_file(discovery, file, root).is_some() {
+        if file_is_test && verify_command_for_discovery(discovery, file).is_some() {
             verify_command_count += 1;
         }
         for limitation in &discovery.limitations {

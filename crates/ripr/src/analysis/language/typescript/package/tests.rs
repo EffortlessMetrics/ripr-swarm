@@ -1285,3 +1285,51 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }
 }
+
+#[test]
+fn node_test_registration_reads_only_calls_bound_to_node_test() {
+    // #15624: the related test's own call must be a `node:test` binding.
+    let file = "import { test, mock } from 'node:test';\nimport { it as spec } from \"node:test\";\nimport * as nt from 'node:test';\nconst { describe: group } = require('node:test');\nconst run = require('node:test');\n// import { suite } from 'node:test';\n";
+    let bindings = node_test_registration_bindings(file);
+    for line in [
+        "test('pads', () => {",
+        "  spec.only('pads', () => {",
+        "nt.test('pads', () => {",
+        "group('pads', () => {",
+        "run('pads', () => {",
+        "run.it('pads', () => {",
+    ] {
+        assert!(node_test_registration_line(line, &bindings), "{line}");
+    }
+    for line in [
+        "mock('pads')",
+        "suite('pads', () => {",
+        "check('pads', () => {",
+        "no call",
+    ] {
+        assert!(!node_test_registration_line(line, &bindings), "{line}");
+    }
+    // `mock` alone and an aliased `test` leave `test` unbound.
+    let incidental =
+        node_test_registration_bindings("import { mock, test as nodeCheck } from 'node:test';\n");
+    assert!(!node_test_registration_line(
+        "test('x', () => {",
+        &incidental
+    ));
+    assert!(node_test_registration_line(
+        "nodeCheck('x', () => {",
+        &incidental
+    ));
+}
+
+#[test]
+fn a_missing_test_script_cannot_take_a_file() {
+    assert!(manifest_test_script_cannot_forward_file(r#"{"name":"x"}"#));
+    assert!(manifest_test_script_cannot_forward_file(
+        r#"{"scripts":{"build":"tsc"}}"#
+    ));
+    assert!(!manifest_test_script_cannot_forward_file(
+        r#"{"scripts":{"test":"uvu tests"}}"#
+    ));
+    assert!(!manifest_test_script_cannot_forward_file("not json"));
+}
