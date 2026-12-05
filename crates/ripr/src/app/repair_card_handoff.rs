@@ -468,12 +468,6 @@ pub(crate) fn evidence_probe_paths(entry: &ClassifiedSeam) -> Vec<std::path::Pat
     paths
 }
 
-/// Assemble one [`RepairCardV1`] from producer-owned facts. Pure projection:
-/// every field names the authority it was copied from, the route gate stays
-/// fail-closed, and the complete packet rides behind its detail reference.
-/// Builder, route-gate, and budget refusals surface as the
-/// [`AgentCardRefusalKind::BudgetOverflow`] refusal kind; detail-source
-/// serialization failures stay operational (#5007).
 /// The seam producer's assertion shape for a card: the classified seam's
 /// suggestion, else (#12711) the pushed collection's contents check the stub
 /// writes.
@@ -515,6 +509,12 @@ pub(crate) fn card_test_goal(
     }
 }
 
+/// Assemble one [`RepairCardV1`] from producer-owned facts. Pure projection:
+/// every field names the authority it was copied from, the route gate stays
+/// fail-closed, and the complete packet rides behind its detail reference.
+/// Builder, route-gate, and budget refusals surface as the
+/// [`AgentCardRefusalKind::BudgetOverflow`] refusal kind; detail-source
+/// serialization failures stay operational (#5007).
 pub(crate) fn assemble_repair_card(
     facts: &SeamCardFacts<'_>,
 ) -> Result<RepairCardV1, AgentCardError> {
