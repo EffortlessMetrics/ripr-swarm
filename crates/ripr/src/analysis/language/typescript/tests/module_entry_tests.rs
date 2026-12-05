@@ -309,6 +309,36 @@ fn factory_product_reaches_only_what_the_returned_function_calls() {
 }
 
 #[test]
+fn a_factory_returning_a_generator_gives_its_product_no_call_edge() {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nfunction build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const stream = build();\n";
+    let plain = generator.replace("function* (x", "function (x");
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(&plain, "helper"), ["stream"]);
+}
+
+#[test]
+fn an_exported_factory_returning_a_generator_does_not_run_its_body() {
+    // The generator's body runs for neither `build()` nor its product, so
+    // `helper` stays unreached; a returned plain function still keeps its
+    // body out of the factory's own calls.
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const arrow = () => function* (x: number) {\n  yield helper(x);\n};\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    let plain = generator.replace("function* (x", "function (x");
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "build")
+    );
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "arrow")
+    );
+    let inline = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  helper(1);\n  return function* (x: number) {\n    yield x;\n  };\n}\n";
+    assert_eq!(entry_names(inline, "helper"), ["build"]);
+}
+
+#[test]
 fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     let three_hops = "function _merge(a: any): any {\n  return a;\n}\nfunction one(a: any) {\n  return _merge(a);\n}\nfunction two(a: any) {\n  return one(a);\n}\nexport function three(a: any) {\n  return two(a);\n}\n";
     assert_eq!(entry_names(three_hops, "_merge"), ["three"]);
@@ -317,6 +347,52 @@ fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     assert!(entry_names(&four_hops, "_merge").is_empty());
     let foreign = "function _merge(a: any): any {\n  return a;\n}\nexport type { Merge } from './types';\nexport { merge } from './other';\n";
     assert!(entry_names(foreign, "_merge").is_empty());
+}
+
+#[test]
+fn a_generator_entry_gives_no_call_edge_from_its_dormant_body() -> Result<(), String> {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function* entry(x: number): Generator<number> {\n  yield helper(x);\n}\n";
+    let plain = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function entry(x: number): number {\n  return helper(x);\n}\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(plain, "helper"), ["entry"]);
+
+    let test = "import { it, expect } from 'vitest';\nimport { entry } from '../src/gen';\n\nit('calls the entry without iterating it', () => {\n  entry(1);\n  expect(true).toBe(true);\n});\n";
+    let finding = |label: &str, owner_source: &str| -> Result<Finding, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/gen.ts"), owner_source)?;
+        ts_write_file(&root.join("tests/gen.test.ts"), test)?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/gen.ts", &[(2, "  return x * 2;")])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        result
+            .findings
+            .into_iter()
+            .find(|finding| {
+                finding
+                    .probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.0.ends_with("::helper"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for `helper`"))
+    };
+
+    let dormant = finding("generator-entry-dormant", generator)?;
+    assert!(
+        !relates_through_entry(&dormant),
+        "calling a generator without advancing it runs none of its body: {:?}",
+        dormant.related_tests
+    );
+    let active = finding("plain-entry-active", plain)?;
+    assert!(
+        relates_through_entry(&active),
+        "the plain-function twin keeps its entry reach: {:?}",
+        active.related_tests
+    );
+    Ok(())
 }
 
 #[test]
