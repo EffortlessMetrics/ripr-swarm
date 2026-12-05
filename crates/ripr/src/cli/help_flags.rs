@@ -279,7 +279,7 @@ fn usage_forms(body: &str) -> Vec<String> {
             continue;
         }
         match forms.last_mut() {
-            Some(form) if !trimmed.starts_with("ripr") => {
+            Some(form) if trimmed != "ripr" && !trimmed.starts_with("ripr ") => {
                 form.push(' ');
                 form.push_str(trimmed);
             }
