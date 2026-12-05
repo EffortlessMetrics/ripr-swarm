@@ -400,6 +400,11 @@ pub(crate) enum RepairRouteRefusal {
     UnbornHead {
         check: String,
     },
+    /// The check read a patch (`--diff`) rather than Git revisions, and the
+    /// seam start needs uncommitted files committed first. Rerunning the same
+    /// `ripr check --diff` refuses the same way, so the recovery names the
+    /// Git-selected check that can print the start.
+    PatchHasNoRevisions,
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -533,6 +538,11 @@ impl RepairRouteRefusal {
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"
             ),
+            Self::PatchHasNoRevisions => "no repair start offered: this check read a patch, \
+                 not Git revisions, so it cannot vouch for the uncommitted files a repair start \
+                 needs committed; commit them, then run `ripr check` without `--diff` and use \
+                 the start it prints"
+                .to_string(),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"
