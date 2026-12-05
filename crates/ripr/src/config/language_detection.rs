@@ -286,8 +286,7 @@ pub(crate) fn is_walkable_dir(entry: &std::fs::DirEntry) -> bool {
 /// True when the workspace has a CPAN build marker or any `.pm`, `.pl` or
 /// `.t` file outside skipped directories. One walk that stops at the first
 /// hit; `detect_languages` and the Perl preview share this definition.
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(all(test, unix))]
 pub(crate) fn perl_project_detected(root: &Path) -> bool {
     let mut budget = WalkBudget::new(DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES);
     perl_project_detected_bounded(root, &mut budget)
