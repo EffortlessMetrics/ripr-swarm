@@ -1236,6 +1236,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
         ("pkg/src/f.rs", "mod f1;\nmod f2;\n#[cfg(test)]\nmod f3;\n"),
         ("src/g.rs", "mod broken {\n"),
         ("src/h.rs", "pub fn nothing() {}\n"),
+        // A `use` rename to `core` binds a sysroot name; the `extern crate`
+        // rename in `src/e.rs` only shadows one.
+        ("src/i.rs", "use crate::paths as core;\n"),
     ]
     .into_iter()
     .map(|(path, source)| (PathBuf::from(path), source.to_string()))
@@ -1253,9 +1256,25 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
         serial.unreadable,
         "fixture premise: the broken file is read"
     );
-    assert!(serial.retargeted && serial.binds_sysroot, "fixture premise");
-    assert!(!serial.gated.is_empty() && !serial.macro_scopes.is_empty());
-    assert!(!serial.gated_files.is_empty() && !serial.concat_shadowed.is_empty());
+    assert!(serial.retargeted, "fixture premise: a #[path] retargets");
+    assert!(serial.binds_sysroot, "fixture premise: a use binds core");
+    assert!(
+        serial.sysroot_shadowed,
+        "fixture premise: a crate renamed to core"
+    );
+    assert!(!serial.gated.is_empty(), "fixture premise: a gated mod");
+    assert!(
+        !serial.macro_scopes.is_empty(),
+        "fixture premise: a module macro"
+    );
+    assert!(
+        !serial.gated_files.is_empty(),
+        "fixture premise: an include! file"
+    );
+    assert!(
+        !serial.concat_shadowed.is_empty(),
+        "fixture premise: concat defined"
+    );
     // Fields from several files at once, so dropping one of these fields from
     // the merge fails here even though serial and parallel share the merge.
     // The exhaustive destructure in `merge_declaring` guards the rest.
