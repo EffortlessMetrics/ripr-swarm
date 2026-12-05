@@ -8,12 +8,14 @@
 # xtask/src/release_authority/event_commands/workflow_admission/route.rs and
 # this file is checked against it by that module's workflow tests.
 #
-# NO-PUBLICATION CANARY. Every step that receives a control or publication
-# credential is gated on RIPR_PUBLICATION_WRITERS == 'installed'. While it is
-# 'absent', a run performs admission and route verification only: no start is
-# recorded, no credential is read and nothing is published. Switching it is a
-# separate reviewed change that also needs the owner's release authorization
-# record; the policy tests refuse 'installed' until both writer commands exist.
+# NO-PUBLICATION CANARY. The start and writer steps carry a literal `if: false`
+# while the writers are absent. A literal condition is fixed when the workflow
+# is parsed: no earlier step, environment file or job output can change it. A
+# run therefore performs admission and route verification only: no start is
+# recorded, no credential is read and nothing is published. Removing the
+# literal is a separate reviewed change that also needs the owner's release
+# authorization record; the policy tests refuse it until both writer commands
+# exist, and refuse any secret reference outside those steps' own env.
 #
 # The authorization packet binds this file's blob at the workflow commit, so a
 # change here needs a fresh authorization; nothing outside this file (no
@@ -106,7 +108,6 @@ jobs:
       actions: read
       issues: read
     env:
-      RIPR_PUBLICATION_WRITERS: absent
       RIPR_RELEASE_ENVIRONMENT: github-prerelease-publish
       SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
     steps:
@@ -156,7 +157,7 @@ jobs:
             "$out/publication-route-receipt.json" >/dev/null
 
       - name: Record the publication start
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
         run: |
@@ -165,7 +166,7 @@ jobs:
           cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
 
       - name: Publish the GitHub prerelease
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
           RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}
@@ -174,9 +175,6 @@ jobs:
           mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
           cargo xtask release-authority publish-github "${args[@]}" --out "$RUNNER_TEMP/release-publication"
 
-      - name: Report the no-publication canary
-        if: env.RIPR_PUBLICATION_WRITERS != 'installed'
-        run: echo "No-publication canary - admission repeated; no start recorded, no credential read, nothing published."
 
   github-release:
     needs: eligibility
@@ -191,7 +189,6 @@ jobs:
       actions: read
       issues: read
     env:
-      RIPR_PUBLICATION_WRITERS: absent
       RIPR_RELEASE_ENVIRONMENT: github-release-publish
       SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
     steps:
@@ -241,7 +238,7 @@ jobs:
             "$out/publication-route-receipt.json" >/dev/null
 
       - name: Record the publication start
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
         run: |
@@ -250,7 +247,7 @@ jobs:
           cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
 
       - name: Publish the GitHub release
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
           RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}
@@ -259,9 +256,6 @@ jobs:
           mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
           cargo xtask release-authority publish-github "${args[@]}" --out "$RUNNER_TEMP/release-publication"
 
-      - name: Report the no-publication canary
-        if: env.RIPR_PUBLICATION_WRITERS != 'installed'
-        run: echo "No-publication canary - admission repeated; no start recorded, no credential read, nothing published."
 
   crates-io:
     needs: eligibility
@@ -276,7 +270,6 @@ jobs:
       actions: read
       issues: read
     env:
-      RIPR_PUBLICATION_WRITERS: absent
       RIPR_RELEASE_ENVIRONMENT: crates-io-publish
       SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
     steps:
@@ -326,7 +319,7 @@ jobs:
             "$out/publication-route-receipt.json" >/dev/null
 
       - name: Record the publication start
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
         run: |
@@ -335,7 +328,7 @@ jobs:
           cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
 
       - name: Publish the crates
-        if: env.RIPR_PUBLICATION_WRITERS == 'installed'
+        if: false
         env:
           GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -344,6 +337,3 @@ jobs:
           mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
           cargo xtask release-authority publish-crates-io "${args[@]}" --out "$RUNNER_TEMP/release-publication"
 
-      - name: Report the no-publication canary
-        if: env.RIPR_PUBLICATION_WRITERS != 'installed'
-        run: echo "No-publication canary - admission repeated; no start recorded, no credential read, nothing published."

@@ -1,6 +1,11 @@
 //! Binds `.github/workflows/release-publication.yml` (ripr#1646) to the
 //! reviewed route table in `for_packet`, and keeps it a no-publication canary
 //! until both channel writer commands exist.
+//!
+//! The contract is positional rather than a list of banned spellings: every
+//! mention of the `secrets` context anywhere in the document must be a plain
+//! `${{ secrets.NAME }}` step env value on a start or writer step, and those
+//! steps are gated by a literal condition that runtime state cannot change.
 
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -9,27 +14,28 @@ use super::*;
 use crate::release_authority::release_authorization_packet::tests::Kind;
 
 const WORKFLOW: &str = ".github/workflows/release-publication.yml";
-const GATE: &str = "env.RIPR_PUBLICATION_WRITERS == 'installed'";
-const CANARY: &str = "env.RIPR_PUBLICATION_WRITERS != 'installed'";
 const GROUP: &str = "release-publication-${{ needs.eligibility.outputs.concurrency_key }}";
 const ADMISSION: [&str; 2] = [
     "release-authority bootstrap-workflow",
     "release-authority verify-publication-route",
 ];
 const START: &str = "release-authority record-publication-start";
-/// Text the controller must never reach: the retired legacy uploader and
-/// generic publish tools bypass the typed transactions.
-const FORBIDDEN: [&str; 8] = [
-    // A step could rewrite the env gate for later steps, or put a tool first
-    // on PATH, while the job still declares `absent`.
-    "GITHUB_ENV",
-    "GITHUB_PATH",
+const WRITER_PREFIX: &str = "release-authority publish-";
+const CONTROL: &str = "RIPR_RELEASE_CONTROL_TOKEN";
+/// Text the controller must never contain: the retired legacy uploader,
+/// generic publish tools, and environment-file or indirect-expansion writes.
+/// The literal gate does not depend on this list; it narrows what an
+/// admission step can do to a later credentialed step.
+const FORBIDDEN: [&str; 9] = [
     "release-upload-assets",
     "gh release",
     "cargo publish",
     "--clobber",
     "npx",
     "pull_request_target",
+    "GITHUB_ENV",
+    "GITHUB_PATH",
+    "${!",
 ];
 
 fn read_workflow() -> Result<String, String> {
@@ -65,52 +71,121 @@ fn keys(value: &Yaml) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// The secrets a step's environment names. Any reference other than the plain
-/// `${{ secrets.NAME }}` value (index syntax, `toJSON(secrets)`, a secret
-/// outside `env`) is refused so the credential inventory cannot be bypassed.
-fn secret_names(step: &Yaml) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
-    for (key, value) in step.as_hash().into_iter().flatten() {
-        let in_env = key.as_str() == Some("env");
-        if !in_env {
-            if mentions_secret(value) {
-                return Err("a secret may appear only as a step env value".into());
+fn segment(key: &Yaml) -> String {
+    match key {
+        Yaml::String(text) => text.clone(),
+        Yaml::Integer(number) => number.to_string(),
+        Yaml::Boolean(flag) => flag.to_string(),
+        _ => "?".to_string(),
+    }
+}
+
+/// One mention of the `secrets` context, located by its document path.
+struct SecretUse {
+    path: Vec<String>,
+    value: String,
+}
+
+/// Walks every key and value of the document. Any string containing
+/// `secrets` counts, whatever expression surrounds it.
+fn secret_uses(value: &Yaml, path: &mut Vec<String>, found: &mut Vec<SecretUse>) {
+    match value {
+        Yaml::String(text) if text.contains("secrets") => found.push(SecretUse {
+            path: path.clone(),
+            value: text.clone(),
+        }),
+        Yaml::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(index.to_string());
+                secret_uses(item, path, found);
+                path.pop();
             }
-            continue;
         }
-        for (_, value) in value.as_hash().into_iter().flatten() {
-            let Some(text) = value.as_str() else {
-                continue;
-            };
-            if !text.contains("secrets") {
-                continue;
+        Yaml::Hash(hash) => {
+            for (key, item) in hash {
+                let name = segment(key);
+                path.push(name.clone());
+                if name.contains("secrets") {
+                    found.push(SecretUse {
+                        path: path.clone(),
+                        value: name,
+                    });
+                }
+                secret_uses(item, path, found);
+                path.pop();
             }
-            let name = text
+        }
+        _ => {}
+    }
+}
+
+/// A credentialed step env value: `(job, step index, env key, secret name)`.
+type Grant = (String, usize, String, String);
+
+/// Admits a secret only as `jobs.<job>.steps[i].env.<KEY>: ${{ secrets.NAME }}`.
+fn secret_grants(doc: &Yaml) -> Result<Vec<Grant>, String> {
+    let mut found = Vec::new();
+    secret_uses(doc, &mut Vec::new(), &mut found);
+    found
+        .into_iter()
+        .map(|found| {
+            let refuse = || {
+                format!(
+                    "secret reference `{}` at {} is not a plain step env value",
+                    found.value,
+                    found.path.join(".")
+                )
+            };
+            let [jobs, job, steps, index, env, key] = found.path.as_slice() else {
+                return Err(refuse());
+            };
+            let name = found
+                .value
                 .strip_prefix("${{ secrets.")
                 .and_then(|rest| rest.strip_suffix(" }}"))
                 .filter(|name| {
-                    name.chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-                })
-                .ok_or_else(|| {
-                    format!("secret reference `{text}` is not a plain secrets.NAME value")
-                })?;
-            names.push(name.to_string());
-        }
-    }
-    Ok(names)
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                });
+            match (
+                jobs.as_str(),
+                steps.as_str(),
+                env.as_str(),
+                index.parse(),
+                name,
+            ) {
+                ("jobs", "steps", "env", Ok(index), Some(name)) => {
+                    Ok((job.clone(), index, key.clone(), name.to_string()))
+                }
+                _ => Err(refuse()),
+            }
+        })
+        .collect()
 }
 
-fn mentions_secret(value: &Yaml) -> bool {
-    match value {
-        // Any form of the secrets context: `secrets.X`, `secrets['X']`, `toJSON(secrets)`.
-        Yaml::String(text) => text.contains("secrets"),
-        Yaml::Array(items) => items.iter().any(mentions_secret),
-        Yaml::Hash(hash) => hash
-            .iter()
-            .any(|(key, value)| mentions_secret(key) || mentions_secret(value)),
-        _ => false,
+fn check_permissions(doc: &Yaml) -> Result<(), String> {
+    let mut scopes = vec![("workflow".to_string(), &doc["permissions"])];
+    for (name, job) in doc["jobs"].as_hash().into_iter().flatten() {
+        if !job["permissions"].is_badvalue() {
+            scopes.push((format!("job {}", segment(name)), &job["permissions"]));
+        }
     }
+    for (scope, permissions) in scopes {
+        let mapping = permissions
+            .as_hash()
+            .ok_or_else(|| format!("{scope} permissions must be a read-only mapping"))?;
+        for (key, value) in mapping {
+            if value.as_str() != Some("read") {
+                return Err(format!(
+                    "{scope} grants {} {value:?}; the controller's GitHub token is read-only",
+                    segment(key)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn step_position(steps: &[Yaml], needle: &str) -> Option<usize> {
@@ -119,40 +194,31 @@ fn step_position(steps: &[Yaml], needle: &str) -> Option<usize> {
         .position(|step| step["run"].as_str().is_some_and(|run| run.contains(needle)))
 }
 
-fn check_permissions(doc: &Yaml) -> Result<(), String> {
-    let mut scopes = vec![("workflow".to_string(), &doc["permissions"])];
-    for (name, job) in doc["jobs"].as_hash().into_iter().flatten() {
-        scopes.push((
-            format!("job {}", name.as_str().unwrap_or("?")),
-            &job["permissions"],
-        ));
+/// Whether the credentialed steps are gated off. Only the literal `false`
+/// is a gate: it is fixed at parse time, unlike any expression over `env`,
+/// step outputs or job outputs. No condition at all means switched on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Off,
+    On,
+}
+
+fn gate_of(step: &Yaml) -> Result<Gate, String> {
+    match &step["if"] {
+        Yaml::Boolean(false) => Ok(Gate::Off),
+        Yaml::BadValue => Ok(Gate::On),
+        other => Err(format!(
+            "a credentialed step's condition must be the literal `false` or absent, found {other:?}"
+        )),
     }
-    for (scope, permissions) in scopes {
-        if permissions.is_badvalue() && scope != "workflow" {
-            continue;
-        }
-        if permissions.as_hash().is_none() {
-            return Err(format!("{scope} permissions must be a read-only mapping"));
-        }
-        for (key, value) in permissions.as_hash().into_iter().flatten() {
-            if value.as_str() != Some("read") {
-                return Err(format!(
-                    "{scope} grants {} {:?}; the controller's GitHub token is read-only",
-                    key.as_str().unwrap_or("?"),
-                    value
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn check_writer_job(
     name: &str,
     job: &Yaml,
     route: PublicationRoute,
-    usage: &str,
-) -> Result<(), String> {
+    grants: &[Grant],
+) -> Result<Vec<Gate>, String> {
     let environment = route.environment();
     let expected_if = format!("needs.eligibility.outputs.environment == '{environment}'");
     if job["if"].as_str() != Some(expected_if.as_str()) {
@@ -169,34 +235,10 @@ fn check_writer_job(
             "{name} must hold `{GROUP}` with cancellation disabled"
         ));
     }
-    let env = &job["env"];
-    if env["RIPR_RELEASE_ENVIRONMENT"].as_str() != Some(environment) {
+    if job["env"]["RIPR_RELEASE_ENVIRONMENT"].as_str() != Some(environment) {
         return Err(format!(
             "{name} must name RIPR_RELEASE_ENVIRONMENT {environment}"
         ));
-    }
-    if mentions_secret(env) {
-        return Err(format!("{name} exposes a secret at job scope"));
-    }
-    match text(&env["RIPR_PUBLICATION_WRITERS"], "RIPR_PUBLICATION_WRITERS")? {
-        "absent" => {}
-        "installed" => {
-            for verb in [
-                "release-authority publish-github",
-                "release-authority publish-crates-io",
-            ] {
-                if !usage.contains(verb) {
-                    return Err(format!(
-                        "{name} installs the writers but `{verb}` does not exist; the workflow must stay a no-publication canary"
-                    ));
-                }
-            }
-        }
-        other => {
-            return Err(format!(
-                "{name} has unknown RIPR_PUBLICATION_WRITERS {other}"
-            ));
-        }
     }
 
     let steps = job["steps"]
@@ -213,50 +255,46 @@ fn check_writer_job(
         }
         previous = position;
     }
-    let canary = steps
-        .iter()
-        .filter(|step| step["if"].as_str() == Some(CANARY))
-        .count();
-    if canary != 1 {
-        return Err(format!("{name} must report the canary exactly once"));
-    }
-    let mut publication_credentials = Vec::new();
-    for (index, step) in steps.iter().enumerate() {
-        let run = step["run"].as_str().unwrap_or_default();
-        let credentialed = mentions_secret(step);
-        let writes = run.contains(START) || run.contains("release-authority publish-");
-        if (credentialed || writes) && step["if"].as_str() != Some(GATE) {
-            return Err(format!("{name} step {index} needs `if: {GATE}`"));
-        }
-        if credentialed && index <= build {
-            return Err(format!(
-                "{name} passes a secret before the controller is built"
-            ));
-        }
-        if step["env"]["RIPR_PUBLICATION_WRITERS"].as_str().is_some() {
-            return Err(format!("{name} step {index} overrides the writer gate"));
-        }
-        for secret in secret_names(step)? {
-            if secret != "RIPR_RELEASE_CONTROL_TOKEN" {
-                publication_credentials.push((index, secret));
-            }
-        }
-    }
+    let start = step_position(steps, START).unwrap_or(usize::MAX);
     let writer = step_position(steps, writer_verb(route)).unwrap_or(usize::MAX);
-    let expected = vec![(writer, route.credential().to_string())];
-    if publication_credentials != expected {
+    let mut expected = vec![
+        (start, "GH_TOKEN".to_string(), CONTROL.to_string()),
+        (writer, "GH_TOKEN".to_string(), CONTROL.to_string()),
+        (
+            writer,
+            route.credential().to_string(),
+            route.credential().to_string(),
+        ),
+    ];
+    expected.sort();
+    let mut actual = grants
+        .iter()
+        .filter(|(job, ..)| job == name)
+        .map(|(_, index, key, secret)| (*index, key.clone(), secret.clone()))
+        .collect::<Vec<_>>();
+    actual.sort();
+    if actual != expected {
         return Err(format!(
-            "{name} must give only its writer step the {} credential, found {publication_credentials:?}",
+            "{name} must give the start step only the control token and its writer step only the control token and {}; found {actual:?}",
             route.credential()
         ));
     }
-    let writer_env = &steps[writer]["env"];
-    let credential = route.credential();
-    if writer_env[credential].as_str() != Some(format!("${{{{ secrets.{credential} }}}}").as_str())
-    {
-        return Err(format!("{name} must pass {credential} under its own name"));
+    let mut gates = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let run = step["run"].as_str().unwrap_or_default();
+        let credentialed = index == start || index == writer;
+        if (run.contains(START) || run.contains(WRITER_PREFIX)) && !credentialed {
+            return Err(format!(
+                "{name} step {index} starts or writes a second time"
+            ));
+        }
+        if credentialed {
+            gates.push(gate_of(step).map_err(|error| format!("{name} step {index}: {error}"))?);
+        } else if !step["if"].is_badvalue() {
+            return Err(format!("{name} step {index} must run unconditionally"));
+        }
     }
-    Ok(())
+    Ok(gates)
 }
 
 /// The whole contract; tests run it on the real file and on mutated copies.
@@ -274,14 +312,16 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
         return Err("dispatch with only release_authorization may start the controller".into());
     }
     check_permissions(doc)?;
+    let grants = secret_grants(doc)?;
     let routes = reviewed_routes()?;
     let jobs = doc["jobs"].as_hash().ok_or("no jobs")?;
     let mut covered = Vec::new();
+    let mut gates = Vec::new();
     for (name, job) in jobs {
-        let name = name.as_str().unwrap_or("?");
+        let name = segment(name);
         if name == "eligibility" {
-            if !job["environment"].is_badvalue() || mentions_secret(job) {
-                return Err("eligibility must hold no environment or secret".into());
+            if !job["environment"].is_badvalue() {
+                return Err("eligibility must hold no environment".into());
             }
             let route_step = job["steps"]
                 .as_vec()
@@ -308,8 +348,16 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
             .iter()
             .find(|route| route.environment() == environment)
             .ok_or_else(|| format!("{name} uses unreviewed environment {environment}"))?;
-        check_writer_job(name, job, *route, usage)?;
+        gates.extend(check_writer_job(&name, job, *route, &grants)?);
         covered.push(environment);
+    }
+    // Every grant was matched against a writer job's expected set above; a
+    // grant in the eligibility job or an unknown job is refused here.
+    if let Some((job, ..)) = grants
+        .iter()
+        .find(|(job, ..)| job == "eligibility" || !covered_job(jobs, job))
+    {
+        return Err(format!("job {job} may not hold a secret"));
     }
     covered.sort_unstable();
     let mut expected = routes
@@ -322,18 +370,38 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
             "writer jobs {covered:?} must equal the reviewed routes {expected:?}"
         ));
     }
+    if gates.iter().all(|gate| *gate == Gate::Off) {
+        return Ok(());
+    }
+    if gates.contains(&Gate::Off) {
+        return Err("either every start and writer step is gated off or none is".into());
+    }
+    for verb in [
+        "release-authority publish-github",
+        "release-authority publish-crates-io",
+    ] {
+        if !usage.contains(verb) {
+            return Err(format!(
+                "the writers are switched on but `{verb}` does not exist; the workflow must stay a no-publication canary"
+            ));
+        }
+    }
     Ok(())
+}
+
+fn covered_job(jobs: &yaml_rust2::yaml::Hash, name: &str) -> bool {
+    jobs.iter()
+        .any(|(key, job)| segment(key) == name && !job["environment"].is_badvalue())
 }
 
 /// Moves the first writer job's controller build after its credentialed steps.
 fn build_late(workflow: &str) -> String {
     let build = "      # Build before any credential reaches a step.\n      - name: Build the release controller\n        run: cargo build --locked -p xtask\n\n";
-    let canary = "      - name: Report the no-publication canary\n";
+    let next = "\n  github-release:\n";
     workflow.replacen(build, "", 1).replacen(
-        canary,
+        next,
         &format!(
-            "{}{canary}",
-            build.trim_start_matches("      # Build before any credential reaches a step.\n")
+            "\n      - name: Build the release controller\n        run: cargo build --locked -p xtask\n{next}"
         ),
         1,
     )
@@ -343,9 +411,9 @@ fn build_late(workflow: &str) -> String {
 fn publication_workflow_follows_the_reviewed_routes_as_a_canary() -> Result<(), String> {
     let workflow = read_workflow()?;
     check(&workflow, crate::release_authority::USAGE)?;
-    // Both writers absent today: the canary must hold on the real usage.
-    if workflow.contains("RIPR_PUBLICATION_WRITERS: installed") {
-        return Err("writers are installed; retire this canary assertion with that change".into());
+    // Writers absent today: every start and writer step must be gated off.
+    if workflow.matches("        if: false\n").count() != 6 {
+        return Err("all six start and writer steps must carry `if: false`".into());
     }
     Ok(())
 }
@@ -356,35 +424,127 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
     let usage = crate::release_authority::USAGE;
     let writers =
         format!("{usage}\nrelease-authority publish-github\nrelease-authority publish-crates-io");
-    let installed = workflow.replace(
-        "RIPR_PUBLICATION_WRITERS: absent",
-        "RIPR_PUBLICATION_WRITERS: installed",
-    );
-    // Positive twin: installing is admissible once both commands exist.
-    check(&installed, &writers)?;
-    let cases: Vec<(&str, String, &str)> = vec![
-        ("installed without writers", installed, usage),
+    let enabled = workflow.replace("        if: false\n", "");
+    // Positive twin: switching on is admissible once both commands exist.
+    check(&enabled, &writers)?;
+    let control = "          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n";
+    let reverify = "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ github.token }}";
+    let crates_job = "    environment: crates-io-publish\n";
+    let cases: Vec<(&str, String)> = vec![
+        ("writers on without commands", enabled),
+        (
+            "one gate removed",
+            workflow.replacen("        if: false\n", "", 1),
+        ),
+        (
+            "runtime-mutable gate",
+            workflow.replacen(
+                "        if: false\n",
+                "        if: env.RIPR_PUBLICATION_WRITERS == 'installed'\n",
+                1,
+            ),
+        ),
+        (
+            "environment file write",
+            workflow.replacen(
+                "run: cargo build --locked -p xtask\n",
+                "run: echo X=1 >> \"$GITHUB_ENV\"\n",
+                1,
+            ),
+        ),
+        (
+            "indirect expansion",
+            workflow.replacen(
+                "run: cargo build --locked -p xtask\n",
+                "run: n=GITHUB_E; n=${n}NV; echo X=1 >> \"${!n}\"\n",
+                1,
+            ),
+        ),
         (
             "cross-channel credential",
             workflow.replace(
                 "CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}",
                 "CARGO_REGISTRY_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}",
             ),
-            usage,
         ),
         (
-            "ungated start",
+            "bracket secret on an admission step",
             workflow.replacen(
-                "      - name: Record the publication start\n        if: env.RIPR_PUBLICATION_WRITERS == 'installed'\n",
-                "      - name: Record the publication start\n",
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "${{ secrets['RIPR_RELEASE_CONTROL_TOKEN'] }}",
+                ),
                 1,
             ),
-            usage,
+        ),
+        (
+            "control token on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}"),
+                1,
+            ),
+        ),
+        (
+            "whole secrets context",
+            workflow.replacen(
+                control,
+                &format!("{control}          ALL: ${{{{ toJSON(secrets) }}}}\n"),
+                1,
+            ),
+        ),
+        (
+            "workflow-level secret env",
+            workflow.replacen(
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\n\nenv:\n  LEAK: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
+                1,
+            ),
+        ),
+        (
+            "service container secret",
+            workflow.replacen(
+                crates_job,
+                &format!("{crates_job}    services:\n      sidecar:\n        image: alpine\n        env:\n          LEAK: ${{{{ secrets.CARGO_REGISTRY_TOKEN }}}}\n"),
+                1,
+            ),
+        ),
+        (
+            "container credentials",
+            workflow.replacen(
+                crates_job,
+                &format!("{crates_job}    container:\n      image: alpine\n      credentials:\n        username: x\n        password: ${{{{ secrets.CARGO_REGISTRY_TOKEN }}}}\n"),
+                1,
+            ),
+        ),
+        (
+            "job output secret",
+            workflow.replacen(
+                crates_job,
+                &format!("{crates_job}    outputs:\n      leak: ${{{{ secrets.CARGO_REGISTRY_TOKEN }}}}\n"),
+                1,
+            ),
+        ),
+        (
+            "eligibility secret",
+            workflow.replacen(
+                "      - name: Capture the authorized workflow inputs\n        env:\n          GH_TOKEN: ${{ github.token }}",
+                "      - name: Capture the authorized workflow inputs\n        env:\n          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}",
+                1,
+            ),
+        ),
+        (
+            "conditional admission step",
+            workflow.replacen(
+                "      - name: Re-verify the publication route in this job\n",
+                "      - name: Re-verify the publication route in this job\n        if: github.run_attempt == '1'\n",
+                1,
+            ),
         ),
         (
             "cancellable writer",
             workflow.replacen("cancel-in-progress: false", "cancel-in-progress: true", 1),
-            usage,
         ),
         (
             "legacy uploader",
@@ -393,37 +553,18 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
                 "run: cargo xtask release-upload-assets",
                 1,
             ),
-            usage,
         ),
         (
             "write permission",
-            workflow.replacen("permissions:\n  contents: read", "permissions:\n  contents: write", 1),
-            usage,
-        ),
-        (
-            "unreviewed environment",
             workflow.replacen(
-                "environment: crates-io-publish\n",
-                "environment: npm-publish\n",
+                "permissions:\n  contents: read",
+                "permissions:\n  contents: write",
                 1,
             ),
-            usage,
         ),
-        (
-            "unguarded route selector",
-            workflow.replacen("crates-io-publish) ;;", "*) ;;", 1),
-            usage,
-        ),
-        (
-            "tag trigger",
-            workflow.replacen("on:\n  workflow_dispatch:", "on:\n  push:\n    tags: ['v*']\n  workflow_dispatch:", 1),
-            usage,
-        ),
-        ("build after credentials", build_late(&workflow), usage),
         (
             "write-all permission string",
             workflow.replacen("permissions:\n  contents: read", "permissions: write-all", 1),
-            usage,
         ),
         (
             "job write-all permission string",
@@ -432,46 +573,26 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
                 "    permissions: write-all\n    env:",
                 1,
             ),
-            usage,
         ),
         (
-            "bracket secret on an ungated step",
+            "unreviewed environment",
+            workflow.replacen(crates_job, "    environment: npm-publish\n", 1),
+        ),
+        (
+            "unguarded route selector",
+            workflow.replacen("crates-io-publish) ;;", "*) ;;", 1),
+        ),
+        (
+            "tag trigger",
             workflow.replacen(
-                "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ github.token }}",
-                "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ secrets['RIPR_RELEASE_CONTROL_TOKEN'] }}",
+                "on:\n  workflow_dispatch:",
+                "on:\n  push:\n    tags: ['v*']\n  workflow_dispatch:",
                 1,
             ),
-            usage,
         ),
-        (
-            "whole secrets context",
-            workflow.replacen(
-                "          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}",
-                "          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}",
-                1,
-            ),
-            usage,
-        ),
-        (
-            "gate flipped through GITHUB_ENV",
-            workflow.replacen(
-                "run: cargo build --locked -p xtask\n\n      - name: Capture",
-                "run: |\n          cargo build --locked -p xtask\n          echo RIPR_PUBLICATION_WRITERS=installed >> \"$GITHUB_ENV\"\n\n      - name: Capture",
-                2,
-            ),
-            usage,
-        ),
-        (
-            "step-level gate override",
-            workflow.replacen(
-                "        env:\n          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n        run: |",
-                "        env:\n          RIPR_PUBLICATION_WRITERS: installed\n          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n        run: |",
-                1,
-            ),
-            usage,
-        ),
+        ("build after credentials", build_late(&workflow)),
     ];
-    for (label, mutated, usage) in cases {
+    for (label, mutated) in cases {
         if mutated == workflow {
             return Err(format!("mutation `{label}` did not change the workflow"));
         }

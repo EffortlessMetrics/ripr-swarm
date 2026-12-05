@@ -165,16 +165,21 @@ its blob, so any edit to it needs a fresh authorization.
    start command. A writer exits 0 only on a complete publication; the GitHub
    writer's receipt is `<out>/github-publication-receipt.json`.
 
-The workflow is a **no-publication canary** while `RIPR_PUBLICATION_WRITERS` is
-`absent` in the writer jobs. Every step that receives a credential or starts
-execution is gated on `installed`; a canary run repeats admission and stops
-without recording a start, reading a credential or publishing. Switching to
-`installed` is a separate reviewed change. The route module's workflow tests
-check this file against `for_packet` (environments, credentials, job
-conditions, concurrency, gating, step order and read-only token permissions),
-refuse `installed` until both writer commands exist in `release-authority`, and
-refuse the legacy `release-upload-assets` uploader, `gh release`, `cargo
-publish`, `--clobber` and a tag trigger.
+The workflow is a **no-publication canary**: the start and writer steps carry a
+literal `if: false`. A literal condition is fixed when GitHub parses the file,
+so no earlier step, environment file or job output can switch it. A canary run
+repeats admission and stops without recording a start, reading a credential or
+publishing. Removing the literals is a separate reviewed change. The route
+module's workflow tests check this file against `for_packet` (environments,
+credentials, job conditions, concurrency, step order and read-only token
+permissions). They walk the whole document and refuse any reference to the
+`secrets` context except a plain `${{ secrets.NAME }}` env value on a start or
+writer step: the control token on both, and the route's own credential on the
+writer only. Every other step must run unconditionally. Every start and writer
+step is gated, or none is, and none may be ungated until both writer commands
+exist in `release-authority`. The tests also refuse environment-file and
+indirect-expansion writes, the legacy `release-upload-assets` uploader,
+`gh release`, `cargo publish`, `--clobber` and a tag trigger.
 
 This change configures no environment, secret or ruleset. Those settings,
 GitHub's native concurrency behavior and a real reserved-event run remain
@@ -193,8 +198,8 @@ cutover:
 - keep the public `attest` job's subjects available to the retained-origin
   catalog instead of an upload job: the GitHub writer publishes the exact
   captured bytes named by the authorization, never `dist/*`;
-- carry `release-publication.yml` with the writers still `absent`, then switch
-  them in a separate reviewed change once the writers have landed and the
+- carry `release-publication.yml` with the writer steps still gated off, then
+  switch them on in a separate reviewed change once the writers have landed and the
   environments and secrets exist;
 - check that no public workflow names `release-upload-assets`,
   `gh release upload` or `--clobber` before the first real publication.
