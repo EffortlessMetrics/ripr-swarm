@@ -297,6 +297,8 @@ pub(super) struct Backend {
     refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -349,6 +351,7 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
+const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -357,8 +360,16 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
-    /// Whether the client currently holds the registration.
-    registered: bool,
+    /// Only acknowledged registrations have an ID to release on a root change.
+    ordinary_registered: bool,
+    /// The ordinary registration is attempted once per root, as before the
+    /// stack watch: a rejecting or silent client must not cost every analysis
+    /// attempt another bounded registration round trip.
+    ordinary_attempted: bool,
+    stack_registered: bool,
+    /// An inconclusive probe is retried on the next ordinary analysis attempt.
+    primary_reftable: Option<bool>,
+    checkout: Option<super::reftable_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -441,6 +452,8 @@ impl Backend {
             refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
+            #[cfg(test)]
+            last_requested_config: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -546,9 +559,6 @@ impl Backend {
                 return;
             }
         }
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
         // Debounce interactive triggers (did_open/did_save/did_close) so
         // rapid saves collapse into one analysis run. Explicit refresh,
         // config reload, and watched-input bypass the debounce (#1908).
@@ -593,10 +603,27 @@ impl Backend {
                 }
             }
         }
+        // Read the session configuration only now, after every await above
+        // (the pending-marker publication, the root-authority transition and
+        // the interactive debounce). A `workspace/configuration` answer that
+        // commits during the debounce schedules its own `config_reload`
+        // refresh; a config sampled before the sleep would then reach the
+        // scheduler as a newer request carrying the superseded settings and
+        // replace that refresh, publishing e.g. the `actionable` profile while
+        // status reports the pulled `full` one (#16982). No await separates
+        // this read from `refresh_scheduler.request`, so the submitted request
+        // carries the configuration current at submission.
+        let Some(config) = self.analysis_config() else {
+            return;
+        };
         let workspace_revision = self.workspace_revision();
         #[cfg(test)]
         self.last_requested_workspace_revision
             .store(workspace_revision, Ordering::Release);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_config.lock() {
+            *last = Some(config.clone());
+        }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
         let decision = self.refresh_scheduler.request(
             root,
@@ -703,6 +730,9 @@ impl Backend {
         if !self.refresh_request_is_current(request) {
             return RefreshAttemptOutcome::NotStarted;
         }
+        // An ordinary analysis attempt can recover an inconclusive startup probe.
+        // Synchronize before analysis so a subsequent checkout is observable.
+        self.sync_diagnostics_input_watch().await;
         let enabled_languages = request.config.repo_config().languages().enabled().to_vec();
         let started = Instant::now();
         self.log_refresh_started(request).await;
@@ -1889,6 +1919,14 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
+        self.last_requested_config
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
         self.last_requested_workspace_revision
             .load(Ordering::Acquire)
@@ -1929,58 +1967,95 @@ impl Backend {
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         let root = self.effective_root();
-        if !watch.armed || watch.synced_root == root {
+        if !watch.armed {
             return;
         }
-        if watch.registered {
-            watch.registered = false;
-            let unregistration = Unregistration {
-                id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
-                method: "workspace/didChangeWatchedFiles".to_string(),
-            };
-            if let Err(error) = self
-                .bounded_client_request(self.client.unregister_capability(vec![unregistration]))
-                .await
+        if watch.synced_root != root {
+            let removals = [
+                (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
+                (watch.stack_registered, REFTABLE_WATCH_ID),
+            ]
+            .into_iter()
+            .filter(|(registered, _)| *registered)
+            .map(|(_, id)| Unregistration {
+                id: id.to_owned(),
+                method: "workspace/didChangeWatchedFiles".to_owned(),
+            })
+            .collect::<Vec<_>>();
+            if !removals.is_empty()
+                && let Err(error) = self
+                    .bounded_client_request(self.client.unregister_capability(removals))
+                    .await
             {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!(
-                            "ripr could not release previous-root diagnostics watchers: {error}"
-                        ),
-                    )
-                    .await;
-            }
-        }
-        watch.synced_root = root.clone();
-        let Some(root) = root else {
-            return;
-        };
-        let relative_pattern_support = self
-            .watched_files_relative_pattern_support
-            .load(Ordering::SeqCst);
-        let mut watchers = match diagnostics_input_watchers(&root, relative_pattern_support) {
-            Ok(watchers) => watchers,
-            Err(reason) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!(
-                            "ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"
-                        ),
+                        format!("ripr could not release the previous diagnostics watcher registration: {error}"),
                     )
                     .await;
                 return;
             }
-        };
+            watch.ordinary_registered = false;
+            watch.ordinary_attempted = false;
+            watch.stack_registered = false;
+            watch.primary_reftable = None;
+            watch.checkout = None;
+            watch.synced_root = root.clone();
+        }
+        let Some(root) = root else { return };
+        let relative = self
+            .watched_files_relative_pattern_support
+            .load(Ordering::SeqCst);
+        if !watch.ordinary_attempted {
+            watch.ordinary_attempted = true;
+            let watchers = match Self::root_input_watchers(&root, relative) {
+                Ok(watchers) => watchers,
+                Err(reason) => {
+                    self.client
+                        .log_message(
+                            MessageType::INFO,
+                            format!("ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"),
+                        )
+                        .await;
+                    return;
+                }
+            };
+            watch.ordinary_registered = self
+                .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
+                .await;
+        }
+        if watch.stack_registered || watch.primary_reftable == Some(false) {
+            return;
+        }
+        let config = self.analysis_config().unwrap_or_default();
+        if watch.primary_reftable.is_none() {
+            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        }
+        if watch.primary_reftable == Some(true)
+            && let Ok(watchers) =
+                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
+        {
+            let checkout = super::reftable_watch::checkout(root, config).await;
+            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
+                watch.stack_registered = true;
+                watch.checkout = checkout;
+            }
+        }
+    }
+
+    fn root_input_watchers(
+        root: &Path,
+        relative_pattern_support: bool,
+    ) -> Result<Vec<LSPAny>, String> {
+        let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
         let root_uri = relative_pattern_support
-            .then(|| file_uri_for_path(&root).ok())
+            .then(|| file_uri_for_path(root).ok())
             .flatten();
         if root_uri.is_some() || !relative_pattern_support {
-            let absolute = crate::output::path::path_display_lossy(&root);
+            let absolute = crate::output::path::path_display_lossy(root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
@@ -1991,8 +2066,12 @@ impl Backend {
                 absolute.trim_end_matches('/'),
             ));
         }
+        Ok(watchers)
+    }
+
+    async fn register_input_watch(&self, id: &str, watchers: Vec<LSPAny>) -> bool {
         let registration = Registration {
-            id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
+            id: id.to_owned(),
             method: "workspace/didChangeWatchedFiles".to_string(),
             register_options: Some(serde_json::json!({ "watchers": watchers })),
         };
@@ -2000,16 +2079,40 @@ impl Backend {
             .bounded_client_request(self.client.register_capability(vec![registration]))
             .await
         {
-            Ok(()) => watch.registered = true,
+            Ok(()) => true,
             Err(error) => {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!("ripr root input watching unavailable: {error}"),
+                        format!("ripr root input watching unavailable: {id}: {error}"),
                     )
                     .await;
+                false
             }
         }
+    }
+
+    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+        let Some(root) = self.effective_root() else {
+            return false;
+        };
+        if !events.iter().any(|event| {
+            path_from_file_uri(&event.uri).is_some_and(|path| {
+                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
+            })
+        }) {
+            return false;
+        }
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
+            return false;
+        }
+        let next =
+            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+        // An unreadable identity cannot establish that the checkout stayed put.
+        let changed = next.is_none() || next != watch.checkout;
+        watch.checkout = next;
+        changed
     }
 
     fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
@@ -5599,10 +5702,18 @@ fn diagnostics_input_watchers(
     root: &Path,
     relative_pattern_support: bool,
 ) -> Result<Vec<LSPAny>, String> {
-    // Python presence shares the existing root-transition registration, not
-    // the unanchored source-directory patterns. Its events still classify as
-    // PythonSourcePresence and reload config through the canonical detector.
-    let patterns = DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]);
+    anchored_input_watchers(
+        root,
+        relative_pattern_support,
+        DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]),
+    )
+}
+
+fn anchored_input_watchers<'a>(
+    root: &Path,
+    relative_pattern_support: bool,
+    patterns: impl Iterator<Item = &'a str>,
+) -> Result<Vec<LSPAny>, String> {
     if relative_pattern_support {
         let base = file_uri_for_path(root)?;
         return Ok(patterns
@@ -5631,6 +5742,8 @@ fn diagnostics_input_watchers(
 
 #[cfg(test)]
 mod flat_python_watch_tests;
+#[cfg(test)]
+mod reftable_watch_tests;
 
 #[cfg(test)]
 mod workspace_input_tests;
@@ -6928,7 +7041,8 @@ impl LanguageServer for Backend {
         )
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
-        let changes = self.watched_file_change_kinds(&params.changes);
+        let mut changes = self.watched_file_change_kinds(&params.changes);
+        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }
@@ -7615,11 +7729,18 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
     if echoed.len() < id.len() {
         echoed.push_str("...");
     }
-    let source = if key == "gap_id" {
-        "the gap ledger (`gap_ledger`, default target/ripr/reports/gap-decision-ledger.json)"
-    } else {
-        "the current analysis snapshot"
-    };
+    if key == "gap_id" {
+        // #16984: a refresh cannot add an id to a ledger the server never
+        // writes, so the recovery names the id route that does resolve.
+        return LspError::invalid_params(format!(
+            "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
+target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
+{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
+available yet"
+        ));
+    }
+    let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
 available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
@@ -8063,12 +8184,29 @@ impl Backend {
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
             let config = self.analysis_config()?;
-            return collect_gap_record_context_packet(
+            if let Some(packet) = collect_gap_record_context_packet(
                 &snapshot.root,
                 config.repo_config(),
                 args,
                 gap_id,
-            );
+            ) {
+                return Some(packet);
+            }
+            // #16984: a finding diagnostic publishes its canonical gap id as
+            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
+            // a client copying that id had no route but `finding_id`. Without
+            // an explicitly named ledger, resolve the id through the current
+            // snapshot's unique finding that carries it; an explicit
+            // `gap_ledger` keeps the ledger as the only source.
+            let explicit_ledger = args
+                .get("gap_ledger")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            if explicit_ledger {
+                return None;
+            }
+            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
+            return self.finding_context_packet(snapshot, finding);
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -8104,6 +8242,17 @@ impl Backend {
         let snapshot = snapshot?;
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
+        self.finding_context_packet(&snapshot, finding)
+    }
+
+    /// The context packet for one snapshot finding, shared by the
+    /// `finding_id` route and the canonical-gap-id route of
+    /// `ripr.collectContext`.
+    fn finding_context_packet(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        finding: &crate::domain::Finding,
+    ) -> Option<LSPAny> {
         let max_related_tests = self
             .analysis_config()
             .map(|config| config.repo_config().reports().max_related_tests())

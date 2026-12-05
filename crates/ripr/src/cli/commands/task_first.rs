@@ -521,6 +521,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
                             options.base.as_deref(),
                             change,
                             total_seams,
+                            resolved.zero_seam_check,
                             &reasons,
                             reasons_total,
                         ),
@@ -1037,20 +1038,36 @@ fn start_fresh_clause(
 /// consults the same auto selector `ripr repair` runs, so a start the build
 /// would refuse is not offered.
 fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
-    match resolve_repair_start(root, None).map(|resolved| resolved.decision) {
-        Ok(RepairStartDecision::NoEligible {
+    let resolved = match resolve_repair_start(root, None) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return format!(
+                "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
+            );
+        }
+    };
+    match resolved.decision {
+        RepairStartDecision::NoEligible {
             total_seams,
             change,
             reasons,
             reasons_total,
-        }) => format!(
+        } => format!(
             "`ripr repair` starts nothing right now: {}",
-            no_eligible_seam_message(root, None, change, total_seams, &reasons, reasons_total)
+            no_eligible_seam_message(
+                root,
+                None,
+                change,
+                total_seams,
+                resolved.zero_seam_check,
+                &reasons,
+                reasons_total
+            )
         ),
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
         // picked seam goes through the same shared gate before it is offered.
-        Ok(RepairStartDecision::Start { seam_id }) => {
+        RepairStartDecision::Start { seam_id } => {
             match crate::app::task_first::repair_start_refusal(root, &seam_id) {
                 Some(refusal) => crate::app::task_first::repair_start_withheld_note(
                     &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
@@ -1062,11 +1079,8 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
         }
         // The auto selector needs a named seam: `ripr repair` alone would
         // not start one, so it is not printed as the start.
-        Ok(RepairStartDecision::Action(..)) => format!(
+        RepairStartDecision::Action(..) => format!(
             "`ripr repair` cannot choose a start by itself right now; run `ripr pilot --root {root_arg}` to list current repair IDs and name one"
-        ),
-        Err(error) => format!(
-            "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
         ),
     }
 }
@@ -1096,14 +1110,10 @@ fn no_eligible_seam_message(
     base: Option<&str>,
     change: crate::app::task_first::NoEligibleChange,
     total_seams: usize,
+    prior: Option<crate::app::diff_source::DefaultBranchCheck>,
     reasons: &[String],
     reasons_total: usize,
 ) -> String {
-    let changed_non_rust = if total_seams == 0 {
-        crate::app::task_first::changed_non_rust_languages(root, base)
-    } else {
-        Vec::new()
-    };
     let root_path = root;
     let root = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -1122,6 +1132,8 @@ fn no_eligible_seam_message(
         ". Next: write a test for this change by hand; `{check}` shows what ripr can tell about it"
     );
     if total_seams == 0 {
+        let changed_non_rust =
+            crate::app::task_first::changed_non_rust_languages(root_path, base, prior);
         if !changed_non_rust.is_empty() {
             // #13790: the reader runs the printed `ripr check` from here, so
             // name the root relative to the working directory when it is
@@ -1179,7 +1191,7 @@ fn no_eligible_seam_message(
         ""
     };
     let mut message = format!(
-        "ripr looked at {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
+        "ripr found {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
     );
     if !reasons.is_empty() {
         message.push_str("\nWhy:");

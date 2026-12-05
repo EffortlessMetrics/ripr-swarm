@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_body_local_class_shadow_control (4)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_body_local_class_shadow_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

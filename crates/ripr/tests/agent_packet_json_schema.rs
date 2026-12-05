@@ -44,6 +44,16 @@ use common::fixture_git::fixture_git_ok;
 const PACKET_SCHEMA: &str = "schemas/ripr/agent-packet.schema.json";
 const SEAM_PACKETS_SCHEMA: &str = "schemas/ripr/agent-seam-packets.schema.json";
 
+/// Definitions of `agent-packet.schema.json` that only the repair start uses;
+/// `repair_start_json_schema.rs` owns their producer bytes.
+const REPAIR_START_DEFS: [&str; 5] = [
+    "prepared_next",
+    "repair_attempt",
+    "repair_start_scope",
+    "repair_saved_packet",
+    "repair_start",
+];
+
 const LIB: &str = r#"pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
     if amount >= threshold { amount - 10 } else { amount }
 }
@@ -775,7 +785,9 @@ fn the_two_packet_schemas_share_their_definitions() -> Result<(), String> {
         .as_object()
         .ok_or("agent-packet.schema.json has no $defs")?;
     for (name, definition) in single_defs {
-        if name == "packet" || name == "next" {
+        // The repair-start definitions (#17038) describe `ripr repair --json`
+        // stdout, a document of the one-seam command only.
+        if name == "packet" || name == "next" || REPAIR_START_DEFS.contains(&name.as_str()) {
             continue;
         }
         if family["$defs"][name] != *definition {

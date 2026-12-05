@@ -5778,6 +5778,26 @@ impl OwnerReturnPin {
         }
     }
 
+    /// #16968: whether this is a guard-return / tail-branch pin
+    /// ([`ReturnPathGate::ClosedGuardReturn`]) on a bare-callable owner whose
+    /// two versions provably return different values for the literal
+    /// arguments of `call` (a bare `owner(..)`), with `expected` one of them.
+    /// It reads only the closed subset's answer; the caller establishes the
+    /// call's identity and the assertion's admission. Every other gate
+    /// answers `false`.
+    pub(in crate::analysis) fn closed_guard_pin_discriminates(
+        &self,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        matches!(self.call, PinCall::Bare)
+            && matches!(
+                &self.path,
+                ReturnPathGate::ClosedGuardReturn { change, .. }
+                    if change.pin_discriminates(&self.name, call, expected)
+            )
+    }
+
     /// The owner-side gates: `None` when the probe is not a return value
     /// (or a changed `return Err(..)`, filed as `error_path`),
     /// the owner's declaration or return paths are not established, or
@@ -7935,8 +7955,9 @@ impl OwnerReturnPin {
         }
     }
 
-    fn binding(&self) -> FreeOwnerBinding<'_> {
+    fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
+            doctest,
             name: &self.name,
             owner_file: &self.owner_file,
             owner_start_line: self.owner_start_line,
@@ -7951,7 +7972,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        self.binding()
+        self.binding(index.doctest_source(test).is_some())
             .path_reaches_owner(prefix, test, test_source, index, syntax)
     }
 
@@ -7962,7 +7983,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        self.binding()
+        self.binding(index.doctest_source(test).is_some())
             .bare_call_reaches_owner(test, test_source, index, syntax)
     }
 
@@ -8015,7 +8036,7 @@ impl OwnerReturnPin {
         {
             return false;
         }
-        let binding = self.binding();
+        let binding = self.binding(index.doctest_source(test).is_some());
         let imports_owner_type = |statement: &String| {
             let Some(path) = statement.trim_start().strip_prefix("use") else {
                 return false;
@@ -8074,6 +8095,7 @@ impl OwnerReturnPin {
 /// Identity-only view shared by return pins and targeted owner selection.
 /// It carries no return-value probe, expected-value oracle or pin credit.
 struct FreeOwnerBinding<'a> {
+    doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
     owner_start_line: usize,
@@ -8218,7 +8240,7 @@ impl FreeOwnerBinding<'_> {
         if file_renames_to(test_source, root)
             || !index
                 .member_crates
-                .import_names(&test.file, &owner_root)
+                .test_import_names(&test.file, &owner_root, self.doctest)
                 .iter()
                 .any(|import| import == root)
         {
@@ -8836,7 +8858,7 @@ impl FreeOwnerBinding<'_> {
         let owner_root = composed_root(self.owner_file, index);
         if index
             .member_crates
-            .import_names(scope_file, &owner_root)
+            .test_import_names(scope_file, &owner_root, self.doctest)
             .iter()
             .any(|name| name == first)
         {
@@ -8910,6 +8932,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
         owner_start_line: entry.start_line,
@@ -13469,6 +13492,7 @@ fn free_call_reaches_definition(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
         owner_start_line: owner.start_line,
@@ -13532,6 +13556,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         return false;
     };
     let binding = FreeOwnerBinding {
+        doctest: false,
         name: &helper.name,
         owner_file: &helper.file,
         owner_start_line: helper.start_line,
@@ -13586,6 +13611,7 @@ struct ModuleScope {
     start: u32,
     end: u32,
     uses: Vec<UsePath>,
+    conditional_uses: Vec<UsePath>,
     twins: Vec<String>,
     macro_args: Vec<String>,
     macro_defs: Vec<String>,
@@ -13689,6 +13715,7 @@ impl FileScopes {
             start,
             end,
             uses: Vec::new(),
+            conditional_uses: Vec::new(),
             twins: Vec::new(),
             macro_args: Vec::new(),
             macro_defs: Vec::new(),
@@ -13769,6 +13796,26 @@ impl FileScopes {
             .max_by_key(|scope| scope.stack.len())
     }
 
+    /// Keep the module's own text, including block-local declarations,
+    /// and omit child module bodies which do not contribute bindings here.
+    fn text_without_child_modules(&self, scope: &ModuleScope, source: &str) -> String {
+        let mut start = scope.start as usize;
+        let end = scope.end as usize;
+        let mut text = String::new();
+        for child in &self.scopes {
+            if child.stack.len() == scope.stack.len() + 1
+                && scope.start <= child.start
+                && child.end <= scope.end
+            {
+                text.push_str(&source[start..child.start as usize]);
+                text.push(' ');
+                start = child.end as usize;
+            }
+        }
+        text.push_str(&source[start..end]);
+        text
+    }
+
     /// The scope with exactly `stack`, when the file declares it.
     fn scope_with_stack(&self, stack: &[String]) -> Option<&ModuleScope> {
         self.scopes.iter().find(|scope| scope.stack == stack)
@@ -13785,8 +13832,11 @@ impl ModuleScope {
     fn absorb(&mut self, item: &ast::Item) {
         match item {
             ast::Item::Use(item) => {
-                self.uses
-                    .extend(flattened_use_paths(&item.syntax().text().to_string()));
+                let imports = flattened_use_paths(&item.syntax().text().to_string());
+                if item.attrs().any(is_conditional_variant_attr) {
+                    self.conditional_uses.extend(imports.iter().cloned());
+                }
+                self.uses.extend(imports);
             }
             ast::Item::Static(item) => self.twin_name(item.name()),
             ast::Item::Const(item) => self.twin_name(item.name()),
@@ -17984,32 +18034,36 @@ pub(super) fn unit_struct_value(
     declared_in_test_file == 1
 }
 
-/// Whether bare `name` in `test_file` is a variant of the one workspace enum
+/// Whether bare `name` in the test's module is a variant of the one workspace enum
 /// `enum_name`, brought in by exactly one non-aliased `use` of that enum's
 /// glob or of the variant itself (#9676). Fail-closed: a prelude spelling,
-/// another import of `name`, a same-named local item or a `macro_rules!` in
-/// the file, or an enum that is not the single declaration all refuse.
+/// another import of `name`, a same-named item or local binding in that module,
+/// a `macro_rules!` in the file, or an enum that is not the single declaration all refuse.
 pub(super) fn imported_enum_variant_value(
     name: &str,
     enum_name: &str,
-    test_file: &Path,
+    test: &TestSummary,
     index: &RustIndex,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     if name.is_empty() || enum_name.is_empty() || PRELUDE_VALUES.contains(&name) {
         return false;
     }
+    // The answer follows the test's own module scope, so the memo is per test.
+    let test_key = format!("{}:{}-{}", test.name, test.start_line, test.end_line);
     index
         .call_identity_memos
-        .enum_variant_value(name, enum_name, test_file, || {
-            imported_enum_variant_value_uncached(name, enum_name, test_file, index)
+        .enum_variant_value(name, enum_name, &test.file, &test_key, || {
+            imported_enum_variant_value_uncached(name, enum_name, test, index, syntax)
         })
 }
 
 fn imported_enum_variant_value_uncached(
     name: &str,
     enum_name: &str,
-    test_file: &Path,
+    test: &TestSummary,
     index: &RustIndex,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     let declaring_path = index.call_identity_memos.sole_type_declarer(enum_name, || {
         let mut matching = index.files().iter().filter(|(_, facts)| {
@@ -18019,7 +18073,10 @@ fn imported_enum_variant_value_uncached(
         let first = matching.next()?;
         matching.next().is_none().then(|| first.0.clone())
     });
-    let Some(declaring) = declaring_path.and_then(|path| index.files().get(&path)) else {
+    let Some(declaring) = declaring_path
+        .as_deref()
+        .and_then(|path| index.files().get(path))
+    else {
         return false;
     };
     // Equality facts are not needed (and can be unavailable for an enum with
@@ -18036,19 +18093,25 @@ fn imported_enum_variant_value_uncached(
     let (Some(item), None) = (enums.next(), enums.next()) else {
         return false;
     };
-    if !item.variant_list().is_some_and(|list| {
-        list.variants().any(|variant| {
+    let Some(variant) = item.variant_list().and_then(|list| {
+        list.variants().find(|variant| {
             variant.name().is_some_and(|ident| ident.text() == name)
                 && variant.field_list().is_none()
         })
-    }) {
+    }) else {
         return false;
-    }
-    let Some(file) = index.files().get(test_file) else {
+    };
+    let Some(file) = index.files().get(&test.file) else {
+        return false;
+    };
+    let Some(scopes) = syntax.file_scopes(index, &test.file) else {
+        return false;
+    };
+    let Some(scope) = scopes.scope_of_test(&file.source, test) else {
         return false;
     };
     let masked = mask_comments_and_strings(&file.source);
-    if masked.contains("macro_rules") {
+    if test.generated.is_some() || masked.contains("macro_rules") {
         return false;
     }
     let enum_glob = format!("{enum_name}::*");
@@ -18063,29 +18126,93 @@ fn imported_enum_variant_value_uncached(
                 })
         })
     };
-    let mut admitted = 0usize;
-    for import in flattened_use_paths(&file.source) {
-        let last = import.path.rsplit("::").next().unwrap_or("");
-        let binds_name = last == name || import.alias.as_deref() == Some(name);
-        if import.alias.is_none()
+    let matches_variant = |import: &UsePath| {
+        import.alias.is_none()
             && (rooted(&import.path, &enum_glob) || rooted(&import.path, &enum_variant))
-        {
+    };
+    // A sibling module (or a function body) cannot supply a module binding.
+    let mut imports = scope.uses.iter().filter(|import| matches_variant(import));
+    let (Some(import), None) = (imports.next(), imports.next()) else {
+        return false;
+    };
+    // Narrow the rival scan only for an import proved to name this enum
+    // directly. Keep the whole-file guard for the existing re-export and
+    // cross-file cases, where the enum's spelling alone cannot prove that.
+    let scoped = declaring_path.as_deref() == Some(test.file.as_path())
+        && !variant.attrs().any(is_conditional_variant_attr)
+        && !scope.conditional_uses.contains(import)
+        && same_file_root_enum_variant_import(&item, import, scope, index, test);
+    let module_text;
+    let visible = if scoped {
+        module_text = scopes.text_without_child_modules(scope, &masked);
+        module_text.as_str()
+    } else {
+        &masked
+    };
+    let mut admitted = 0;
+    for import in flattened_use_paths(visible) {
+        let last = import.path.rsplit("::").next().unwrap_or("");
+        let binds_name =
+            strip_raw(last) == name || import.alias.as_deref().map(strip_raw) == Some(name);
+        if matches_variant(&import) {
             admitted += 1;
         } else if binds_name || import.path.ends_with("::*") || import.path == "*" {
-            // Another binding of the name, or any other glob that could
-            // supply it: the use items are read file-wide rather than by the
-            // test's lexical scope, so a second glob keeps the spelling
-            // ambiguous (e.g. `std::cmp::Ordering::*` beside a sibling
-            // module's `E::*`).
             return false;
         }
     }
-    if admitted != 1 {
+    if admitted != 1 || scope.has_twin(name) {
         return false;
     }
+    !enum_variant_name_is_rebound(visible, name)
+}
+
+/// The relaxed scan needs the declared enum in the module named by the
+/// import, without assuming an alias, extern crate or re-export is that enum.
+fn same_file_root_enum_variant_import(
+    item: &ast::Enum,
+    import: &UsePath,
+    scope: &ModuleScope,
+    index: &RustIndex,
+    test: &TestSummary,
+) -> bool {
+    if !item
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()))
+        || item.attrs().any(is_conditional_variant_attr)
+    {
+        return false;
+    }
+    let Some((enum_path, _)) = import.path.rsplit_once("::") else {
+        return false;
+    };
+    let prefix = enum_path.rsplit_once("::").map_or("", |(prefix, _)| prefix);
+    match prefix {
+        "" | "self" => scope.stack.is_empty(),
+        "crate" => index
+            .execution_context(&test.file)
+            .is_some_and(|context| context.edges.is_empty() && context.roots.contains(&test.file)),
+        _ => {
+            let mut segments = prefix.split("::");
+            segments.clone().count() == scope.stack.len()
+                && segments.all(|segment| segment == "super")
+        }
+    }
+}
+
+fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
+    attr.path().is_some_and(|path| {
+        matches!(
+            path.syntax().text().to_string().as_str(),
+            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+        )
+    })
+}
+
+fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
     // A same-named item (other than the enum's own variant list) would shadow
     // the glob; refuse any item keyword directly before the spelling.
-    !whole_word_offsets(&masked, name).into_iter().any(|offset| {
+    whole_word_offsets(masked, name).into_iter().any(|offset| {
         // A parameter or closure parameter of the same name shadows the
         // variant: `name:` (a single colon) or a leading `|` binds it.
         let after = masked[offset + name.len()..].trim_start();
@@ -18094,7 +18221,7 @@ fn imported_enum_variant_value_uncached(
         {
             return true;
         }
-        let before = masked[..offset].trim_end();
+        let before = strip_raw_ident_prefix(&masked[..offset]).trim_end();
         [
             "const", "static", "fn", "struct", "union", "type", "mod", "trait", "enum", "let",
             "mut",

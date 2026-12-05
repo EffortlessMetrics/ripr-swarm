@@ -78,3 +78,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_raises_bare_owner_outside_body_no_credit (8)
+
+Reason:
+RIPR-SPEC-0238:superseded-alignment-reason-field
+
+Command:
+`cargo xtask goldens bless python_raises_bare_owner_outside_body_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`

@@ -5349,6 +5349,7 @@ fn no_path_finding_with_infection_summary(summary: &str, evidence: Vec<String>) 
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }

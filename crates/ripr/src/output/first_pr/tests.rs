@@ -197,6 +197,36 @@ fn markdown_command_rendering_preserves_embedded_code_spans() {
 }
 
 #[test]
+fn start_here_markdown_keeps_backtick_assertion_inside_code_spans() -> Result<(), String> {
+    let repo = temp_repo("first-pr-backtick-assertion")?;
+    let ledger = repo.join(DEFAULT_GAP_LEDGER);
+    let mut ledger_value = ledger_with_repairable_gap();
+    let assertion = "Assert the owner result or effect at `years == 5` first. Optional pytest shape: assert result == 90";
+    ledger_value["records"][0]["repair_route"]["assertion_shape"] = json!(assertion);
+    write_json(&ledger, ledger_value)?;
+
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    let intent = packet["selected"]["focused_proof_intent"]
+        .as_str()
+        .ok_or("missing focused proof intent")?;
+    let safe_assertion = format!("``{assertion}``");
+    assert!(
+        intent.contains(&safe_assertion),
+        "the JSON-carried intent keeps the embedded backtick inside a wider span: {intent}"
+    );
+    let markdown = render_start_here_markdown(&packet);
+    assert!(
+        markdown.contains(&format!("- Focused proof intent: {intent}")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("- Assertion: {safe_assertion}\n")),
+        "the repair detail uses the same safe span: {markdown}"
+    );
+    cleanup(&repo)
+}
+
+#[test]
 fn selects_repairable_rust_gap_from_ledger() -> Result<(), String> {
     let repo = temp_repo("first-pr-select")?;
     let ledger = repo.join(DEFAULT_GAP_LEDGER);
@@ -1308,6 +1338,14 @@ fn package_json_only_typescript_root_names_the_missing_marker_not_wrong_root() -
     );
     let message = selected["message"].as_str().ok_or("missing message")?;
     assert!(message.contains("add a `tsconfig.json`"), "{message}");
+    // #15649: the markers the message says the root needs are every one
+    // no-config detection accepts, the Deno ones included.
+    assert!(
+        message.contains(
+            "needs a `tsconfig.json` or `jsconfig.json` or `deno.json` or `deno.jsonc` at the root"
+        ),
+        "{message}"
+    );
     assert!(!message.contains("project marker"), "{message}");
     assert!(!message.contains("Pass the repository root"), "{message}");
     assert!(
@@ -1330,6 +1368,45 @@ fn package_json_only_typescript_root_names_the_missing_marker_not_wrong_root() -
     assert!(
         root_preflight_recovery(&repo, &options).is_none(),
         "marker present: no root-level refusal"
+    );
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_ne!(
+        packet["selected"]["reason_code"], "typescript_project_marker_missing",
+        "{packet}"
+    );
+    assert_ne!(packet["selected"]["state"], "wrong_root", "{packet}");
+    cleanup(&repo)
+}
+
+/// #15654: the missing-marker refusal needs a root that no-config detection
+/// does not select. TypeScript source below `src/` selects it with no marker
+/// and no `package.json`, so first-pr hands that root to the TypeScript
+/// route and never names the missing marker.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_source_under_src_root_is_accepted_without_a_marker() -> Result<(), String> {
+    let repo = write_temp_root(&env::temp_dir(), "first-pr-ts-src-only")?;
+    fs::create_dir_all(repo.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::write(
+        repo.join("src/main.ts"),
+        "export const p = (x: number) => x;\n",
+    )
+    .map_err(|err| format!("write main.ts: {err}"))?;
+    init_git_repo_with_initial_files(&repo, &["src/main.ts"])?;
+    let doctor_languages = crate::config::language_detection::detect_languages(&repo);
+    assert!(
+        doctor_languages.contains(&LanguageId::TypeScript),
+        "fixture must be TypeScript to doctor: {doctor_languages:?}"
+    );
+    assert!(
+        detect_typescript_project(&repo),
+        "TypeScript source below src selects the adapter"
+    );
+    let options = FirstPrOptions::default();
+    assert!(
+        root_preflight_recovery(&repo, &options).is_none(),
+        "no-config detection selects the root: no root-level refusal"
     );
     write_first_pr(&repo, &options)?;
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;

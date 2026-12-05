@@ -1625,9 +1625,27 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
     if let Some(dir) = &options.out_dir {
         let requested = resolve_agent_start_out_dir(&options.root, dir);
         let default_dir = options.root.join("target/ripr/workflow");
-        if crate::agent::loop_commands::lexically_clean(&requested)
-            != crate::agent::loop_commands::lexically_clean(&default_dir)
-        {
+        let matches_default = if dir.is_absolute() && options.root.is_relative() {
+            let cwd = std::env::current_dir()
+                .map_err(|err| format!(
+                    "read the current directory to resolve agent status --root failed: {err}; pass an absolute --root, or run from an existing directory"
+                ))?;
+            // The root exists, but the workflow directory need not. Anchor
+            // the root without collapsing a symlink followed by `..`.
+            let expected = crate::agent::loop_commands::clean_bound_path(&cwd.join(&default_dir));
+            // A mixed spelling is new acceptance. Only cancel `..` in the
+            // supplied absolute path if it actually pops a directory.
+            crate::agent::loop_commands::lexically_clean(dir) == expected
+                && dir.ancestors().filter(|p| p.ends_with("..")).all(|p| {
+                    p.parent().is_some_and(|popped| {
+                        popped.symlink_metadata().is_ok_and(|entry| entry.is_dir())
+                    })
+                })
+        } else {
+            crate::agent::loop_commands::lexically_clean(&requested)
+                == crate::agent::loop_commands::lexically_clean(&default_dir)
+        };
+        if !matches_default {
             return Err(format!(
                 "agent status --out {} is not supported: agent status reads the workflow artifacts under {}; omit --out, or pass the default workflow directory",
                 dir.display(),
@@ -5452,30 +5470,6 @@ fn run_gap_bound_before_phase(
     let root_display = bound_root(&root.to_string_lossy());
     let store_flag = crate::app::repair_attempt::quoted_store_flag(store_ref);
     let restart = gap_bound_start_command(&root_display, &store_flag, gap_id, base);
-    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
-    // refuse an obviously production dirty file before the gap snapshot;
-    // any doubt falls through to the exact policy check below.
-    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
-        && let Ok(preflight_attempt) =
-            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
-        && let Ok(preflight_violations) =
-            crate::app::repair_attempt::conservative_dirty_premise_violations(
-                root,
-                &preflight_head,
-                store_ref,
-                Some(&preflight_attempt),
-            )
-        && !preflight_violations.is_empty()
-    {
-        return Err(dirty_premise_hold(
-            refusal,
-            crate::app::repair_attempt::dirty_premise_refusal(
-                root,
-                &restart,
-                &preflight_violations,
-            ),
-        ));
-    }
     // The snapshot is produced against the commit the base resolves to, and
     // the after phase uses the same commit: the two artifacts record the same
     // base revision, and a relative spelling cannot drift between them.
@@ -5508,9 +5502,19 @@ fn run_gap_bound_before_phase(
         }
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
-            return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap, test node and verify command `ripr check` prints remain the manual route; no repair attempt was started."
-            ));
+            // Python check output prints the gap and test node as its
+            // manual route, and a verify command only when it has one;
+            // TypeScript prints a Next step. Each message is one literal so
+            // the refusal floor test reads its next step.
+            return Err(if python {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
+                )
+            } else {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
+                )
+            });
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5527,6 +5531,33 @@ fn run_gap_bound_before_phase(
             "agent repair --gap-id `{gap_id}`: analysis is incomplete ({limitation}). Resolve the limitation and rerun `ripr check --root {} --base {}`; no repair attempt was started.",
             shell_arg(&root_display),
             shell_arg(base)
+        ));
+    }
+    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
+    // refuse an obviously production dirty file before the packet; any doubt
+    // falls through to the exact policy check below. #16958: this runs only
+    // after the gap lookup and analysis-completeness refusals, so a gap that
+    // can never start reports its own `not_repairable` text instead of a
+    // "commit your source changes first" hold that a commit cannot satisfy.
+    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
+        && let Ok(preflight_attempt) =
+            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
+        && let Ok(preflight_violations) =
+            crate::app::repair_attempt::conservative_dirty_premise_violations(
+                root,
+                &preflight_head,
+                store_ref,
+                Some(&preflight_attempt),
+            )
+        && !preflight_violations.is_empty()
+    {
+        return Err(dirty_premise_hold(
+            refusal,
+            crate::app::repair_attempt::dirty_premise_refusal(
+                root,
+                &restart,
+                &preflight_violations,
+            ),
         ));
     }
     let before_snapshot_display = format!("target/ripr/workflow/{GAP_BOUND_BEFORE_SNAPSHOT_FILE}");
@@ -5881,6 +5912,14 @@ fn before_phase_summary(
             )),
             None if inline_module_target => lines.push(format!(
                 "  add one new test function inside the existing `#[cfg(test)]` module of {test_file}; leave production code, the module declaration, and existing tests unchanged"
+            )),
+            // #17030: a Rust test-file target is caged as a pure insertion of
+            // new test functions (#8710), like the inline module above.
+            Some(name) if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function (suggested `{name}`) to {test_file}; leave production code and existing tests unchanged"
+            )),
+            None if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function to {test_file}; leave production code and existing tests unchanged"
             )),
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
