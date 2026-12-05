@@ -1,3 +1,6 @@
+#[path = "default_cap_tests.rs"]
+mod default_cap;
+
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 
@@ -6463,6 +6466,130 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
+type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
+
+/// Seams one generated `bulk_N` function contributes (its return value and
+/// its comparison boundary); hosted runs measured 20,402 total seams for
+/// 10,200 functions plus the layout's own.
+const SEAMS_PER_BULK_FN: usize = 2;
+
+/// Functions that put the fixture's seam total between the default cap and
+/// the repair ceiling, and past the ceiling.
+const BULK_WITHIN_CEILING: usize = (DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 400) / SEAMS_PER_BULK_FN;
+const BULK_PAST_CEILING: usize = (REPAIR_SEAM_CEILING + 400) / SEAMS_PER_BULK_FN;
+
+/// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
+/// `bulk` generated functions, plus an optional production file the parser
+/// declines. An explicit limit override would change the cut's source, so
+/// the default-cut rule cannot be observed under one: the test refuses rather
+/// than passing without a subject.
+fn bound_seams_limit_fact_for(
+    name: &str,
+    bulk: usize,
+    declined: bool,
+) -> Result<BoundSeamsLimitFact, String> {
+    if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Err(format!(
+            "{name}: unset {REPO_EXPOSURE_SEAM_LIMIT_ENV} to observe the default-cut rule"
+        ));
+    }
+    let root = make_tempdir(name)?;
+    bound_seams_layout(&root)?;
+    let mut text = String::new();
+    for i in 0..bulk {
+        text.push_str(&format!("pub fn bulk_{i}(v: i32) -> bool {{ v > {i} }}\n"));
+    }
+    write_file(&root.join("src/unrelated.rs"), &text)?;
+    if declined {
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod deep;\n",
+        )?;
+        write_file(
+            &root.join("src/deep.rs"),
+            &format!(
+                "pub fn deep() {{ {}{} }}\n",
+                "{".repeat(400),
+                "}".repeat(400)
+            ),
+        )?;
+    }
+    let scoped = inventory_diff_scoped_bound_seams_at_with_config(
+        &root,
+        &RiprConfig::default(),
+        &[PathBuf::from("src/pricing.rs")],
+        &["discounted_total".to_string()],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(scoped.repo_seam_limit)
+}
+
+/// The refresh judges completeness the way `ripr repair` does: a built-in
+/// default cut within the repair ceiling is lifted to the exact total, decided
+/// from the seam count this run already walked rather than by a second
+/// repo-wide classification.
+#[test]
+fn bound_seams_limit_fact_lifts_a_default_cut_within_the_repair_ceiling() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let fact = bound_seams_limit_fact_for("bound-seams-widened-limit", BULK_WITHIN_CEILING, false)?;
+    assert!(
+        matches!(fact, Some(Ok(None))),
+        "a default cut within the repair ceiling must read as complete: {fact:?}"
+    );
+    Ok(())
+}
+
+/// Negative controls for the lift: past the ceiling, or with a Rust file the
+/// parser declined, the cut still stands through the production wrapper.
+#[test]
+fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files()
+-> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    for (name, bulk, declined) in [
+        ("bound-seams-past-ceiling", BULK_PAST_CEILING, false),
+        ("bound-seams-declined", BULK_WITHIN_CEILING, true),
+    ] {
+        let fact = bound_seams_limit_fact_for(name, bulk, declined)?;
+        let Some(Ok(Some(info))) = fact else {
+            return Err(format!("{name}: the cut must still be reported: {fact:?}"));
+        };
+        assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.source, SeamLimitSource::Default, "{name}");
+        // Pin the band, so the declined control cannot pass merely because
+        // its total is already past the ceiling (and the positive case, which
+        // uses the same bulk, is known to sit within it).
+        if declined {
+            assert!(
+                info.total > DEFAULT_REPO_EXPOSURE_SEAM_LIMIT && info.total <= REPAIR_SEAM_CEILING,
+                "{name}: the declined control must sit within the repair ceiling: {info:?}"
+            );
+        } else {
+            assert!(
+                info.total > REPAIR_SEAM_CEILING,
+                "{name}: the past-ceiling control must exceed the ceiling: {info:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An explicit limit is the operator's choice and never widens (the override
+/// cannot be set in-process, so the rule is pinned directly).
+#[test]
+fn repair_widens_cut_only_for_a_default_cut_within_the_ceiling() {
+    assert!(repair_widens_cut(&SeamLimitSource::Default, 12_754));
+    assert!(repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING
+    ));
+    assert!(!repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING + 1
+    ));
+    assert!(!repair_widens_cut(&SeamLimitSource::Configured, 12_754));
+}
+
 /// A comparable projection of everything a consumer reads from a scoped
 /// inventory, excluding the per-run file-fact statistics.
 fn scoped_projection(inventory: &ScopedClassifiedSeamInventory) -> Result<String, String> {
@@ -8197,6 +8324,35 @@ fn apply_repo_exposure_seam_limit_below_cap_returns_none() -> Result<(), String>
         return Err(format!(
             "below-cap inventory should produce None limit_info, got {result:?}"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap()
+-> Result<(), String> {
+    let mut input = Vec::new();
+    for offset in 1..=3 {
+        input.push(synthetic_seam(
+            "src/lib.rs",
+            "score",
+            "predicate_boundary",
+            offset,
+        )?);
+    }
+    for count in 1..=3 {
+        let mut seams = input[..count].to_vec();
+        let info = apply_repo_exposure_seam_limit_for_test(
+            &mut seams,
+            Some((2, SeamLimitSource::Default)),
+        );
+        let expected = (count == 3).then_some(SeamLimitInfo {
+            analyzed: 2,
+            total: 3,
+            source: SeamLimitSource::Default,
+        });
+        assert_eq!(info, expected);
+        assert_eq!(seams, input[..count.min(2)]);
     }
     Ok(())
 }

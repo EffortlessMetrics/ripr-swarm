@@ -5509,9 +5509,19 @@ fn run_gap_bound_before_phase(
         }
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
-            return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap, test node and verify command `ripr check` prints remain the manual route; no repair attempt was started."
-            ));
+            // Python check output prints the gap, test node and verify
+            // command as its manual route; TypeScript prints a Next step.
+            // Each message is one literal so the refusal floor test reads
+            // its next step.
+            return Err(if python {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap, test node and verify command `ripr check` prints remain the manual route; no repair attempt was started."
+                )
+            } else {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
+                )
+            });
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5881,6 +5891,14 @@ fn before_phase_summary(
             )),
             None if inline_module_target => lines.push(format!(
                 "  add one new test function inside the existing `#[cfg(test)]` module of {test_file}; leave production code, the module declaration, and existing tests unchanged"
+            )),
+            // #17030: a Rust test-file target is caged as a pure insertion of
+            // new test functions (#8710), like the inline module above.
+            Some(name) if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function (suggested `{name}`) to {test_file}; leave production code and existing tests unchanged"
+            )),
+            None if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function to {test_file}; leave production code and existing tests unchanged"
             )),
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"

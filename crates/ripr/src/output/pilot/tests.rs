@@ -1512,6 +1512,59 @@ fn pilot_terminal_keeps_unchecked_count_guidance_when_limit_cut_an_empty_ranking
     );
 }
 
+/// #16534: with zero actionable seams the Markdown Next Commands names no
+/// focused test to add and prints no snapshot pair, matching the terminal;
+/// a seam limit keeps its unchecked-count guidance, and a ranked gap keeps
+/// the focused-test preamble with its comparison commands.
+#[test]
+fn pilot_markdown_next_commands_prescribe_no_edit_when_nothing_ranked() {
+    let gripped = [
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/a.rs", "a::f", 1),
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/b.rs", "b::g", 2),
+    ];
+    let artifacts = pilot_artifacts();
+
+    let clean = render_pilot_summary_md(&gripped, pilot_context(&artifacts));
+    assert!(
+        clean.contains("No gap was found, so there is no test to add;"),
+        "{clean}"
+    );
+    assert!(!clean.contains("After adding one focused test"), "{clean}");
+    assert!(!clean.contains("```bash"), "{clean}");
+
+    let limit = crate::analysis::SeamLimitInfo {
+        analyzed: 2,
+        total: 9,
+        source: crate::analysis::SeamLimitSource::Configured,
+    };
+    let limited = PilotSummaryContext {
+        seam_limit: Some(&limit),
+        repo_exposure_byte_bound: None,
+        inventory_evidence_limitations: &[],
+        ..pilot_context(&artifacts)
+    };
+    let capped = render_pilot_summary_md(&gripped, limited);
+    assert!(
+        capped.contains("7 of 9 were not checked and may hold gaps"),
+        "{capped}"
+    );
+    assert!(
+        !capped.contains("After adding one focused test"),
+        "{capped}"
+    );
+    assert!(!capped.contains("so there is no test to add"), "{capped}");
+
+    let gap = [classified_in_owner(
+        SeamGripClass::Ungripped,
+        "src/a.rs",
+        "a::f",
+        1,
+    )];
+    let ranked = render_pilot_summary_md(&gap, pilot_context(&artifacts));
+    assert!(!ranked.contains("so there is no test to add"), "{ranked}");
+    assert!(ranked.contains("```bash"), "{ranked}");
+}
+
 /// #10694 review: declined Rust files keep the limited-result closing line.
 #[test]
 fn pilot_terminal_qualifies_empty_ranking_when_rust_files_were_declined() {

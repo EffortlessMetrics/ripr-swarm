@@ -61,6 +61,18 @@ pub(crate) const REPO_EXPOSURE_SEAM_LIMIT_ENV: &str = "RIPR_REPO_EXPOSURE_SEAM_L
 /// on giant workspaces. Operators can opt out via `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`.
 pub(crate) const DEFAULT_REPO_EXPOSURE_SEAM_LIMIT: usize = 10_000;
 
+/// Largest repository a repair start widens the built-in seam cap to cover.
+/// Past it the refusal stands, so the cap still bounds pathological monorepos.
+pub(crate) const REPAIR_SEAM_CEILING: usize = 2 * DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
+
+/// The one rule for lifting a seam cut when repair judges an inventory: only a
+/// built-in default cut of a repository within [`REPAIR_SEAM_CEILING`] widens
+/// (to its exact total, when every Rust file was admitted). An explicit
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT` is the operator's choice and never widens.
+pub(crate) fn repair_widens_cut(source: &SeamLimitSource, total: usize) -> bool {
+    *source == SeamLimitSource::Default && total <= REPAIR_SEAM_CEILING
+}
+
 /// Environment variable that overrides the pilot artifact seam budget.
 /// Set to `0` to remove the cap (unbounded); any positive integer sets
 /// the budget explicitly.  When unset, `DEFAULT_PILOT_SEAM_BUDGET` applies.
@@ -1554,6 +1566,8 @@ fn inventory_classified_seams_from_state_with_config(
     // retains at most K seam objects instead of materializing the full
     // vector and truncating after. An invalid limit errors here, before
     // inventory work, rather than after; every other behavior is unchanged.
+    // A repair start never reads the compact family, so it skips deriving it.
+    let repair_start = repair_ceiling.is_some();
     let repair_ceiling =
         repair_ceiling.filter(|_| rust_index::declined_rust_files(&cached.index).is_empty());
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
@@ -1625,6 +1639,11 @@ fn inventory_classified_seams_from_state_with_config(
     let compact_classified = match limit_info {
         Some(_) => None,
         None if !evidence_limitations.is_empty() => None,
+        // The compact derivation re-walks every seam's evidence (~a third of
+        // a cold repair start on a large repository). Only the
+        // `repo-exposure-summary-json` renderer reads that family, and it
+        // derives it on its own miss, so a repair start leaves it unpublished.
+        None if repair_start => None,
         None => {
             let compact_started = Instant::now();
             trace_latency_phase(
@@ -3582,8 +3601,16 @@ fn repo_seam_limit_from_index(
     };
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
+    let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     Ok(Ok(limit_and_source.and_then(|(limit, source)| {
-        (bounded.total_unique > limit).then_some(SeamLimitInfo {
+        // The consumer of this fact judges completeness the way `ripr repair`
+        // does: a built-in default cut of a repository within the repair
+        // ceiling is lifted to the exact total when every file was admitted
+        // (`repair_widens_cut`). That verdict needs only the seam count this
+        // walk already has, so it is decided here instead of by a second,
+        // repo-wide classification whose seams were discarded.
+        let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
+        (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
             analyzed: bounded.seams.len(),
             total: bounded.total_unique,
             source,
