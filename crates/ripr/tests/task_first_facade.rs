@@ -3782,7 +3782,7 @@ fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt(
     let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
     let weak = FIXTURE_BOUNDARY_TEST.replace(
         "assert_eq!(discounted_total(100, 100), 90)",
-        "assert!(discounted_total(100, 100) > 0)",
+        "assert_eq!(discounted_total(200, 100), 190)",
     );
     std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
     let first = run_ripr(root, &["continue", "--root", "."])?;
@@ -3840,6 +3840,46 @@ fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt(
         tree_snapshot(&retained)?,
         old_files,
         "the completed attempt must remain byte-identical"
+    );
+    Ok(())
+}
+
+/// Control for the restart above: a weak edit at the changed boundary leaves
+/// a related weakly asserting test, so the repair gate refuses a new attempt
+/// for the seam and status withholds its restart. The finish must not print a
+/// start the same build refuses.
+#[test]
+fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue withheld")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert!(discounted_total(100, 100) > 0)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let finish = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&finish, 0, "finish weak boundary edit");
+    let text = stdout_text(&finish);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Restart: ") && !text.contains("--phase before"),
+        "the finish printed a start the repair gate refuses:\n{text}"
     );
     Ok(())
 }
