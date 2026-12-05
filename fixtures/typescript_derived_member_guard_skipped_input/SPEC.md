@@ -21,7 +21,7 @@ numeric own property and this call skips the string arm. Changing the
 returned length cannot affect its assertion.
 
 ```expected-classes
-probe:src_size.ts:typescript_preview:00000000 -> reachable_unrevealed
+probe:src_size.ts:typescript_preview:dcfac068 -> reachable_unrevealed
 ```
 
 ## Must Not
