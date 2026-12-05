@@ -32,7 +32,10 @@ mod conservation {
         }
         assert_eq!(new.len(), 48);
         for added in ADDED_ROUTING_CASES {
-            assert!(new.insert((*added).to_owned()), "added case shadows the baseline");
+            assert!(
+                new.insert((*added).to_owned()),
+                "added case shadows the baseline"
+            );
         }
         Ok(new)
     }
