@@ -18,14 +18,14 @@ mod rust_project_facts;
 mod select;
 mod source_role;
 
-#[cfg(test)]
-pub(crate) use assertion_dependency::verified_proptest_identity;
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, LiteralJsonIdentity, MetadataProbeFailure,
     config_snapshot_identity, eligible_json_root, eligible_manifest, eligible_proptest_root,
-    locked_at_audited_version, verified_anyhow_identity, verified_bolero_identity,
+    locked_audited_version, verified_anyhow_identity, verified_bolero_identity,
     verified_json_identity, verified_proptest_identity_result,
 };
+#[cfg(test)]
+pub(crate) use assertion_dependency::{locked_at_audited_version, verified_proptest_identity};
 pub(crate) use cargo_input_identity::cargo_input_identity;
 pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{

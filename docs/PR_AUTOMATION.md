@@ -301,6 +301,7 @@ cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
 cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask honesty-report-recapture <case-id>
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by

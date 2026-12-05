@@ -9,12 +9,12 @@ use registry::{
     JsonRootDeclaration, json_member_declares, json_member_manifests, json_root_declaration,
 };
 pub(crate) use registry::{
-    LiteralJsonIdentity, eligible_json_root, eligible_proptest_root, locked_at_audited_version,
+    LiteralJsonIdentity, eligible_json_root, eligible_proptest_root, locked_audited_version,
     verified_bolero_identity, verified_json_identity, verified_proptest_identity_result,
 };
 
 #[cfg(test)]
-pub(crate) use registry::verified_proptest_identity;
+pub(crate) use registry::{locked_at_audited_version, verified_proptest_identity};
 
 /// Previously parsed manifests, scoped to a drop-in authority. Every query
 /// still reads the current bounded bytes; only the pure parses are reusable.
