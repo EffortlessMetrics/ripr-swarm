@@ -581,6 +581,16 @@ impl MemberCrates {
         answer
     }
 
+    /// Whether `crate_root` is a crate no other crate can depend on, so a
+    /// macro it defines or exports stays in it: a binary root
+    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// example root that automatic discovery alone makes a root
+    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
+    /// too; nothing can name it as a dependency.
+    pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
+        self.is_binary_target_root(crate_root) || self.auto_discovers_target_root(crate_root)
+    }
+
     /// An established binary root cannot export macros to another crate,
     /// even when an opaque invocation emits `#[macro_export]`. Read the
     /// selected source epoch, and refuse unknown or overlapping library
