@@ -39,7 +39,13 @@ pub(crate) fn render_verdict_explanation(
     let mut out = String::from("\nWhy this verdict\n");
     let total = finding.related_tests_total();
     if finding.related_tests.is_empty() {
-        out.push_str("  ripr found no test related to this change.\n");
+        if super::sections::untraced_test_edge(finding).is_some() {
+            out.push_str(
+                "  ripr linked no test to this change; the limitation above names a test that may reach it.\n",
+            );
+        } else {
+            out.push_str("  ripr found no test related to this change.\n");
+        }
     } else {
         // `related_tests` holds one row per matched assertion, so a test can
         // appear more than once; print each test once with every assertion

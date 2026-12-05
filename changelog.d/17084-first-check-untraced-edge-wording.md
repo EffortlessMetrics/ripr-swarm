@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer says "no related test was found" for a Rust change whose tests call a public entry point that may lead to it; the `Why no path` line and the `ripr explain` verdict now name the test and entry ripr traced before the chain went unresolved. TypeScript preview advisories on `static_unknown` evidence no longer say "no new assertion is needed"; they say the evidence cannot show whether one is needed and to check by hand (#17084).
