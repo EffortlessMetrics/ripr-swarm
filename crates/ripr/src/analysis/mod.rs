@@ -210,11 +210,11 @@ pub(crate) use seam_inventory::{
     inventory_diff_scoped_seam_at_with_config, inventory_diff_scoped_streamed_seams_at_with_config,
     inventory_diff_scoped_streamed_seams_with_optional_prepared,
     inventory_file_guidance_at_with_config, inventory_pilot_seams_report_at_with_config,
-    inventory_repair_seams_report, inventory_seams_at_with_config, inventory_stub_choices,
-    locate_seam_file_at_with_config, prepare_diff_scoped_classified_workspace,
-    probe_family_for_seam_kind, repair_widens_cut, repo_exposure_seam_limit, scoped_file_seams,
-    seam_kind_for_probe_family, workspace_cache_key_and_production_files_at_with_config,
-    workspace_cache_key_at_with_config,
+    inventory_repair_scoped_seams_report, inventory_repair_seams_report,
+    inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
+    prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
+    repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
+    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -228,6 +228,8 @@ pub(crate) use syntax::fn_signature::{
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::parse_clean_source_file;
+#[cfg(test)]
+pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
 pub(crate) use executable_tests::{
     executable_test_function_bodies, executable_test_function_names,
