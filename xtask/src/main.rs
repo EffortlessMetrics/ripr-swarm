@@ -717,6 +717,10 @@ fn precommit_policy(
         check_allow_attributes()?;
         check_local_context()?;
     }
+    if collect_all {
+        // Refuse source architecture violations before file policy builds test targets.
+        check_architecture()?;
+    }
     // #8793: an infrastructure timeout in file policy (cargo lock wait or a
     // slow enumeration) must not hide the later checks, but it is never a pass:
     // the remaining checks run and the instrument failure is returned before
@@ -795,7 +799,9 @@ fn precommit_policy_remaining(
     check_traceability()?;
     check_capabilities()?;
     check_workspace_shape()?;
-    check_architecture()?;
+    if !collect_all {
+        check_architecture()?;
+    }
     check_rust_source_role_authority()?;
     check_public_api()?;
     check_output_contracts()?;
