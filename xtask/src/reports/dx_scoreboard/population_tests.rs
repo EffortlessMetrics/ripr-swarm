@@ -66,6 +66,40 @@ fn report_config(
 }
 
 #[test]
+fn exact_rate_regression_is_visible_when_the_display_rates_match() -> Result<(), String> {
+    let mut config = config()?;
+    config.metric[0].regression_floor = 0.0;
+    let rate = |n| {
+        let mut p = cases(1, 0);
+        p.rate = "contradiction_rate".to_string();
+        p.cases[0].numerator = n;
+        p.cases[0].denominator = 100_000;
+        p
+    };
+    for n in [0, 1, 2] {
+        let report = report_config(config.clone(), rate(1), rate(n))?;
+        let regressions = report["gate"]["regressions"]
+            .as_array()
+            .ok_or("missing regressions")?;
+        if n < 2 {
+            assert!(regressions.is_empty());
+            assert_eq!(report["gate"]["status"], "pass");
+            continue;
+        }
+        assert_eq!(report["gate"]["status"], "fail");
+        assert_eq!(regressions.len(), 1);
+        let entry = &regressions[0];
+        assert!(entry.get("baseline").is_none() && entry.get("current").is_none());
+        assert_eq!(
+            entry["reason"],
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+        );
+        assert!(render_markdown(&report).contains("1/100000 → 2/100000 **regressed**"));
+    }
+    Ok(())
+}
+
+#[test]
 fn added_abstentions_do_not_regress_unchanged_common_cases() -> Result<(), String> {
     let mut current = cases(8, 1);
     for case in &mut current.cases[4..] {
