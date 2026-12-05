@@ -1,4 +1,4 @@
 <!-- section: Fixed -->
-- Related tests that call a wrapper seam's converted callee now report
-  `seam_callee_call` instead of an owner-name or same-file relation, so a
-  captured call is not hidden behind name or file proximity (#5335).
+- A related test that calls a function with the same name as a wrapper
+  seam's converted callee, under a different module qualifier, no longer
+  relates as `seam_callee_call` (#5335).

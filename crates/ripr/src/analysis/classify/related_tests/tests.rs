@@ -7646,12 +7646,14 @@ fn given_generic_named_test_calling_seam_callee_when_wrapper_probe_then_related_
 }
 
 #[test]
-fn given_owner_named_same_file_test_calling_seam_callee_when_wrapper_probe_then_seam_callee_call() {
-    // #5335 residual: a captured call to the seam's converted callee is
-    // a call fact, while the test's owner-shaped name and shared file
-    // are only proximity. The call must win the single emitted reason;
-    // naming the test after the owner must not hide it behind
-    // `owner_named_test` / `same_test_file`.
+fn given_owner_named_same_file_test_calling_seam_callee_when_wrapper_probe_then_name_relation_stays()
+ {
+    // RIPR-SPEC-0108 honesty cases `rust_wrapper_callee_only_pin_non_promotion`
+    // and `rust_wrapper_foreign_pin_non_promotion`: a test named after the
+    // owner in the owner's file that only calls the seam's converted callee
+    // keeps its proximity relation. Labelling it `seam_callee_call` moves it
+    // onto the callee-only reach path (`weak`) and reports the uncalled
+    // wrapper as `weakly_exposed` instead of `no_static_path` (#5335).
     let owner = function("src/lib.rs", "parse_summary");
     let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         functions: vec![
@@ -7671,19 +7673,16 @@ fn given_owner_named_same_file_test_calling_seam_callee_when_wrapper_probe_then_
     let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
 
     assert_eq!(related.len(), 1, "{related:?}");
-    assert_eq!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
-    assert!(
-        !related[0].1.establishes_reach(true),
-        "a seam-callee call runs the callee, never the owner"
-    );
+    assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
+    assert!(!related[0].1.establishes_reach(true), "{related:?}");
 }
 
 #[test]
 fn given_a_namesake_qualified_call_when_wrapper_probe_then_no_seam_callee_call() {
     // The wrapper converts `strict::decode`; the test calls
     // `lenient::decode`, a different function with the same terminal
-    // name. The captured call must not outrank the test's proximity
-    // relation (#5335).
+    // name. The captured call must not relate as the seam's callee
+    // (#5335).
     let owner = function("src/lib.rs", "parse_summary");
     let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         functions: vec![
@@ -7691,8 +7690,8 @@ fn given_a_namesake_qualified_call_when_wrapper_probe_then_no_seam_callee_call()
             function("src/lib.rs", "strict::decode"),
         ],
         tests: vec![test_with_call(
-            "src/lib.rs",
-            "parse_summary_rejects_bad_input",
+            "tests/utils.rs",
+            "misc_edge_case",
             "let result = lenient::decode(raw);",
             "decode",
         )],
@@ -7702,9 +7701,12 @@ fn given_a_namesake_qualified_call_when_wrapper_probe_then_no_seam_callee_call()
 
     let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
 
-    assert_eq!(related.len(), 1, "{related:?}");
-    assert_ne!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
-    assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
 }
 
 #[test]
@@ -7718,8 +7720,8 @@ fn given_a_matching_qualified_call_when_wrapper_probe_then_seam_callee_call() {
             function("src/lib.rs", "strict::decode"),
         ],
         tests: vec![test_with_call(
-            "src/lib.rs",
-            "parse_summary_rejects_bad_input",
+            "tests/utils.rs",
+            "misc_edge_case",
             "let result = strict::decode(raw);",
             "decode",
         )],
@@ -7756,8 +7758,8 @@ fn given_a_multi_segment_qualified_call_when_wrapper_probe_then_seam_callee_call
                 function("src/lib.rs", "strict::decode"),
             ],
             tests: vec![test_with_call(
-                "src/lib.rs",
-                "parse_summary_rejects_bad_input",
+                "tests/utils.rs",
+                "misc_edge_case",
                 &format!("let result = {call};"),
                 "decode",
             )],
@@ -7788,8 +7790,8 @@ fn given_a_multi_segment_wrapper_and_a_different_qualifier_when_wrapper_probe_th
             function("src/lib.rs", "strict::decode"),
         ],
         tests: vec![test_with_call(
-            "src/lib.rs",
-            "parse_summary_rejects_bad_input",
+            "tests/utils.rs",
+            "misc_edge_case",
             "let result = other::decode(raw);",
             "decode",
         )],
@@ -7802,8 +7804,12 @@ fn given_a_multi_segment_wrapper_and_a_different_qualifier_when_wrapper_probe_th
 
     let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
 
-    assert_eq!(related.len(), 1, "{related:?}");
-    assert_ne!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
 }
 
 #[test]
@@ -7840,8 +7846,8 @@ fn given_a_relative_path_wrapper_and_a_concrete_call_when_wrapper_probe_then_sea
                 function("src/lib.rs", "decode"),
             ],
             tests: vec![test_with_call(
-                "src/lib.rs",
-                "parse_summary_rejects_bad_input",
+                "tests/utils.rs",
+                "misc_edge_case",
                 &format!("let result = {call};"),
                 "decode",
             )],
@@ -7871,8 +7877,8 @@ fn given_a_concrete_wrapper_and_a_different_concrete_call_when_wrapper_probe_the
             function("src/lib.rs", "strict::decode"),
         ],
         tests: vec![test_with_call(
-            "src/lib.rs",
-            "parse_summary_rejects_bad_input",
+            "tests/utils.rs",
+            "misc_edge_case",
             "let result = other::decode(raw);",
             "decode",
         )],
@@ -7882,8 +7888,12 @@ fn given_a_concrete_wrapper_and_a_different_concrete_call_when_wrapper_probe_the
 
     let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
 
-    assert_eq!(related.len(), 1, "{related:?}");
-    assert_ne!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
 }
 
 #[test]

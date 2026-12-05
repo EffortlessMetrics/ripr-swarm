@@ -13,7 +13,7 @@ error enum shares the terminal variant name `MalformedSource` under a
 different qualifier `OtherError`). The test is named after the callee it
 exercises (`try_parse_summary_with_foreign_pin`): before the shared
 reach-bearing relation rule (#5335) that name anchor supplied owner reach;
-it no longer does, and the test relates through its callee call instead.
+it no longer does.
 
 ## When
 
@@ -30,14 +30,12 @@ ripr check --root fixtures/error_variant_wrapper_foreign_pin/input --diff fixtur
 ## Then
 
 The `error_path` probe for `try_parse_summary(raw).map_err(Into::into)`
-reports `weakly_exposed` (NOT `exposed`). The foreign pin constrains
-another call's result, so no wrapper-to-variant binding is established and
-no exact-variant credit is given; the test relates only as
-`seam_callee_call` (it calls the converted callee; reach `weak`, low
-confidence, the changed owner is not invoked), which the human report
-renders as a note. Discriminate reads `weak` (observation_unverified). The
-`call_deletion` probe on the same line stays `no_static_path`: nothing
-invokes the wrapper.
+reports `no_static_path` (NOT `exposed`). The foreign pin constrains another
+call's result, so no wrapper-to-variant binding is established; the name
+anchor no longer counts as reach (#5335) and nothing invokes the wrapper,
+so the finding discloses the missing static path. The discriminate stage
+reads `no`: no test reaches the changed owner, so no test can discriminate
+this change.
 
 ## Must Not
 

@@ -1056,8 +1056,8 @@ fn find_related_tests_with_candidates<'a>(
         .filter(|token| !RUST_KEYWORDS.contains(&token.as_str()))
         .collect();
     // #3714: the converted callee of a wrapper error seam, if any. A test
-    // whose captured calls name it relates as SeamCalleeCall; the captured
-    // call outranks name and file proximity (#5335).
+    // whose captured calls name it relates weakly (SeamCalleeCall) when no
+    // name or file signal fires.
     let seam_callee = wrapper_seam_callee(probe);
     // Module identity, not the bare file stem: `serialize/mod.rs` is module
     // `serialize`, and a crate root (`lib.rs`, `main.rs`) names no module, so
@@ -2020,11 +2020,6 @@ fn find_related_tests_with_candidates<'a>(
         } else if assertions_reference_owner {
             // Struct/field probe whose tokens appear in assertion observed_tokens.
             RelationReason::AssertionTargetAffinity
-        } else if calls_seam_callee {
-            // #5335 residual: a captured call to the seam's converted callee
-            // is a call fact, so it outranks the name and file proximity
-            // below; it still never establishes reach to the owner.
-            RelationReason::SeamCalleeCall
         } else if owner_name_in_test {
             // Test name contains the owner function name.
             RelationReason::OwnerNamedTest
@@ -2032,6 +2027,16 @@ fn find_related_tests_with_candidates<'a>(
             // Test file uses the probe's source stem or one of the canonical
             // `_test`/`_tests` companion conventions.
             RelationReason::SameTestFile
+        } else if calls_seam_callee {
+            // #3714: the test calls the wrapper seam's converted callee and
+            // no name or file signal fired. Name and file proximity keep the
+            // label when both hold: the callee-only reach path reads
+            // `weak`, and lifting a proximity test onto it would report an
+            // uncalled wrapper as `weakly_exposed` instead of
+            // `no_static_path` (#5335; RIPR-SPEC-0108 honesty cases
+            // `rust_wrapper_callee_only_pin_non_promotion` and
+            // `rust_wrapper_foreign_pin_non_promotion`).
+            RelationReason::SeamCalleeCall
         } else {
             // A path or test-name token substring is the broadest, least
             // precise match branch. `same_file_or_named` guarantees that one
