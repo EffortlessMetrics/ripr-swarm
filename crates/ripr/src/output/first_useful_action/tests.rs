@@ -2895,3 +2895,23 @@ fn gap_route_changed_behavior_reaches_json_and_markdown() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn unavailable_package_selects_refresh_for_the_original_gap() -> Result<(), String> {
+    let guidance = serde_json::json!({"suppressed":[
+        {"seam_id":"elsewhere","reason":"severity_off"},
+        {"reason":"unavailable_typescript_package_root","gap_id":"gap:pr:ts","canonical_gap_id":"gap:ts","file":"web/src/a.ts","line":3}
+    ]});
+    let report = report_json(guidance_only_input(&guidance)?)?;
+    assert_eq!(report["action_kind"], "refresh_evidence");
+    assert_eq!(report["selected"]["gap_id"], "gap:pr:ts");
+    assert_eq!(report["selected"]["canonical_gap_id"], "gap:ts");
+    assert_eq!(report["selected"]["path"], "web/src/a.ts");
+    assert!(report["selected"]["seam_id"].is_null());
+    assert_eq!(
+        report["why"],
+        crate::output::review_comments::PACKAGE_ROOT_RECOVERY
+    );
+    assert!(report["commands"]["verify"].is_null());
+    Ok(())
+}

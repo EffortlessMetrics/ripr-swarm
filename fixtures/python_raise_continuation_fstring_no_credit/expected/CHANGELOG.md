@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_raise_continuation_fstring_no_credit (3)
+
+Reason:
+RIPR-SPEC-0028:superseded-alignment-reason-field
+
+Command:
+`cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`

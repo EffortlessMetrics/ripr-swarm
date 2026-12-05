@@ -194,6 +194,23 @@ fn run_result(
     {
         env.insert(name.to_string(), value.to_string());
     }
+    let expected_formatting = format!(
+        "rustfmt-v1:{REPOSITORY}:{GROUP_HEAD}:{}:{}:1.95.0",
+        env.get("GITHUB_RUN_ID").ok_or("missing run ID")?,
+        env.get("GITHUB_RUN_ATTEMPT").ok_or("missing attempt")?
+    );
+    env.insert(
+        "EXPECTED_FORMATTING_RECEIPT".to_string(),
+        expected_formatting.clone(),
+    );
+    let formatting = if env.get("PROOF_PHASE").map(String::as_str) == Some("qualification")
+        && env.get("DOCS_ONLY").map(String::as_str) == Some("false")
+    {
+        expected_formatting
+    } else {
+        String::new()
+    };
+    env.insert("FORMATTING_RECEIPT".to_string(), formatting);
     let summary = scratch.0.join("summary");
     // Passed as a file, not `-c <script>`: Windows argv quoting mangles a
     // multi-line script before bash sees it (#9272).

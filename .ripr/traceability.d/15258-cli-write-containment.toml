@@ -14,5 +14,5 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::agent_start_accepts_an_absolute_out_directory_inside_a_dot_root",
   "crates/ripr/tests/cli_smoke.rs::agent_start_refuses_an_out_directory_through_a_symlink_outside_the_root",
   "crates/ripr/tests/cli_smoke.rs::agent_start_refuses_an_out_directory_through_a_dangling_symlink",
-  "crates/ripr/src/app/repair_attempt/mod.rs::tests::explicit_store_traversal_refusal_names_the_flag",
+  "crates/ripr/src/app/repair_attempt/tests.rs::explicit_store_traversal_refusal_names_the_flag",
 ]
