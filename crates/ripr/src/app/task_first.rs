@@ -961,10 +961,6 @@ fn order_no_eligible_reasons(
 /// the same actionable recovery. The cap is an environment variable, not a flag.
 pub(crate) const WIDEN_SEAM_BUDGET: &str = "rerun with a wider gap budget (set RIPR_REPO_EXPOSURE_SEAM_LIMIT to a larger count, or 0 to remove the cap)";
 
-/// Largest repository a repair start widens the built-in seam cap to cover.
-/// Past it the refusal stands, so the cap still bounds pathological monorepos.
-const REPAIR_SEAM_CEILING: usize = 2 * crate::analysis::DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
-
 /// Discover the bounded repair inventory and choose its final prefix before
 /// classifying seams. CLI, agent status and MCP share this completeness gate.
 pub(crate) fn inventory_for_repair(
@@ -977,18 +973,21 @@ pub(crate) fn inventory_for_repair(
     ),
     String,
 > {
-    let report = crate::analysis::inventory_repair_seams_report(root, config, REPAIR_SEAM_CEILING)?;
+    let report = crate::analysis::inventory_repair_seams_report(
+        root,
+        config,
+        crate::analysis::REPAIR_SEAM_CEILING,
+    )?;
     report.require_complete_evidence("seam inventory")?;
     Ok((report.classified, report.limit_info))
 }
 
 /// The total a repair resolver can cover, or `None` when the cut stands: only
-/// a built-in default cut of a repository within [`REPAIR_SEAM_CEILING`]
+/// a built-in default cut of a repository within
+/// [`crate::analysis::REPAIR_SEAM_CEILING`]
 /// widens, to its exact total. An explicit limit is the operator's choice.
 pub(crate) fn repair_widened_cap(info: &crate::analysis::SeamLimitInfo) -> Option<usize> {
-    (info.is_truncated()
-        && info.source == crate::analysis::SeamLimitSource::Default
-        && info.total <= REPAIR_SEAM_CEILING)
+    (info.is_truncated() && crate::analysis::repair_widens_cut(&info.source, info.total))
         .then_some(info.total)
 }
 
