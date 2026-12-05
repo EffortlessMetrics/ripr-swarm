@@ -3273,8 +3273,10 @@ fn classify_evidence_windows(
             evidence,
         });
         pass.clear_window_memos();
+        // Its own phase: `review_evidence_window` lines report evaluated and
+        // retained counts, and readers of that phase parse every line for them.
         trace_latency_phase(
-            "review_evidence_window",
+            "review_evidence_build",
             &format!("built_window_{}_pending_{}", window.len(), pending.len()),
             Duration::ZERO,
         );
