@@ -222,3 +222,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_caplog_alias_in_literal (19)
+
+Reason:
+RIPR-SPEC-0238:superseded-alignment-reason-field
+
+Command:
+`cargo xtask goldens bless python_caplog_alias_in_literal --reason "..."`
+
+Updated:
+- `expected/check.json`

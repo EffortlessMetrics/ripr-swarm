@@ -138,6 +138,7 @@ fn ambiguous_baseline_is_disclosed_on_stdout_in_both_modes() -> Result<(), Strin
     // An unscorable attempt's summary must not hand out an unqualified
     // edit instruction (#7253 review).
     assert!(!summary.contains("edit one test file:"), "{summary}");
+    assert!(!summary.contains("add one new test function"), "{summary}");
     assert!(
         summary.contains("the focused test edit would target tests/pricing.rs"),
         "{summary}"
@@ -185,7 +186,7 @@ fn default_stdout_is_a_short_summary_of_the_same_packet() -> Result<(), String> 
         "Repair prepared for seam 0d196886bad1b124 at src/lib.rs:11 in src/lib.rs::discounted_total.",
         "  changed behavior: amount >= DISCOUNT_THRESHOLD",
         "  missing discriminator: DISCOUNT_THRESHOLD (equality boundary)",
-        "  edit one test file: tests/pricing.rs (suggested test `discounted_total_boundary_discriminator`); leave production code unchanged",
+        "  add one new test function (suggested `discounted_total_boundary_discriminator`) to tests/pricing.rs; leave production code and existing tests unchanged",
         "  assertion shape: assert_eq!(discounted_total(10_000), 9_000)",
         "  full repair packet (JSON): target/ripr/workflow/agent-packet.json; add --json to print it here",
     ] {
@@ -400,7 +401,9 @@ fn stdout_does_not_own_the_start_result_when_the_cage_binds_another_file() -> Re
             &continuation(),
         )?;
         assert!(
-            summary.contains("edit one test file: tests/pricing.rs"),
+            summary.contains(
+                "to tests/pricing.rs; leave production code and existing tests unchanged"
+            ),
             "{label}: the summary must still name its target:\n{summary}"
         );
         assert!(

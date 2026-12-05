@@ -42,6 +42,7 @@ pub(crate) mod pilot;
 mod python_calibration;
 mod stryker;
 mod synthetic_diff;
+mod typescript_calibration;
 
 use crate::run::{
     capture_bytes_in_dir_with_timeout, capture_output_with_timeout,

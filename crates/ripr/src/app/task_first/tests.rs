@@ -256,6 +256,7 @@ fn refusal_codes_are_unique_documented_and_render_one_line() -> Result<(), Strin
 }
 
 use super::*;
+use crate::analysis::REPAIR_SEAM_CEILING;
 
 /// A default-cap cut within the ceiling reruns at its exact total; an
 /// explicit limit, a repository past the ceiling and a complete inventory
@@ -489,6 +490,201 @@ fn read_only_gate_inventory_leaves_the_seam_cache_untouched() -> Result<(), Stri
     Ok(())
 }
 
+/// #17045: a diff-scoped repair start runs evidence only for the seams its
+/// keep predicate selects, reads them exactly as the whole-repository pass
+/// does, and still counts every seam. Keeping everything is the negative
+/// control: the counter then moves by the whole inventory.
+#[test]
+fn scoped_repair_inventory_runs_evidence_only_for_kept_seams() -> Result<(), String> {
+    let _stable_cap = crate::analysis::hold_seam_limit_mutators();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-scoped-{}-{stamp}", std::process::id()));
+    let _guard = TempRootGuard { root: root.clone() };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"scoped\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let mut lib = String::new();
+    for file in 0..4 {
+        lib.push_str(&format!("pub mod m{file};\n"));
+        let body: String = (0..5)
+            .map(|item| format!("pub fn f{file}_{item}(x: i32) -> bool {{ x > {item} }}\n"))
+            .collect();
+        std::fs::write(root.join(format!("src/m{file}.rs")), body)
+            .map_err(|error| error.to_string())?;
+    }
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let config = load_for_root(&root)?;
+    let ceiling = crate::analysis::REPAIR_SEAM_CEILING;
+    let (whole, _) = inventory_for_repair(&root, &config)?;
+    assert!(whole.len() >= 8, "fixture must hold seams in several files");
+
+    let in_m1 =
+        |seam: &crate::analysis::RepoSeam| normalized_relative_path(seam.file()).ends_with("m1.rs");
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let scoped =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &in_m1)?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(!scoped.classified.is_empty());
+    assert_eq!(
+        ran,
+        scoped.classified.len(),
+        "evidence ran for kept seams only"
+    );
+    assert!(scoped.classified.len() < whole.len());
+    assert_eq!(
+        scoped.total_seams,
+        whole.len(),
+        "every seam is still counted"
+    );
+    for entry in &scoped.classified {
+        let twin = whole
+            .iter()
+            .find(|other| other.seam.id() == entry.seam.id())
+            .ok_or("a kept seam must exist in the whole inventory")?;
+        assert_eq!(
+            serde_json::to_string(entry).map_err(|e| e.to_string())?,
+            serde_json::to_string(twin).map_err(|e| e.to_string())?,
+            "a kept seam reads as it does in the whole pass"
+        );
+    }
+
+    // Negative control: keeping every seam moves the counter by all of them.
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let all =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &|_| true)?;
+    assert_eq!(
+        crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before,
+        whole.len()
+    );
+    assert_eq!(all.classified.len(), whole.len());
+    Ok(())
+}
+
+/// #17045 end to end through `resolve_repair_start` over a real Git
+/// repository: a change in `src/price.rs` leaves `src/other.rs` unexamined,
+/// the start is the one the whole-repository inventory names, the refusal for
+/// a change touching no seam says the spots were not examined, and a diff with
+/// no Rust production change still classifies the whole repository.
+#[test]
+fn scoped_repair_start_examines_only_the_changed_files_end_to_end() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as git_ok;
+    let _stable_cap = crate::analysis::hold_seam_limit_mutators();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-scoped-git-{}-{stamp}", std::process::id()));
+    let _guard = TempRootGuard { root: root.clone() };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(".gitignore", "/target/\n")?;
+    write("src/lib.rs", "pub mod price;\npub mod other;\n")?;
+    write(
+        "src/price.rs",
+        "pub fn discount(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n",
+    )?;
+    let other: String = (0..6)
+        .map(|item| format!("pub fn g{item}(x: i32) -> bool {{ x > {item} }}\n"))
+        .collect();
+    write("src/other.rs", &other)?;
+    write(
+        "tests/t.rs",
+        "use mini::{other::*, price::*};\n#[test]\nfn far() { assert!(discount(100, 1)); }\n#[test]\nfn g() { assert!(g1(40)); }\n",
+    )?;
+    git_ok(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    git_ok(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    git_ok(&root, &["config", "user.name", "RIPR Test"])?;
+    git_ok(&root, &["config", "commit.gpgSign", "false"])?;
+    git_ok(&root, &["add", "."])?;
+    git_ok(&root, &["commit", "-qm", "base"])?;
+    let config = load_for_root(&root)?;
+    let whole = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?.0;
+    let in_price = |entry: &crate::analysis::ClassifiedSeam| {
+        normalized_relative_path(entry.seam.file()).ends_with("price.rs")
+    };
+    assert!(whole.iter().any(in_price) && whole.iter().any(|entry| !in_price(entry)));
+
+    // A boundary change in price.rs: scoped evidence, the same start.
+    write(
+        "src/price.rs",
+        "pub fn discount(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "boundary"])?;
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let started = resolve_repair_start(&root, Some("HEAD~1"))?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(
+        ran > 0 && ran < whole.len(),
+        "scoped evidence ran {ran} of {}",
+        whole.len()
+    );
+    let RepairStartDecision::Start { seam_id } = started.decision else {
+        return Err("the changed boundary must start a repair".into());
+    };
+    let named = whole
+        .iter()
+        .filter(|entry| in_price(entry) && entry.seam.display_line() == 2)
+        .map(|entry| entry.seam.id().as_str().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        named.contains(&seam_id),
+        "start {seam_id} not among {named:?}"
+    );
+
+    // A comment-only change touches no seam: the refusal names the spots in
+    // the untouched file as not examined, and the total stays whole.
+    write(
+        "src/price.rs",
+        "// note\npub fn discount(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "comment"])?;
+    let refused = resolve_repair_start(&root, Some("HEAD~1"))?;
+    let RepairStartDecision::NoEligible {
+        total_seams,
+        reasons,
+        ..
+    } = refused.decision
+    else {
+        return Err("a change touching no seam must refuse".into());
+    };
+    assert_eq!(total_seams, whole.len());
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("were not examined")),
+        "{reasons:?}"
+    );
+
+    // Fallback: a test-only diff has no Rust production line, so the whole
+    // repository is classified.
+    write(
+        "tests/t.rs",
+        "use mini::{other::*, price::*};\n#[test]\nfn far() { assert!(discount(100, 1)); }\n#[test]\nfn g() { assert!(g2(40)); }\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "tests"])?;
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    resolve_repair_start(&root, Some("HEAD~1"))?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(
+        ran >= whole.len(),
+        "the fallback classifies the whole repository: {ran}"
+    );
+    Ok(())
+}
+
 /// End to end over a real repository above the 10,000-seam default cap
 /// (#1887): the plain inventory is cut, while the repair inventory, the
 /// gate behind `ripr agent status` and the MCP completeness read all
@@ -629,6 +825,24 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         "repair must return the full widened entry rather than the ordinary prefix"
     );
 
+    // #17045: the scoped repair start reaches the same widening verdict and
+    // total as the whole-repository walk, and classifies only the kept file.
+    let in_m1 = |seam: &crate::analysis::RepoSeam| {
+        normalized_relative_path(seam.file()).ends_with("/m1.rs")
+    };
+    let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    assert!(
+        scoped.limit_info.is_none(),
+        "scoped start widens like repair"
+    );
+    assert_eq!(scoped.total_seams, classified.len());
+    assert!(!scoped.classified.is_empty() && scoped.classified.len() < classified.len());
+
     // Agent-status gate: same answer, not withheld as truncated.
     let gate = load_gate_state(&root, false);
     assert!(
@@ -647,6 +861,22 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (cut.analyzed, cut.total, cut.source),
         (plain.analyzed, plain.total, plain.source.clone())
     );
+    // #17045: past the ceiling the scoped start keeps the same cut and
+    // classifies nothing, since its caller refuses a cut inventory.
+    let scoped_cut = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+        &in_m1,
+    )?;
+    let scoped_info = scoped_cut
+        .limit_info
+        .ok_or("the scoped start must keep the cut past the ceiling")?;
+    assert_eq!(
+        (scoped_info.analyzed, scoped_info.total, scoped_info.source),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
+    assert!(scoped_cut.classified.is_empty());
     assert!(
         past_ceiling
             .classified
@@ -664,9 +894,27 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
     let cut = info.ok_or("declined file must preserve the original cut")?;
     assert_eq!(
         (cut.analyzed, cut.total, cut.source),
-        (plain.analyzed, plain.total, plain.source)
+        (plain.analyzed, plain.total, plain.source.clone())
     );
     assert_eq!(declined.len(), plain.analyzed);
+    // #17045: a declined Rust file keeps the scoped start's cut as well.
+    let scoped_declined = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    let declined_info = scoped_declined
+        .limit_info
+        .ok_or("a declined file must keep the scoped start's cut")?;
+    assert_eq!(
+        (
+            declined_info.analyzed,
+            declined_info.total,
+            declined_info.source
+        ),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
 
     // Later plain reads still return their ordinary cap.
     let (_, after) = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;
@@ -2601,6 +2849,22 @@ fn no_eligible_reasons_total_dedups_repeated_omitted_reasons() {
     assert_eq!(total, 5, "five distinct reasons, not one per seam");
 }
 
+/// #17045: spots in files a scoped start never examined are named as such,
+/// never as classified counts, and still offer the explicit-id route.
+#[test]
+fn outside_summary_names_unexamined_spots_without_a_classified_breakdown() {
+    let only = OutsideCounts {
+        unexamined: 12_999,
+        ..OutsideCounts::default()
+    };
+    assert_eq!(
+        only.summary().as_deref(),
+        Some(
+            "outside your changed lines, 12999 other spots in files your change does not touch were not examined; they are not listed, since that says nothing about your change (`ripr pilot` explores the whole repository)"
+        )
+    );
+}
+
 /// #15615: a changed spot is listed ahead of the outside counts, which
 /// collapse into one summary row when the rows overflow the cap. The
 /// fully changed-first control shows that ordering alone would push the
@@ -2617,6 +2881,7 @@ fn no_eligible_reasons_list_the_changed_spot_before_outside_counts() {
         repairable: 2,
         blocked: 4,
         noticed: 3,
+        unexamined: 0,
     };
     let (listed, total) =
         order_no_eligible_reasons(&[], &rows(&["changed at :12"]), &outside_rows, outside);

@@ -2128,7 +2128,17 @@ fn ts_mask_lexically(
     ];
     // Keywords that take a string operand (`x as 'p'`, `from 'p'`) though a
     // `/` after them is not a regex; a quote after any other word is JSX text.
-    const STRING_OPERAND_KEYWORDS: [&str; 14] = [
+    // Member modifiers (`async 'k'() {}`, `private 'k' = 1`) take a quoted key.
+    const STRING_OPERAND_KEYWORDS: [&str; 23] = [
+        "async",
+        "public",
+        "private",
+        "protected",
+        "readonly",
+        "override",
+        "accessor",
+        "abstract",
+        "declare",
         "as",
         "is",
         "module",
@@ -2180,6 +2190,12 @@ fn ts_mask_lexically(
     // A `!` that directly follows an operand is a non-null assertion
     // (`n! / 2`), so a `/` after it is division too (#7483).
     let mut postfix_not = false;
+    // One entry per open `(`: whether it opens an `if`/`while`/`for`/`with`
+    // head. The `)` that closes such a head ends a condition, not an operand,
+    // so a `/` right after it opens a regex (`if (a) /x/.test(s)`), while
+    // `(a + b) / 2` stays division (#16244).
+    let mut paren_heads: Vec<bool> = Vec::new();
+    let mut control_close = false;
     // One entry per open `${`: the brace depth inside that interpolation.
     let mut interpolations: Vec<usize> = Vec::new();
     let mut chars = text.chars().peekable();
@@ -2220,7 +2236,7 @@ fn ts_mask_lexically(
                     '/' if regex_allowed
                         && !postfix_op
                         && !postfix_not
-                        && operand_expected(prev, &word, word_after_dot) =>
+                        && (control_close || operand_expected(prev, &word, word_after_dot)) =>
                     {
                         mode = Mode::Regex { in_class: false };
                         out.push(c);
@@ -2249,6 +2265,15 @@ fn ts_mask_lexically(
                 if matches!(mode, Mode::LineComment | Mode::BlockComment) {
                     after_space = true;
                     continue;
+                }
+                if c == '(' {
+                    paren_heads.push(
+                        !word_after_dot && matches!(word.as_str(), "if" | "while" | "for" | "with"),
+                    );
+                } else if c == ')' {
+                    control_close = paren_heads.pop().unwrap_or(false);
+                } else if !c.is_whitespace() {
+                    control_close = false;
                 }
                 if c == '!' {
                     postfix_not = (postfix_not && prev == Some('!'))
@@ -2364,6 +2389,7 @@ fn ts_mask_lexically(
         if operand_ends.contains(&at) {
             mode = Mode::Code;
             prev = Some(')');
+            control_close = false;
             word.clear();
             word_after_dot = false;
             after_space = false;
@@ -11839,6 +11865,7 @@ pub(crate) fn classify_resolved_owner(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
@@ -11895,6 +11922,9 @@ struct TsPostLadderContext<'a> {
 ///   `weakly_exposed`, because the line never runs under the tests.
 /// - RIPR-SPEC-0246 rule 6: an `exposed` result whose changed line sits in a
 ///   `catch` arm that no related test can make run reads `weakly_exposed`.
+/// - #16969: an `exposed` value-seam result whose change only adds or drops
+///   one `&&` / `||` operand reads `weakly_exposed` unless an observed owner
+///   call's literal arguments make the old and new expression differ.
 /// - RIPR-SPEC-0248 rule 1: an `exposed` value-seam result whose change
 ///   only adds or drops one additive term reads `weakly_exposed` unless an
 ///   observed owner call folds the term to a non-zero number.
@@ -12120,6 +12150,19 @@ fn ts_apply_post_ladder_rules(
             "The change to `{}` only edits a fallback operand of a `??` chain, and no related test passes an input that reaches the changed operand: every tested `{}` either decides the result at an earlier operand or reads the same value in both versions. Add a case whose earlier operands are nullish and whose changed operand holds a value.",
             context.owner.name, change.subject
         )];
+        return;
+    }
+    // #16969: one `&&` / `||` operand added or dropped. A literal fallback
+    // (`|| ''`) is not read here and stays with the #15285 input-class rule;
+    // a fallback that names something (`|| b`) also needs `b` to differ from
+    // the falsy operand, which a falsy input alone does not show.
+    if let Some(old) = context.old_line_text
+        && let Some(dropped) = ts_dropped_boolean_operand(old, context.line_text)
+        && !ts_dropped_operand_witnessed(context, old)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![dropped.limitation(&context.owner.name)];
         return;
     }
     let Some(term) = context
@@ -12767,10 +12810,20 @@ fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
     let Some(found) = ts_related_default_calls(context) else {
         return false;
     };
-    found.calls.iter().all(|arguments| {
-        arguments.len() <= found.change.index
-            && arguments.iter().all(|argument| !argument.contains("..."))
-    })
+    // Every supplied argument must evaluate without throwing or running
+    // code: `f(boom())` never enters `f`, so its omitted default never
+    // applies (#17004 review).
+    // Binding the earlier parameters must not throw either: a destructured
+    // earlier parameter or a throwing earlier default stops the call before
+    // the changed default is read.
+    found.change.earlier_bindings_complete
+        && found.calls.iter().all(|arguments| {
+            arguments.len() <= found.change.index
+                && arguments.iter().all(|argument| {
+                    !argument.contains("...")
+                        && super::unused_default_guard::argument_evaluation_completes(argument)
+                })
+        })
 }
 
 fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefault> {
@@ -13481,6 +13534,160 @@ pub(crate) fn ts_dropped_term_witness(
     } else {
         DroppedTermWitness::Unknown
     }
+}
+
+/// #16969: the old and new expression of a changed line that is the whole
+/// expression an owner returns: a one-line `return <expression>;` (or the
+/// multi-line `return` reading rule 18 shares), or the body of an
+/// expression-bodied arrow owner written on the changed line (after `=>`)
+/// or on the owner's last line right after a line ending in `=>`.
+fn ts_changed_whole_return_expressions(
+    context: &TsPostLadderContext<'_>,
+    old_line_text: &str,
+) -> Option<(String, String)> {
+    let owner = context.owner;
+    if let Some(found) = changed_return_expressions(
+        context.line,
+        context.line_text,
+        Some(old_line_text),
+        owner,
+        context.workspace_root,
+    ) {
+        return Some(found);
+    }
+    let source = owner.source_text.as_deref()?;
+    if owner.params.is_empty() || !ts_owner_is_expression_bodied_arrow(source) {
+        return None;
+    }
+    let lines = owner_source_lines(owner, context.workspace_root)?;
+    let changed = context.line.checked_sub(owner.start_line)?;
+    if changed + 1 != lines.len() {
+        return None;
+    }
+    let body = |text: &str| -> Option<String> {
+        let text = text.trim();
+        let text = text.strip_suffix(';').unwrap_or(text).trim_end();
+        let expression = if changed == 0 {
+            let masked = ts_mask_literals_and_comments(text);
+            let at = masked.find("=>")?;
+            text.get(at + 2..)?.trim()
+        } else {
+            text
+        };
+        (!expression.is_empty()).then(|| expression.to_string())
+    };
+    if changed > 0 {
+        let head = lines[..changed].join("\n");
+        if !ts_mask_literals_and_comments(&head)
+            .trim_end()
+            .ends_with("=>")
+        {
+            return None;
+        }
+    }
+    Some((body(old_line_text)?, body(context.line_text)?))
+}
+
+/// #16969: `true` when an observed owner call shows the dropped `&&` / `||`
+/// operand deciding the result: a strong value assertion of an oracle
+/// relation reads the whole result of an owner call whose literal arguments
+/// make the old and the new returned expression evaluate to different
+/// values. Anything the evaluator cannot decide (a call, a member, an
+/// `instanceof`, a non-literal argument) is no witness, so the rule fails
+/// closed toward `weakly_exposed`.
+fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text: &str) -> bool {
+    let owner = context.owner;
+    let Some((old_expression, new_expression)) =
+        ts_changed_whole_return_expressions(context, old_line_text)
+    else {
+        return false;
+    };
+    let runs_every_call =
+        changed_return_runs_unconditionally(context.line, owner, context.workspace_root)
+            || owner
+                .source_text
+                .as_deref()
+                .is_some_and(ts_owner_is_expression_bodied_arrow);
+    if !runs_every_call {
+        return false;
+    }
+    // A statement after the opening brace on the declaration line may
+    // rebind a parameter (`function f(a, b) { a = false;`), so the call
+    // arguments would not be the values the returned expression reads.
+    // `evaluable_return_lines` skips that line; check it here.
+    if context.line > owner.start_line {
+        let Some(lines) = owner_source_lines(owner, context.workspace_root) else {
+            return false;
+        };
+        let declaration = lines
+            .first()
+            .and_then(|line| line.split_once('{'))
+            .map_or("", |(_, rest)| rest);
+        if owner
+            .params
+            .iter()
+            .any(|param| identifier_written_in(declaration, param))
+        {
+            return false;
+        }
+    }
+    context
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .filter(|candidate| {
+            !local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+        })
+        .any(|candidate| {
+            let receivers = unshadowed_owner_namespace_receivers(
+                candidate.test,
+                owner,
+                context.alias_map,
+                context.workspace_root,
+            );
+            // The owner's bare name counts only when no import binds it to
+            // something else (`import { f as real } from owner` beside
+            // `import { f } from other`), as in the snapshot subject check.
+            let bare_is_unrelated = owner_name_shadowed_by_unrelated_import(
+                candidate.test,
+                owner,
+                context.alias_map,
+                context.workspace_root,
+            );
+            let names: Vec<&str> =
+                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root)
+                    .into_iter()
+                    .filter(|name| !(bare_is_unrelated && *name == owner.name.as_str()))
+                    .filter(|name| {
+                        !local_identifier_declared_in_test_body(&candidate.test.body_text, name)
+                    })
+                    .collect();
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    && matches!(
+                        assertion.oracle_kind,
+                        OracleKind::ExactValue
+                            | OracleKind::WholeObjectEquality
+                            | OracleKind::Snapshot
+                    )
+                    && ts_observed_owner_call_arguments(
+                        candidate.test,
+                        assertion,
+                        &names,
+                        owner,
+                        &receivers,
+                    )
+                    .is_some_and(|arguments| {
+                        literal_eval::return_expressions_agree(
+                            &owner.file,
+                            &old_expression,
+                            &new_expression,
+                            &owner.params,
+                            &arguments,
+                        ) == Some(false)
+                    })
+            })
+        })
 }
 
 /// RIPR-SPEC-0258 rule 3: `true` only when the snapshot's asserted subject is

@@ -453,3 +453,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_reassigned_binding (36)
+
+Reason:
+RIPR-SPEC-0094: a possible binding write withholds repo owner-value credit, so repair asks for an exact boundary assertion.
+
+Command:
+`cargo xtask goldens bless predicate_pairing_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_reassigned_binding (37)
+
+Reason:
+RIPR-SPEC-0094:owner-value-masked-guidance
+
+Command:
+`cargo xtask goldens bless predicate_pairing_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -1965,6 +1965,16 @@ pub(crate) fn typescript_advisory_blocker(finding: &Finding) -> Option<String> {
         .or_else(|| typescript_moved_selection_blocker(finding))
 }
 
+/// The preview authority's own reason a TypeScript/JavaScript preview finding
+/// projects no repair packet (`why_not_actionable`), for a finding no named
+/// guard above explains. `check` quotes it beside the manual step instead of
+/// claiming the finding has no gap ID (#16326): the finding does carry its
+/// canonical gap, and `ripr agent repair` refuses it with the same reason.
+pub(crate) fn typescript_not_actionable_reason(finding: &Finding) -> Option<String> {
+    let reason = evidence_value(finding, "why_not_actionable: ")?.trim();
+    (!reason.is_empty()).then(|| reason.to_string())
+}
+
 fn is_incomplete_repair_packet(finding: &Finding) -> bool {
     evidence_value(finding, "actionability_category: ") == Some("incomplete_repair_packet")
 }
