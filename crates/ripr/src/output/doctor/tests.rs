@@ -2859,8 +2859,7 @@ fn probe_published_tool_with_command(
     loop {
         launch_attempt += 1;
         let outcome = doctor_tool_check_with_command(tool, build_command(), timeout, root);
-        if launch_attempt >= SHIM_PROBE_MAX_LAUNCH_ATTEMPTS || !outcome.retryable_launch_failure
-        {
+        if launch_attempt >= SHIM_PROBE_MAX_LAUNCH_ATTEMPTS || !outcome.retryable_launch_failure {
             break outcome;
         }
         std::thread::sleep(Duration::from_millis(25));

@@ -44,8 +44,8 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, every_owner_call_separates,
-    fold_boolean_owner_call, fold_owner_body_at, owner_change_visibility, range_change_visibility,
+    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_boolean_owner_call,
+    fold_owner_body_at, owner_change_visibility, range_change_visibility,
     return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;

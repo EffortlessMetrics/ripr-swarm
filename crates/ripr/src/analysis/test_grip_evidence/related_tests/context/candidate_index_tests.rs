@@ -420,8 +420,7 @@ fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
 }
 
 #[test]
-fn seam_owner_memo_requires_span_identity_and_preserves_evidence_ancestry() -> Result<(), String>
-{
+fn seam_owner_memo_requires_span_identity_and_preserves_evidence_ancestry() -> Result<(), String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let source = "fn price(n:i32)->bool { n > 10 } #[test] fn check(){ fn helper()->bool { 777 > 666 } assert!(price(11)); }";
     let path = PathBuf::from("src/lib.rs");
@@ -477,8 +476,7 @@ fn seam_owner_memo_requires_span_identity_and_preserves_evidence_ancestry() -> R
 #[test]
 fn seam_owner_synthetic_fallback_cannot_override_measured_identity() -> Result<(), String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    let source =
-        "pub fn price(n:i32)->bool { n > 10 }\n#[test] fn check(){ assert!(price(11)); }";
+    let source = "pub fn price(n:i32)->bool { n > 10 }\n#[test] fn check(){ assert!(price(11)); }";
     let path = PathBuf::from("src/lib.rs");
     let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
     let mut index = RustIndex::default();

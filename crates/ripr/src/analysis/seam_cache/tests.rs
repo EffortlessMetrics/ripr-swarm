@@ -1506,9 +1506,8 @@ fn favorable_classified_predecessors_miss_and_current_values_reuse() -> Result<(
 #[test]
 fn favorable_shard_predecessors_are_refused_with_current_outer_key() -> Result<(), String> {
     for previous in [
-        "0.33", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.159", "0.160",
-        "0.161", "0.162", "0.163", "0.164", "0.165", "0.166", "0.167", "0.168", "0.169",
-        "0.170",
+        "0.33", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.159", "0.160", "0.161",
+        "0.162", "0.163", "0.164", "0.165", "0.166", "0.167", "0.168", "0.169", "0.170",
     ] {
         for compact in [false, true] {
             let scratch = integrity_scratch("property-shard-generation")?;

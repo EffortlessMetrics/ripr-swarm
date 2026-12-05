@@ -118,7 +118,8 @@ fn compact_windows_genuinely_empty_index_publishes_a_complete_empty_generation()
         inputs_changed: std::cell::Cell::new(false),
     };
     session.run()?;
-    match RepoSeamFactCache::at_compact_classified(&root).load_classified_seams_with_fallback(&key)?
+    match RepoSeamFactCache::at_compact_classified(&root)
+        .load_classified_seams_with_fallback(&key)?
     {
         CacheLoad::Hit((loaded, None, loaded_fallback)) => {
             assert!(loaded.is_empty());

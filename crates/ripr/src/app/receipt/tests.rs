@@ -186,9 +186,7 @@ fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
         root: None,
     };
     match write_receipt_locked(&opts) {
-        Ok(_) => {
-            Err("write_receipt should have failed with missing verify-command".to_string())
-        }
+        Ok(_) => Err("write_receipt should have failed with missing verify-command".to_string()),
         Err(err) => {
             if err.contains("--verify-command") {
                 Ok(())
