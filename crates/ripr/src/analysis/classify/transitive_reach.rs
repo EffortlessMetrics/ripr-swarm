@@ -20,6 +20,8 @@
 //!   This check only sets `static_limit_kind` to name the limitation.
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
+mod isolated_calls;
+
 use crate::analysis::classify::call_identity::{
     production_text_calls_owner, shared_owner_call_identity,
 };
@@ -143,7 +145,7 @@ fn find_transitive_witness(owner_name: &str, index: &RustIndex) -> Option<Transi
 pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     index: &'a RustIndex,
     graph: OnceLock<ReachGraph<'a>>,
-    pub(in crate::analysis) effect_method_names: super::effect_carrier::EffectMethodNames<'a>,
+    pub(in crate::analysis) effect_methods: super::effect_carrier::EffectMethods<'a>,
     /// Answers of [`Self::transitive_witness`] and
     /// [`Self::deep_transitive_witness`] by owner name (#13754). Both read
     /// only the immutable index and graph, so an owner's answer never
@@ -201,6 +203,7 @@ impl WitnessMemo {
 }
 
 struct ReachGraph<'a> {
+    isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
@@ -559,6 +562,7 @@ impl<'a> ReachGraph<'a> {
         }
         Self {
             all_tests,
+            isolated_test_uses: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -1581,18 +1585,19 @@ impl OwnerReach<'_, '_> {
     }
 
     /// A same-file direct test can call the owner and independently compare
-    /// a closed value. Only its unconditional, identity-bound comparison
-    /// drops out of the working-set observation (#15807).
+    /// a closed value. A nested comparison can observe the owner through
+    /// its guard only if canonical execution admission accepts the assertion.
     pub(in crate::analysis) fn direct_test_asserts_unrelated_constant(
         &self,
         owner: &FunctionSummary,
         test: &TestFact,
         assertion: &OracleFact,
+        assertion_admitted: impl FnOnce() -> bool,
     ) -> bool {
         if test.file != owner.file {
             return false;
         }
-        super::literal_assertion::is_unconditional_closed_call_assertion(test, assertion, &|path| {
+        super::literal_assertion::has_only_closed_call_operands(assertion, &|path| {
             let name = path.rsplit("::").next().unwrap_or(path);
             self.assertion_calls_closed_constant(owner, test, assertion, path)
                 && self.index.files().get(&test.file).is_some_and(|file| {
@@ -1603,7 +1608,8 @@ impl OwnerReach<'_, '_> {
                     )
                 })
                 && (path != name || !super::reveal::test_body_shadows_owner(test, name))
-        })
+        }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
+            || !assertion_admitted())
     }
 
     fn opposite_kind_enum_path_is_closed(
@@ -1733,6 +1739,21 @@ impl OwnerReach<'_, '_> {
                         && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
         })
     }
+
+    /// Supplemental negative evidence for a changed field assignment. Keep
+    /// the established opaque/deep and implicit dispatch allowances (#9225).
+    pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {
+        !self.path_untraced
+            && !self.implicit_dispatch
+            && test.generated.is_none()
+            && self
+                .graph
+                .isolated_test_uses
+                .get_or_init(|| isolated_calls::read(self.index))
+                .as_ref()
+                .and_then(|uses| uses.get(&self.owner_name))
+                .is_some_and(|callers| !callers.contains(test.name.trim_start_matches("r#")))
+    }
 }
 
 /// #15476: the function declares `-> &'static str`, and its file declares no
@@ -1849,7 +1870,7 @@ impl<'a> TransitiveReachIndex<'a> {
         Self {
             index,
             graph: OnceLock::new(),
-            effect_method_names: super::effect_carrier::EffectMethodNames::new(index),
+            effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
         }

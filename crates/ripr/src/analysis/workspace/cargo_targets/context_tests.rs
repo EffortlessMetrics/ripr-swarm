@@ -61,7 +61,7 @@ fn context_for_files_records_declared_lib_and_bin_roots() -> Result<(), String> 
     // `src/`. `./` and `..` spellings resolve to the diff's identity.
     // Files below a root in its own directory are admitted only when the
     // same package owns them; a root beside (or above) its manifest
-    // declares only itself, never the package directory.
+    // never declares the whole package directory.
     let dir = unique_workspace("production-roots-ctx");
     let files = [
         (

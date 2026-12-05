@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_recorded_container_assert_message (3)
+
+Reason:
+RIPR-SPEC-0238: the passing assertion and discarded reader-name string do not observe the changed recorded value (#16569)
+
+Command:
+`cargo xtask goldens bless python_recorded_container_assert_message --reason "..."`
+
+Updated:
+- `expected/check.json`

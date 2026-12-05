@@ -48,6 +48,7 @@
 //! so different keys land in different files and a v1 cache hit on a
 //! v0.5 entry is impossible.
 
+use super::cancellation;
 use super::facts::FileFacts;
 #[cfg(feature = "lang-python")]
 use super::language::PythonFileFactStore;
@@ -858,7 +859,17 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.233`: import-path affinity for an owner inside an impl needs the test
 /// line to name its type or trait (#16523); 1.232 is claimed in flight
 /// (#16466).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
+/// `1.237`: a seam inside a match arm no related test input selects reads
+/// activation unknown (#15401).
+/// `1.238`: an `#[ignore]`d test selects no match arm (#16942).
+/// `1.239`: a check helper's admitted literal selects its free-function arm
+/// in repo seam grip (#16469).
+/// `1.240`: the both-versions fold reads integer casts and record-parameter
+/// fields, so an asserted input at which they agree withholds credit (#14840).
+/// `1.241`: a seam takes only the match arm its column sits in, and the
+/// emptiness arm reading skips `#[cfg(any())]` arms and reads nothing past
+/// an unsettled `cfg` (#16945).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.241";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1125,7 +1136,12 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
+/// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
+/// `0.241`: same check-helper arm selection as full `1.239` (#16469).
+/// `0.242`: same cast and record-field fold as full `1.240` (#14840).
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.243";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1394,7 +1410,12 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
+/// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
+/// `0.241`: same check-helper arm selection as full `1.239` (#16469).
+/// `0.242`: same cast and record-field fold as full `1.240` (#14840).
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.243";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1962,10 +1983,29 @@ pub(crate) struct RepoSeamCacheKey {
     pub(crate) toolchain_hash: String,
     /// Encodes the effective seam limit: `"unlimited"` when the operator
     /// set `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` (unbounded opt-out), or
-    /// `"limit_N"` for any positive limit (default or configured).
-    /// Different limits produce different filenames, so a capped cache
-    /// entry is never served for an unbounded run and vice-versa.
+    /// `"limit_N"` for a positive built-in default, or `"limit_N_configured"`
+    /// for an explicit `RIPR_REPO_EXPOSURE_SEAM_LIMIT`. Different limits produce
+    /// different filenames, so a capped cache entry is never served for an
+    /// unbounded run and vice-versa; the source is bound too, because a
+    /// default cut may be widened for repair (`repair_widens_cut`) while an
+    /// explicit cut of the same count never is (#1887).
     pub(crate) seam_limit_key: String,
+}
+
+/// The cache-key segment for an effective seam limit. An explicit limit equal
+/// to the built-in default must not share entries with it: the scoped
+/// inventory stores a default cut within the repair ceiling as complete, and
+/// replaying that verdict under an explicit cut would hide the operator's
+/// limit (#1887). An invalid override (#4529) gets its own key.
+pub(crate) fn seam_limit_key_for(
+    limit: Result<Option<(usize, SeamLimitSource)>, String>,
+) -> String {
+    match limit {
+        Ok(None) => "unlimited".to_string(),
+        Ok(Some((n, SeamLimitSource::Default))) => format!("limit_{n}"),
+        Ok(Some((n, SeamLimitSource::Configured))) => format!("limit_{n}_configured"),
+        Err(_) => "invalid".to_string(),
+    }
 }
 
 const CARGO_INPUT_IDENTITY_UNAVAILABLE: &str = "cargo_configuration_identity_unavailable";
@@ -2135,6 +2175,15 @@ pub(crate) enum CacheLoad<T> {
     CorruptIgnored { reason: String },
 }
 
+type ClassifiedCacheLoad = CacheLoad<(
+    Vec<ClassifiedSeam>,
+    Option<CachedSeamLimitInfo>,
+    Vec<PathBuf>,
+)>;
+
+#[cfg(test)]
+type ClassifiedSeamsWithLimit = (Vec<ClassifiedSeam>, Option<CachedSeamLimitInfo>);
+
 /// Bounded read of a classified-seam cache file (single entry, shard, or
 /// manifest). The store never publishes a file above the encoded shard
 /// ceiling, so a larger file on disk is corrupt, legacy, or hostile: the
@@ -2144,7 +2193,10 @@ pub(crate) enum CacheLoad<T> {
 fn read_classified_cache_file(path: &Path) -> std::io::Result<Vec<u8>> {
     let ceiling = classified_seam_cache_encoded_shard_ceiling_bytes()
         .unwrap_or(CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES);
-    crate::bounded_input::read_with_limit(path, ceiling as u64)
+    let result = crate::bounded_input::read_with_limit(path, ceiling as u64);
+    #[cfg(test)]
+    tests::record_classified_load(|work| work.reads_finished += 1);
+    result
 }
 
 /// Names the entry file in a corrupt-load reason so a burst of
@@ -2237,6 +2289,7 @@ pub(crate) fn files_content_hash(files: &[(PathBuf, Vec<u8>)]) -> String {
 /// guarantees a fingerprint-rebuilt key is byte-identical to a freshly
 /// computed one.
 pub(crate) struct WorkspaceKeyContext<'a> {
+    pub(crate) rust_config: &'a crate::config::RustLanguageConfig,
     pub(crate) workspace_root: &'a Path,
     pub(crate) cfg_features: Option<&'a str>,
     pub(crate) config_text: Option<&'a str>,
@@ -2253,11 +2306,7 @@ impl WorkspaceKeyContext<'_> {
         // An invalid override (#4529) gets its own key, so it can never
         // read a cached unbounded run; the inventory refuses it before any
         // store.
-        let seam_limit_key = match repo_exposure_seam_limit() {
-            Ok(None) => "unlimited".to_string(),
-            Ok(Some((n, _))) => format!("limit_{n}"),
-            Err(_) => "invalid".to_string(),
-        };
+        let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
         let workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
         // Rule 7a is initially limited to a standalone owning package. A fresh
@@ -2327,12 +2376,13 @@ impl WorkspaceKeyContext<'_> {
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash = match linked_crate_root_identity(self.workspace_root) {
-            Some(identity) => hash_str(&format!(
-                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-            )),
-            None => workspace_manifests_hash,
-        };
+        let workspace_manifests_hash =
+            match declared_root_identity(self.workspace_root, self.rust_config) {
+                Some(identity) => hash_str(&format!(
+                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+                )),
+                None => workspace_manifests_hash,
+            };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2374,6 +2424,7 @@ impl WorkspaceKeyContext<'_> {
 impl WorkspaceState<'_> {
     pub(crate) fn cache_key(&self) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
+            rust_config: &Default::default(),
             workspace_root: self.workspace_root,
             cfg_features: self.cfg_features,
             config_text: self.config_text,
@@ -2982,80 +3033,75 @@ impl RepoSeamFactCache {
         Self::rooted_at(dir.clone(), dir.join("sharded"), dir)
     }
 
-    /// Look up classified seams by key. Returns the seams AND the cached
-    /// `SeamLimitInfo` so the caller can surface correct `run_status` on
-    /// a cache hit. `Miss` is returned for both "no file" and "different
-    /// key"; `CorruptIgnored` carries a reason for logs.
+    /// Load the classified payload and limit metadata in cache tests.
     #[cfg(test)]
     pub(crate) fn load_classified_seams(
         &self,
         key: &RepoSeamCacheKey,
-    ) -> CacheLoad<(Vec<ClassifiedSeam>, Option<CachedSeamLimitInfo>)> {
-        match self.load_classified_seams_with_fallback(key) {
+    ) -> Result<CacheLoad<ClassifiedSeamsWithLimit>, String> {
+        Ok(match self.load_classified_seams_with_fallback(key)? {
             CacheLoad::Hit((seams, limit_info, _)) => CacheLoad::Hit((seams, limit_info)),
             CacheLoad::Miss => CacheLoad::Miss,
             CacheLoad::CorruptIgnored { reason } => CacheLoad::CorruptIgnored { reason },
-        }
+        })
     }
 
+    /// Look up a complete classified generation. A cancelled lookup aborts
+    /// the analysis via `Err`, separate from ordinary cache misses and
+    /// corrupt entries, which callers may recompute.
     pub(crate) fn load_classified_seams_with_fallback(
         &self,
         key: &RepoSeamCacheKey,
-    ) -> CacheLoad<(
-        Vec<ClassifiedSeam>,
-        Option<CachedSeamLimitInfo>,
-        Vec<PathBuf>,
-    )> {
+    ) -> Result<ClassifiedCacheLoad, String> {
+        cancellation::checkpoint()?;
         if !key.is_reusable() {
-            return CacheLoad::Miss;
+            return Ok(CacheLoad::Miss);
         }
-        if let Some(reason) = self.untrusted_base_reason() {
-            return CacheLoad::CorruptIgnored {
+        let untrusted = self.untrusted_base_reason();
+        cancellation::checkpoint()?;
+        if let Some(reason) = untrusted {
+            return Ok(CacheLoad::CorruptIgnored {
                 reason: reason.to_owned(),
-            };
+            });
         }
-        match self.load_single_classified_seams(key) {
+        match self.load_single_classified_seams(key)? {
             CacheLoad::Miss => self.load_sharded_classified_seams(key),
-            other => other,
+            other => Ok(other),
         }
     }
 
     fn load_single_classified_seams(
         &self,
         key: &RepoSeamCacheKey,
-    ) -> CacheLoad<(
-        Vec<ClassifiedSeam>,
-        Option<CachedSeamLimitInfo>,
-        Vec<PathBuf>,
-    )> {
+    ) -> Result<ClassifiedCacheLoad, String> {
         let path = self.entry_path(key);
-        let bytes = match read_classified_cache_file(&path) {
-            Ok(b) => b,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
-            Err(err) => {
-                return corrupt_entry(&path, format!("read failed: {err}"));
-            }
+        let bytes = read_classified_cache_file(&path);
+        cancellation::checkpoint()?;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(CacheLoad::Miss),
+            Err(err) => return Ok(corrupt_entry(&path, format!("read failed: {err}"))),
         };
-        match codec::decode(&bytes) {
-            Ok(envelope) => {
-                if envelope.matches_key(key) {
-                    if let Err(reason) = envelope.validate_integrity() {
-                        return corrupt_entry(&path, reason);
-                    }
-                    CacheLoad::Hit((
-                        envelope.classified_seams,
-                        envelope.seam_limit_info,
-                        envelope.lexical_fallback_files,
-                    ))
-                } else {
-                    // Key collision is unlikely (16-char FNV file
-                    // names + 12 fields hashed in), but possible. Treat
-                    // as miss without failing analysis.
-                    CacheLoad::Miss
-                }
-            }
-            Err(reason) => corrupt_entry(&path, reason),
+        let envelope = codec::decode(&bytes);
+        cancellation::checkpoint()?;
+        let envelope = match envelope {
+            Ok(envelope) => envelope,
+            Err(reason) => return Ok(corrupt_entry(&path, reason)),
+        };
+        if !envelope.matches_key(key) {
+            // Two keys can hash to the same file name.
+            return Ok(CacheLoad::Miss);
         }
+        let integrity = envelope.validate_integrity();
+        cancellation::checkpoint()?;
+        if let Err(reason) = integrity {
+            return Ok(corrupt_entry(&path, reason));
+        }
+        Ok(CacheLoad::Hit((
+            envelope.classified_seams,
+            envelope.seam_limit_info,
+            envelope.lexical_fallback_files,
+        )))
     }
 
     #[cfg(test)]
@@ -3141,44 +3187,47 @@ impl RepoSeamFactCache {
     fn load_sharded_classified_seams(
         &self,
         key: &RepoSeamCacheKey,
-    ) -> CacheLoad<(
-        Vec<ClassifiedSeam>,
-        Option<CachedSeamLimitInfo>,
-        Vec<PathBuf>,
-    )> {
+    ) -> Result<ClassifiedCacheLoad, String> {
+        cancellation::checkpoint()?;
         let manifest_path = self.sharded_manifest_path(key);
-        let bytes = match read_classified_cache_file(&manifest_path) {
+        let bytes = read_classified_cache_file(&manifest_path);
+        cancellation::checkpoint()?;
+        let bytes = match bytes {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(CacheLoad::Miss),
             Err(err) => {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!("read sharded manifest failed: {err}"),
-                };
+                });
             }
         };
-        let manifest = match codec::decode_sharded_manifest(&bytes) {
+        let manifest = codec::decode_sharded_manifest(&bytes);
+        cancellation::checkpoint()?;
+        let manifest = match manifest {
             Ok(manifest) => manifest,
-            Err(reason) => return CacheLoad::CorruptIgnored { reason },
+            Err(reason) => return Ok(CacheLoad::CorruptIgnored { reason }),
         };
         if !manifest.matches_key(key) {
-            return CacheLoad::Miss;
+            return Ok(CacheLoad::Miss);
         }
-        if let Err(reason) = manifest.validate_integrity() {
-            return corrupt_entry(&manifest_path, reason);
+        let integrity = manifest.validate_integrity();
+        cancellation::checkpoint()?;
+        if let Err(reason) = integrity {
+            return Ok(corrupt_entry(&manifest_path, reason));
         }
         if manifest.shards.is_empty() && manifest.total_seams != 0 {
-            return CacheLoad::CorruptIgnored {
+            return Ok(CacheLoad::CorruptIgnored {
                 reason: "sharded manifest has no shards for non-empty seam payload".to_string(),
-            };
+            });
         }
         if manifest.shard_count != manifest.shards.len() {
-            return CacheLoad::CorruptIgnored {
+            return Ok(CacheLoad::CorruptIgnored {
                 reason: format!(
                     "sharded manifest expected {} shards but listed {}",
                     manifest.shard_count,
                     manifest.shards.len()
                 ),
-            };
+            });
         }
         // The declared total rides inside the manifest's semantic digest, but
         // that digest is not writer authentication (#4382): a buggy producer
@@ -3194,100 +3243,111 @@ impl RepoSeamFactCache {
         {
             Some(shard_list_seams) => shard_list_seams,
             None => {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!(
                         "sharded manifest per-shard counts overflow the declared total {}",
                         manifest.total_seams
                     ),
-                };
+                });
             }
         };
         if shard_list_seams != manifest.total_seams {
-            return CacheLoad::CorruptIgnored {
+            return Ok(CacheLoad::CorruptIgnored {
                 reason: format!(
                     "sharded manifest declared {} seams but shard list sums to {}",
                     manifest.total_seams, shard_list_seams
                 ),
-            };
+            });
         }
 
+        cancellation::checkpoint()?;
         let mut seams = Vec::with_capacity(manifest.total_seams);
         let mut shared_grips = SharedGrips::default();
+        // Check between shards and around each byte-bounded unit's decode.
+        // A complete shard remains provisional until the generation's final check.
         for (index, shard) in manifest.shards.iter().enumerate() {
+            cancellation::checkpoint()?;
             if shard.index != index {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!(
                         "sharded manifest index mismatch at position {index}: {}",
                         shard.index
                     ),
-                };
+                });
             }
             let shard_path =
                 match resolve_sharded_cache_file(&self.sharded_entry_dir(key), &shard.file) {
                     Ok(path) => path,
-                    Err(reason) => return CacheLoad::CorruptIgnored { reason },
+                    Err(reason) => return Ok(CacheLoad::CorruptIgnored { reason }),
                 };
-            let bytes = match read_classified_cache_file(&shard_path) {
+            let bytes = read_classified_cache_file(&shard_path);
+            cancellation::checkpoint()?;
+            let bytes = match bytes {
                 Ok(bytes) => bytes,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    return CacheLoad::CorruptIgnored {
+                    return Ok(CacheLoad::CorruptIgnored {
                         reason: format!("missing sharded cache file {}", shard_path.display()),
-                    };
+                    });
                 }
                 Err(err) => {
-                    return CacheLoad::CorruptIgnored {
+                    return Ok(CacheLoad::CorruptIgnored {
                         reason: format!("read sharded cache file failed: {err}"),
-                    };
+                    });
                 }
             };
-            let envelope = match codec::decode_shard(&bytes) {
+            let envelope = codec::decode_shard(&bytes);
+            cancellation::checkpoint()?;
+            let envelope = match envelope {
                 Ok(envelope) => envelope,
-                Err(reason) => return corrupt_entry(&shard_path, reason),
+                Err(reason) => return Ok(corrupt_entry(&shard_path, reason)),
             };
             if !envelope.matches_key(key) {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!("sharded cache key mismatch in {}", shard.file),
-                };
+                });
             }
-            if let Err(reason) = envelope.validate_integrity() {
-                return corrupt_entry(&shard_path, reason);
+            let integrity = envelope.validate_integrity();
+            cancellation::checkpoint()?;
+            if let Err(reason) = integrity {
+                return Ok(corrupt_entry(&shard_path, reason));
             }
             if envelope.sharded_cache_schema_version != manifest.sharded_cache_schema_version
                 || envelope.shard_index != shard.index
                 || envelope.shard_count != manifest.shard_count
             {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!("sharded cache metadata mismatch in {}", shard.file),
-                };
+                });
             }
             if envelope.classified_seams.len() != shard.seams {
-                return CacheLoad::CorruptIgnored {
+                return Ok(CacheLoad::CorruptIgnored {
                     reason: format!(
                         "sharded cache file {} carried {} seams but manifest expected {}",
                         shard.file,
                         envelope.classified_seams.len(),
                         shard.seams
                     ),
-                };
+                });
             }
             let mut shard_seams = envelope.classified_seams;
             share_grips_across_shards(&mut shard_seams, &mut shared_grips);
             seams.extend(shard_seams);
         }
         if seams.len() != manifest.total_seams {
-            return CacheLoad::CorruptIgnored {
+            return Ok(CacheLoad::CorruptIgnored {
                 reason: format!(
                     "sharded cache loaded {} seams but manifest expected {}",
                     seams.len(),
                     manifest.total_seams
                 ),
-            };
+            });
         }
-        CacheLoad::Hit((
+        cancellation::checkpoint()?;
+        Ok(CacheLoad::Hit((
             seams,
             manifest.seam_limit_info,
             manifest.lexical_fallback_files,
-        ))
+        )))
     }
 
     fn sharded_entry_dir(&self, key: &RepoSeamCacheKey) -> PathBuf {
@@ -4743,6 +4803,8 @@ impl CacheEnvelope {
         semantic_body_digest(CACHE_ENVELOPE_DIGEST_DOMAIN, self)
     }
     fn validate_integrity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        tests::record_classified_load(|work| work.validations_started += 1);
         let expected = self.expected_digest()?;
         if self.payload_digest.as_deref() == Some(expected.as_str()) {
             Ok(())
@@ -4810,6 +4872,8 @@ impl ShardedCacheManifest {
         semantic_body_digest(SHARDED_MANIFEST_DIGEST_DOMAIN, self)
     }
     fn validate_integrity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        tests::record_classified_load(|work| work.validations_started += 1);
         let expected = self.expected_digest()?;
         if self.payload_digest.as_deref() == Some(expected.as_str()) {
             Ok(())
@@ -4826,6 +4890,8 @@ impl ShardedCacheEnvelope {
         semantic_body_digest(SHARDED_ENVELOPE_DIGEST_DOMAIN, self)
     }
     fn validate_integrity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        tests::record_classified_load(|work| work.validations_started += 1);
         let expected = self.expected_digest()?;
         if self.payload_digest.as_deref() == Some(expected.as_str()) {
             Ok(())
@@ -4870,7 +4936,12 @@ mod codec {
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<CacheEnvelope, String> {
-        serde_json::from_slice(bytes).map_err(|err| format!("decode failed: {err}"))
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_started += 1);
+        let result = serde_json::from_slice(bytes).map_err(|err| format!("decode failed: {err}"));
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_finished += 1);
+        result
     }
 
     #[cfg(test)]
@@ -4881,8 +4952,13 @@ mod codec {
     }
 
     pub(super) fn decode_sharded_manifest(bytes: &[u8]) -> Result<ShardedCacheManifest, String> {
-        serde_json::from_slice(bytes)
-            .map_err(|err| format!("decode sharded manifest failed: {err}"))
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_started += 1);
+        let result = serde_json::from_slice(bytes)
+            .map_err(|err| format!("decode sharded manifest failed: {err}"));
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_finished += 1);
+        result
     }
 
     #[cfg(test)]
@@ -4891,8 +4967,13 @@ mod codec {
     }
 
     pub(super) fn decode_shard(bytes: &[u8]) -> Result<ShardedCacheEnvelope, String> {
-        serde_json::from_slice(bytes)
-            .map_err(|err| format!("decode sharded cache file failed: {err}"))
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_started += 1);
+        let result = serde_json::from_slice(bytes)
+            .map_err(|err| format!("decode sharded cache file failed: {err}"));
+        #[cfg(test)]
+        super::tests::record_classified_load(|work| work.decodes_finished += 1);
+        result
     }
 
     #[cfg(test)]
@@ -4977,10 +5058,12 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64(bytes))
 }
 
-/// Where every symlinked production root the workspace's manifests build
-/// lands, root-relative, or `None` when no built root is reached through a
-/// link (#16045 review).
-fn linked_crate_root_identity(root: &Path) -> Option<String> {
+/// Source-role inputs outside the discovered files' content hashes: linked
+/// production roots and the resolved reach of explicit manifest-side libraries.
+fn declared_root_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
     let mut manifests = Vec::new();
     collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
     let relative = |path: &Path| {
@@ -4998,6 +5081,19 @@ fn linked_crate_root_identity(root: &Path) -> Option<String> {
             Some(parent) if !parent.as_os_str().is_empty() => root.join(parent),
             _ => root.to_path_buf(),
         };
+        if let Some(modules) =
+            super::workspace::manifest_side_module_identity(root, &package_dir, text, rust_config)
+        {
+            // Preserve the old identity for every other layout.
+            lines.insert(format!("manifest-side\t{}", relative(&manifest)));
+            for module in modules {
+                lines.insert(format!(
+                    "module\t{}\t{}",
+                    relative(&manifest),
+                    relative(&module)
+                ));
+            }
+        }
         for (file, dir) in super::workspace::linked_production_roots(root, &package_dir, text) {
             lines.insert(format!(
                 "{}\t{}\t{}",
@@ -5349,6 +5445,9 @@ fn proptest_cache_identity(
         Err(failure) => format!("unverified:{failure:?}"),
     }
 }
+
+#[cfg(test)]
+mod failure_merge_tests;
 
 #[cfg(test)]
 mod tests;

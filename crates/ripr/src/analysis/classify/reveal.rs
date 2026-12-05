@@ -3428,7 +3428,7 @@ fn analyze_related_assertions(
                 // that field or the whole record.
                 let owner_value_masked = predicate_family
                     && match_context.owner_callee.is_some_and(|owner| {
-                        owner_field_value_flow(test, &assertion.text, owner, predicate_field)
+                        owner_field_value_flow(test, &assertion.text, owner, predicate_field, None)
                             == OwnerValueFlow::Masked
                     });
                 let observation_confirmed = !self_computed
@@ -4109,6 +4109,9 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+#[cfg(any(test, kani))]
+mod cap_contract;
+
 #[cfg(kani)]
 mod kani_proofs;
 
@@ -4576,6 +4579,10 @@ fn block_comment_end(text: &str, start: usize) -> usize {
 /// of the text with no value, so downstream structural scans fail closed
 /// instead of reading past it.
 pub(super) fn lex_strings(text: &str) -> Vec<(usize, usize, Option<String>)> {
+    // Every string spelling has an opening double quote, even if unterminated.
+    if !text.contains('"') {
+        return Vec::new();
+    }
     let mut literals = Vec::new();
     let mut index = 0usize;
     let bytes = text.as_bytes();
