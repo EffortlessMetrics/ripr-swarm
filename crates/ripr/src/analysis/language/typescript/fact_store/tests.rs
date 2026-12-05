@@ -14,11 +14,10 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // module-private class methods (#15928): an envelope written without
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "16");
-    // A stale-schema envelope: the exact bytes the pre-#11250 ("3")
-    // binary wrote — same identity, valid integrity digest, older
-    // schema version — sitting at the entry path the current key
-    // computes, so only the version gate can refuse it.
+    // "17" records export completeness and plain require bindings (#16493).
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "17");
+    // Use the previous generation's field layout with a valid digest, the
+    // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
     let store = TypeScriptFileFactStore::at(&root);
     let relative = Path::new("src/a.ts");
@@ -31,9 +30,15 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
         phase_two: super::super::owners::PhaseTwoFacts::default(),
     };
     let mut stale = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-    stale.typescript_file_fact_schema_version = "3".to_string();
+    stale.typescript_file_fact_schema_version = "16".to_string();
     let digest = stale.expected_digest()?;
     let bytes = seam_cache::encode_integrity_body(&stale, digest)?;
+    let wire: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let exports = wire
+        .pointer("/file_facts/export_facts")
+        .ok_or("missing export facts")?;
+    assert!(exports.get("commonjs_names_complete").is_none());
+    assert!(exports.get("plain_require_local").is_none());
     std::fs::create_dir_all(store.dir_path()).map_err(|err| {
         format!(
             "create stale-schema entry dir {}: {err}",

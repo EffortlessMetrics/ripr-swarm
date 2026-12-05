@@ -648,7 +648,7 @@ fn repair_brief_names_the_contents_check_for_a_pinned_push() -> Result<(), Strin
     let brief = started_brief(&repo)?;
     for wanted in [
         "Suggested assertion: an exact check of the full contents of `buf` after the call, such as `assert_eq!(buf, expected_buf)`",
-        "(suggested test `log_line_full_contents`)",
+        "add one new test function (suggested `log_line_full_contents`) to tests/t.rs; leave production code and existing tests unchanged",
     ] {
         if !brief.contains(wanted) {
             return Err(format!("brief must contain {wanted:?}:\n{brief}"));
@@ -690,7 +690,7 @@ fn repair_brief_for_other_gaps_is_unchanged() -> Result<(), String> {
     let brief = started_brief(&repo)?;
     for wanted in [
         "assertion shape: assert_eq!(discounted(",
-        "(suggested test `discounted_boundary_discriminator`)",
+        "add one new test function (suggested `discounted_boundary_discriminator`) to tests/t.rs; leave production code and existing tests unchanged",
     ] {
         if !brief.contains(wanted) {
             return Err(format!("boundary brief must contain {wanted:?}:\n{brief}"));

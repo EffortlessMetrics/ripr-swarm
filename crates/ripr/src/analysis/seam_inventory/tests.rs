@@ -1,3 +1,6 @@
+#[path = "default_cap_tests.rs"]
+mod default_cap;
+
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 
@@ -3941,14 +3944,15 @@ fn run_inventory_path(path: &str, root: &Path, config: &RiprConfig) -> Result<()
 }
 
 /// Whether that entry point's own cache holds an entry under `key`.
-fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> bool {
-    match path {
+fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> Result<bool, String> {
+    Ok(match path {
         "full" => matches!(
-            RepoSeamFactCache::at(root).load_classified_seams_with_fallback(key),
+            RepoSeamFactCache::at(root).load_classified_seams_with_fallback(key)?,
             CacheLoad::Hit(_)
         ),
         "compact" => matches!(
-            RepoSeamFactCache::at_compact_classified(root).load_classified_seams_with_fallback(key),
+            RepoSeamFactCache::at_compact_classified(root)
+                .load_classified_seams_with_fallback(key)?,
             CacheLoad::Hit(_)
         ),
         "counts" => matches!(
@@ -3956,7 +3960,7 @@ fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> bo
             CacheLoad::Hit(_)
         ),
         _ => false,
-    }
+    })
 }
 
 /// Paths that still read the corpus twice (the counts path always, and
@@ -4007,14 +4011,14 @@ fn a_source_edited_between_hash_and_index_reads_is_refused_and_never_cached() ->
             }
         }
         for key in [&original_key, &edited_key] {
-            if stored_inventory_entry(path, &root, key) {
+            if stored_inventory_entry(path, &root, key)? {
                 return Err(format!("{path}: a refused build must store no entry"));
             }
         }
 
         // Control: the same workspace, unmoved, completes and stores.
         run_inventory_path(path, &root, &config)?;
-        if !stored_inventory_entry(path, &root, &edited_key) {
+        if !stored_inventory_entry(path, &root, &edited_key)? {
             return Err(format!("{path}: an unmoved build must store its entry"));
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -4109,7 +4113,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
 
         run_inventory_path(path, &root, &config)?;
         let original_key = collect_workspace_state(&root, &config)?.cache_key();
-        if !stored_inventory_entry(path, &root, &original_key) {
+        if !stored_inventory_entry(path, &root, &original_key)? {
             return Err(format!(
                 "{path}: an unmoved build must store under its parsed-bytes key"
             ));
@@ -4121,7 +4125,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
         if edited_key == original_key {
             return Err(format!("{path}: the edit must change the workspace key"));
         }
-        if !stored_inventory_entry(path, &root, &edited_key) {
+        if !stored_inventory_entry(path, &root, &edited_key)? {
             return Err(format!(
                 "{path}: the edited build must store under the new key"
             ));
@@ -4837,7 +4841,7 @@ fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Resul
     }
     // Write the entry the way pre-fix code did: through the real store.
     cache.store_classified_seams_with_limit_and_fallback(&key, &failed, None, &[], 20_000)?;
-    let loaded = cache.load_classified_seams_with_fallback(&key);
+    let loaded = cache.load_classified_seams_with_fallback(&key)?;
     if !matches!(loaded, CacheLoad::Hit(_)) {
         return Err("fixture must persist the stand-in entry".into());
     }
@@ -4853,7 +4857,7 @@ fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Resul
         return Err("the rerun must recompute real evidence, not replay the stand-in".into());
     }
     // Control: the recomputed (valid) entry now replaces it and hits.
-    let control = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key));
+    let control = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?);
     let _ = std::fs::remove_dir_all(&root);
     match control {
         CacheLoad::Hit((seams, ..)) if seams.len() == rerun.len() => Ok(()),
@@ -5175,7 +5179,7 @@ fn fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs() -> 
         let compact_cache = RepoSeamFactCache::at_compact_classified(&root);
         for cache in [&full_cache, &compact_cache] {
             assert!(matches!(
-                cache.load_classified_seams_with_fallback(&key),
+                cache.load_classified_seams_with_fallback(&key)?,
                 CacheLoad::Hit(_)
             ));
             cache.store_classified_seams_with_limit(&key, &[], None, 10)?;
@@ -6470,6 +6474,130 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
+type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
+
+/// Seams one generated `bulk_N` function contributes (its return value and
+/// its comparison boundary); hosted runs measured 20,402 total seams for
+/// 10,200 functions plus the layout's own.
+const SEAMS_PER_BULK_FN: usize = 2;
+
+/// Functions that put the fixture's seam total between the default cap and
+/// the repair ceiling, and past the ceiling.
+const BULK_WITHIN_CEILING: usize = (DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 400) / SEAMS_PER_BULK_FN;
+const BULK_PAST_CEILING: usize = (REPAIR_SEAM_CEILING + 400) / SEAMS_PER_BULK_FN;
+
+/// The bound-seams limit fact for a fixture whose `src/unrelated.rs` holds
+/// `bulk` generated functions, plus an optional production file the parser
+/// declines. An explicit limit override would change the cut's source, so
+/// the default-cut rule cannot be observed under one: the test refuses rather
+/// than passing without a subject.
+fn bound_seams_limit_fact_for(
+    name: &str,
+    bulk: usize,
+    declined: bool,
+) -> Result<BoundSeamsLimitFact, String> {
+    if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Err(format!(
+            "{name}: unset {REPO_EXPOSURE_SEAM_LIMIT_ENV} to observe the default-cut rule"
+        ));
+    }
+    let root = make_tempdir(name)?;
+    bound_seams_layout(&root)?;
+    let mut text = String::new();
+    for i in 0..bulk {
+        text.push_str(&format!("pub fn bulk_{i}(v: i32) -> bool {{ v > {i} }}\n"));
+    }
+    write_file(&root.join("src/unrelated.rs"), &text)?;
+    if declined {
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod deep;\n",
+        )?;
+        write_file(
+            &root.join("src/deep.rs"),
+            &format!(
+                "pub fn deep() {{ {}{} }}\n",
+                "{".repeat(400),
+                "}".repeat(400)
+            ),
+        )?;
+    }
+    let scoped = inventory_diff_scoped_bound_seams_at_with_config(
+        &root,
+        &RiprConfig::default(),
+        &[PathBuf::from("src/pricing.rs")],
+        &["discounted_total".to_string()],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(scoped.repo_seam_limit)
+}
+
+/// The refresh judges completeness the way `ripr repair` does: a built-in
+/// default cut within the repair ceiling is lifted to the exact total, decided
+/// from the seam count this run already walked rather than by a second
+/// repo-wide classification.
+#[test]
+fn bound_seams_limit_fact_lifts_a_default_cut_within_the_repair_ceiling() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let fact = bound_seams_limit_fact_for("bound-seams-widened-limit", BULK_WITHIN_CEILING, false)?;
+    assert!(
+        matches!(fact, Some(Ok(None))),
+        "a default cut within the repair ceiling must read as complete: {fact:?}"
+    );
+    Ok(())
+}
+
+/// Negative controls for the lift: past the ceiling, or with a Rust file the
+/// parser declined, the cut still stands through the production wrapper.
+#[test]
+fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files()
+-> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    for (name, bulk, declined) in [
+        ("bound-seams-past-ceiling", BULK_PAST_CEILING, false),
+        ("bound-seams-declined", BULK_WITHIN_CEILING, true),
+    ] {
+        let fact = bound_seams_limit_fact_for(name, bulk, declined)?;
+        let Some(Ok(Some(info))) = fact else {
+            return Err(format!("{name}: the cut must still be reported: {fact:?}"));
+        };
+        assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.source, SeamLimitSource::Default, "{name}");
+        // Pin the band, so the declined control cannot pass merely because
+        // its total is already past the ceiling (and the positive case, which
+        // uses the same bulk, is known to sit within it).
+        if declined {
+            assert!(
+                info.total > DEFAULT_REPO_EXPOSURE_SEAM_LIMIT && info.total <= REPAIR_SEAM_CEILING,
+                "{name}: the declined control must sit within the repair ceiling: {info:?}"
+            );
+        } else {
+            assert!(
+                info.total > REPAIR_SEAM_CEILING,
+                "{name}: the past-ceiling control must exceed the ceiling: {info:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An explicit limit is the operator's choice and never widens (the override
+/// cannot be set in-process, so the rule is pinned directly).
+#[test]
+fn repair_widens_cut_only_for_a_default_cut_within_the_ceiling() {
+    assert!(repair_widens_cut(&SeamLimitSource::Default, 12_754));
+    assert!(repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING
+    ));
+    assert!(!repair_widens_cut(
+        &SeamLimitSource::Default,
+        REPAIR_SEAM_CEILING + 1
+    ));
+    assert!(!repair_widens_cut(&SeamLimitSource::Configured, 12_754));
+}
+
 /// A comparable projection of everything a consumer reads from a scoped
 /// inventory, excluding the per-run file-fact statistics.
 fn scoped_projection(inventory: &ScopedClassifiedSeamInventory) -> Result<String, String> {
@@ -7725,7 +7853,7 @@ fn given_changed_signature_during_read_when_mapping_store_runs_then_nothing_is_s
         pre_fingerprint.clone(),
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let Some(fingerprint) = pre_fingerprint else {
         // #3848: with no content-change witness there is no pre-read
         // signature, so the store is skipped before this guard is
@@ -8133,7 +8261,7 @@ fn capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied() -
         .map_err(|err| format!("store capped cold run: {err}"))?;
 
     // Warm load (same key) must return the limit_info, NOT None.
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((_, warm_limit)) => match warm_limit {
             None => Err(
                 "warm cache hit after capped cold run must return Some(limit_info), \
@@ -8208,6 +8336,35 @@ fn apply_repo_exposure_seam_limit_below_cap_returns_none() -> Result<(), String>
         return Err(format!(
             "below-cap inventory should produce None limit_info, got {result:?}"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap()
+-> Result<(), String> {
+    let mut input = Vec::new();
+    for offset in 1..=3 {
+        input.push(synthetic_seam(
+            "src/lib.rs",
+            "score",
+            "predicate_boundary",
+            offset,
+        )?);
+    }
+    for count in 1..=3 {
+        let mut seams = input[..count].to_vec();
+        let info = apply_repo_exposure_seam_limit_for_test(
+            &mut seams,
+            Some((2, SeamLimitSource::Default)),
+        );
+        let expected = (count == 3).then_some(SeamLimitInfo {
+            analyzed: 2,
+            total: 3,
+            source: SeamLimitSource::Default,
+        });
+        assert_eq!(info, expected);
+        assert_eq!(seams, input[..count.min(2)]);
     }
     Ok(())
 }
@@ -11947,4 +12104,44 @@ fn unreadable_path_refusal_names_the_path_not_a_pass_wide_failure() -> Result<()
     );
     assert!(!refusal.contains("pass-wide"), "{refusal}");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
+    let root = make_tempdir("cancel-fingerprint-publication")?;
+    write_file(&root.join("src/lib.rs"), "pub fn foo() {}\n")?;
+    let config = RiprConfig::default();
+    let corpus = scan_corpus_fingerprint(&root, &config)?;
+    let fingerprint = corpus
+        .fingerprint
+        .clone()
+        .ok_or_else(|| "Unix corpus signature missing".to_string())?;
+    let state = collect_workspace_state_from_files(
+        &root,
+        workspace_key_inputs(&root, &config),
+        corpus.analyzable.clone(),
+    )?;
+    let key = state.cache_key();
+    let token = cancellation::AnalysisCancellationToken::new();
+    token.cancel(cancellation::AnalysisAbortKind::DeadlineExceeded);
+    cancellation::with_token(&token, || {
+        let _ = store_corpus_fingerprint_mapping(
+            &state,
+            Some(fingerprint.clone()),
+            &key,
+            &mut FileFactCacheStats::zero_work(),
+        );
+    });
+    let cache = RepoCorpusFingerprintCache::at(&root);
+    assert!(cache.lookup(&root, &fingerprint).is_none());
+    cache.store(&root, &fingerprint, &key.files_content_hash)?;
+    let result = cancellation::with_token(&token, || {
+        workspace_cache_key_for_corpus(&root, &config, corpus)
+    });
+    assert_eq!(
+        result.err().as_deref(),
+        Some("analysis cancelled: DeadlineExceeded")
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }

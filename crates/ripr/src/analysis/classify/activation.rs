@@ -4690,6 +4690,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
         return false;
@@ -4705,10 +4706,32 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // The caller's body cannot establish a receiver inside a borrowed helper.
+    // Admit only free-function loans here. Ordinary inline assertions do not
+    // need the helper syntax lookup.
+    let selector = if matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+    ) {
+        selector.with_helper_loans(
+            related_tests.iter().copied().filter(|test| {
+                test.assertions
+                    .iter()
+                    .any(|assertion| !(test.start_line..=test.end_line).contains(&assertion.line))
+            }),
+            pin_syntax,
+            index,
+        )
+    } else {
+        selector
+    };
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
-        arm_reading_test_names_owner(&context, index, owner, test, unique)
+        // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
+        // its inputs select no arm.
+        !test_may_be_ignored(test)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
@@ -4729,14 +4752,31 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
 pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
     file: &std::path::Path,
     line: usize,
+    column: Option<usize>,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
-    super::arm_selection::enclosing_arms(owner, line)
+    super::arm_selection::enclosing_arms(owner, line, column)
         .into_iter()
         .all(|arm| {
-            if repo_seam_arm_selected(file, arm.head_line, owner, related_tests, index) {
+            if arm.stripped {
+                return false;
+            }
+            // The shared reading reads the head line's first pattern, so an
+            // arm after another on its line (`true => 1, false => 2,`) takes
+            // only the emptiness reading below (#16945).
+            if arm.first_on_head_line
+                && repo_seam_arm_selected(
+                    file,
+                    arm.head_line,
+                    owner,
+                    related_tests,
+                    index,
+                    pin_syntax,
+                )
+            {
                 return true;
             }
             let Some(emptiness) = &arm.emptiness else {
@@ -4758,13 +4798,27 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
                 true,
             );
             related_tests.iter().any(|test| {
-                arm_reading_test_names_owner(&context, index, owner, test, unique)
+                // #16942: an `#[ignore]`d test never runs by default.
+                !test_may_be_ignored(test)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
                     && !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                     && emptiness.some_call_selects(owner, &roots, test)
             })
+        })
+}
+
+/// #16942: whether a default `cargo test` may skip `test`: it is
+/// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
+/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
+/// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
+/// a test that may not run selects no arm.
+fn test_may_be_ignored(test: &TestSummary) -> bool {
+    super::gap_admission::is_ignored(test)
+        || test.attrs.iter().any(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
         })
 }
 
