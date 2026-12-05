@@ -161,6 +161,20 @@ pub(crate) struct TimedOutput {
     pub(crate) timed_out: bool,
 }
 
+/// A verified caller decision is distinct from the child's native status and
+/// from expiration of its ordinary execution budget.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ChildStopReason {
+    Superseded,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct GuardedOutput {
+    pub(crate) output: TimedOutput,
+    pub(crate) stopped: Option<ChildStopReason>,
+}
+
 pub(crate) struct TimedBytesOutput {
     pub(crate) status: Option<ExitStatus>,
     pub(crate) stdout: Vec<u8>,
@@ -588,6 +602,40 @@ pub(crate) fn capture_output_with_timeout(
     capture_output_with_deadline(program, args, envs, Some(timeout), error_context)
 }
 
+/// The scoped PR-evidence child alone uses this optional stop observation.
+/// Its probe owns its own short deadline; no other capture caller polls it.
+/// Unknown observations return `None` and retain the ordinary deadline.
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_output_with_stop_probe(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    probe: &mut dyn FnMut() -> Option<ChildStopReason>,
+    error_context: &str,
+) -> Result<GuardedOutput, String> {
+    let mut deadline = CaptureDeadline::WithStop {
+        timeout,
+        probe,
+        requested: None,
+    };
+    let (output, _) = capture_output_sampled(
+        program,
+        args,
+        cwd,
+        envs,
+        &mut deadline,
+        false,
+        error_context,
+    )?;
+    let stopped = match deadline {
+        CaptureDeadline::WithStop { requested, .. } => requested,
+        _ => None,
+    };
+    Ok(GuardedOutput { output, stopped })
+}
+
 /// `capture_output_with_timeout` in an explicit working directory that also
 /// samples the child's peak resident memory (Linux `VmHWM`, polled with the
 /// deadline loop, so the value is a lower bound). Other platforms report
@@ -648,6 +696,12 @@ impl<'a> ReadinessDeadline<'a> {
 
 enum CaptureDeadline<'a> {
     FromStart(&'a Option<Duration>),
+    #[cfg(target_os = "linux")]
+    WithStop {
+        timeout: Duration,
+        probe: &'a mut dyn FnMut() -> Option<ChildStopReason>,
+        requested: Option<ChildStopReason>,
+    },
     #[cfg(all(test, target_os = "linux"))]
     AfterReadiness(ReadinessDeadline<'a>),
 }
@@ -656,6 +710,25 @@ impl CaptureDeadline<'_> {
     fn expired(&mut self, started: Instant) -> bool {
         match self {
             Self::FromStart(timeout) => timeout.is_some_and(|timeout| started.elapsed() >= timeout),
+            #[cfg(target_os = "linux")]
+            Self::WithStop {
+                timeout,
+                probe,
+                requested,
+            } => {
+                // Do not launch an observer after the analysis deadline. A
+                // bounded read cannot renew the execution budget: if it crosses
+                // the deadline, timeout wins when the observation returns.
+                if started.elapsed() >= *timeout {
+                    return true;
+                }
+                let observed = probe();
+                if started.elapsed() >= *timeout {
+                    return true;
+                }
+                *requested = observed;
+                requested.is_some()
+            }
             #[cfg(all(test, target_os = "linux"))]
             Self::AfterReadiness(phase) => {
                 if let Some(armed) = phase.armed {
@@ -688,6 +761,22 @@ impl CaptureDeadline<'_> {
             }
         }
     }
+
+    fn has_stop_probe(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::WithStop { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn stop_requested(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::WithStop { requested, .. } => requested.is_some(),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -704,7 +793,7 @@ pub(crate) fn capture_output_measured_after_readiness(
         capture_output_sampled(program, args, cwd, envs, &mut deadline, true, error_context)?;
     let elapsed_at_abort = match deadline {
         CaptureDeadline::AfterReadiness(phase) => phase.elapsed_at_abort,
-        CaptureDeadline::FromStart(_) => None,
+        _ => None,
     };
     Ok((
         MeasuredOutput {
@@ -845,7 +934,15 @@ fn capture_output_sampled_owned(
     // timeout path below owns the whole tree instead of shelling out to
     // `taskkill /T /F`.
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = OwnedProcess::spawn(command)
+    // Mid-phase observation can race the primary's natural exit. The existing
+    // isolated owner pins the group until every member settles, so neither a
+    // late stop nor cleanup signals a recycled numeric process-group id.
+    let spawn = if deadline.has_stop_probe() {
+        OwnedProcess::spawn_isolated(command)
+    } else {
+        OwnedProcess::spawn(command)
+    };
+    let mut child = spawn
         .map_err(|err| format!("failed to run {error_context}: {err}"))?;
     #[cfg(all(test, target_os = "linux"))]
     let mut session = isolated_test.then(|| test_session::TestSession::new(child.id()));
@@ -871,14 +968,32 @@ fn capture_output_sampled_owned(
     };
 
     #[cfg(all(test, target_os = "linux"))]
-    let wait_outcome = if let Some(session) = session.as_mut() {
-        session.wait(&mut child, started, deadline, sample_rss, error_context)?
+    let wait_result = if let Some(session) = session.as_mut() {
+        session.wait(&mut child, started, deadline, sample_rss, error_context)
     } else {
-        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)?
+        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)
     };
     #[cfg(not(all(test, target_os = "linux")))]
-    let wait_outcome =
-        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)?;
+    let wait_result =
+        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context);
+
+    if deadline.has_stop_probe() && wait_result.is_err() {
+        // Retain the scoped child's diagnostics even when ownership settlement
+        // fails. Each cleanup/drain has its existing bound; errors never become
+        // an ordinary completed or timed-out output.
+        let cleanup = child.terminate_tree();
+        let stdout = drain_stream_reader_bounded(
+            stdout_rx, stdout_handle, POST_KILL_DRAIN_GRACE, "stdout", error_context,
+        );
+        let stderr = drain_stream_reader_bounded(
+            stderr_rx, stderr_handle, POST_KILL_DRAIN_GRACE, "stderr", error_context,
+        );
+        return Err(format!(
+            "{error_context}: guarded child wait failed: {}; cleanup={cleanup:?}; stdout={stdout:?}; stderr={stderr:?}",
+            wait_result.err().unwrap_or_default()
+        ));
+    }
+    let wait_outcome = wait_result?;
 
     let tree_cleanup = end_tree_after_normal_primary_exit(&mut child, wait_outcome.timed_out);
 
@@ -894,14 +1009,25 @@ fn capture_output_sampled_owned(
         POST_KILL_DRAIN_GRACE,
         "stdout",
         error_context,
-    )?;
+    );
+    if !deadline.has_stop_probe() && stdout.is_err() {
+        return Err(stdout.err().unwrap_or_default());
+    }
     let stderr = drain_stream_reader_bounded(
         stderr_rx,
         stderr_handle,
         POST_KILL_DRAIN_GRACE,
         "stderr",
         error_context,
-    )?;
+    );
+    if deadline.has_stop_probe() && (stdout.is_err() || stderr.is_err()) {
+        return Err(format!(
+            "{error_context}: guarded stream capture failed; native status={}; cleanup={tree_cleanup:?}; stdout={stdout:?}; stderr={stderr:?}",
+            wait_outcome.status
+        ));
+    }
+    let stdout = stdout?;
+    let stderr = stderr?;
     if let Err(cleanup) = tree_cleanup {
         return Err(format!(
             "{error_context}: incomplete tree cleanup after primary exit: {cleanup}; stdout={stdout}; stderr={stderr}"
@@ -1486,6 +1612,34 @@ fn wait_for_child_sampled(
         }
 
         if deadline.expired(started) {
+            if deadline.has_stop_probe() {
+                // The bounded observer can outlive the primary. Observe its
+                // real status again; this owner also settles descendants before
+                // reaping a naturally exited primary. A proven stop remains
+                // non-proof even when the preserved native status is zero.
+                let status = child.try_wait()
+                    .map_err(|err| format!("failed to observe guarded {error_context}: {err}"))?;
+                let status = match status {
+                    Some(status) => status,
+                    None => {
+                        child.terminate_tree().map_err(|err| {
+                            format!("failed to settle guarded {error_context}: {err}")
+                        })?;
+                        child.wait().map_err(|err| {
+                            format!("failed to reap guarded {error_context}: {err}")
+                        })?
+                    }
+                };
+                return Ok(WaitOutcome {
+                    status,
+                    duration: started.elapsed(),
+                    // Expiry is an observation about the budget, independent
+                    // of whether cleanup still needed to interrupt the primary.
+                    // Preserve a real exit 0/37 without reviving timed-out proof.
+                    timed_out: !deadline.stop_requested(),
+                    peak_rss_bytes,
+                });
+            }
             #[cfg(unix)]
             let pgid = child.id();
             let termination_requested = terminate_after_timeout(child, error_context)?;
@@ -3824,3 +3978,6 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
 #[cfg(all(test, unix))]
 #[path = "run/input_tests.rs"]
 mod input_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod stop_tests;

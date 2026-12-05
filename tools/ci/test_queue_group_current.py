@@ -491,6 +491,74 @@ class QueueGroupCurrent(unittest.TestCase):
             self.assertIn("        " + name + ": ${{ " + value + " }}\n", text)
         self.assertNotIn("continue-on-error:", text)
         self.assertNotIn("actions: write", text)
+        self.assertIn('        QUEUE_OBSERVATION_ONLY: ""\n', text)
+
+    def test_machine_observation_binds_only_the_validated_native_result(self):
+        for state, observed, code in (("current", None, 0), ("superseded", "absent", 1),
+                                      ("superseded", "b" * 40, 1)):
+            with self.subTest(state=state, observed=observed):
+                f = Fixture()
+                observed = f.sha if observed is None else observed
+                f.respond([] if observed == "absent" else [f.row(sha=observed)])
+                result = f.run(updates={"QUEUE_OBSERVATION_ONLY": "1"})
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stderr, "")
+                value = json.loads(result.stdout)
+                self.assertEqual(value, {
+                    "protocol": "ripr-queue-observation-v1", "repository": REPOSITORY,
+                    "head_ref": f.ref, "head_sha": f.sha, "observed": observed,
+                    "status": state, "reason": "exact_ref_and_sha" if state == "current" else
+                    "exact_ref_absent" if observed == "absent" else "exact_ref_changed",
+                    "api_reads": 1,
+                })
+                self.assertFalse(f.summary.exists(), "polling must not append repeated summaries")
+
+    def test_machine_observation_does_not_turn_api_or_subject_failure_into_supersession(self):
+        for updates, body, status in (({}, [], "503 Error"), ({"QUEUE_NATIVE_SHA": "b" * 40}, [], "200 OK"),
+                                      ({}, b'[{"ref": "bad"}]', "200 OK"), ({"FIXTURE_EXIT": "1"}, [], "200 OK")):
+            with self.subTest(updates=updates, body=body, status=status):
+                f = Fixture()
+                f.respond(body, status=status)
+                result = f.run(updates={"QUEUE_OBSERVATION_ONLY": "1", **updates})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], "unknown")
+
+    def test_scoped_evidence_alone_receives_live_queue_binding(self):
+        step = named_step(".github/workflows/rust-gates.yml", "PR evidence")
+        bindings = {
+            "QUEUE_EVENT": "github.event_name", "QUEUE_ACTION": "github.event.action", "QUEUE_SERVER": "github.server_url",
+            "QUEUE_REPOSITORY": "github.repository", "QUEUE_BASE_REF": "github.event.merge_group.base_ref",
+            "QUEUE_HEAD_REF": "github.event.merge_group.head_ref", "QUEUE_HEAD_SHA": "github.event.merge_group.head_sha",
+            "QUEUE_NATIVE_REF": "github.ref", "QUEUE_NATIVE_SHA": "github.sha", "GH_TOKEN": "github.token",
+        }
+        for name, value in bindings.items():
+            self.assertIn("          " + name + ": ${{ " + value + " }}\n", step)
+        self.assertIn('          RIPR_PR_EVIDENCE_QUEUE_GUARD: "1"\n', step)
+        self.assertEqual((ROOT / ".github/workflows/rust-gates.yml").read_text().count("RIPR_PR_EVIDENCE_QUEUE_GUARD:"), 1)
+        self.assertNotIn("RIPR_PR_EVIDENCE_QUEUE_GUARD:", (ROOT / SHARDS).read_text())
+
+    def test_observer_keeps_timeout_and_gh_in_its_owned_group(self):
+        for machine, mutate, same_group in ((False, False, False), (True, False, True), (True, True, False)):
+            with self.subTest(machine=machine, remove_foreground=mutate):
+                f = Fixture()
+                f.respond([f.row()])
+                gh = f.bin / "gh"
+                gh.write_text(gh.read_text().replace("set -u\n", 'set -u\nps -o pgid= -p "$$" > "$FIXTURE_GH_GROUP"\n', 1))
+                source = actual_guard()
+                if mutate:
+                    marker = 'timeout_mode=(--foreground)'
+                    self.assertEqual(source.count(marker), 1)
+                    source = source.replace(marker, 'timeout_mode=()', 1)
+                result = f.run(code=source, updates={
+                    "QUEUE_OBSERVATION_ONLY": "1" if machine else "",
+                    "FIXTURE_GH_GROUP": str(f.root / "gh-group"),
+                    "FIXTURE_CALLER_GROUP": str(f.root / "caller-group"),
+                }, prefix='ps -o pgid= -p "$$" > "$FIXTURE_CALLER_GROUP"')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                caller = int((f.root / "caller-group").read_text())
+                child = int((f.root / "gh-group").read_text())
+                self.assertEqual(caller == child, same_group,
+                                 "foreground observer must remain in caller's group; ordinary timeout keeps its original group")
 
 
 if __name__ == "__main__":
