@@ -1,0 +1,316 @@
+//! #16969: a change that only drops (or adds) one operand of a `&&` / `||`
+//! chain needs a tested input on which that operand decides the result.
+//!
+//! `ArrayBuffer.isView(p) && !(p instanceof DataView)` becoming
+//! `ArrayBuffer.isView(p)` changes the result only for an input where the
+//! kept operands leave the outcome open and the dropped one closes it: a
+//! `DataView`. An exact assertion on `isTyped(new Uint8Array())` and
+//! `isTyped([])` passes on both versions, however exact the matcher is,
+//! because reaching the owner with a `true` and a `false` result says nothing
+//! about the dropped conjunct. So an `exposed` ladder result whose change is
+//! one boolean operand keeps its credit only when an observed owner call's
+//! literal arguments make the old and the new expression evaluate to
+//! different values; otherwise it reads `weakly_exposed`.
+
+use super::*;
+
+/// One operand of a `&&` / `||` chain that one side of the change carries
+/// and the other lacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DroppedBooleanOperand {
+    /// `&&` or `||`.
+    pub(crate) operator: &'static str,
+    /// The operand as written.
+    pub(crate) operand: String,
+}
+
+impl DroppedBooleanOperand {
+    /// The missing-evidence line for the owner.
+    pub(crate) fn limitation(&self, owner: &str) -> String {
+        let (kind, deciding) = if self.operator == "&&" {
+            ("conjunct", "the other operands are true and it is false")
+        } else {
+            ("disjunct", "the other operands are false and it is true")
+        };
+        format!(
+            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited.",
+            self.operator, self.operand, self.operand
+        )
+    }
+}
+
+/// The `&&` / `||` operand one line carries and the other lacks: `a && b`
+/// against `a`, `b && a` against `a`, `a || b` against `a`, in either
+/// direction, at any position of a chain (`a && b && c` against `a && c`).
+/// The operand must be one balanced operand with no top-level `&&`, `||`,
+/// `??`, conditional, comma or assignment, and it must name something: a
+/// literal operand is the same for every input. Anything else is `None`.
+pub(crate) fn ts_dropped_boolean_operand(
+    old_line: &str,
+    new_line: &str,
+) -> Option<DroppedBooleanOperand> {
+    let (old, new) = (old_line.trim(), new_line.trim());
+    let (long, short) = if old.chars().count() > new.chars().count() {
+        (old, new)
+    } else {
+        (new, old)
+    };
+    let long_chars: Vec<char> = long.chars().collect();
+    let short_chars: Vec<char> = short.chars().collect();
+    let removed_len = long_chars.len() - short_chars.len();
+    if removed_len == 0 {
+        return None;
+    }
+    let prefix = long_chars
+        .iter()
+        .zip(&short_chars)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = long_chars
+        .iter()
+        .rev()
+        .zip(short_chars.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Every split `long = short[..at] + removed + short[at..]` is a candidate:
+    // a dropped operand that shares text with its neighbour (`x > 0 && x < 10`
+    // against `x < 10`, `user && user.admin` against `user.admin`) only lines
+    // up with `&& operand` / `operand &&` at one of them, not at the greedy
+    // longest prefix.
+    let first = short_chars.len().saturating_sub(suffix);
+    if first > prefix {
+        return None;
+    }
+    let masked_long: Vec<char> = ts_mask_literals_and_comments(long).chars().collect();
+    if masked_long.len() != long_chars.len() {
+        return None;
+    }
+    (first..=prefix).find_map(|at| {
+        let end = at + removed_len;
+        let before: String = long_chars[..at].iter().collect();
+        let removed: String = long_chars[at..end].iter().collect();
+        let after: String = long_chars[end..].iter().collect();
+        // The removed span must not cut a literal or comment: masking the
+        // whole long line and the span alone must agree on the span's
+        // characters.
+        if masked_long[at..end].iter().collect::<String>()
+            != ts_mask_literals_and_comments(&removed)
+        {
+            return None;
+        }
+        trailing_operand(&before, &removed, &after)
+            .or_else(|| leading_operand(&before, &removed, &after))
+            .filter(|found| names_something(&found.operand))
+    })
+}
+
+/// `left && operand` with ` && operand` removed.
+fn trailing_operand(before: &str, removed: &str, after: &str) -> Option<DroppedBooleanOperand> {
+    let rest = removed.trim_start();
+    let operator = logical_operator(rest.get(..2)?)?;
+    let operand = &rest[2..];
+    if operand.starts_with(['=', '&', '|']) || !ends_operand(before) || !closes_operand(after) {
+        return None;
+    }
+    // `a || b && c` against `a && c` regroups: `&&` binds tighter.
+    if operator == "||" && after.trim_start().starts_with("&&") {
+        return None;
+    }
+    is_single_operand(operand).then(|| DroppedBooleanOperand {
+        operator,
+        operand: operand.trim().to_string(),
+    })
+}
+
+/// `operand && right` with `operand && ` removed.
+fn leading_operand(before: &str, removed: &str, after: &str) -> Option<DroppedBooleanOperand> {
+    let trimmed = removed.trim_end();
+    let split = trimmed.len().checked_sub(2)?;
+    let operator = logical_operator(trimmed.get(split..)?)?;
+    let operand = &trimmed[..split];
+    if operand.ends_with(['&', '|']) || !opens_operand(before) || !starts_operand(after) {
+        return None;
+    }
+    // `x && a || b` against `x && b` regroups: `&&` binds tighter.
+    if operator == "||" && before.trim_end().ends_with("&&") {
+        return None;
+    }
+    is_single_operand(operand).then(|| DroppedBooleanOperand {
+        operator,
+        operand: operand.trim().to_string(),
+    })
+}
+
+fn logical_operator(text: &str) -> Option<&'static str> {
+    match text {
+        "&&" => Some("&&"),
+        "||" => Some("||"),
+        _ => None,
+    }
+}
+
+/// `true` when `operand` is one balanced operand of `&&` / `||`: nothing at
+/// its top level binds looser than either operator, and no assignment or
+/// arrow sits there.
+fn is_single_operand(operand: &str) -> bool {
+    let masked: Vec<char> = ts_mask_literals_and_comments(operand).chars().collect();
+    if masked.iter().all(|c| c.is_whitespace()) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (index, &c) in masked.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|at| masked.get(at)).copied();
+        let next = masked.get(index + 1).copied();
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+            }
+            _ if depth > 0 => {}
+            // `?.` chains a member; `?.5` is a conditional on a number.
+            '?' if next == Some('.')
+                && !masked
+                    .get(index + 2)
+                    .is_some_and(|after| after.is_ascii_digit()) => {}
+            '?' | ':' | ',' | ';' => return false,
+            '&' if next == Some('&') => return false,
+            '|' if next == Some('|') => return false,
+            // `==`, `===`, `!=`, `!==`, `<=` and `>=` compare; any other `=`
+            // assigns or opens an arrow.
+            '=' if !(matches!(previous, Some('=' | '!' | '<' | '>')) || next == Some('=')) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// `true` when `operand` has an identifier outside its literals; the `x` of
+/// `0x10` continues a number, and `true`, `false`, `null` and `undefined`
+/// are literals.
+fn names_something(operand: &str) -> bool {
+    ts_mask_literals_and_comments(operand)
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .any(|word| {
+            word.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
+                && !matches!(word, "true" | "false" | "null" | "undefined")
+        })
+}
+
+/// Keywords that can end the text before an operand without being one.
+const OPERAND_KEYWORDS: [&str; 12] = [
+    "return",
+    "typeof",
+    "void",
+    "await",
+    "yield",
+    "case",
+    "in",
+    "of",
+    "new",
+    "delete",
+    "throw",
+    "instanceof",
+];
+
+fn ends_with_keyword(text: &str) -> bool {
+    OPERAND_KEYWORDS.iter().any(|keyword| {
+        text.strip_suffix(keyword).is_some_and(|head| {
+            !head
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        })
+    })
+}
+
+/// The text before a trailing operand ends with a complete operand.
+fn ends_operand(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    !ends_with_keyword(trimmed)
+        && trimmed.chars().next_back().is_some_and(|c| {
+            c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '"' | '\'' | '`')
+        })
+}
+
+/// The text after a trailing operand ends the operand: the line ends, a
+/// bracket or delimiter closes, or an operator binding no tighter than `&&`
+/// follows.
+fn closes_operand(after: &str) -> bool {
+    let rest = after.trim_start();
+    if rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    rest.is_empty()
+        || rest.starts_with([';', ',', ')', ']', '}', '?', ':'])
+        || rest.starts_with("&&")
+        || rest.starts_with("||")
+}
+
+/// The text before a leading operand opens an operand position whose
+/// operator binds no tighter than `&&`.
+fn opens_operand(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    if trimmed.is_empty()
+        || trimmed.ends_with("&&")
+        || trimmed.ends_with("||")
+        || trimmed.ends_with("=>")
+    {
+        return true;
+    }
+    if trimmed.strip_suffix("return").is_some_and(|head| {
+        !head
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+    }) {
+        return true;
+    }
+    let mut tail = trimmed.chars().rev();
+    match (tail.next(), tail.next()) {
+        (Some('(' | '[' | ',' | '{' | '?' | ':'), _) => true,
+        // A lone `=` assigns; `==`, `!=`, `<=`, `>=` compare and bind tighter.
+        (Some('='), previous) => !matches!(previous, Some('=' | '!' | '<' | '>')),
+        _ => false,
+    }
+}
+
+/// The text after a leading operand starts an operand.
+fn starts_operand(after: &str) -> bool {
+    after.trim_start().chars().next().is_some_and(|c| {
+        c.is_alphanumeric()
+            || matches!(
+                c,
+                '_' | '$' | '(' | '[' | '"' | '\'' | '`' | '!' | '-' | '+' | '~'
+            )
+    })
+}
+
+/// `true` when the owner is an arrow whose body is one expression
+/// (`(p) => a && b`), so its returned expression runs on every call. The
+/// first arrow outside every bracket decides; a `function` or method body
+/// encloses any arrow it holds, so it never matches.
+pub(crate) fn ts_owner_is_expression_bodied_arrow(owner_source: &str) -> bool {
+    let masked: Vec<char> = ts_mask_literals_and_comments(owner_source)
+        .chars()
+        .collect();
+    let mut depth = 0usize;
+    for (index, &c) in masked.iter().enumerate() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && masked.get(index + 1) == Some(&'>') => {
+                return masked[index + 2..]
+                    .iter()
+                    .find(|c| !c.is_whitespace())
+                    .is_some_and(|&c| c != '{');
+            }
+            _ => {}
+        }
+    }
+    false
+}

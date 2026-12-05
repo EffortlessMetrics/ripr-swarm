@@ -1078,19 +1078,36 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                     let owner = wait_file(&marker_root.join("owner"))?
                         .parse::<i32>()
                         .map_err(|error| error.to_string())?;
+                    let pid = rustix::process::Pid::from_raw(owner).ok_or("invalid owner PID")?;
+                    // ESRCH means the owner already exited before the signal
+                    // arrived (#17047). That is not this thread's verdict: the
+                    // owner's exit status and output, asserted below, report
+                    // why it ended, and a successful exit there requires the
+                    // expected cancellation reason.
+                    let settled = |error: rustix::io::Errno| {
+                        if error == rustix::io::Errno::SRCH {
+                            Ok(())
+                        } else {
+                            Err(error.to_string())
+                        }
+                    };
+                    // Pin the owner's identity before waiting, so a reused PID
+                    // can never receive the signal.
+                    let handle = match rustix::process::pidfd_open(
+                        pid,
+                        rustix::process::PidfdFlags::empty(),
+                    ) {
+                        Ok(handle) => handle,
+                        Err(error) => return settled(error),
+                    };
                     wait_file(&marker_root.join("children-live"))?;
                     live_children(&wait_file(&marker_root.join("children"))?)?;
-                    let pid = rustix::process::Pid::from_raw(owner).ok_or("invalid owner PID")?;
-                    let handle =
-                        rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
-                            .map_err(|error| error.to_string())?;
                     let signal = if role == "int" {
                         rustix::process::Signal::INT
                     } else {
                         rustix::process::Signal::TERM
                     };
-                    rustix::process::pidfd_send_signal(&handle, signal)
-                        .map_err(|error| error.to_string())
+                    rustix::process::pidfd_send_signal(&handle, signal).or_else(settled)
                 })
             });
             let result = crate::run::capture_isolated_test(
