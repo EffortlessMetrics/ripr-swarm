@@ -11,11 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Observes every seam. `jump` (when set) moves the shared clock to `to_ms`
 /// as soon as the consumer sees its first second-stage seam, and `abort`
-/// cancels the caller there instead.
+/// cancels the caller there instead. A seam counts as second-stage by its
+/// owner, not by `begin_second_stage`, which a consumer without a reserve
+/// never receives.
 struct Recorder {
     entries: Vec<String>,
     reserve: Option<Duration>,
-    second_stage: bool,
     began: usize,
     stopped: Option<usize>,
     jump: Option<(Arc<AtomicU64>, u64)>,
@@ -27,7 +28,6 @@ impl Recorder {
         Self {
             entries: Vec::new(),
             reserve,
-            second_stage: false,
             began: 0,
             stopped: None,
             jump: None,
@@ -41,8 +41,9 @@ impl ScopedEvidenceConsumer for Recorder {
         seam.owner().ends_with("eligible")
     }
     fn observe(&mut self, _: usize, entry: ClassifiedSeam) -> Result<(), String> {
+        let second_stage = !self.in_first_stage(&entry.seam);
         self.entries.push(entry.seam.owner().to_string());
-        if self.second_stage {
+        if second_stage {
             if let Some((elapsed, to_ms)) = &self.jump {
                 elapsed.store(*to_ms, Ordering::SeqCst);
             }
@@ -62,7 +63,6 @@ impl ScopedEvidenceConsumer for Recorder {
         self.reserve
     }
     fn begin_second_stage(&mut self) {
-        self.second_stage = true;
         self.began += 1;
     }
     fn second_stage_stopped(&mut self, pending: usize) {
