@@ -651,6 +651,12 @@ fn non_utf8_selection_cannot_name_its_lossy_neighbor() -> Result<(), String> {
     temp.touch("ripr-�")?;
     // The conversion must reject these bytes even on filesystems which cannot store them.
     assert!(selected_path(&selected).is_err_and(|error| error.contains("not UTF-8")));
-    assert!(resolve_explicit_override(&selected).is_err());
+    // The override names the raw bytes, which were never created; it must not
+    // resolve to the lossy neighbor. `is_err_and` keeps
+    // clippy::assertions_on_result_states satisfied and pins the miss.
+    assert!(
+        resolve_explicit_override(&selected)
+            .is_err_and(|error| error.contains("does not name an existing file"))
+    );
     Ok(())
 }
