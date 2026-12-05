@@ -825,6 +825,24 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         "repair must return the full widened entry rather than the ordinary prefix"
     );
 
+    // #17045: the scoped repair start reaches the same widening verdict and
+    // total as the whole-repository walk, and classifies only the kept file.
+    let in_m1 = |seam: &crate::analysis::RepoSeam| {
+        normalized_relative_path(seam.file()).ends_with("/m1.rs")
+    };
+    let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    assert!(
+        scoped.limit_info.is_none(),
+        "scoped start widens like repair"
+    );
+    assert_eq!(scoped.total_seams, classified.len());
+    assert!(!scoped.classified.is_empty() && scoped.classified.len() < classified.len());
+
     // Agent-status gate: same answer, not withheld as truncated.
     let gate = load_gate_state(&root, false);
     assert!(
@@ -843,6 +861,22 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (cut.analyzed, cut.total, cut.source),
         (plain.analyzed, plain.total, plain.source.clone())
     );
+    // #17045: past the ceiling the scoped start keeps the same cut and
+    // classifies nothing, since its caller refuses a cut inventory.
+    let scoped_cut = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+        &in_m1,
+    )?;
+    let scoped_info = scoped_cut
+        .limit_info
+        .ok_or("the scoped start must keep the cut past the ceiling")?;
+    assert_eq!(
+        (scoped_info.analyzed, scoped_info.total, scoped_info.source),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
+    assert!(scoped_cut.classified.is_empty());
     assert!(
         past_ceiling
             .classified
@@ -860,9 +894,27 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
     let cut = info.ok_or("declined file must preserve the original cut")?;
     assert_eq!(
         (cut.analyzed, cut.total, cut.source),
-        (plain.analyzed, plain.total, plain.source)
+        (plain.analyzed, plain.total, plain.source.clone())
     );
     assert_eq!(declined.len(), plain.analyzed);
+    // #17045: a declined Rust file keeps the scoped start's cut as well.
+    let scoped_declined = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    let declined_info = scoped_declined
+        .limit_info
+        .ok_or("a declined file must keep the scoped start's cut")?;
+    assert_eq!(
+        (
+            declined_info.analyzed,
+            declined_info.total,
+            declined_info.source
+        ),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
 
     // Later plain reads still return their ordinary cap.
     let (_, after) = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;
