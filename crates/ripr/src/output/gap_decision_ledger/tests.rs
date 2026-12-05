@@ -2052,7 +2052,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // #15292: `python_related_test_changed_parameter_keyword` places no
     // input at `age >= max_age`; its weak card names the boundary, one
     // more direct-aligned card.
-    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 2) {
+    // #16972: `python_sibling_raise_message_pattern_no_credit` downgrades a
+    // message-only raise edit whose only literal pattern pins a sibling
+    // raise; its card reads `no_family_relevant_assertion` and stays
+    // packet-ineligible, one more family-selection card.
+    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 3) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
