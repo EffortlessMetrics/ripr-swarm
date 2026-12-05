@@ -5902,6 +5902,7 @@ fn e2e_review_comments_doc_with_outcome(
         production_files_considered: changed.len(),
         classified_seams_considered: 0,
         unevaluated_seams: 0,
+        budget_stopped_seams: 0,
         absent_changed_files: Vec::new(),
         downstream_consumable: true,
         limitation: "review_comments_diff_scope_only",

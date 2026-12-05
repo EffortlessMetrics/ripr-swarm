@@ -668,6 +668,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "budget_stopped_seams": {
+          "description": "Present only when the review budget stopped the related-test and same-file stage: the count of seams that stage still had to evaluate. The guidance then lists only seams on changed lines and in changed owner functions (#12940).",
+          "type": "integer",
+          "minimum": 1
+        },
         "cap_omitted_seams": {
           "description": "Visible seams dropped by the brief cap; 0 when none. A nonzero count means absence of a seam from this document is not evidence that it was resolved. Documents from builds before #9301 omit it, which baseline diff reads as undisclosed.",
           "type": "integer",

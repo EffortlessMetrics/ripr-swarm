@@ -11328,7 +11328,16 @@ Field contract:
   resolved, the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
   a warning says the same, and the brief-cap
-  warning reads "at least N" because it counts evaluated seams only. This makes the report useful on large repos without representing the
+  warning reads "at least N" because it counts evaluated seams only. When the
+  review budget runs out while related-test and same-file seams are still being
+  evaluated (#12940), that stage stops on its own share of `--timeout-ms` (all
+  but the last 60 seconds, or the last fifth when the budget is short): the
+  report lists only seams on changed lines and in changed owner functions, which
+  rank ahead of every other match, the optional `budget_stopped_seams` (present
+  only then) counts the seams that stage did not evaluate, a warning and the
+  Markdown scope line say so, and the run receipt stays `complete` with a
+  `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
+  reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
   scoped review as full-repo evidence. Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord

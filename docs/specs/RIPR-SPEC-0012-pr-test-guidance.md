@@ -57,7 +57,8 @@ priorities, so when they already fill every review slot the rest of the scope
 is not evaluated: `analysis_scope.unevaluated_seams` and a warning give the
 skipped count, `classified_seams_considered` counts only the seams evaluated,
 and the brief-cap warning reads "at least N". When they do not
-fill the slots, the whole scope is evaluated. Past the first ten hidden matching
+fill the slots, the rest of the scope is evaluated next, on its own share of
+the budget (see "Cooperative analysis budget"). Past the first ten hidden matching
 seams, omission warnings are counted per reason instead of named.
 It writes review-ready JSON and Markdown without posting to GitHub.
 
@@ -147,6 +148,25 @@ inventory observes the existing analysis cancellation token at safe boundaries.
 Evidence context construction checks between helper-map stages and in its test
 loops. Cancellation after evidence construction must be rejected before the
 vector is classified; a partial vector is not a complete inventory.
+
+The second stage of the scope (seams outside changed lines and changed owner
+functions, matched through related tests or a changed file) runs on a
+sub-budget that ends 60 seconds, or a fifth of the time left when that is
+shorter, before the caller's deadline (#12940). Workers notice the expiry
+between seams, so the seams in flight finish first; the reserve covers them. When only that sub-budget runs
+out, the stage stops and the run still completes: the guidance lists only the
+seams on changed lines and in changed owner functions, which rank ahead of
+every second-stage match and are therefore the exact head of the selection a
+complete run would make. Second-stage picks made before the stop are dropped,
+because unevaluated seams could outrank them; when no first-stage seam
+matched, nothing is listed. `analysis_scope.budget_stopped_seams` counts the
+seams the stage did not evaluate, a `review_guidance_budget_partial` warning
+names the `ripr check` and narrower-diff routes, the Markdown scope line says
+the result is not an all-clear for the rest, and the run receipt stays
+`complete` with a `review_guidance_budget_partial` limitation and a non-claim.
+Baseline diff treats a nonzero `budget_stopped_seams` like
+`unevaluated_seams`: absence is not resolution. A caller abort or deadline
+during the stage still ends the attempt.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a

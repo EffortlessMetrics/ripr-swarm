@@ -859,6 +859,11 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     if scope.unevaluated_seams > 0 {
         value["unevaluated_seams"] = json!(scope.unevaluated_seams);
     }
+    // Present only when the review budget stopped the second stage (#12940):
+    // the guidance is then the changed-line and changed-owner head only.
+    if scope.budget_stopped_seams > 0 {
+        value["budget_stopped_seams"] = json!(scope.budget_stopped_seams);
+    }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);
     }
@@ -1100,6 +1105,13 @@ pub(super) fn push_analysis_scope_summary(
     if let Some(unevaluated) = scope.get("unevaluated_seams").and_then(Value::as_u64) {
         lines.push(format!(
             "- scoped seams not evaluated: {unevaluated} (changed-line seams filled every review slot)"
+        ));
+    }
+    if let Some(stopped) = scope.get("budget_stopped_seams").and_then(Value::as_u64) {
+        lines.push(format!(
+            "- scoped seams not evaluated: {stopped} (the review budget ran out; only seams on \
+             changed lines and in changed owner functions are listed, so this is not an all-clear \
+             for related-test or same-file seams)"
         ));
     }
     if let Some(absent) = scope
