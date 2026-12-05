@@ -41,6 +41,8 @@ struct FakeGitHub {
     lose_answer_of: Option<usize>,
     /// Answer the creation as if GitHub had made a release for another tag.
     answer_other_tag: bool,
+    /// Give no answer for the release listing after this many writes.
+    listing_fails_after: Option<usize>,
 }
 
 impl FakeGitHub {
@@ -53,6 +55,7 @@ impl FakeGitHub {
             writes: Vec::new(),
             lose_answer_of: None,
             answer_other_tag: false,
+            listing_fails_after: None,
         }
     }
 
@@ -185,6 +188,12 @@ impl GitHubRead for FakeGitHub {
             };
         }
         if rest == "releases?per_page=100&page=1" {
+            if self
+                .listing_fails_after
+                .is_some_and(|after| self.writes.len() >= after)
+            {
+                return Err("simulated: the release listing has no answer".into());
+            }
             let listed: Vec<Value> = self.releases.iter().map(Self::release_json).collect();
             return Self::json(200, &Value::Array(listed));
         }
@@ -501,5 +510,30 @@ fn custody_for_another_request_refuses_before_any_write() -> Result<(), String> 
     );
     assert_eq!(receipt.outcome, Outcome::RefusedBeforeWrite);
     assert!(remote.writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_unavailable_listing_is_never_read_as_absent() -> Result<(), String> {
+    for after in [0, 1, 3] {
+        let request = request()?;
+        let mut remote = FakeGitHub::reserved(&request);
+        remote.listing_fails_after = Some(after);
+        let (receipt, _) = run_once(
+            &mut remote,
+            &request,
+            ProvenancePolicy::NotClaimedBySelectedPolicy,
+            None,
+        )?;
+        assert_eq!(receipt.outcome, Outcome::Stopped, "after {after} writes");
+        assert!(
+            receipt.detail.contains("could not be read") || receipt.detail.contains("unavailable"),
+            "after {after} writes: {}",
+            receipt.detail
+        );
+        // No write follows an unreadable listing; in particular no second draft.
+        assert_eq!(remote.writes.len(), after);
+        assert!(remote.releases.len() <= 1);
+    }
     Ok(())
 }

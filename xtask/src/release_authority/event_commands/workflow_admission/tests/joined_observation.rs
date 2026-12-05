@@ -13,6 +13,7 @@ use crate::release_authority::release_authorization_record::{Bindings, Locator, 
 use crate::release_authority::release_authorization_tag::{parse_tag_object, tag_object_bytes};
 use crate::release_authority::{parse_utc_seconds, sha256_hex};
 
+mod github_job;
 mod retained_capture;
 mod start_journal;
 

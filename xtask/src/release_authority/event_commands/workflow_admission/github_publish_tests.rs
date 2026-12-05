@@ -94,17 +94,30 @@ fn the_admitted_packet_names_exactly_its_github_request() -> Result<(), String> 
     Ok(())
 }
 
+fn refused(result: Result<VerifiedAuthorization, String>, case: &str) -> Result<(), String> {
+    match result {
+        Err(_) => Ok(()),
+        Ok(_) => Err(format!("{case} must not project to a GitHub authorization")),
+    }
+}
+
 #[test]
 fn only_a_tag_backed_github_packet_projects() -> Result<(), String> {
     let crates = parsed(&draft(Kind::StableCrates))?;
-    assert!(authorization_for(&crates, Some(TAG_OBJECT)).is_err());
+    refused(
+        authorization_for(&crates, Some(TAG_OBJECT)),
+        "a crates.io packet",
+    )?;
     let request = request_for(Kind::PublicRc)?;
     let packet = packet_naming(Kind::PublicRc, &request)?;
-    assert!(authorization_for(&packet, None).is_err());
+    refused(authorization_for(&packet, None), "no reserved tag object")?;
     let mut with_crate = packet.clone();
     if let Some(subject) = with_crate.subjects.first_mut() {
         subject.class = SubjectClass::Crate;
     }
-    assert!(authorization_for(&with_crate, Some(TAG_OBJECT)).is_err());
+    refused(
+        authorization_for(&with_crate, Some(TAG_OBJECT)),
+        "a crate subject",
+    )?;
     Ok(())
 }
