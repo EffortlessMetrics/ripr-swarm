@@ -19,6 +19,9 @@
 
 use ra_ap_syntax::{Edition, Parse, SourceFile};
 
+#[cfg(all(test, feature = "lang-python"))]
+mod preview_diff_tests;
+
 /// Maximum estimated bracket depth plus prefix-operator run. Real Rust
 /// rarely nests past a few dozen levels; the budget sits well below the
 /// measured debug-build abort depth (about 600 nested blocks on a 2 MiB
@@ -262,6 +265,8 @@ thread_local! {
 
 /// The parse for `text` and the error count of that parse.
 fn parse_source_file_uncached(text: &str) -> (Parse<SourceFile>, usize) {
+    #[cfg(all(test, feature = "lang-python"))]
+    preview_diff_tests::record_parse(text);
     let validated = |parse: &Parse<SourceFile>| {
         #[cfg(test)]
         VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));

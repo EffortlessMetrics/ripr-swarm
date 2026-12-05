@@ -166,7 +166,8 @@ it and never infers or widens the base.
 
 When a committed refresh analyzed nothing (`no_scope`, `no_changed_lines` or
 `no_behavioral_candidates` with zero items), `ripr_refresh` adds an
-`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213): the default base
+`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213; a deletion-only
+diff omits `pass_base`, see below): the default base
 may have resolved to the analyzed commit (detached HEAD, `origin/HEAD` at HEAD),
 and `base` or `source: "worktree"` widen the diff. The hint never changes the
 outcome kind and an empty result is not an all-clear. For a base-less
@@ -174,6 +175,11 @@ outcome kind and an empty result is not an all-clear. For a base-less
 `pass_base_last_commit`, which names `{"source": "committed", "base": "HEAD~1"}` as the retry when the
 change under review is the last commit (#13096); the server names it but never
 infers it.
+When that committed diff only deleted files (`no_scope`, at least one deleted
+file and no other file section, not even an added empty file), a base retry cannot help, so the hint
+carries `why` (the diff only deleted files, naming them with the same wording
+as the `ripr check` stderr note), `deleted_file_count` and `pass_source`, and
+omits `pass_base` and `pass_base_last_commit` (#16977).
 
 `ripr_refresh` is read-only with respect to source, but the shared analysis
 writes its warm cache under the root's `target/ripr/`. Cargo projects normally
@@ -379,7 +385,7 @@ Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
 and only on Windows is it a separator. A ready Rust item whose own file, or an
-existing test its fix site extends, has no captured digest (an absolute or
+existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
 `ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
@@ -416,7 +422,8 @@ keeps reading input and answers, one at a time, the requests whose answer
 does not depend on that attempt: `ripr_workspace_status` (and
 `ripr://workspace/status`), which reports `attempt_state: "in_flight"`,
 `ping`, and the `tools/list`, `resources/list` and `resources/templates/list`
-catalog. A `ripr_refresh` written while another runs is refused with
+catalog. A refresh that omits `source` is already in flight while Git checks
+for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
 or repair read) is held, with nothing read behind it, until the refresh reply
@@ -761,9 +768,9 @@ including the older explicit `slim`, keeps the slim default. The tool
 descriptions were also cut to purpose, when to call, safety boundary and
 failure codes. Measured over stdio (whole `tools/list` response line):
 45,938 bytes before #13803 with schemas, 11,884 by default after it, and
-40,955 with `full`. With every tool argument described (#9360) and the later
-full-listing disclosures, they measure 12,075 and 42,266. With the schemas
-gone by default, each description names the failure codes an agent most needs before calling; the complete `code`
+40,955 with `full`. For the approximate cost of the current default listing, see the
+[agent quickstart](../AGENT_QUICKSTART.md). With the schemas gone by default,
+each description names the failure codes an agent most needs before calling; the complete `code`
 enum stays in the full listing's `outputSchema`. An unrecognized value
 (for example a misspelled `full`) is not diagnosed: it serves the slim
 listing, so a validating host should check that `outputSchema` is present.
@@ -797,7 +804,8 @@ producer did not establish. The readiness block reports the committed
 producer repair-readiness facts (candidate actionability, an established
 discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
-weak directly-related test the repair extends) with the typed first-failing-gate reason when not ready — this
+weak directly-related test the repair targets; the new test goes beside it
+and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
 evidence never authorizes an edit by itself — and the repair boundary is
 `none_declared` until `ripr_prepare_repair` binds a session transaction;
 then the repair-attempt link names that transaction instead of staying an
@@ -1005,6 +1013,12 @@ the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
 `mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
 `canonical_id`, which carries finding-level evidence over MCP (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
+When the snapshot was refreshed with an explicit `base`, the `ripr explain`
+and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,
+`ripr check --base <base> --json`, the base quoted like every printed
+drill-in), so they replay that analysis in a checkout with no default base;
+a default-base snapshot keeps the short routes (#16981). Routes never enter
+the card's identity.
 
 ## Typed failures
 
@@ -1045,6 +1059,17 @@ exactly like `ripr agent card`, so an already-gripped seam the policy omits
 refuses with `policy_omitted` (for a `strongly_gripped` seam the detail and recovery say the change is already pinned and nothing remains to do, not that the policy is misconfigured), and an item the repair-subject resolver maps to
 no seam (for example a Python finding, since the seam inventory covers Rust
 files only) refuses with `seam_not_found` carrying the CLI's own cause text.
+Because the card read resolves the item in the current snapshot first, such an
+id is never stale there (an id the snapshot does not hold refuses earlier with
+`item_not_found`, which keeps the `ripr_list_gaps`-then-retry recovery). A
+non-Rust item or a `static_unknown` finding keeps the CLI's terminal cause; a
+listed Rust id the seam inventory resolves to no seam (for example a compound
+`while`/`if` condition whose inventory seams name only its sub-expressions,
+#16996) is described as current rather than stale. Every such
+`seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
+route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
+re-listing or calling the card again changes nothing
+(`remedy.retry_stated: false`).
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

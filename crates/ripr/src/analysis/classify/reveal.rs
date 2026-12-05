@@ -4109,6 +4109,9 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+#[cfg(any(test, kani))]
+mod cap_contract;
+
 #[cfg(kani)]
 mod kani_proofs;
 
