@@ -8615,10 +8615,10 @@ fn variant_path(path: &ast::Path) -> bool {
     }
 }
 
-/// A closure that takes at most one argument and is not `async`, `const`, `gen` or
+/// A closure that takes no arguments and is not `async`, `const`, `gen` or
 /// attributed, so calling it runs its body once.
 fn plain_closure(closure: &ast::ClosureExpr) -> bool {
-    matches!(closure_parameters(closure), Some(0) | Some(1))
+    closure_parameters(closure) == Some(0)
 }
 
 /// The parameter count of a closure that is not `async`, `const`, `gen` or

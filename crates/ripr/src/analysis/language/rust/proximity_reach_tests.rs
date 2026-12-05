@@ -483,9 +483,10 @@ fn a_test_generated_by_a_macro_naming_the_owner_names_the_macro_limit() -> Resul
         "{:?}",
         finding.related_tests
     );
-    // #14968: the related test's only assertion is `assert!(true)`, which
-    // earns no credit, yet the generated test keeps its named limit.
-    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    // The generated test calls the owner and its closure runs exactly once,
+    // so its `assert_eq!` is read, but the closure-parameter observation stays
+    // unconfirmed: the reading is weak, never `exposed`, and keeps its limit.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         finding.static_limit_kind,
         Some(StaticLimitKind::RustMacroReachUnresolved),
@@ -513,6 +514,11 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
     // #10127 keeps a same-package witness off a `reachable_unrevealed`
     // finding; only a finding whose every related test asserts nothing but
     // dropped literals (#14968) keeps the limit its weak reading named.
+    // A `$input:literal` arm is outside the closure-callback shape the
+    // expander indexes (#6649), so the generated test stays unindexed and
+    // reach stays proximity-only, as this claim needs.
+    let unindexed = GENERATED.replacen("$input:expr", "$input:literal", 1);
+    assert_ne!(unindexed, GENERATED);
     for (key, replacement) in [
         ("no-assertion", "let _ = 1;"),
         (
@@ -520,8 +526,8 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
             "assert!(true);\n    }\n    #[test]\n    fn unrelated_has_none() {\n        let _ = 1;",
         ),
     ] {
-        let lib = GENERATED.replacen("assert!(true);", replacement, 1);
-        assert_ne!(lib, GENERATED, "{key}");
+        let lib = unindexed.replacen("assert!(true);", replacement, 1);
+        assert_ne!(lib, unindexed, "{key}");
         let fixture = Fixture::new(key, &lib)?;
         let finding = fixture.rate_finding()?;
         assert!(
