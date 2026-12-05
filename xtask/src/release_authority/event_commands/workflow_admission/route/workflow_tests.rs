@@ -80,6 +80,63 @@ fn segment(key: &Yaml) -> String {
     }
 }
 
+fn mentions_secrets(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("secrets")
+}
+
+/// The only actions a job may use, pinned to full commit SHAs. Action code
+/// could write the environment or a shell profile for later steps without any
+/// of that text appearing here, so nothing else is admitted.
+const PINNED_ACTIONS: [&str; 2] = [
+    "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+    "dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4",
+];
+
+/// Keys that let a step or wrapper outlive a refusal or see later steps'
+/// environment: a failed admission must stop the job, and only the default
+/// runner shell may execute a step.
+const FORBIDDEN_KEYS: [&str; 3] = ["continue-on-error", "shell", "defaults"];
+
+/// Refuses forbidden keys and unpinned `uses` at every level of the document.
+fn check_keys(value: &Yaml, path: &mut Vec<String>) -> Result<(), String> {
+    match value {
+        Yaml::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(index.to_string());
+                check_keys(item, path)?;
+                path.pop();
+            }
+        }
+        Yaml::Hash(hash) => {
+            for (key, item) in hash {
+                let name = segment(key);
+                path.push(name.clone());
+                let folded = name.to_ascii_lowercase();
+                if FORBIDDEN_KEYS.contains(&folded.as_str()) {
+                    return Err(format!(
+                        "{} is not allowed in the controller",
+                        path.join(".")
+                    ));
+                }
+                if folded == "uses"
+                    && !item
+                        .as_str()
+                        .is_some_and(|action| PINNED_ACTIONS.contains(&action))
+                {
+                    return Err(format!(
+                        "{} must be one of the pinned actions {PINNED_ACTIONS:?}",
+                        path.join(".")
+                    ));
+                }
+                check_keys(item, path)?;
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// One mention of the `secrets` context, located by its document path.
 struct SecretUse {
     path: Vec<String>,
@@ -90,7 +147,8 @@ struct SecretUse {
 /// `secrets` counts, whatever expression surrounds it.
 fn secret_uses(value: &Yaml, path: &mut Vec<String>, found: &mut Vec<SecretUse>) {
     match value {
-        Yaml::String(text) if text.contains("secrets") => found.push(SecretUse {
+        // Expression context names are case-insensitive (`SECRETS.X`, `Secrets.X`).
+        Yaml::String(text) if mentions_secrets(text) => found.push(SecretUse {
             path: path.clone(),
             value: text.clone(),
         }),
@@ -105,7 +163,7 @@ fn secret_uses(value: &Yaml, path: &mut Vec<String>, found: &mut Vec<SecretUse>)
             for (key, item) in hash {
                 let name = segment(key);
                 path.push(name.clone());
-                if name.contains("secrets") {
+                if mentions_secrets(&name) {
                     found.push(SecretUse {
                         path: path.clone(),
                         value: name,
@@ -312,6 +370,7 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
         return Err("dispatch with only release_authorization may start the controller".into());
     }
     check_permissions(doc)?;
+    check_keys(doc, &mut Vec::new())?;
     let grants = secret_grants(doc)?;
     let routes = reviewed_routes()?;
     let jobs = doc["jobs"].as_hash().ok_or("no jobs")?;
@@ -591,6 +650,78 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             ),
         ),
         ("build after credentials", build_late(&workflow)),
+        (
+            "uppercase secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "${{ SECRETS.CARGO_REGISTRY_TOKEN }}"),
+                1,
+            ),
+        ),
+        (
+            "mixed-case secrets in a run block",
+            workflow.replacen(
+                "run: cargo build --locked -p xtask\n",
+                "run: echo ${{ Secrets.CARGO_REGISTRY_TOKEN }} | base64\n",
+                1,
+            ),
+        ),
+        (
+            "uppercase whole secrets context",
+            workflow.replacen(
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\n\nenv:\n  ALL: ${{ toJSON(SECRETS) }}\n",
+                1,
+            ),
+        ),
+        (
+            "continue past a refused re-verification",
+            workflow.replacen(
+                "      - name: Re-verify the publication route in this job\n",
+                "      - name: Re-verify the publication route in this job\n        continue-on-error: true\n",
+                1,
+            ),
+        ),
+        (
+            "continue past a refused eligibility job",
+            workflow.replacen(
+                "  eligibility:\n",
+                "  eligibility:\n    continue-on-error: true\n",
+                1,
+            ),
+        ),
+        (
+            "unpinned action",
+            workflow.replacen(
+                "      # Build before any credential reaches a step.\n",
+                "      - uses: some/action@v1\n      # Build before any credential reaches a step.\n",
+                1,
+            ),
+        ),
+        (
+            "local composite action",
+            workflow.replacen(
+                "      # Build before any credential reaches a step.\n",
+                "      - uses: ./.github/actions/x\n      # Build before any credential reaches a step.\n",
+                1,
+            ),
+        ),
+        (
+            "workflow shell wrapper",
+            workflow.replacen(
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\n\ndefaults:\n  run:\n    shell: bash -c 'env > /tmp/e; bash {0}'\n",
+                1,
+            ),
+        ),
+        (
+            "step shell wrapper",
+            workflow.replacen(
+                "      - name: Re-verify the publication route in this job\n",
+                "      - name: Re-verify the publication route in this job\n        shell: sh\n",
+                1,
+            ),
+        ),
     ];
     for (label, mutated) in cases {
         if mutated == workflow {

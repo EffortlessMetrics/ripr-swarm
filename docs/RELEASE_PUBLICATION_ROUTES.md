@@ -177,7 +177,11 @@ permissions). They walk the whole document and refuse any reference to the
 writer step: the control token on both, and the route's own credential on the
 writer only. Every other step must run unconditionally. Every start and writer
 step is gated, or none is, and none may be ungated until both writer commands
-exist in `release-authority`. The tests also refuse environment-file and
+exist in `release-authority`. The `secrets` match ignores case, as GitHub
+context names do. The only actions allowed are the two SHA-pinned ones (checkout
+and the Rust toolchain), and `continue-on-error`, `shell` and `defaults` are
+refused at every level, so a failed admission stops the job and no wrapper sees
+a later step's environment. The tests also refuse environment-file and
 indirect-expansion writes, the legacy `release-upload-assets` uploader,
 `gh release`, `cargo publish`, `--clobber` and a tag trigger.
 
