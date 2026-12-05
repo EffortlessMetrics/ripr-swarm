@@ -69,6 +69,21 @@ const PYTHON_PREVIEW_DEFERRED_FEATURES: &[&str] = &[
     "generated_tests",
 ];
 
+/// Complete summaries spend the whole combined budget but must not present
+/// it as the budget the user typed when pilot auto-extended the default.
+fn timeout_budget_label(context: PilotSummaryContext<'_>) -> String {
+    if context.timeout_extension_ms == 0 {
+        return format!("{} ms", context.timeout_ms);
+    }
+    let requested_ms = context
+        .timeout_ms
+        .saturating_sub(context.timeout_extension_ms);
+    format!(
+        "{} ms ({} default + {} automatic extension)",
+        context.timeout_ms, requested_ms, context.timeout_extension_ms
+    )
+}
+
 fn scope_is_incomplete(context: PilotSummaryContext<'_>) -> bool {
     context
         .current_change
@@ -202,6 +217,12 @@ fn render_pilot_summary_json_with_start(
 
     out.push_str(&format!("  \"max_seams\": {},\n", context.max_seams));
     out.push_str(&format!("  \"timeout_ms\": {},\n", context.timeout_ms));
+    if context.timeout_extension_ms > 0 {
+        out.push_str(&format!(
+            "  \"timeout_extension_ms\": {},\n",
+            context.timeout_extension_ms
+        ));
+    }
     out.push_str("  \"outputs_written\": [\n");
     out.push_str("    \"repo_exposure_json\",\n");
     out.push_str("    \"repo_exposure_md\",\n");
@@ -833,7 +854,7 @@ fn render_pilot_summary_md_with_target(
     out.push_str("- Status: `complete`\n");
     out.push_str(&format!("- Root: `{}`\n", display_path(context.root)));
     out.push_str(&format!("- Mode: `{}`\n", context.mode.as_str()));
-    out.push_str(&format!("- Timeout: {} ms\n", context.timeout_ms));
+    out.push_str(&format!("- Timeout: {}\n", timeout_budget_label(context)));
     match context.config_path {
         // #8696: the stored config path is canonical (#7652), which on
         // Windows carries the verbatim `\\?\` prefix; human surfaces route
@@ -1373,7 +1394,7 @@ fn render_pilot_terminal_unescaped(
         Some(path) => out.push_str(&format!("  config: loaded {}\n", human_path(path))),
         None => out.push_str("  config: missing, using built-in defaults\n"),
     }
-    out.push_str(&format!("  timeout: {} ms\n", context.timeout_ms));
+    out.push_str(&format!("  timeout: {}\n", timeout_budget_label(context)));
     let ranked = terminal_rank_label(scope_rank_label(context, top.is_empty()));
     if let Some(scope) = scope_line(context, false, ranked) {
         out.push_str(&format!("  scope: {scope}\n"));
