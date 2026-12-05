@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+fixtures = [
+  "fixtures/go_receiver_owner/answers.json",
+  "fixtures/go_threshold_clamp/answers.json",
+  "fixtures/go_threshold_discount/answers.json",
+]
+tests = [
+  "crates/ripr/tests/go_owner_contract.rs::receiver_owner",
+  "crates/ripr/tests/go_owner_contract.rs::threshold_clamp",
+  "crates/ripr/tests/go_owner_contract.rs::threshold_discount",
+]
