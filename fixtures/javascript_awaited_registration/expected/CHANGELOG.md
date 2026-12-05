@@ -301,3 +301,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_awaited_registration (26)
+
+Reason:
+RIPR-SPEC-0085: #15624 a node:test JavaScript suite with no framework in package.json now verifies with node --test <file>
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
