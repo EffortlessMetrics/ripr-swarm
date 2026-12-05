@@ -630,9 +630,7 @@ fn owner_module_source(
     callee: &str,
 ) -> Option<String> {
     if let Some(root) = workspace_root
-        && let Ok(Some(bytes)) =
-            crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        && let Ok(text) = String::from_utf8(bytes)
+        && let Some(text) = crate::analysis::source_text::read_committed_lf(root, &owner.file)
         && same_module_function_source(&text, callee).is_some()
     {
         return Some(text);

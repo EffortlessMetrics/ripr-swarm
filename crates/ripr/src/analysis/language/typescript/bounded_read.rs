@@ -222,6 +222,7 @@ fn committed_source_capped(
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
     String::from_utf8(bytes)
+        .map(crate::analysis::source_text::lf_string)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
 }
 
@@ -264,7 +265,8 @@ fn read_source_capped(
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(text.len() as u64);
     }
-    Ok(text)
+    // A CRLF checkout reads as its LF checkout and the LF diff (#14230).
+    Ok(crate::analysis::source_text::lf_string(text))
 }
 
 /// Open `path` for reading without following symlinks and without blocking on

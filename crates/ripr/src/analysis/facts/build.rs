@@ -1072,12 +1072,21 @@ pub(crate) fn rust_source_text(bytes: &[u8]) -> RustSourceText<'_> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let not_utf8 = matches!(text, std::borrow::Cow::Owned(_));
-    let text = if text.contains("\r\n") {
-        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
-    } else {
-        text
-    };
+    let text = crate::analysis::source_text::lf_cow(text);
     RustSourceText { text, not_utf8 }
+}
+
+/// Byte offset in a Rust file's on-disk `bytes` of `offset` in its
+/// [`rust_source_text`] reading: the dropped byte-order mark and each `\r`
+/// of a `\r\n` are added back. A writer splicing at a seam offset into the
+/// file itself needs this, since the seam offset is in the reading (#14230).
+pub(crate) fn rust_source_raw_offset(bytes: &[u8], offset: usize) -> usize {
+    let skipped = if bytes.starts_with(UTF8_BOM) {
+        UTF8_BOM.len()
+    } else {
+        0
+    };
+    crate::analysis::source_text::raw_offset(bytes, skipped, offset)
 }
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
