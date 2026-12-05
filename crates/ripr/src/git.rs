@@ -735,6 +735,136 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
+/// #16956: repository changes that lie outside an analysis root nested below
+/// the work-tree top level, so the root's own diff cannot see them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutsideRootChanges {
+    root: PathBuf,
+    top: PathBuf,
+    paths: Vec<String>,
+}
+
+impl OutsideRootChanges {
+    /// The root-bound command that analyzes the repository top level, quoted
+    /// so a path with spaces or shell metacharacters pastes as one argument.
+    pub(crate) fn command(&self) -> String {
+        let top = crate::output::path::human_path(&self.top);
+        format!(
+            "ripr check --root {}",
+            crate::agent::loop_commands::shell_arg(&top)
+        )
+    }
+
+    /// Count and up to three names of the changed files, for one sentence.
+    pub(crate) fn summary(&self) -> String {
+        let shown = self
+            .paths
+            .iter()
+            .take(3)
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = self.paths.len().saturating_sub(3);
+        let names = if more > 0 {
+            format!("{shown} and {more} more")
+        } else {
+            shown
+        };
+        format!(
+            "{} file(s) changed elsewhere in this repository ({names})",
+            self.paths.len()
+        )
+    }
+
+    pub(crate) fn note(&self) -> String {
+        format!(
+            "ripr: the analysis root `{}` has no changes, but {}. Run `{}` to analyze them.",
+            crate::output::path::human_path(&self.root),
+            self.summary(),
+            self.command()
+        )
+    }
+}
+
+/// Files changed outside `root` when `root` is nested below the work-tree top
+/// level, as the default-scope `ripr check --root <top>` would read them: the
+/// working tree against `merge-base(base, HEAD)` when any tracked file is
+/// dirty, otherwise `base...HEAD`. A few Git calls; no tree walk. `None` when `root` is the top level,
+/// nothing changed outside it, or Git cannot answer (advisory only).
+pub(crate) fn outside_root_changes(
+    root: &Path,
+    base: Option<&str>,
+    timeout: Option<Duration>,
+) -> Option<OutsideRootChanges> {
+    let timeout = timeout.unwrap_or(Duration::from_secs(30));
+    let top = discovered_work_tree_toplevel(root, timeout)?;
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    let prefix = canonical_root.strip_prefix(&top).ok()?;
+    if prefix.as_os_str().is_empty() {
+        return None;
+    }
+    let prefix = prefix
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let run = |args: &[&str]| -> Option<String> {
+        let output = run_git_output_with_deadline(root, args, Some(timeout))
+            .ok()
+            .filter(|output| output.status.success())?;
+        String::from_utf8(output.stdout).ok()
+    };
+    let status = run(&["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
+    let tree_is_dirty = status.split('\0').any(|entry| !entry.is_empty());
+    // Enumerate exactly what the suggested top-level rerun reads
+    // (`select_live_diff_source`): on a dirty tree the working tree against
+    // the merge base, on a clean tree `base...HEAD`. Net diffs with rename
+    // detection, like the rerun: a file changed and later restored is not
+    // named, and a renamed file is named once, at its new path.
+    // The same rename pins as the analysis diff (`diff.renames=true`,
+    // `diff.renameLimit=1000`), so an ambient config cannot make this list
+    // a renamed file at both paths while the rerun reports it once.
+    let names = |revision: &str| {
+        run(&[
+            "-c",
+            "diff.renames=true",
+            "-c",
+            "diff.renameLimit=1000",
+            "diff",
+            "--no-relative",
+            "--name-only",
+            "-z",
+            revision,
+            "--",
+        ])
+    };
+    let changed = match base.filter(|base| !base.starts_with('-')) {
+        Some(base) if tree_is_dirty => {
+            let merge_base = run(&["merge-base", base, "HEAD"])?;
+            names(merge_base.trim())?
+        }
+        Some(base) => names(&format!("{base}...HEAD"))?,
+        None if tree_is_dirty => names("HEAD")?,
+        None => return None,
+    };
+    let under = format!("{prefix}/");
+    let mut paths: Vec<String> = changed
+        .split('\0')
+        .filter(|path| !path.is_empty() && !path.starts_with(&under))
+        .map(str::to_string)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        return None;
+    }
+    Some(OutsideRootChanges {
+        root: canonical_root,
+        top,
+        paths,
+    })
+}
+
 /// Whether Git ignores `path` (relative to the work tree `top`), as
 /// `git check-ignore` answers for an untracked directory such as a build
 /// output tree. `Some(true)` only on Git's positive answer (exit 0) and

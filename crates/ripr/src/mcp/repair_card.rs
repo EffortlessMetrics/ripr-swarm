@@ -788,6 +788,9 @@ impl WorkspaceSession {
             workspace_identity: &workspace_identity,
             currentness: binding.currentness,
             next_command: Some(next_command),
+            // #16981: the routes replay the snapshot's explicit base; a
+            // default-base snapshot keeps the short routes.
+            analysis_base: snapshot.base.as_deref(),
         })
         .map_err(agent_card_failure)?;
         let card_value = serde_json::to_value(&card).map_err(|error| {
