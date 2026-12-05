@@ -157,7 +157,17 @@ pub(crate) fn listed_module_findings(
             .collect(),
         listed_test_only: members
             .keys()
-            .filter(|path| !graph.compiled.contains(*path) && graph.is_test_only(path))
+            .filter(|path| {
+                !graph.compiled.contains(*path)
+                    && graph.is_test_only(path)
+                    // The file can be needed to resolve an unconditional
+                    // mod declaration or read by a production include even
+                    // when its own inner cfg disables its Rust items.
+                    && !graph
+                        .required
+                        .iter()
+                        .any(|alternatives| alternatives.contains(path))
+            })
             .cloned()
             .collect(),
     })

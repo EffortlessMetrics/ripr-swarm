@@ -446,6 +446,23 @@ tests/integration.rs
     }
 
     #[test]
+    fn inner_cfg_does_not_hide_files_required_by_production() {
+        // The outer mod is unconditional: rustc needs the file in order to
+        // see its inner cfg. Independently, production consumes its bytes.
+        for root in [
+            "mod cap;\n",
+            "pub const DOC: &str = include_str!(\"cap.rs\");\nmod cap;\n",
+        ] {
+            let listed = members(&[
+                ("src/lib.rs", root),
+                ("src/cap.rs", "#![cfg(any(test, kani))]\nfn proof() {}\n"),
+            ]);
+            let findings = package_module_violations("ripr", &listed);
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+    }
+
+    #[test]
     fn clean_list_has_no_violations() {
         assert_eq!(
             package_content_violations("ripr", CLEAN_LIST),
