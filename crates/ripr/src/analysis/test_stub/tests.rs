@@ -1372,6 +1372,13 @@ fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<
             false,
         ),
         (
+            "macro call inside the type's inherent impl",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ consts!(); }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
             "item-level macro call in the file",
             format!(
                 "pub struct Meter(u8);\nsome_crate::declare!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
