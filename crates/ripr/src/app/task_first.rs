@@ -1045,7 +1045,9 @@ pub(crate) fn resolve_repair_start(
     // as the change's repair start (check offers none for a line with no
     // seam, so repair must not start somewhere else). A diff that changes no
     // Rust production line leaves the whole-repository selection unscoped.
-    let diff = live_check_diff_files(root, base);
+    let loaded = live_check_diff(root, base, None);
+    let (diff, mut prior_check) =
+        loaded.map_or((None, None), |change| (Some(change.files), change.check));
     // #11400: a changed `const` stands for the returned expressions of its
     // readers, by the probe rule `ripr check` uses, so those seams are the
     // change too.
@@ -1097,8 +1099,16 @@ pub(crate) fn resolve_repair_start(
     let manifest_dirs: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
     // One default check run serves both the noticed-by-check screen above and
     // the recommended-start narrowing below.
-    let check_run =
-        RunOnce::new(|| super::gap_bound_repair::default_check_output(root, base, &config).ok());
+    // With no Rust seams the next reader is the language-guidance diff, which
+    // selects its live source again before consulting this result.
+    let zero_seam_check = if classified.is_empty() {
+        prior_check.take()
+    } else {
+        None
+    };
+    let check_run = std::cell::LazyCell::new(|| {
+        super::diff_source::check_for_loaded_change(root, base, &config, prior_check).ok()
+    });
     let refusals = notice_what_check_notices(
         refusals,
         &classified,
@@ -1108,7 +1118,7 @@ pub(crate) fn resolve_repair_start(
                 .get_or_init(|| crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root));
             call_may_cross_a_crate(root, entry, dirs)
         },
-        || check_run.get().map(|output| output.findings.clone()),
+        || check_run.as_ref().map(|output| output.findings.clone()),
     );
     // #15278: the reverse of the screen above. The seam inventory reads a
     // whole seam as already gripped from tests anywhere in the repository, but
@@ -1118,7 +1128,7 @@ pub(crate) fn resolve_repair_start(
         refusals,
         &classified,
         |entry| matches!(scope, Some(ChangeScope::TouchesSeams(_))) && !off_change(entry),
-        || check_run.get().map(|output| output.findings.clone()),
+        || check_run.as_ref().map(|output| output.findings.clone()),
     );
     // A wrapper of a variant that was just reopened is not the same behavior
     // as a gripped one any more (#15278).
@@ -1353,7 +1363,7 @@ pub(crate) fn resolve_repair_start(
     // check reads its finding as noticed would contradict check.
     if !candidates.is_empty()
         && matches!(scope, Some(ChangeScope::TouchesSeams(_)))
-        && let Some(output) = check_run.get()
+        && let Some(output) = check_run.as_ref()
     {
         if let Some(chosen) = check_recommended_start(root, &config, output, &candidates) {
             candidates.retain(|(id, _)| *id == chosen);
@@ -1481,6 +1491,7 @@ pub(crate) fn resolve_repair_start(
         .filter(|_| !narrowed)
         .and_then(|subject| unscoped_diff_note(diff.as_deref(), base, subject));
     Ok(ResolvedRepairStart {
+        zero_seam_check,
         decision,
         unscoped_note,
     })
@@ -1489,6 +1500,7 @@ pub(crate) fn resolve_repair_start(
 /// A resolved bare `ripr repair`: the decision, and whether the selection
 /// behind a start or a menu was narrowed to the change (#13701).
 pub(crate) struct ResolvedRepairStart {
+    pub(crate) zero_seam_check: Option<super::diff_source::DefaultBranchCheck>,
     pub(crate) decision: RepairStartDecision,
     /// The unscoped note (#11246) when the start or the menu was chosen with
     /// no readable change, so it is not narrowed to the change; `None` when
@@ -1541,25 +1553,6 @@ fn reason_hint(reason: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod reason_group_tests;
-
-/// Runs `run` at most once and shares its result.
-struct RunOnce<T, F: Fn() -> Option<T>> {
-    cell: std::cell::OnceCell<Option<T>>,
-    run: F,
-}
-
-impl<T, F: Fn() -> Option<T>> RunOnce<T, F> {
-    fn new(run: F) -> Self {
-        Self {
-            cell: std::cell::OnceCell::new(),
-            run,
-        }
-    }
-
-    fn get(&self) -> Option<&T> {
-        self.cell.get_or_init(|| (self.run)()).as_ref()
-    }
-}
 
 /// The seam of the one repair start the default `ripr check` prints for the
 /// change, when it is among the eligible `candidates` and holds no inline
@@ -2446,10 +2439,10 @@ pub(crate) fn check_reading_of_gripped_seam(
     entry: &crate::analysis::ClassifiedSeam,
     classified: &[crate::analysis::ClassifiedSeam],
 ) -> CheckReadingOfGrippedSeam {
-    let Some(files) = live_check_diff_files(root, base) else {
+    let Some(change) = live_check_diff(root, base, None) else {
         return CheckReadingOfGrippedSeam::Stands;
     };
-    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, &files)
+    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, change)
 }
 
 /// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
@@ -2460,13 +2453,14 @@ pub(crate) fn live_check_diff_files_touching(
     root: &Path,
     base: Option<&str>,
     file: &Path,
-) -> Option<Vec<crate::analysis::ChangedFile>> {
-    let files = live_check_diff_files(root, base)?;
+) -> Option<RepairChange> {
+    let change = live_check_diff(root, base, None)?;
     let file = normalized_relative_path(file);
-    files
+    change
+        .files
         .iter()
         .any(|changed| normalized_relative_path(&changed.path) == file)
-        .then_some(files)
+        .then_some(change)
 }
 
 /// [`check_reading_of_gripped_seam`] against changed `files` the caller has
@@ -2477,12 +2471,13 @@ pub(crate) fn check_reading_of_gripped_seam_on_change(
     config: &crate::config::RiprConfig,
     entry: &crate::analysis::ClassifiedSeam,
     classified: &[crate::analysis::ClassifiedSeam],
-    files: &[crate::analysis::ChangedFile],
+    change: RepairChange,
 ) -> CheckReadingOfGrippedSeam {
-    if !seam_touches_change(entry, files) {
+    if !seam_touches_change(entry, &change.files) {
         return CheckReadingOfGrippedSeam::Stands;
     }
-    let Ok(output) = super::gap_bound_repair::default_check_output(root, base, config) else {
+    let Ok(output) = super::diff_source::check_for_loaded_change(root, base, config, change.check)
+    else {
         return CheckReadingOfGrippedSeam::Unavailable;
     };
     check_reading_from_findings(&output.findings, entry, classified)
@@ -2521,15 +2516,6 @@ pub(crate) fn count_gripped_seams_check_reads_open(
             })
             .count(),
     )
-}
-
-/// The findings of the default human `ripr check` for `root`, as
-/// [`count_gripped_seams_check_reads_open`] reads them.
-pub(crate) fn default_check_findings(
-    root: &Path,
-    config: &crate::config::RiprConfig,
-) -> Result<Vec<crate::domain::Finding>, String> {
-    super::gap_bound_repair::default_check_output(root, None, config).map(|output| output.findings)
 }
 
 /// An exact seam start still needs the same no-path veto as the editor and
@@ -3272,9 +3258,12 @@ fn gap_bound_route(
     }
     let uncommitted_files =
         uncommitted_production_files(&output.root, &record).map_err(|_error| {
-            GapRouteUnavailable {
-                reason: "could not validate the prerequisites for the repair start",
-            }
+            super::navigation::RepairRouteRefusal::unreadable_premise(
+                &output.root,
+                GapRouteUnavailable {
+                    reason: "could not validate the prerequisites for the repair start",
+                },
+            )
         })?;
     let repair_base = if uncommitted_files.is_empty() {
         base
@@ -3717,9 +3706,12 @@ fn repair_route_lookup(
     let Ok(uncommitted_files) =
         seam_start_uncommitted_files(root, uncommitted_target.as_deref(), entry)
     else {
-        return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
-            reason: "could not validate the prerequisites for the repair start",
-        });
+        return CheckRepairRoute::Refused(RepairRouteRefusal::unreadable_premise(
+            root,
+            RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "could not validate the prerequisites for the repair start",
+            },
+        ));
     };
     if let Some(reason) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable { reason });
@@ -3902,6 +3894,11 @@ fn unscoped_diff_note(
 #[cfg(test)]
 mod unscoped_note_tests;
 
+pub(crate) struct RepairChange {
+    files: Vec<crate::analysis::ChangedFile>,
+    check: Option<super::diff_source::DefaultBranchCheck>,
+}
+
 /// The changed files of the diff a bare `ripr check` would read under `root`
 /// (or under an explicit `base`, which wins over inference): check's own
 /// diff-source selection (committed history, or the working tree when it
@@ -3909,37 +3906,37 @@ mod unscoped_note_tests;
 /// shared loaders, and check's last-commit rescope on a clean checkout of
 /// the comparison base (#16082), so the change these readers scope to is
 /// the one check reports on. `None` when no such diff is readable.
-fn live_check_diff_files(
+fn live_check_diff(
     root: &Path,
     base: Option<&str>,
-) -> Option<Vec<crate::analysis::ChangedFile>> {
+    prior: Option<super::diff_source::DefaultBranchCheck>,
+) -> Option<RepairChange> {
     let source = super::diff_source::select_live_diff_source(
         root,
         super::diff_source::DiffSourceRequest::Default,
         None,
     );
-    let text = if source.is_working_tree() {
-        crate::analysis::load_worktree_diff(root, base, None).ok()?
+    let (text, check) = if source.is_working_tree() {
+        (
+            crate::analysis::load_worktree_diff(root, base, None).ok()?,
+            None,
+        )
     } else {
-        let loaded =
+        let mut loaded =
             crate::analysis::load_diff_with_effective_base_core(root, base, None, None).ok()?;
-        match base {
-            Some(_) => loaded.text,
-            None => crate::config::load_for_root(root)
-                .ok()
-                .and_then(|config| {
-                    super::diff_source::last_commit_fallback_diff(
-                        root,
-                        &loaded.text,
-                        loaded.effective_base.as_deref(),
-                        &config,
-                        None,
-                    )
-                })
-                .unwrap_or(loaded.text),
-        }
+        let check = if base.is_none()
+            && let Ok(config) = load_for_root(root)
+        {
+            super::diff_source::apply_last_commit_fallback(root, &mut loaded, &config, None, prior)
+        } else {
+            None
+        };
+        (loaded.text, check)
     };
-    Some(crate::analysis::parse_unified_diff(&text))
+    Some(RepairChange {
+        files: crate::analysis::parse_unified_diff(&text),
+        check,
+    })
 }
 
 /// The non-Rust languages in the diff `ripr check` would analyze under `root`
@@ -3949,8 +3946,12 @@ fn live_check_diff_files(
 /// decoding, so a committed-only branch, a package root and a C-quoted
 /// filename agree with `check`. Best effort: an unreadable diff reads as no
 /// such languages, so the caller keeps its generic message.
-pub(crate) fn changed_non_rust_languages(root: &Path, base: Option<&str>) -> Vec<ChangedNonRust> {
-    let Some(files) = live_check_diff_files(root, base) else {
+pub(crate) fn changed_non_rust_languages(
+    root: &Path,
+    base: Option<&str>,
+    prior: Option<super::diff_source::DefaultBranchCheck>,
+) -> Vec<ChangedNonRust> {
+    let Some(change) = live_check_diff(root, base, prior) else {
         return Vec::new();
     };
     // An unreadable config keeps the earlier message: only a loaded
@@ -3959,7 +3960,7 @@ pub(crate) fn changed_non_rust_languages(root: &Path, base: Option<&str>) -> Vec
         .ok()
         .map(|config| config.languages.enabled);
     let mut found: Vec<ChangedNonRust> = Vec::new();
-    for file in files {
+    for file in change.files {
         let Some(id) = crate::analysis::route(&file.path) else {
             continue;
         };
@@ -4309,6 +4310,16 @@ pub(crate) fn static_unknown_repair_hint(item: &str) -> Option<&'static str> {
 
 fn unknown_repair_item(root: &Path, item: &str) -> String {
     unknown_repair_item_reason(Some(root), item)
+}
+
+/// Whether [`unknown_repair_item_reason`] words `item` as a terminal state
+/// rather than a stale id: a non-Rust item (the seam inventory is Rust-only)
+/// or a `static_unknown` finding id never gains a seam, so re-listing current
+/// ids cannot change the refusal. Every other unknown item keeps the re-list
+/// route. One predicate over the same branches the reason sentence takes, so
+/// a transport choosing a recovery never re-derives the distinction.
+pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
+    non_rust_item_language(item).is_some() || static_unknown_repair_hint(item).is_some()
 }
 
 /// The refusal sentence for a repair item that names no seam. `ripr repair`
