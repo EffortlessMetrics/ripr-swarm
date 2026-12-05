@@ -14,7 +14,9 @@ found, what discriminator is missing, and what test shape should be added.
 test.
 
 Finding selection is a prerequisite for both `context` and its `explain`
-sibling. A missing location-shaped selector such as `src/lib.rs:abc` or
+sibling. Both accept `--at <finding-id|file:line>`. `explain` also accepts the
+selector positionally, and `context` accepts `--finding` as an alias. Pass
+one selector per invocation. A missing location-shaped selector such as `src/lib.rs:abc` or
 `:::` should explain `file:line` syntax and a positive decimal line number.
 Syntax guidance follows unsuccessful selection; it must preserve exact-ID
 matching and location matching. A well-formed missing ID or
@@ -85,6 +87,20 @@ correctly cased file and selector; resolution itself stays case-sensitive
 no clause of its own, so it never calls a wrong-case path present but
 finding-free on a case-insensitive filesystem while this sentence names its
 findings (#14676).
+
+A fresh committed-history miss (not a working-tree run) whose base names
+HEAD's own commit on the checked-out branch, with `HEAD~1` resolvable, adds
+one clause after the same-scope listing: that range is empty and the listing
+names no ids, and the last commit's ids are listed by the rooted
+`ripr check --root <root> --committed --base HEAD~1 --format json` (`--committed`
+keeps the retry on committed history when the working tree is dirty; an
+explicit `--base` alone would read the working tree). The decision and the
+command come from the same owner as `ripr check`'s empty-range scope route
+(#14423), so a default or explicit base spelled as the checked-out branch's
+short name (or the `origin/<branch>` form that owner admits) gets the clause,
+while another spelling of the same commit such as `refs/heads/<branch>`, a
+nonempty range, a root commit, or a range emptied by untracked or ignored
+source files does not (#16522).
 
 The packet should include:
 

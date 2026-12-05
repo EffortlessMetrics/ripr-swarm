@@ -1,5 +1,7 @@
 use super::*;
 
+mod self_computed_cap;
+
 /// RIPR-SPEC-0228 rule 2: the field collection is read after the owner
 /// call on the same, unrebound binding; comments and strings never call.
 #[test]

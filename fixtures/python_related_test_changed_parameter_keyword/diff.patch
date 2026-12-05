@@ -1,0 +1,9 @@
+diff --git a/src/session.py b/src/session.py
+index 0000000..1111111 100644
+--- a/src/session.py
++++ b/src/session.py
+@@ -1,3 +1,3 @@
+ def expired(age, max_age=None):
+-    if max_age is not None and age > max_age:
++    if max_age is not None and age >= max_age:
+         raise ValueError("expired")

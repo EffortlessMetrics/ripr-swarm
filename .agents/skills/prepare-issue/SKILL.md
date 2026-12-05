@@ -44,6 +44,18 @@ Do not close partially delivered work. Record what landed and what remains.
 
 Search related work by claim identity and explicit dependency. Do not use touched-file proximity, crate overlap, or nearby symbols as ownership evidence. When another lane materially needs a fact, use an ordinary issue or PR comment.
 
+## Candidate custody
+
+A claim comment may communicate the candidate and owner; it is not a lease or a
+mandatory reservation. Read the actual issue, branch, PR and current activity
+before assuming ownership. A user-authorized untouched interval permits takeover
+investigation, not an inference of inactivity, abandonment or ownership transfer.
+Coordinate a real handoff, preserve an advanced head and unique work, and do not
+mark another candidate abandoned merely because a clock expired. When competing
+work exists, compare the actual acceptance and preserve unique residuals before
+disposition. Continue the all-state claim search and PR-native handoff; no literal
+claim-comment `State:` field is required.
+
 # Useful fan-out
 
 Use focused read-only agents for independent source mapping, external authority, issue/PR history, or adversarial premise review. The root integrates one issue and verifies every load-bearing citation.

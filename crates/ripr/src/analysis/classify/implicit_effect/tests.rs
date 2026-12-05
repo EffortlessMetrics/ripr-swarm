@@ -1,7 +1,6 @@
 use super::*;
 use crate::analysis::facts::OracleFact;
 use crate::analysis::rust_index::{RustIndex, summarize_file};
-use std::path::PathBuf;
 
 #[test]
 fn workspace_expansion_scan_is_once_per_immutable_run() {
@@ -36,6 +35,48 @@ fn workspace_expansion_scan_is_once_per_immutable_run() {
         let successor_memo = ImplicitExpansionMemo::default();
         assert!(!successor_memo.admits(&successor, "Counter"), "{source}");
         assert!(memo.admits(&index, "Counter"));
+    }
+}
+
+#[test]
+fn empty_drop_exception_is_limited_to_independent_leaf_files() {
+    let owner = Path::new("src/owner.rs");
+    let dispatch = Path::new("src/dispatch.rs");
+    let test = Path::new("src/checks.rs");
+    let sibling = Path::new("src/bookkeeping.rs");
+    let empty = "struct Marker; impl Drop for Marker { fn drop(&mut self) {} }";
+    for (path, source, expected) in [
+        (sibling, empty.to_owned(), true),
+        (owner, empty.to_owned(), false),
+        (dispatch, empty.to_owned(), false),
+        (test, empty.to_owned(), false),
+        (sibling, format!("{empty} mod child;"), false),
+        (sibling, empty.replace("Marker", "Counter"), false),
+        (
+            sibling,
+            empty.replace("self) {}", "self) { work(); }"),
+            false,
+        ),
+    ] {
+        let mut index = RustIndex::default();
+        for entry in [owner, dispatch, test, sibling] {
+            let text = if entry == path { source.as_str() } else { "" };
+            index.insert_file_only(
+                entry.to_owned(),
+                summarize_file(entry.to_owned(), text.to_owned()),
+            );
+        }
+        let memo = ImplicitExpansionMemo::default();
+        let context = ImplicitExpansionContext::new(&index, &memo);
+        assert_eq!(
+            context.admits("Counter", [owner, dispatch, test]),
+            expected,
+            "{path:?}: {source}"
+        );
+        assert!(
+            !memo.admits(&index, "Counter"),
+            "other consumers retain the strict veto"
+        );
     }
 }
 

@@ -1233,6 +1233,15 @@ fn finding_json_with_config_and_counts(
     if let Some(alignment_reason) = &finding.alignment_reason {
         field(out, indent + 1, "alignment_reason", alignment_reason, true);
     }
+    if let Some(superseded_alignment_reason) = &finding.superseded_alignment_reason {
+        field(
+            out,
+            indent + 1,
+            "superseded_alignment_reason",
+            superseded_alignment_reason,
+            true,
+        );
+    }
     // #15335: the old-file line of a finding on removed code. `probe.line`
     // stays the current-file position; this optional field is present only
     // when the producer named exactly one removed line.

@@ -1691,7 +1691,8 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
     else {
         return CheckReadingOfGrippedSeam::Stands;
     };
-    let Some(files) = super::task_first::live_check_diff_files_touching(root, None, &location.file)
+    let Some(change) =
+        super::task_first::live_check_diff_files_touching(root, None, &location.file)
     else {
         return CheckReadingOfGrippedSeam::Stands;
     };
@@ -1715,7 +1716,7 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
         config,
         entry,
         &scoped.classified,
-        &files,
+        change,
     )
 }
 
