@@ -858,6 +858,16 @@ reason = "Frozen workflow-contract test identities verify that executable consol
 covered_by = ["cargo test -p repo-policy --test workflow_contracts workflow_contracts::inventory_contract", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "tools/repo-policy/tests/routing_contracts/inventory.json"
+kind = "fixture_input"
+owner = "repo-policy"
+surface = "fixtures"
+classification = "fixture"
+reason = "Frozen routing-contract test identities verify that executable consolidation preserves every original logical case and ignored state (#12914)."
+covered_by = ["cargo xtask check-file-policy"]
+covered_by_linux = ["cargo test -p repo-policy --test routing_contracts conservation"]
+
+[[allow]]
 glob = "docs/agent-context/review-conversations.fixture.json"
 kind = "fixture_input"
 owner = "agents/review"
