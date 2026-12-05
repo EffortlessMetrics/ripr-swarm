@@ -662,6 +662,9 @@ mod recent_premise {
         {
             files.push(held);
         }
+        // A held target whose name breaks a line gets the same withheld
+        // start as a dirty premise file of that kind (#16381).
+        let files = crate::app::repair_attempt::refuse_line_break_paths(files)?;
         // #16518: the hazards are read only when a commit would be printed.
         let hazards = if files.is_empty() {
             Vec::new()

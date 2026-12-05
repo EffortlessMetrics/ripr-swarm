@@ -8107,8 +8107,11 @@ fn agent_packet_unknown_seam_id_names_the_seam_id_source() -> Result<(), Box<dyn
     // reader who copied the canonical shape learns that pilot's bare repair
     // ID is accepted too.
     assert!(
-        stderr.contains("the canonical gap ID is stale or is not one `ripr check --format json` printed for this root")
-            && stderr.contains("the bare repair ID `ripr pilot` prints after `gap`"),
+        stderr.contains("the canonical gap ID is stale or is not one that ripr check --format json printed for this root")
+            && stderr.contains("the bare repair ID that ripr pilot prints after gap")
+            // The explanation carries no backticked command, so the pilot
+            // listing stays the one instructed step.
+            && !stderr.contains("`ripr check --format json`"),
         "{stderr}"
     );
 

@@ -528,8 +528,10 @@ fn rust_test_stub_for_target(
         }
         // #16061: a 2015-edition integration test names the library only
         // after `extern crate`; the new file is its crate root.
-        TestStubPlacement::NewIntegrationFile { .. } => match integration_crate {
-            Some(krate) if package_root.is_some_and(package_is_edition_2015) => {
+        TestStubPlacement::NewIntegrationFile { file } => match integration_crate {
+            Some(krate)
+                if package_root.is_some_and(|root| placed_file_is_edition_2015(root, file)) =>
+            {
                 format!("extern crate {krate};\n\n{test_fn}")
             }
             _ => test_fn,
@@ -548,21 +550,59 @@ fn rust_test_stub_for_target(
     })
 }
 
-/// Whether the package at `package_root` is positively on edition 2015: its
-/// manifest names no edition (Cargo's default) or names `"2015"`. An
-/// inherited (`edition.workspace = true`) or unreadable edition is not.
-fn package_is_edition_2015(package_root: &Path) -> bool {
-    std::fs::read_to_string(package_root.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|manifest| {
-            let package = manifest.get("package")?.as_table()?;
-            Some(match package.get("edition") {
-                None => true,
-                Some(edition) => edition.as_str() == Some("2015"),
-            })
-        })
-        .unwrap_or(false)
+/// Whether the package that owns the new integration file `file` (relative
+/// to `root`) is positively on edition 2015. The owner is the nearest
+/// `Cargo.toml` with a `[package]` table at or above the file's directory,
+/// not stopping above `root`, so a workspace member decides for itself. Its
+/// edition is the written one, the `[workspace.package]` edition it inherits
+/// (`edition.workspace = true`, from the nearest manifest above with a
+/// `[workspace]` table), or Cargo's default 2015 when none is written. An
+/// unreadable or unresolved edition is not 2015.
+fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
+    let read = |dir: &Path| {
+        std::fs::read_to_string(dir.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+    };
+    let start = root.join(file);
+    let mut dirs = start
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root));
+    let Some((package_dir, package)) = dirs.find_map(|dir| {
+        let manifest = read(dir)?;
+        manifest.get("package")?.as_table()?;
+        Some((dir.to_path_buf(), manifest))
+    }) else {
+        return false;
+    };
+    let Some(package_table) = package.get("package").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let edition = match package_table.get("edition") {
+        None => return true,
+        Some(toml::Value::String(edition)) => Some(edition.clone()),
+        Some(toml::Value::Table(inherit))
+            if inherit.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            package_dir
+                .ancestors()
+                .find_map(|dir| {
+                    let manifest = read(dir)?;
+                    manifest.get("workspace")?.as_table().cloned()
+                })
+                .and_then(|workspace| {
+                    workspace
+                        .get("package")?
+                        .as_table()?
+                        .get("edition")?
+                        .as_str()
+                        .map(ToString::to_string)
+                })
+        }
+        Some(_) => None,
+    };
+    edition.as_deref() == Some("2015")
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function
