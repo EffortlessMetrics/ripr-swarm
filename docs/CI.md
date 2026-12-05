@@ -1685,6 +1685,8 @@ Test Analytics runs only on explicit manual dispatch. A combine job verifies
 that its four partitions form a disjoint, complete, green cover of the
 all-features workspace (`cargo xtask verify-test-shards --all-features`) before
 publishing the combined `rust-junit` artifact and advisory slow-test report.
+The verifier also requires shard 1’s selected artifact to retain a zero exit
+status from `cargo test --workspace --doc`.
 The Codecov test-results upload also requires a nonempty `CODECOV_TOKEN`.
 The retained fork predicates are dormant because PR events are retired; the
 lane remains advisory and the required shards retain blocking enforcement.

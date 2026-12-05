@@ -39,13 +39,20 @@ fn arm_evidence_with_tests(
     // The fixture crate is `prices`, so `use prices::*;` globs in the
     // workspace's own items, not a foreign crate's macros (#15022).
     index.package_names = ["prices".to_string()].into_iter().collect();
-    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    arm_evidence_from_index(&index, arm)
+}
+
+fn arm_evidence_from_index(
+    index: &RustIndex,
+    arm: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], index);
     let seam = seams
         .iter()
         .find(|seam| seam.kind() == SeamKind::MatchArm && seam.expression().starts_with(arm))
         .ok_or_else(|| format!("expected the `{arm}` match-arm seam: {seams:?}"))?;
-    let full = evidence_for_seam(seam, &index);
-    let context = CompactGripContext::new(&index);
+    let full = evidence_for_seam(seam, index);
+    let context = CompactGripContext::new(index);
     let compact = compact_evidence_for_seam(seam, &context);
     let classes = [classify_seam(seam, &full), classify_seam(seam, &compact)];
     Ok((full, compact, classes))
@@ -117,6 +124,69 @@ fn a_constant_table_row_selects_the_arm() -> Result<(), String> {
     }
     assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
     assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    Ok(())
+}
+
+/// A helper-only call reaches exactly the arm selected by its literal. When
+/// the caller also takes the owner as a value, its helper loan is refused.
+#[test]
+fn a_check_helper_loan_selects_only_its_arm() -> Result<(), String> {
+    let source = r#"pub fn price_cents(size: char) -> u32 {
+    match size {
+        'M' => 450,
+        'L' => 500,
+        _ => 300,
+    }
+}
+"#;
+    let root = authority_fixture_root("helper-arm-selection")?;
+    let files = [
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("tests/prices.rs"),
+    ];
+    fs::create_dir(root.join("tests")).map_err(|e| e.to_string())?;
+    fs::write(root.join(&files[0]), source).map_err(|e| e.to_string())?;
+    for (body, arm, expected) in [
+        ("assert_price('M', 450);", "'M'", StageState::Yes),
+        ("assert_price('M', 450);", "'L'", StageState::Unknown),
+        (
+            "let _saved = price_cents;\n    assert_price('M', 450);",
+            "'M'",
+            StageState::Unknown,
+        ),
+    ] {
+        let tests = format!(
+            r#"use fixture::price_cents;
+
+fn assert_price(size: char, expected: u32) {{
+    assert_eq!(price_cents(size), expected);
+}}
+
+#[test]
+fn prices() {{
+    {body}
+}}
+"#
+        );
+        fs::write(root.join(&files[1]), tests).map_err(|e| e.to_string())?;
+        // The production index attaches the helper's assertion to the caller.
+        let index = build_index(&root, &files)?;
+        assert_eq!(index.tests().len(), 1);
+        let test = index.tests().first().ok_or("missing pricing test")?;
+        assert!(
+            test.assertions
+                .iter()
+                .any(|fact| fact.line < test.start_line)
+        );
+        let (full, compact, _) = arm_evidence_from_index(&index, arm)?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state, expected,
+                "{body} / {arm}: {evidence:?}"
+            );
+            assert!(!missing_values(evidence).contains(&arm), "{evidence:?}");
+        }
+    }
     Ok(())
 }
 

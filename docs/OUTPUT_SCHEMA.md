@@ -1703,7 +1703,10 @@ resolves carries an additive `stop.scope_route` (#14423): the
 and the agent `stop=` line name, from one decision; it is omitted otherwise.
 The base may be the checked-out branch or, in a clone, `origin/<branch>` at
 the same commit; an untracked or ignored source file in the working tree
-omits it, because the last commit cannot reach that file.
+omits it, because the last commit cannot reach that file. When the run was a
+committed read that left uncommitted source unanalyzed (`--committed` on a
+dirty working tree), the route ends with `--committed` (#17001), because
+`--base HEAD~1` alone reads the dirty working tree.
 Classification
 fixture goldens strip the member so analyzer contracts stay finding-shaped.
 
@@ -16314,15 +16317,18 @@ Field contract:
   `blocked_artifact`, and `timeout` require `status = "blocked"` and a
   bounded next command when one is known.
 - A root without `Cargo.toml` that `ripr doctor` detects as TypeScript or
-  JavaScript (for example a `package.json` plus `.ts` files), not also as
-  Python, and that has no `tsconfig.json` or `jsconfig.json` at the root and
-  no `package.json` with JavaScript or TypeScript source at the root or under
-  `src/`, `test/` or `tests/` (`package.json` alone is not enough)
+  JavaScript, not as Python, and that holds no Rust source, but that
+  no-config detection does not select (for example a `package.json` whose
+  TypeScript files are only under `lib/`): no TypeScript project marker at
+  the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
+  detectable TypeScript source below `src` or `tests`, no qualifying package
+  one level down, and no `package.json` with JavaScript or TypeScript source
+  at the root or under `src/`, `test/` or `tests/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
-  command, not `wrong_root`. Its message says to add `tsconfig.json`
-  (`jsconfig.json` for a JavaScript-only root). A root also detected as
-  Python keeps `wrong_root`.
+  command, not `wrong_root`. Its message names those markers and says to add
+  `tsconfig.json` (`jsconfig.json` for a JavaScript-only root). A root also
+  detected as Python keeps `wrong_root`.
 - For a check-output-derived or legacy preview/mixed, presentation-text, or unclassifiable
   records ledger with no selected repair, `blocked_artifact`
   carries `selected.reason_code = "source_currentness_unavailable"`
@@ -21435,7 +21441,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.238",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.239",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22239,7 +22245,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.238",
+      "schema_version": "1.239",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

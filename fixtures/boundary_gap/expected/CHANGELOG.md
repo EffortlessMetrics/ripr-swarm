@@ -1,5 +1,10 @@
 # Golden Output Changes
 
+## Pending — check-helper match-arm activation (#16469)
+
+Refresh the portable unchanged-attempt snapshots and dependent commitments for
+cache generation 1.239. All three seams retain their prior grip and movement.
+
 ## Pending — corpus cache generation 1.238 for ignored-test arm credit (#16942)
 
 An `#[ignore]`d test, or one a `cfg_attr` may ignore, no longer selects a

@@ -3936,14 +3936,15 @@ fn run_inventory_path(path: &str, root: &Path, config: &RiprConfig) -> Result<()
 }
 
 /// Whether that entry point's own cache holds an entry under `key`.
-fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> bool {
-    match path {
+fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> Result<bool, String> {
+    Ok(match path {
         "full" => matches!(
-            RepoSeamFactCache::at(root).load_classified_seams_with_fallback(key),
+            RepoSeamFactCache::at(root).load_classified_seams_with_fallback(key)?,
             CacheLoad::Hit(_)
         ),
         "compact" => matches!(
-            RepoSeamFactCache::at_compact_classified(root).load_classified_seams_with_fallback(key),
+            RepoSeamFactCache::at_compact_classified(root)
+                .load_classified_seams_with_fallback(key)?,
             CacheLoad::Hit(_)
         ),
         "counts" => matches!(
@@ -3951,7 +3952,7 @@ fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> bo
             CacheLoad::Hit(_)
         ),
         _ => false,
-    }
+    })
 }
 
 /// Paths that still read the corpus twice (the counts path always, and
@@ -4002,14 +4003,14 @@ fn a_source_edited_between_hash_and_index_reads_is_refused_and_never_cached() ->
             }
         }
         for key in [&original_key, &edited_key] {
-            if stored_inventory_entry(path, &root, key) {
+            if stored_inventory_entry(path, &root, key)? {
                 return Err(format!("{path}: a refused build must store no entry"));
             }
         }
 
         // Control: the same workspace, unmoved, completes and stores.
         run_inventory_path(path, &root, &config)?;
-        if !stored_inventory_entry(path, &root, &edited_key) {
+        if !stored_inventory_entry(path, &root, &edited_key)? {
             return Err(format!("{path}: an unmoved build must store its entry"));
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -4104,7 +4105,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
 
         run_inventory_path(path, &root, &config)?;
         let original_key = collect_workspace_state(&root, &config)?.cache_key();
-        if !stored_inventory_entry(path, &root, &original_key) {
+        if !stored_inventory_entry(path, &root, &original_key)? {
             return Err(format!(
                 "{path}: an unmoved build must store under its parsed-bytes key"
             ));
@@ -4116,7 +4117,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
         if edited_key == original_key {
             return Err(format!("{path}: the edit must change the workspace key"));
         }
-        if !stored_inventory_entry(path, &root, &edited_key) {
+        if !stored_inventory_entry(path, &root, &edited_key)? {
             return Err(format!(
                 "{path}: the edited build must store under the new key"
             ));
@@ -4829,7 +4830,7 @@ fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Resul
     }
     // Write the entry the way pre-fix code did: through the real store.
     cache.store_classified_seams_with_limit_and_fallback(&key, &failed, None, &[], 20_000)?;
-    let loaded = cache.load_classified_seams_with_fallback(&key);
+    let loaded = cache.load_classified_seams_with_fallback(&key)?;
     if !matches!(loaded, CacheLoad::Hit(_)) {
         return Err("fixture must persist the stand-in entry".into());
     }
@@ -4845,7 +4846,7 @@ fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Resul
         return Err("the rerun must recompute real evidence, not replay the stand-in".into());
     }
     // Control: the recomputed (valid) entry now replaces it and hits.
-    let control = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key));
+    let control = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?);
     let _ = std::fs::remove_dir_all(&root);
     match control {
         CacheLoad::Hit((seams, ..)) if seams.len() == rerun.len() => Ok(()),
@@ -5167,7 +5168,7 @@ fn fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs() -> 
         let compact_cache = RepoSeamFactCache::at_compact_classified(&root);
         for cache in [&full_cache, &compact_cache] {
             assert!(matches!(
-                cache.load_classified_seams_with_fallback(&key),
+                cache.load_classified_seams_with_fallback(&key)?,
                 CacheLoad::Hit(_)
             ));
             cache.store_classified_seams_with_limit(&key, &[], None, 10)?;
@@ -7713,7 +7714,7 @@ fn given_changed_signature_during_read_when_mapping_store_runs_then_nothing_is_s
         pre_fingerprint.clone(),
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let Some(fingerprint) = pre_fingerprint else {
         // #3848: with no content-change witness there is no pre-read
         // signature, so the store is skipped before this guard is
@@ -8121,7 +8122,7 @@ fn capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied() -
         .map_err(|err| format!("store capped cold run: {err}"))?;
 
     // Warm load (same key) must return the limit_info, NOT None.
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((_, warm_limit)) => match warm_limit {
             None => Err(
                 "warm cache hit after capped cold run must return Some(limit_info), \
@@ -11935,4 +11936,40 @@ fn unreadable_path_refusal_names_the_path_not_a_pass_wide_failure() -> Result<()
     );
     assert!(!refusal.contains("pass-wide"), "{refusal}");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
+    let root = make_tempdir("cancel-fingerprint-publication")?;
+    write_file(&root.join("src/lib.rs"), "pub fn foo() {}\n")?;
+    let config = RiprConfig::default();
+    let corpus = scan_corpus_fingerprint(&root, &config)?;
+    let fingerprint = corpus
+        .fingerprint
+        .clone()
+        .ok_or_else(|| "Unix corpus signature missing".to_string())?;
+    let state = collect_workspace_state_from_files(&root, &config, corpus.analyzable.clone())?;
+    let key = state.cache_key();
+    let token = cancellation::AnalysisCancellationToken::new();
+    token.cancel(cancellation::AnalysisAbortKind::DeadlineExceeded);
+    cancellation::with_token(&token, || {
+        let _ = store_corpus_fingerprint_mapping(
+            &state,
+            Some(fingerprint.clone()),
+            &key,
+            &mut FileFactCacheStats::zero_work(),
+        );
+    });
+    let cache = RepoCorpusFingerprintCache::at(&root);
+    assert!(cache.lookup(&root, &fingerprint).is_none());
+    cache.store(&root, &fingerprint, &key.files_content_hash)?;
+    let result = cancellation::with_token(&token, || {
+        workspace_cache_key_for_corpus(&root, &config, corpus)
+    });
+    assert_eq!(
+        result.err().as_deref(),
+        Some("analysis cancelled: DeadlineExceeded")
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
