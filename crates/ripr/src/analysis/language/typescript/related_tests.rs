@@ -1,7 +1,5 @@
 //! Related test candidate discovery for the TypeScript preview adapter.
 
-mod repair_export_writes;
-
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_dir_map};
 use super::*;
@@ -7564,7 +7562,8 @@ pub(super) fn stable_repair_callable(owner: &TypeScriptOwner, source: &str) -> b
                         return names;
                     }
                     let body = &parsed.program.body;
-                    let Some(reassigned) = repair_export_writes::module_writes(&parsed.program)
+                    let Some(reassigned) =
+                        super::repair_export_writes::module_writes(&parsed.program)
                     else {
                         return names;
                     };

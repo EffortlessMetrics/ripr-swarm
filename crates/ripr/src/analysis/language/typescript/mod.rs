@@ -189,6 +189,7 @@ mod probe_shape;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
 mod repo;
