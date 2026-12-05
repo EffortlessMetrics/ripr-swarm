@@ -5182,3 +5182,50 @@ fn field_write_assertion_guidance_example_follows_receiver_mode() {
         example
     );
 }
+
+/// #16331: an assertion shape that quotes code in its own backticks keeps one
+/// code span in the copyable packet's repair lines. The old single-backtick
+/// wrapper closed at the first inner backtick and left the rest as stray
+/// inline code in every Markdown renderer.
+#[test]
+fn gap_packet_repair_lines_fence_assertion_text_that_has_backticks() -> Result<(), String> {
+    let mut record = typed_gap_record()?;
+    let route = record
+        .repair_route
+        .as_mut()
+        .ok_or_else(|| "expected typed repair route".to_string())?;
+    route.route_kind = "StrengthenExistingTest".to_string();
+    route.assertion_shape = Some("Assert the owner result at `years == 5` first".to_string());
+    route.changed_behavior = Some("label(`a`)".to_string());
+
+    let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+    let packet_value = serde_json::from_str::<serde_json::Value>(&packet_json)
+        .map_err(|error| format!("packet JSON should parse: {error}"))?;
+    let packet = packet_value["packets"]
+        .as_array()
+        .and_then(|packets| packets.first())
+        .ok_or_else(|| format!("missing packet: {packet_json}"))?;
+    let lines = packet["llm_guidance"]["copyable_packet"]["repair"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            packet["llm_guidance"]["copyable_packet"]["context"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>();
+    for expected in [
+        "Focused proof intent: Strengthen the existing related test in `tests/typed.rs`: ``Assert the owner result at `years == 5` first``.",
+        "Add or strengthen this check: ``Assert the owner result at `years == 5` first``.",
+        "Changed behavior: ``label(`a`)``.",
+    ] {
+        assert!(
+            lines.contains(&expected),
+            "missing {expected:?} in {lines:#?}"
+        );
+    }
+    Ok(())
+}
