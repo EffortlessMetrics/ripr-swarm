@@ -3748,10 +3748,14 @@ fn real_seam_start_is_inert_over_an_index_only_edit_to_its_inline_target() -> Re
     let git_stdout = |args: &[&str]| -> Result<String, String> {
         compat_git_stdout(&root, args).map(|text| text.trim().to_string())
     };
+    // Index against HEAD and worktree against index both differ (`MM`),
+    // while the worktree copy equals HEAD: a worktree-against-HEAD diff
+    // names nothing.
     let status = git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
-    if !status.starts_with("M  ") {
+    let worktree_vs_head = git_stdout(&["diff", "--name-only", "HEAD", "--", "src/lib.rs"])?;
+    if !status.starts_with("MM ") || !worktree_vs_head.is_empty() {
         return Err(format!(
-            "precondition, src/lib.rs differs from HEAD in the index only: {status:?}"
+            "precondition, src/lib.rs differs from HEAD in the index only: {status:?} {worktree_vs_head:?}"
         ));
     }
     let staged_blob = git_stdout(&["rev-parse", ":src/lib.rs"])?;
