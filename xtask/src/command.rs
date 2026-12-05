@@ -673,7 +673,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-release-challenge-selection",
         "check-release-challenge-judgments",
         "python-judged-panel check [--check]",
-        "python-judged-panel replay [--check] [--limit <n>] [--network]",
+        "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
         "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
         "python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]",
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
@@ -1413,12 +1413,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Validates the retained Python judged PR panel inventory (RIPR-SPEC-0092 seed plus the two historical judged panels): envelope identity, judgment and direction contracts, derived totals, and diff/anchor proofs. Read-only over immutable fixtures; replay and report land in later #3555 slices.",
         ),
         command_entry(
-            "python-judged-panel replay [--check] [--limit <n>] [--network]",
+            "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
             "report_only",
-            "target/ripr/python-judged-panel/replay/<case_id>.json",
+            "<out>/replay/<case_id>.json (default <out>: target/ripr/python-judged-panel)",
             false,
             false,
-            "Replays the retained Python judged-panel inventory against the real ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
+            "Replays the retained Python judged-panel inventory against one explicit ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
         ),
         command_entry(
             "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
@@ -2442,7 +2442,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/agent-skills.{md,json}",
             false,
             true,
-            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, and required architecture-map module tokens in AGENTS.md, CLAUDE.md, and docs/ARCHITECTURE.md; it does not enforce prose symmetry or model choices.",
+            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, required architecture-map module tokens, required precommit inventories against the canonical source table, and equality of the marked shared evidence block; it does not establish semantic correctness, full prose symmetry, runtime loading or model compliance.",
         ),
         command_entry(
             "check-admission-incident-route",
