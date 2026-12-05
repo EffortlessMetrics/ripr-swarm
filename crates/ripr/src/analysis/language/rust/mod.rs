@@ -2775,6 +2775,7 @@ impl RustAdapter {
             options,
             oracle_policy,
             changed_files,
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -2784,11 +2785,16 @@ impl RustAdapter {
     /// `language_config` carries the preview adapters' generated-name and
     /// excluded-directory authorities, so the partition never budgets, selects
     /// or names over-limit a preview file no adapter would count (#13641).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:11550: the complete patch is known before language filtering"
+    )]
     pub(crate) fn analyze_diff_for_languages_with_rust_config(
         &self,
         options: &AnalysisOptions,
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
+        single_file_patch: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3434,6 +3440,11 @@ impl RustAdapter {
                     changed.path.to_string_lossy().replace('\\', "/"),
                     verification_lines,
                 ));
+            }
+            if single_file_patch
+                && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
+            {
+                continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
                 &options.root,
