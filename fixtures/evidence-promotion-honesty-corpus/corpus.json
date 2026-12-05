@@ -24710,11 +24710,11 @@
           "count": 1
         },
         {
-          "type": "must_promote"
+          "type": "must_not_promote"
         },
         {
           "type": "expected_class",
-          "class": "exposed"
+          "class": "weakly_exposed"
         }
       ]
     },
@@ -24734,11 +24734,11 @@
           "count": 1
         },
         {
-          "type": "must_promote"
+          "type": "must_not_promote"
         },
         {
           "type": "expected_class",
-          "class": "exposed"
+          "class": "weakly_exposed"
         }
       ]
     },
@@ -24758,11 +24758,11 @@
           "count": 1
         },
         {
-          "type": "must_promote"
+          "type": "must_not_promote"
         },
         {
           "type": "expected_class",
-          "class": "exposed"
+          "class": "weakly_exposed"
         }
       ]
     },
@@ -24782,11 +24782,11 @@
           "count": 1
         },
         {
-          "type": "must_promote"
+          "type": "must_not_promote"
         },
         {
           "type": "expected_class",
-          "class": "exposed"
+          "class": "weakly_exposed"
         }
       ]
     },

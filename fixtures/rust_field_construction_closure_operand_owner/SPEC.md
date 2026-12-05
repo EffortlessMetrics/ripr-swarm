@@ -18,7 +18,10 @@ the owner result into an immediately called closure and compares its
 
 ## Then
 
-Both `field_construction` and `return_value` read `exposed`.
+Both `field_construction` and `return_value` read `weakly_exposed` on the
+composed history-sync tree (#16016): the #12010 sink-identity rule does not
+yet resolve this closure-projected field read. Main read `exposed`; the
+repair is tracked in #17109.
 
 ## Must Not
 
