@@ -139,28 +139,55 @@ fn config_validate_accepts_the_override_repair_it_suggests() -> Result<(), Strin
 /// regardless of the list, carry no note.
 #[test]
 fn config_validate_names_language_tables_the_enabled_list_leaves_inert() -> Result<(), String> {
-    const WARNED: &[(&str, &str)] = &[
+    // The advice depends on whether this build compiled the language in: a
+    // listed but uncompiled language is refused, so a reduced build is told
+    // to remove the table or rebuild instead of to list the language.
+    let advice = |table: &str, language: &str, feature: &str, compiled: bool| {
+        if compiled {
+            format!(
+                "warning: {table} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled or remove the {table} table"
+            )
+        } else {
+            format!(
+                "warning: {table} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`; remove the {table} table, or use a ripr build with `{feature}` and add `{language}` to languages.enabled"
+            )
+        }
+    };
+    let typescript = cfg!(feature = "lang-typescript");
+    let python = cfg!(feature = "lang-python");
+    let warned = [
         (
             "[languages]\nenabled = [\"rust\"]\n[typescript]\nresolve_tsconfig_paths = false\n",
-            "warning: [typescript] has no effect because languages.enabled does not list `typescript`; add `typescript` to languages.enabled or remove the [typescript] table",
+            advice("[typescript]", "typescript", "lang-typescript", typescript),
         ),
         (
             "[languages]\nenabled = [\"rust\"]\n[languages.typescript]\nexcluded_file_patterns = [\"gen/**\"]\n",
-            "warning: [languages.typescript] has no effect because languages.enabled does not list `typescript`; add `typescript` to languages.enabled or remove the [languages.typescript] table",
+            advice(
+                "[languages.typescript]",
+                "typescript",
+                "lang-typescript",
+                typescript,
+            ),
         ),
         (
             "[languages]\nenabled = [\"rust\"]\n[languages.python]\nexcluded_file_patterns = [\"gen/**\"]\n",
-            "warning: [languages.python] has no effect because languages.enabled does not list `python`; add `python` to languages.enabled or remove the [languages.python] table",
+            advice("[languages.python]", "python", "lang-python", python),
         ),
     ];
-    const QUIET: &[&str] = &[
-        "[languages]\nenabled = [\"rust\", \"typescript\"]\n[typescript]\nresolve_tsconfig_paths = false\n",
-        "[languages]\nenabled = [\"rust\", \"javascript\"]\n[languages.typescript]\nexcluded_file_patterns = [\"gen/**\"]\n",
-        "[languages]\nenabled = [\"rust\", \"python\"]\n[languages.python]\nexcluded_file_patterns = [\"gen/**\"]\n",
+    // Listing an uncompiled language refuses the root config, so those
+    // controls only run in a build that has the language.
+    let mut quiet = vec![
         "[typescript]\nresolve_tsconfig_paths = false\n",
         // A managed `[perl].producer` runs whatever `enabled` lists.
         "[languages]\nenabled = [\"rust\"]\n[perl]\ntimeout_ms = 5\n",
     ];
+    if typescript {
+        quiet.push("[languages]\nenabled = [\"rust\", \"typescript\"]\n[typescript]\nresolve_tsconfig_paths = false\n");
+        quiet.push("[languages]\nenabled = [\"rust\", \"javascript\"]\n[languages.typescript]\nexcluded_file_patterns = [\"gen/**\"]\n");
+    }
+    if python {
+        quiet.push("[languages]\nenabled = [\"rust\", \"python\"]\n[languages.python]\nexcluded_file_patterns = [\"gen/**\"]\n");
+    }
     let validate = |toml: &str| -> Result<(Option<i32>, String), String> {
         let dir = std::env::temp_dir().join(format!(
             "ripr-config-inert-{}-{}",
@@ -186,15 +213,15 @@ fn config_validate_names_language_tables_the_enabled_list_leaves_inert() -> Resu
         ))
     };
     let mut failures = Vec::new();
-    for (toml, expected) in WARNED {
+    for (toml, expected) in &warned {
         let (code, text) = validate(toml)?;
-        if code != Some(0) || !text.contains(expected) {
+        if code != Some(0) || !text.contains(expected.as_str()) {
             failures.push(format!(
                 "ripr.toml:\n{toml}expected exit 0 and `{expected}`, got {code:?}:\n{text}"
             ));
         }
     }
-    for toml in QUIET {
+    for toml in quiet {
         let (code, text) = validate(toml)?;
         if code != Some(0) || text.contains("has no effect") {
             failures.push(format!(

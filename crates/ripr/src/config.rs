@@ -977,11 +977,12 @@ fn inert_language_table_warnings(raw: &RawConfig) -> Vec<String> {
     };
     let lists = |names: &[&str]| enabled.iter().any(|value| names.contains(&value.as_str()));
     let typescript = ["typescript", "javascript"];
-    let tables: [(&str, bool, &[&str]); 3] = [
+    let tables: [(&str, bool, &[&str], LanguageId); 3] = [
         (
             "[languages.python]",
             raw.languages.as_ref().is_some_and(|l| l.python.is_some()),
             &["python"],
+            LanguageId::Python,
         ),
         (
             "[languages.typescript]",
@@ -989,17 +990,36 @@ fn inert_language_table_warnings(raw: &RawConfig) -> Vec<String> {
                 .as_ref()
                 .is_some_and(|l| l.typescript.is_some()),
             &typescript,
+            LanguageId::TypeScript,
         ),
-        ("[typescript]", raw.typescript.is_some(), &typescript),
+        (
+            "[typescript]",
+            raw.typescript.is_some(),
+            &typescript,
+            LanguageId::TypeScript,
+        ),
     ];
     tables
         .into_iter()
-        .filter(|(_, present, names)| *present && !lists(names))
-        .map(|(table, _, names)| {
-            format!(
-                "{table} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled or remove the {table} table",
-                language = names[0]
-            )
+        .filter(|(_, present, names, _)| *present && !lists(names))
+        .map(|(table, _, names, id)| {
+            let language = names[0];
+            let report = resolve_language_availability(&LanguageAvailabilityInput {
+                configured: ConfiguredIntent::Enabled,
+                ..LanguageAvailabilityInput::for_language(id)
+            });
+            // In a build without the language, adding it to the list is
+            // refused, so that repair would only trade a note for an error.
+            if unavailable_recovery(&report).is_some() {
+                format!(
+                    "{table} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`; remove the {table} table, or use a ripr build with `{feature}` and add `{language}` to languages.enabled",
+                    feature = report.compile_feature
+                )
+            } else {
+                format!(
+                    "{table} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled or remove the {table} table"
+                )
+            }
         })
         .collect()
 }
