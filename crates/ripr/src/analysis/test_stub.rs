@@ -526,7 +526,14 @@ fn rust_test_stub_for_target(
             let separator = if source.ends_with('\n') { "\n" } else { "\n\n" };
             format!("{separator}#[cfg(test)]\nmod ripr_tests {{\n{test_fn}}}\n")
         }
-        TestStubPlacement::NewIntegrationFile { .. } => test_fn,
+        // #16061: a 2015-edition integration test names the library only
+        // after `extern crate`; the new file is its crate root.
+        TestStubPlacement::NewIntegrationFile { .. } => match integration_crate {
+            Some(krate) if package_root.is_some_and(package_is_edition_2015) => {
+                format!("extern crate {krate};\n\n{test_fn}")
+            }
+            _ => test_fn,
+        },
         TestStubPlacement::ExistingIntegrationFile { .. } => format!("\n{test_fn}"),
     };
     Ok(RustTestStub {
@@ -539,6 +546,23 @@ fn rust_test_stub_for_target(
         receiver_setup: body.receiver_setup,
         input_setup: body.input_setup,
     })
+}
+
+/// Whether the package at `package_root` is positively on edition 2015: its
+/// manifest names no edition (Cargo's default) or names `"2015"`. An
+/// inherited (`edition.workspace = true`) or unreadable edition is not.
+fn package_is_edition_2015(package_root: &Path) -> bool {
+    std::fs::read_to_string(package_root.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|manifest| {
+            let package = manifest.get("package")?.as_table()?;
+            Some(match package.get("edition") {
+                None => true,
+                Some(edition) => edition.as_str() == Some("2015"),
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function

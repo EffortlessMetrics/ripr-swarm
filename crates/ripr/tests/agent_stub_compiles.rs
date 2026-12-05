@@ -3394,6 +3394,7 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
             .map_err(|error| error.to_string())?;
+        let mut registered_run = None;
         if !registered {
             let human = ripr_stub(root, "src/lib.rs:2");
             let out = run_bounded(human, root, "human-stub", Duration::from_mins(2))?;
@@ -3413,6 +3414,10 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             ] {
                 assert!(text.contains(expected), "{edition}: {expected:?} in {text}");
             }
+            registered_run = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Then run it: "))
+                .map(ToString::to_string);
         }
         let document = stub_json(root, "src/lib.rs:2")?;
         let case = format!("{edition} {tail}: {document}");
@@ -3442,16 +3447,18 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             );
         } else {
             assert!(document["run_command"].is_null(), "{case}");
+            // #16061: a 2015 integration file is its own crate root and names
+            // the library only after `extern crate`.
+            assert!(
+                document["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("extern crate stub_existing;\n")),
+                "{case}"
+            );
             // #16061: following the printed registration makes the placed
             // stub build and run under the printed command.
-            let human = ripr_stub(root, "src/lib.rs:2");
-            let out = run_bounded(human, root, "human-stub-after", Duration::from_mins(2))?;
-            let text = String::from_utf8_lossy(&out.stdout).to_string();
-            let run = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Then run it: "))
-                .ok_or_else(|| format!("{case}: no registered run line in {text}"))?
-                .to_string();
+            let run = registered_run
+                .ok_or_else(|| format!("{case}: the human stub printed no registered run line"))?;
             let manifest_text =
                 std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
             std::fs::write(
