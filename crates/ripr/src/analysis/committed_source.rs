@@ -401,15 +401,7 @@ pub(crate) fn tracked_files_matching(
     // another repository, and a `.git` entry that git does not accept as this
     // directory's own (a stub, a damaged one) would make it answer for a
     // parent. Either is "unknown", never "untracked".
-    if [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
+    if crate::git::inherited_repository_selector().is_some() {
         return None;
     }
     let canonical = root.canonicalize().ok()?;
