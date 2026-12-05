@@ -157,12 +157,22 @@ const NESTED_PYTHON_PACKAGE_MAX_REPORTED: usize = 8;
 /// build directories are skipped, and a package root is not descended into.
 /// Empty when `root` itself is already a Python project, so the hint never
 /// competes with root detection. Presence-only: no file content is read.
+#[cfg(test)]
 pub(super) fn nested_python_package_roots(root: &Path) -> Vec<std::path::PathBuf> {
+    nested_python_package_roots_bounded(root, &mut || {
+        crate::analysis::cancellation::checkpoint().is_ok()
+    })
+}
+
+pub(super) fn nested_python_package_roots_bounded(
+    root: &Path,
+    step: &mut impl FnMut() -> bool,
+) -> Vec<std::path::PathBuf> {
     if detect_python_project(root) {
         return Vec::new();
     }
     let mut found = Vec::new();
-    collect_nested_python_roots(root, Path::new(""), 1, &mut found);
+    collect_nested_python_roots(root, Path::new(""), 1, &mut found, step);
     found.sort();
     found.truncate(NESTED_PYTHON_PACKAGE_MAX_REPORTED);
     found
@@ -173,11 +183,15 @@ fn collect_nested_python_roots(
     relative: &Path,
     depth: usize,
     found: &mut Vec<std::path::PathBuf>,
+    step: &mut impl FnMut() -> bool,
 ) {
     let Ok(entries) = std::fs::read_dir(base.join(relative)) else {
         return;
     };
     for entry in entries.flatten() {
+        if !step() {
+            return;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -185,7 +199,11 @@ fn collect_nested_python_roots(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !file_type.is_dir() || name.starts_with('.') || is_python_excluded_dir_everywhere(name) {
+        if !file_type.is_dir()
+            || name.starts_with('.')
+            || is_python_excluded_dir_everywhere(name)
+            || super::language_detection::is_skipped_walk_dir_name(name)
+        {
             continue;
         }
         let child = relative.join(name);
@@ -195,7 +213,7 @@ fn collect_nested_python_roots(
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
-            collect_nested_python_roots(base, &child, depth + 1, found);
+            collect_nested_python_roots(base, &child, depth + 1, found, step);
         }
     }
 }

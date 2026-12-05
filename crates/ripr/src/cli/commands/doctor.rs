@@ -6,21 +6,65 @@
 //! for the doctor command family.
 
 use crate::analysis;
-use crate::app::Mode;
+use crate::analysis::cancellation;
+use crate::app::{
+    AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage, Mode, ProgressRun,
+};
 use crate::cli::CommandError;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
+use crate::cli::progress::{CliProgressSink, ProgressPolicy};
 use crate::cli::suggest::{unknown_argument, unknown_value};
-use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, is_walkable_dir};
+#[cfg(test)]
+use crate::config::language_detection::detect_languages;
+use crate::config::language_detection::{
+    LanguageDetectionOutcome, detect_languages_with_outcome, is_skipped_walk_dir, is_walkable_dir,
+};
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// Advisory check name added only when workspace language detection hits its
+/// entry budget (#16387). Absent on bounded complete scans, so normal reports
+/// stay unchanged.
+const LANGUAGE_DETECTION_PARTIAL_CHECK: &str = "language_detection";
+
+fn language_detection_partial_advisory(outcome: &LanguageDetectionOutcome) -> Option<String> {
+    if !outcome.partial {
+        return None;
+    }
+    Some(format!(
+        "language detection partial: workspace walk stopped after {} entries (budget {}); pass `--root <subdir>` or configure `[languages] enabled` in ripr.toml",
+        outcome.entries_visited, outcome.entry_budget
+    ))
+}
+
+fn doctor_progress_sink(quiet: bool, json_output: bool) -> Option<CliProgressSink> {
+    use std::io::IsTerminal;
+    if crate::cli::progress::progress_silenced(quiet, json_output) {
+        return None;
+    }
+    Some(CliProgressSink::for_stderr(
+        std::io::stderr().is_terminal(),
+        ProgressPolicy::STANDARD,
+    ))
+}
+
+fn check_doctor_cancelled() -> Result<(), CommandError> {
+    if cancellation::checkpoint().is_err() {
+        return Err(CommandError::Interrupted(
+            "doctor interrupted; rerun the same command when ready.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let mut json_output = false;
     let mut timings = false;
+    let mut quiet = false;
     let mut profile = output::doctor::DoctorProfile::Analysis;
     let mut root: Option<String> = None;
     let mut arguments = args.iter();
@@ -35,6 +79,8 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             // document omits them and stays byte-stable across runs;
             // `--timings` restores the pre-#9807 projection.
             "--timings" => timings = true,
+            // #16387: suppress stderr progress lines, matching `pilot`.
+            "--quiet" => quiet = true,
             "--profile" => {
                 profile = match arguments.next().map(String::as_str) {
                     Some("analysis") => output::doctor::DoctorProfile::Analysis,
@@ -60,7 +106,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
                     // directory named after the flag (#4318 review). The
                     // pre-#4318 parser answered `missing value for --root`
                     // here. Other dash-prefixed paths stay legitimate values.
-                    Some("--help" | "-h" | "--json" | "--timings" | "--profile" | "--root") => {
+                    Some(
+                        "--help" | "-h" | "--json" | "--timings" | "--quiet" | "--profile"
+                        | "--root",
+                    ) => {
                         return Err(CommandError::from(crate::cli::parse::missing_value(
                             "--root",
                         )));
@@ -121,22 +170,36 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // #8540: one clock for the whole run, shared by both surfaces, so the
     // total the human screen prints is the total the JSON document carries.
     let run_started = std::time::Instant::now();
+    // #16387: per-phase stderr progress matching `pilot`, suppressed by
+    // `--quiet` / `RIPR_QUIET` (and silent on non-TTY `--json` unless
+    // `RIPR_PROGRESS` opts in).
+    let progress_sink = doctor_progress_sink(quiet, json_output);
+    let progress_ref = progress_sink
+        .as_ref()
+        .map(|sink| sink as &dyn AnalysisProgressSink);
+    let mut progress = ProgressRun::new(progress_ref, AnalysisProgressScope::Repo);
+    progress.emit(AnalysisProgressStage::LoadingInput);
+    check_doctor_cancelled()?;
 
     // One marker scan per run, shared by both surfaces. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
     let detection_started = std::time::Instant::now();
-    let detected = detect_languages(&root);
+    let language_detection = detect_languages_with_outcome(&root);
     let language_detection_elapsed = detection_started.elapsed();
+    check_doctor_cancelled()?;
+    let detected = &language_detection.languages;
+    progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
         return doctor_json(
             &root,
             profile,
-            &detected,
+            &language_detection,
             run_started,
             language_detection_elapsed,
             timings,
+            &mut progress,
         );
     }
 
@@ -144,27 +207,33 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // compact screen (or the verbose full screen). Printing while probing
     // used to bury failures under later passing checks (#8168).
     let core_evaluation =
-        output::doctor::evaluate_doctor_core_with_config_for_profile(&root, &detected, profile);
+        output::doctor::evaluate_doctor_core_with_config_for_profile(&root, detected, profile);
+    check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
+    if let Some(advisory) = language_detection_partial_advisory(&language_detection) {
+        report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    }
     let mut ok = matches!(report.status, output::doctor::DoctorStatus::Pass);
     let enabled_languages = enabled_languages(&core_evaluation.config);
     let environment = DoctorEnvironment::probe(
         &root,
-        &detected,
+        detected,
         &core_evaluation.config,
         language_detection_elapsed,
     );
+    check_doctor_cancelled()?;
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
     record_mcp_checks(&root, &binary, &mut report);
     ok &= add_language_runtime_probes(
         &root,
-        &detected,
+        detected,
         &enabled_languages,
         &mut report,
         false,
         probe_runtime,
     );
+    check_doctor_cancelled()?;
     for name in ["root_directory", "cargo_toml", "git_repository"] {
         if check_named(&report, name).is_none() {
             ok = false;
@@ -177,6 +246,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     }
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
+    progress.emit(AnalysisProgressStage::BuildingOutput);
     for line in render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
@@ -189,6 +259,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     }) {
         println!("{line}");
     }
+    progress.complete();
 
     if passed {
         Ok(())
@@ -206,14 +277,20 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
 fn doctor_json(
     root: &Path,
     profile: output::doctor::DoctorProfile,
-    detected: &[LanguageId],
+    language_detection: &LanguageDetectionOutcome,
     run_started: std::time::Instant,
     language_detection_elapsed: std::time::Duration,
     timings: bool,
+    progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
+    let detected = &language_detection.languages;
     let evaluation =
         output::doctor::evaluate_doctor_core_with_config_for_profile(root, detected, profile);
+    check_doctor_cancelled()?;
     let mut report = evaluation.report;
+    if let Some(advisory) = language_detection_partial_advisory(language_detection) {
+        report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    }
     let binary = output::doctor_binary::probe_binary_identity(root);
     record_mcp_checks(root, &binary, &mut report);
     report.binary = Some(binary);
@@ -226,6 +303,7 @@ fn doctor_json(
         false,
         probe_runtime,
     );
+    check_doctor_cancelled()?;
     if let Some(advisory) = generated_workflow_advisory(root) {
         report.add_advisory_check("generated_workflow", advisory);
     }
@@ -235,6 +313,7 @@ fn doctor_json(
         &evaluation.config,
         language_detection_elapsed,
     );
+    check_doctor_cancelled()?;
     report.apply_environment(environment.facts);
     if profile == output::doctor::DoctorProfile::SourceBuild
         && let Some(advisory) = linker_temp_redirect_advisory(root)
@@ -243,6 +322,7 @@ fn doctor_json(
     }
     report.attach_canonical_next_action(root);
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
+    progress.emit(AnalysisProgressStage::BuildingOutput);
     // #9807: timing fields are volatile, so the default `--json` document
     // renders without them and stays byte-stable across runs that changed
     // nothing; `--timings` restores the full projection.
@@ -251,6 +331,7 @@ fn doctor_json(
     } else {
         println!("{}", report.render_json_stable()?);
     }
+    progress.complete();
     // #5102: a rendered report with failed checks is a completed typed
     // answer (exit 3); render failures above stay could-not-complete (2).
     output::doctor::doctor_report_result(&report).map_err(CommandError::Decision)
@@ -731,6 +812,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Some(check) = check_named(report, "git_operation") {
+        let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
+        lines.push(compact_tilde_line(evidence));
+    }
+    if let Some(check) = check_named(report, LANGUAGE_DETECTION_PARTIAL_CHECK) {
         let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
         lines.push(compact_tilde_line(evidence));
     }
@@ -2105,16 +2190,19 @@ fn count_perl_files(root: &Path) -> PerlFileCounts {
             return;
         };
         for entry in entries.flatten() {
+            if cancellation::checkpoint().is_err() {
+                return;
+            }
             let path = entry.path();
             if is_walkable_dir(&entry) {
                 if !is_skipped_walk_dir(&path) {
                     visit(&path, counts);
                 }
-            } else if path.is_file() {
-                match path.extension().and_then(|ext| ext.to_str()) {
-                    Some("pm") => counts.pm += 1,
-                    Some("pl") => counts.pl += 1,
-                    Some("t") => counts.t += 1,
+            } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                match ext {
+                    "pm" if path.is_file() => counts.pm += 1,
+                    "pl" if path.is_file() => counts.pl += 1,
+                    "t" if path.is_file() => counts.t += 1,
                     _ => {}
                 }
             }
@@ -4049,6 +4137,9 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     };
     let mut total: u64 = 0;
     for entry in entries.flatten() {
+        if cancellation::checkpoint().is_err() {
+            return total;
+        }
         if is_walkable_dir(&entry) {
             total = total.saturating_add(dir_size_bytes(&entry.path()));
         } else if let Ok(meta) = entry.metadata() {

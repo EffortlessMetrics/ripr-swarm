@@ -4519,7 +4519,15 @@ fn doctor_rejects_positional_arguments_by_naming_the_condition() {
 /// The report must not run against a path named after a flag.
 #[test]
 fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
-    for flag in ["--json", "--timings", "--profile", "--root", "--help", "-h"] {
+    for flag in [
+        "--json",
+        "--timings",
+        "--quiet",
+        "--profile",
+        "--root",
+        "--help",
+        "-h",
+    ] {
         assert_eq!(
             doctor(&args(&["--root", flag])),
             Err(CommandError::Failure(
@@ -4783,14 +4791,16 @@ fn doctor_json_and_tool_failures_return_errors() -> Result<(), String> {
         .map_err(|err| format!("write invalid config: {err}"))?;
     // #5102: the JSON report was rendered, so failed checks are a
     // Decision (3), not could-not-complete (2).
+    let mut progress = ProgressRun::new(None, AnalysisProgressScope::Repo);
     assert_eq!(
         doctor_json(
             &dir,
             output::doctor::DoctorProfile::Analysis,
-            &detect_languages(&dir),
+            &detect_languages_with_outcome(&dir),
             std::time::Instant::now(),
             std::time::Duration::ZERO,
             false,
+            &mut progress,
         ),
         Err(CommandError::Decision("doctor found issues".to_string()))
     );
@@ -5577,5 +5587,91 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
     assert!(
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
+    );
+}
+
+/// #16387: `--quiet` is accepted alongside `--json` and alone, matching `pilot`.
+#[test]
+fn doctor_quiet_flag_is_accepted_with_and_without_json() -> Result<(), String> {
+    doctor(&args(&["--quiet", "--root", "."])).map_err(|error| error.message().to_string())?;
+    doctor(&args(&["--json", "--quiet", "--root", "."]))
+        .map_err(|error| error.message().to_string())
+}
+
+/// #16387: when language detection hits its entry budget, both the human
+/// screen and the JSON report disclose "language detection partial" as an
+/// advisory without failing the report.
+#[test]
+fn doctor_partial_language_detection_discloses_in_human_and_json() -> Result<(), String> {
+    let complete = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: false,
+        entries_visited: 12,
+        entry_budget: 25_000,
+    };
+    assert!(language_detection_partial_advisory(&complete).is_none());
+
+    let partial = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: true,
+        entries_visited: 25_000,
+        entry_budget: 25_000,
+    };
+    let advisory = language_detection_partial_advisory(&partial)
+        .ok_or("partial outcome must emit an advisory")?;
+    assert!(
+        advisory.contains("language detection partial"),
+        "advisory must name partial disclosure: {advisory}"
+    );
+
+    let mut report = passing_report();
+    report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
+
+    let human = render_screen(&report, &empty_environment(), false, true).join("\n");
+    assert!(
+        human.contains("~ language detection partial:"),
+        "human screen must render partial disclosure advisory: {human}"
+    );
+
+    let json = report.render_json_stable()?;
+    assert!(
+        json.contains("language detection partial"),
+        "JSON report must carry partial disclosure advisory: {json}"
+    );
+    Ok(())
+}
+
+/// #16387: a cancelled token interrupts `doctor` promptly with `Interrupted`
+/// (exit code 130) instead of running through the rest of the workspace walk.
+#[test]
+fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let result = with_token(&token, || doctor(&args(&["--quiet", "--root", "."])));
+    match result {
+        Err(CommandError::Interrupted(message)) => {
+            assert!(
+                message.contains("doctor interrupted"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("expected CommandError::Interrupted, got {other:?}"),
+    }
+}
+
+/// #16387: `doctor` progress suppression follows the shared `pilot` policy:
+/// `--quiet` silences progress, and non-quiet human runs wire the stderr sink.
+#[test]
+fn doctor_progress_sink_honors_quiet_flag() {
+    assert!(
+        doctor_progress_sink(true, false).is_none(),
+        "--quiet must suppress human progress sink"
+    );
+    assert!(
+        doctor_progress_sink(true, true).is_none(),
+        "--quiet must suppress json progress sink"
     );
 }
