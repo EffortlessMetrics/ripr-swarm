@@ -211,7 +211,7 @@ where
     I: IntoIterator<Item = &'a Path>,
 {
     let mut external_packages = BTreeMap::new();
-    let mut walks: BTreeMap<PathBuf, Option<PackageWalk>> = BTreeMap::new();
+    let mut walks = BTreeMap::new();
     let mut listing: Option<Option<WorkspaceListing>> = None;
     let mut member_packages: Option<BTreeSet<PathBuf>> = None;
     let mut external_declarers: Option<(BTreeSet<PathBuf>, bool)> = None;
@@ -252,15 +252,15 @@ where
         let mut reached = false;
         let mut owner_reaches_production = false;
         for dir in &owners {
-            let Some(walk) = walks
+            let walk = match walks
                 .entry(dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, dir))
-                .as_mut()
-            else {
-                // A workspace-only manifest compiles nothing; anything else
-                // without a readable package is unknown.
-                owner_proves_unreached &= is_workspace_only_manifest(workspace_root, dir);
-                continue;
+            {
+                Ok(walk) => walk,
+                Err(reason) => {
+                    owner_proves_unreached &= *reason == UnwalkedManifest::VirtualWorkspace;
+                    continue;
+                }
             };
             owner_walked = true;
             match walk.find(workspace_root, &targets) {
@@ -301,10 +301,9 @@ where
         let mut declarers_prove_unreached = declarers_listed;
         let mut declaring_packages = BTreeSet::new();
         for package_dir in &declarers {
-            let Some(walk) = walks
+            let Ok(walk) = walks
                 .entry(package_dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, package_dir))
-                .as_mut()
             else {
                 declarers_prove_unreached = false;
                 continue;
@@ -361,7 +360,8 @@ where
             let route = owners.iter().find_map(|dir| {
                 walks
                     .get_mut(dir)?
-                    .as_mut()?
+                    .as_mut()
+                    .ok()?
                     .unresolved_route_to(workspace_root, &targets)
             });
             // A resolved `#[path]` or `include!` in another package can still
@@ -584,21 +584,6 @@ fn member_package_dirs(workspace_root: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Whether `dir/Cargo.toml` is a virtual workspace manifest, which compiles
-/// nothing. A missing, invalid or legacy `[project]` manifest is not.
-fn is_workspace_only_manifest(workspace_root: &Path, dir: &Path) -> bool {
-    let SourceRead::Text(text) = read_source(workspace_root, &dir.join("Cargo.toml")) else {
-        return false;
-    };
-    // Cargo still builds a legacy `[project]` table, so only a manifest with
-    // `[workspace]` and neither table is workspace-only.
-    toml::from_str::<toml::Value>(&text).is_ok_and(|value| {
-        value.get("workspace").is_some()
-            && value.get("package").is_none()
-            && value.get("project").is_none()
-    })
-}
-
 /// What reaches files from outside the walks a verdict asks: every
 /// `#[path]` and `include!` edge declared anywhere in the workspace, walked
 /// with its own `mod` children, and every symlink, which gives a file a
@@ -720,7 +705,7 @@ fn external_root_declarers(
     };
     let mut declarers = BTreeSet::new();
     for package_dir in package_dirs {
-        let Some((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
+        let Ok((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
             continue;
         };
         if production_roots(workspace_root, &manifest, &package_dir)
@@ -739,18 +724,36 @@ fn external_root_declarers(
     (declarers, listing.is_some())
 }
 
-/// The package manifest text and its parsed value, or `None` for a missing,
-/// invalid or virtual (workspace-only) manifest, which compiles nothing.
-/// Read through the same committed-source view as the module files, so a
-/// dirty manifest cannot describe a different crate than the sources walked.
-fn read_manifest(workspace_root: &Path, package_dir: &Path) -> Option<(String, toml::Value)> {
+/// A virtual workspace compiles nothing. An unreadable or unrecognized
+/// manifest cannot establish that a source is unreached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnwalkedManifest {
+    VirtualWorkspace,
+    Unknown,
+}
+
+/// Read through the same committed-source view as the module files. Return
+/// the reason a walk is unavailable so each candidate can reuse that decision.
+fn read_manifest(
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> Result<(String, toml::Value), UnwalkedManifest> {
     let SourceRead::Text(text) = read_source(workspace_root, &package_dir.join("Cargo.toml"))
     else {
-        return None;
+        return Err(UnwalkedManifest::Unknown);
     };
-    let value = toml::from_str::<toml::Value>(&text).ok()?;
-    value.get("package")?;
-    Some((text, value))
+    #[cfg(test)]
+    tests::MANIFEST_PARSES.with(|count| count.set(count.get() + 1));
+    let value =
+        toml::from_str::<toml::Value>(&text).map_err(|_parse_error| UnwalkedManifest::Unknown)?;
+    if value.get("package").is_some() {
+        Ok((text, value))
+    } else if value.get("workspace").is_some() && value.get("project").is_none() {
+        Err(UnwalkedManifest::VirtualWorkspace)
+    } else {
+        // Cargo still builds a legacy `[project]` table.
+        Err(UnwalkedManifest::Unknown)
+    }
 }
 
 /// [`production_roots`] for one package manifest's text: empty for an
@@ -1084,16 +1087,15 @@ fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
 }
 
 impl PackageWalk {
-    /// A walk over the package in `package_dir`, or `None` when the
-    /// directory holds no package manifest.
-    fn new(workspace_root: &Path, package_dir: &Path) -> Option<Self> {
+    /// A walk over the package in `package_dir`, or its non-package classification.
+    fn new(workspace_root: &Path, package_dir: &Path) -> Result<Self, UnwalkedManifest> {
         let (manifest_text, manifest) = read_manifest(workspace_root, package_dir)?;
         let production_roots = production_roots(workspace_root, &manifest, package_dir);
         let evidence_roots = evidence_roots(workspace_root, &manifest, &manifest_text, package_dir);
         let production_root_read =
             manifest_rules_out_production(workspace_root, &manifest, package_dir);
         let package_dir = lexical(&normalize(package_dir));
-        Some(Self {
+        Ok(Self {
             queue: production_roots
                 .iter()
                 .map(|root| (root.clone(), ChildAnchor::Directory))

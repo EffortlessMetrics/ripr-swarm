@@ -2873,7 +2873,7 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
     )?;
     assert!(
         ok.as_ref()
-            .is_some_and(|(ok, text)| *ok && text.contains("runs `ripr mcp --stdio`")),
+            .is_some_and(|(ok, text)| *ok && text.contains("specifies `ripr mcp --stdio`")),
         "{ok:?}"
     );
 
@@ -5350,10 +5350,28 @@ fn mcp_config_problem_classifies_each_refusal_with_its_repair() {
         ),
         Ok(())
     );
+    assert_eq!(
+        mcp_config_problem(
+            r#"{"mcpServers":{"ripr":{"type":"stdio","command":"ripr","args":["mcp","--stdio"]}}}"#
+        ),
+        Ok(())
+    );
     let problem = |text: &str| mcp_config_problem(text).err();
     let fix_file = "fix or remove the file, then run `ripr init --mcp`";
     let init = "run `ripr init --mcp`";
     let force = "run `ripr init --mcp --force` to replace the customized entry";
+    for entry in [
+        r#"{"mcpServers":{"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]}}}"#,
+        r#"{"mcpServers":{"ripr":{"url":"https://example.invalid","command":"ripr","args":["mcp","--stdio"]}}}"#,
+    ] {
+        assert_eq!(
+            problem(entry),
+            Some((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                force
+            ))
+        );
+    }
     assert_eq!(
         problem("[]"),
         Some(("is not a JSON object".to_string(), fix_file))

@@ -133,7 +133,10 @@ is empty (no changed files)", and the base-branch `Safe next action` prints
 line and the JSON `canonical_next_action.stop.scope_route` name the same rerun
 from the same decision (#14423), including a clone whose default base is
 `origin/<branch>` at HEAD; an untracked or ignored source file omits the route,
-and the machine formats still do not rescope. A Git range that
+and the machine formats still do not rescope. When that run was a committed
+read that left uncommitted source unanalyzed (`--committed` on a dirty working
+tree), all three surfaces print `ripr check --base HEAD~1 --committed`, because
+`--base HEAD~1` alone reads the dirty working tree instead (#17001). A Git range that
 changed files but no checkable behavior (for example only tests changed after the
 feature commit) adds a hint to choose a base before the change. Neither changes
 a verdict.

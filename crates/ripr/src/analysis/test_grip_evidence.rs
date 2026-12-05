@@ -1269,7 +1269,7 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &related,
         owner_fn,
-        context.index,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -1278,7 +1278,7 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &related,
         owner_fn,
-        context.index,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -2991,7 +2991,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &every_related,
         owner_fn,
-        context.index,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -3000,7 +3000,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &every_related,
         owner_fn,
-        context.index,
+        context,
         &mut activate,
         &mut missing_discriminators,
     );
@@ -3591,7 +3591,7 @@ fn weaken_unselected_arm(
     seam: &RepoSeam,
     related: &[&TestSummary],
     owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    context: &CompactGripContext<'_>,
     activate: &mut StageEvidence,
     missing: &mut Vec<MissingDiscriminatorFact>,
 ) {
@@ -3606,7 +3606,7 @@ fn weaken_unselected_arm(
         seam.display_line(),
         owner,
         related,
-        index,
+        context.index,
     ) {
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
@@ -3635,7 +3635,8 @@ fn weaken_unselected_arm(
             seam.display_line(),
             owner,
             related,
-            index,
+            context.index,
+            context.pin_syntax(),
         )
     {
         *activate = StageEvidence::new(
@@ -3661,7 +3662,7 @@ fn weaken_seam_in_unselected_arm(
     seam: &RepoSeam,
     related: &[&TestSummary],
     owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    context: &CompactGripContext<'_>,
     activate: &mut StageEvidence,
     missing: &mut Vec<MissingDiscriminatorFact>,
 ) {
@@ -3680,7 +3681,7 @@ fn weaken_seam_in_unselected_arm(
         seam.display_line(),
         owner,
         related,
-        index,
+        context.index,
     ) {
         return;
     }
@@ -3689,7 +3690,8 @@ fn weaken_seam_in_unselected_arm(
         seam.display_line(),
         owner,
         related,
-        index,
+        context.index,
+        context.pin_syntax(),
     ) {
         return;
     }
