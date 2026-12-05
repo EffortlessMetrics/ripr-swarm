@@ -4027,6 +4027,7 @@ mod tests {
             stryker_reports: BTreeMap::new(),
             cosmic_ray_dumps: BTreeMap::new(),
             cosmic_ray_version: None,
+            limitations: BTreeMap::new(),
             mutmut_dumps: BTreeMap::new(),
             mutmut_version: None,
             mutmut_test_args: BTreeMap::new(),
