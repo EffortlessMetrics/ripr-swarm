@@ -210,3 +210,42 @@ fn a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited()
     }
     Ok(())
 }
+
+/// A file-level item with the owner's name is not the owner, even when
+/// another statement calls the owner through the crate path; and a `let mut`
+/// binding may be rewritten (`(got,) = ..`, `got.clone_from(..)`) before
+/// the assertion, and a `for got` loop shadows the binding, so in neither
+/// case is the initializer the compared value.
+#[test]
+fn a_bare_namesake_or_a_rewritable_binding_is_not_credited() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst oneline: fn(u32) -> u32 = |_| 2;\n",
+            "let _ = pkg::oneline(5);\n    assert_eq!(oneline(50), 2);",
+        ),
+        (
+            "",
+            "let mut got = pkg::oneline(50);\n    (got,) = (2,);\n    assert_eq!(got, 2);",
+        ),
+        (
+            "",
+            "let mut got = pkg::oneline(50);\n    got.clone_from(&2);\n    assert_eq!(got, 2);",
+        ),
+        (
+            "",
+            "let got = pkg::oneline(50);\n    for got in [2u32] {\n        assert_eq!(got, 2);\n    }",
+        ),
+    ] {
+        assert_ne!(
+            class_of(prelude, body)?,
+            ExposureClass::Exposed,
+            "{prelude}{body}"
+        );
+    }
+    // The immutable binding keeps its credit.
+    assert_eq!(
+        class_of("", "let got = pkg::oneline(50);\n    assert_eq!(got, 2);")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

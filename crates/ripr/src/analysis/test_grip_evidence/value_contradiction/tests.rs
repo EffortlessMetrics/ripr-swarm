@@ -1038,7 +1038,8 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
 /// #16968: the reached-tail pin's operands, with the own-crate path spelled
 /// bare and a `let` the assertion names resolved, are the bare owner call
 /// and the other compared operand. A path the caller did not establish, a
-/// second owner call or a non-equality assertion yields none.
+/// call not itself spelled with that path, a `let mut` binding, a second
+/// owner call or a non-equality assertion yields none.
 #[test]
 fn reached_tail_pin_operands_spell_the_established_path_bare() -> Result<(), String> {
     let source = r#"pub fn oneline(n: u32) -> u32 {
@@ -1055,6 +1056,10 @@ mod tests {
         assert_eq!(got, 2);
         assert_eq!(pkg::oneline(50), pkg::oneline(51));
         assert!(pkg::oneline(50) > 1);
+        let _ = pkg::oneline(5);
+        assert_eq!(oneline(50), 2);
+        let mut kept = pkg::oneline(50);
+        assert_eq!(kept, 2);
     }
 }
 "#;
@@ -1106,6 +1111,16 @@ mod tests {
         operands("assert!(pkg::oneline(50) > 1);", Some("pkg::oneline")),
         None,
         "an ordering assertion has no equality operands"
+    );
+    assert_eq!(
+        operands("assert_eq!(oneline(50), 2);", Some("pkg::oneline")),
+        None,
+        "a bare call does not borrow identity from a qualified call elsewhere"
+    );
+    assert_eq!(
+        operands("assert_eq!(kept, 2);", Some("pkg::oneline")),
+        None,
+        "a `let mut` binding may be rewritten before the assertion"
     );
     Ok(())
 }
