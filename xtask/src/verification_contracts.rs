@@ -5831,7 +5831,8 @@ mod tests {
         }
         assert!(
             crate::schema_compat::resolve_outer_version_const(&no_one_of, "schema_version")
-                .is_err()
+                .err()
+                .is_some()
         );
 
         let no_current = serde_json::json!({
@@ -5844,7 +5845,8 @@ mod tests {
         });
         assert!(
             crate::schema_compat::resolve_outer_version_const(&no_current, "schema_version")
-                .is_err()
+                .err()
+                .is_some()
         );
 
         let duplicate_const = serde_json::json!({
@@ -5857,7 +5859,8 @@ mod tests {
         });
         assert!(
             crate::schema_compat::resolve_outer_version_const(&duplicate_const, "schema_version")
-                .is_err()
+                .err()
+                .is_some()
         );
 
         let mismatched_enum = serde_json::json!({
@@ -5870,7 +5873,8 @@ mod tests {
         });
         assert!(
             crate::schema_compat::resolve_outer_version_const(&mismatched_enum, "schema_version")
-                .is_err()
+                .err()
+                .is_some()
         );
     }
 }

@@ -937,8 +937,11 @@ fn boolean_extraction_requires_identifier_boundaries() {
 // the raw call argument.
 #[test]
 fn shadowing_local_wins_over_the_parameter_argument() -> Result<(), String> {
+    // The body names the fixture owner `score`, which the test calls: the
+    // option-chain transfer reads `input: &str` only from the owner's own
+    // signature, and a body declaring another function proves no type.
     let owner = function(
-        "pub fn split_after(input: &str) -> bool {
+        "pub fn score(input: &str) -> bool {
     let input = input.strip_prefix(\"x\").map_or(\"none\", |s| s);
     input == \"y\"
 }",

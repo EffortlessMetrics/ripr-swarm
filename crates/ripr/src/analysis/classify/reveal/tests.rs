@@ -8180,12 +8180,21 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             discriminate.summary
         );
     }
+    // The control keeps its strength: only the self-comparison is capped.
+    // Under the #12010 sink-identity rule the row itself stays weak, because
+    // `assert_eq!(RATE, 8)` never calls the owner and reaches it only
+    // through the direct-owner-call relation (identity_unresolved).
     let test = test_with_assertions("rate_is_pinned", vec![exact("assert_eq!(RATE, 8);")]);
     let (discriminate, strength) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
         discriminate.state,
-        StageState::Yes,
+        StageState::Weak,
+        "{}",
+        discriminate.summary
+    );
+    assert!(
+        discriminate.summary.contains("identity_unresolved"),
         "{}",
         discriminate.summary
     );
@@ -8240,11 +8249,18 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             exact("assert_eq!(RATE, 8);"),
         ],
     );
+    // Under #12010 that strongest row is still capped by identity, not by
+    // the self-comparison beside it.
     let (discriminate, first_row) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(first_row, OracleStrength::Weak);
     assert_eq!(
         discriminate.state,
-        StageState::Yes,
+        StageState::Weak,
+        "{}",
+        discriminate.summary
+    );
+    assert!(
+        discriminate.summary.contains("identity_unresolved"),
         "{}",
         discriminate.summary
     );
