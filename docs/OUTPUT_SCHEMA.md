@@ -4704,6 +4704,7 @@ written by earlier versions, retain the summary-based classification.
 - `rust_pinned_shape_unresolved` -- (RIPR-SPEC-0240, additive, #9440) A related, non-ignored test calls the owner directly and pins its whole result with an exact `assert_eq!`, but the changed code sits in a closure the call runs, a statement acting on the value the owner returns, the `else` exit of a `let ... else`, or the update of a zero-initialized loop accumulator the owner returns whose pin ripr cannot read as a non-empty literal input with a nonzero total (RIPR-SPEC-0360), none of which the owner-return pin reads. ripr does not resolve whether the pinned input runs the changed code, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim, and never exposure credit.
 - `rust_implicit_call_unresolved` -- (RIPR-SPEC-0240, additive, #9441) A test names the self type of a changed trait-impl method that the language calls from syntax (an operator trait, `Drop`, an iterator trait, `Deref`, `Index`, `PartialOrd`), or calls a same-named method on a receiver ripr does not type (`dyn Trait`, a second impl of the trait). ripr does not follow that call to the changed method, so a `weakly_exposed` or `reachable_unrevealed` gap whose reach rests on a shared file or name token is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
 - `rust_indirect_owner_call_unresolved` -- (RIPR-SPEC-0240, additive, #9442, #9443) A test reaches the changed owner without a call ripr can pair with its assertion: it passes the owner as a function value (`.map(owner)`, an untyped `let f = owner;` binding; a typed `fn` pointer binding is left to the typed function-pointer reading), the changed line is an item-position macro invocation that generates the owner, or the owner call is the only argument of `block_on` or a local helper polling a `Future`. A verified polling helper whose call and standard primitives resolve under RIPR-SPEC-0197 supplies an owner-return pin instead; unsupported or shadowed wrappers receive no polling-helper pin and remain subject to the existing unresolved-executor limitations. A `weakly_exposed` or `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
+- `rust_observer_dispatch_unresolved` -- (additive) An admitted test locally matches a fresh standard scalar counter and an independent getter expectation, but workspace expansion closure cannot establish the getter dispatch. No gap or identity is credited; this is a named limitation, not a coverage claim.
 - `rust_caller_loop_selector_unresolved` -- (RIPR-SPEC-0240, additive, #5503) The changed integer match arm is fed by a bounded `for` loop inside an `Iterator::next` whose selector range includes the arm, and a related test collects the iterator and compares the whole collection. ripr reads the range (with its file and line) but does not prove the loop runs for the test's input or that the arm's value reaches the compared items, so a `weakly_exposed` or `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
 - `proof_harness_not_evaluated` -- (RIPR-SPEC-0367, additive) A Rust function carrying `#[kani::proof]` or `#[kani::proof_for_contract]` (or the same path under `cfg_attr`) calls the changed owner and no test path is established. The harness is neither a test nor oracle evidence and gains no credit; the class stays `no_static_path` and the next step says a proof harness exists that ripr does not evaluate. Not a coverage claim.
 - `rust_inherent_receiver_unestablished` -- (RIPR-SPEC-0352, additive) A related test calls the changed inherent method inside a standard assertion macro and the receiver resolves to the owner's type if that macro is the standard one, but ripr cannot verify the macro binding because target-root placement is unavailable (an unresolved `include!` or `#[path]` in the workspace), so a `weakly_exposed` or `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited, and a receiver that would not resolve even with the macro trusted keeps its gap; this is a named limitation, not a coverage claim.
@@ -22945,6 +22946,279 @@ classified cache generation 1.63 and compact/sharded generation 0.69 reject
 prior envelopes; eligible standalone packages also revalidate locked dependency
 and effective configuration identity before classified reuse. Public finding
 and oracle schemas are unchanged.
+
+## Staged source-promotion native admission
+
+`cargo xtask source-promotion verify-staged-packet` consumes
+`ripr.staged_source_promotion_packet.v2`. The packet keeps P, S, T, K and optional
+observed A distinct, and binds complete survivor/nested-import inventories. Its
+`qualification.receipt_sha256` hashes the entire original preflight v2;
+`receipt_id` is the exact native #2769 acceptance comment URL. The qualification
+schema is `ripr.source_handoff_acceptance.v2`, issuer repository is
+`EffortlessMetrics/ripr-swarm`, authority is `retained_cross_repo_qualification`,
+and instrument is the `ripr-xtask-source-promotion` native handoff protocol.
+Labels alone are not producer authentication or execution evidence.
+
+The output file `staged-source-promotion-verdict.json` uses
+`ripr.staged_source_promotion_verdict.v2` and carries `status`,
+`verification_scope`, `phase`, `reason`, `qualification_authority`,
+`analysis_disposition`, `identities` (P/S/T/K and optional A), and `claim`.
+
+| Status | Meaning |
+| --- | --- |
+| `packet_consistent` | Packet self-consistency only; scope `packet_self_consistency_only`. |
+| `admitted` | Full native handoff and current native decisions plus actual Git subject/inventory verified; scope `independent_native_handoff_and_git_verified`. |
+| `rejected` | The identified phase refused; the scope names the attempted verification, not completed proof. |
+
+Independent verification requires `--native-preflight`, `--repo` and all four
+`--expected-p`/`--expected-s`/`--expected-k`/`--expected-t` arguments together.
+The shared native acceptance owner validates retained manifest, bundle, packets
+and the full required-row denominator, then re-fetches exact #1609/#2766/#2769
+decisions with unchanged identity/trust/body and checks the actual candidate
+tree. Native subject counts are retained unchanged; they are not converted to
+command counts. The flat historical `ripr.swarm_qualification_receipt.v1` and
+staged packet v1 cannot satisfy this interface. Existing limited/unavailable
+whole-diff analysis remains explicit in `analysis_disposition`.
+
+The claim is observed native operator judgment and raw-byte custody. It is not
+cryptographic producer attestation, an atomic public-base lease, required-check
+enforcement or authority to merge, tag or publish. Actual candidate proposition
+mapping and protected execution remain with #1771/#1893/#1773.
+
+## Source-promotion resolved-tree validation receipt
+
+`cargo xtask source-promotion validate-resolved-tree` writes a deterministic,
+source-trusted preconstruction receipt with schema
+`ripr.source_promotion_resolved_tree_validation.v1`.
+
+The top-level `status` is one of:
+
+- `rejected` — the reviewed tree is ineligible for direct-J construction;
+- `validated` — every required source-governed command passed for the exact
+  bound source parent, frozen swarm parent, reviewed tree, and sidecars.
+
+Each required command records one `state`:
+
+- `failed` — the governed command executed and failed;
+- `not_run` — execution stopped before the command and the receipt carries the
+  reason;
+- `passed` — the governed command executed successfully;
+- `unavailable` — the command or its retained evidence could not be produced.
+
+Receipt paths carry an explicit role rather than ambient authority:
+
+- `os_temp_disposable_checkout` — the reviewed tree was materialized in an
+  operating-system temporary checkout and no authoritative ref points to it;
+- `source_checkout_regular_file` — the bound sidecar is a non-symlink regular
+  file beneath the exact source checkout.
+
+This receipt proves only the named source-governed repository contracts for one
+exact reviewed tree. It does not construct J, qualify later product or editor
+surfaces, move source or swarm authority, or authorize release publication.
+
+## Source-promotion network-policy resolution receipt
+
+`cargo xtask source-promotion resolve-network-policy` writes the typed
+`ripr.source_promotion_network_policy_resolution.v1` receipt for one exact
+source/W7 preview tree. It binds the accepted P0 receipt and artifact digests,
+both parent policy blobs, explicit reviewer decisions, the complete live
+production-pattern inventory, the one-path policy tree delta, and a run of the
+source-owned production network-policy checker.
+
+The stable receipt names a companion
+`ripr.source_promotion_network_policy_checker_execution.v1` attestation. The
+attestation binds the stable receipt SHA-256 to the exact checker executable,
+Rust toolchain, isolated build controls, and execution-output digests. Its bytes
+are environment-specific and therefore do not participate in the stable
+resolution-receipt or manifest-fragment digest.
+
+The companion `ripr.source_promotion_resolution_manifest_fragment.v1` object
+describes only the integrated `policy/network_allowlist.txt` path and binds its
+resolved blob and subject tree. Its published sidecar additionally binds the
+resolution receipt bytes by SHA-256 so the fragment cannot stand alone as
+authority.
+
+The receipt proves semantic network-policy resolution for the frozen parent
+pair. It does not create the complete resolution manifest, construct or qualify
+the eventual join, move a ref, or authorize release or publication.
+
+## Source-promotion control packets
+
+The source-owned controller writes indexed JSON/Markdown packets using
+`ripr.source_promotion_control_packet.v1`. Its typed receipts are
+`ripr.source_promotion_trusted_builder.v1`,
+`ripr.source_promotion_resolved_tree_admission.v1`,
+`ripr.source_promotion_exact_join_construction.v1`, and
+`ripr.source_promotion_candidate_ref_publication.v1`. Admission consumes the
+producer-bound `ripr.source_promotion_integration_index.v1` schema; construction
+consumes the terminal `ripr.source_promotion_tree_qualification.v1` schema.
+
+Admission and construction final snapshots reread every indexed packet member
+and typed integration receipt. Matching index-file digests alone do not make
+changed member bytes current. Construction performs the complete final live
+snapshot immediately before its sole `commit-tree` attempt.
+
+Controller status values are `built`, `admitted`, `constructed`, `published`,
+`reserved_before_side_effects`, and `rejected`. `published` means
+machine-readable guarded-push status reported an actual update of the exact
+target ref, the exact join was observed there, and every bound post-push
+authority remained current. Publication additionally uses
+`published_but_invalidated` when the exact remote candidate ref moved but a
+bound input invalidated afterward or the post-push local candidate-ref
+observation was unavailable, and `publication_state_unknown` when a push was
+attempted but its final remote state could not be observed or the exact join
+was observed without a machine-readable actual target-update attribution. An
+exit-zero up-to-date/no-op push is not publication attribution.
+Neither status grants merge or release authority.
+
+Publication receipts report `push_process_succeeded` independently from
+`target_ref_updated`; an exit-zero up-to-date/no-op push records true and false
+respectively and cannot produce `published`. Exit-zero malformed or unparseable
+porcelain records true and null, respectively, and likewise cannot produce
+`published`. `atomic_push` and
+`expected_state_guard_passed` report the guarded operation independently from
+the final status: both are true for an attributed target update, null after an
+attempt without attribution, and false when no push was attempted. A later
+divergent remote observation may therefore produce `rejected` while retaining
+true values for those operation facts.
+
+Every receipt exposes numeric `commit_tree_attempts`, `local_ref_attempts`,
+`remote_push_attempts`, and `merge_command_attempts`. Admission and all
+pre-mutation rejection paths require zero forbidden attempts. This controller
+never emits a merge command, so `merge_command_attempts` remains zero.
+
+Before any construction or publication side effect, the controller exclusively
+creates the requested packet directory and syncs `control-attempt.json` with
+status `reserved_before_side_effects`. A complete packet indexes that journal
+and writes `packet-index.json` last. The journal's deterministic
+`reconciliation_context` binds the protected refs, expected ref state, and
+maximum per-operation attempt counters plus the admitted or constructed
+commit/tree and packet identities. A reserved directory without the index is
+an incomplete attempt with unknown final Git/remote state, not a rejection or
+success receipt, and must be reconciled before retry. This is a
+process-interruption ordering contract, not a portable power-loss durability
+claim for directory entries. Outputs equal to or beneath either Git
+administration directory, a consumed packet, or an indexed-receipt sidecar
+directory reject before any output path is created. This applies to rejection
+packets emitted for malformed commands as well as successful parses, and path
+comparison resolves filesystem aliases before testing containment.
+
+Qualification requires exactly these ordered lane names:
+
+- `editor_package_linux`;
+- `editor_package_windows`;
+- `rust_product`;
+- `source_governance`;
+- `source_survivors`;
+- `trusted_product_journeys`;
+- `untrusted_workspace_contract`;
+- `w7_product`.
+
+Construction and publication accept only `refs/heads/main` as source-main
+authority. Candidate-ref publication binds both source remote URLs to the exact
+source repository, rereads local and remote source/W7 refs and the full indexed
+construction packet before and after mutation, uses an exact expected-state
+lease, requires machine-readable proof that the push actually updated the
+exact target plus every post-push authority bit for `published`, and reconciles
+the remote after every push attempt. A rejected
+remote push, including one whose final remote observation already equals the
+constructed join, attempts to restore only the local candidate ref behind an
+exact-state guard; the controller never rolls a remote ref back. An observed
+join without an actual target-update status remains unattributed and produces
+`publication_state_unknown`, including after an exit-zero up-to-date/no-op
+push.
+An unavailable final remote observation immediately rolls back only the local
+candidate ref behind an exact-state guard, then records every mandatory
+post-push authority reread before returning `publication_state_unknown`;
+remote state remains unknown and is never rolled back.
+
+## Source-promotion admission workflow packet
+
+`cargo xtask source-promotion run-admission-workflow` writes a normalized
+runner-owned disposition with schema
+`ripr.source_promotion_admission_workflow.v1`. The complete directory is
+indexed by `packet-index.json` using packet schema
+`ripr.source_promotion_admission_workflow_packet.v1`; the human projection is
+`workflow-disposition.md`.
+
+Before producer execution, the workflow writes one exact
+`ripr.source_promotion_admission_request.v1` request and captures the SHA-256
+of those bytes. The producer compares every requested identity and locator to
+its CLI inputs before materialization, embeds the request at
+`evidence/requested-identity.json`, and binds its digest into the disposition.
+Downloaded and final verification require the original request bytes and
+pre-producer digest; a packet cannot replace its request and authorize itself.
+
+The disposition status is one of:
+
+- `admitted` — every exact input, source-trusted producer, required command,
+  final reread, packet member, and mode-specific attempt invariant passed; or
+- `rejected` — the packet records a terminal non-green disposition and the
+  available reason/evidence.
+
+The closed `execution_profile` values are `live`, `positive_synthetic`, and
+`j5_negative`. Synthetic packets include a deterministic `fixture_identity`;
+live packets bind every external sidecar to its producer repository, immutable
+commit/ref, regular-file path/mode, and SHA-256. The closed operation modes are
+`admit_only` and `constructor_dry_run`.
+`reviewed_tree_carrier_sha` names the exact source-repository commit that
+materializes `reviewed_tree_sha`; live execution requires its ordered parents
+to equal `source_parent_sha` and `w7_peeled_sha`.
+Synthetic profiles require `reviewed_tree_carrier_sha` to be `not_required`
+and make no live carrier-materialization claim.
+`controller_packets.*.path` names the stable location beneath the uploaded
+packet, and `packet-index.json` recursively binds the controller receipts and
+all materialized locator evidence beneath `evidence/`. Final verification
+rejects missing, extra, corrupt, symlinked, or summary-inconsistent members.
+For admitted packets it also replays the indexed validation, trusted-builder,
+integration, admission, qualification, and construction receipt contracts and
+derives the normalized attempt summary from those receipt bytes. Rebinding
+outer indexes or summary digests cannot make semantically invalid nested
+evidence admissible.
+An admitted constructor final packet requires a valid indexed construction
+receipt. A rejected final packet may report that receipt unavailable while
+still indexing all partial construction bytes; an absent output directory does
+not create placeholder evidence.
+
+`trusted_checker_identity` has the closed form
+`source-owned-xtask@<40-character-workflow-source-SHA>` and must name the same
+commit as `workflow_source_sha`. It binds source ownership while the workflow's
+internally produced trusted-builder evidence binds toolchain, lockfile,
+isolated external build, and executable digest.
+
+The normalized mutation-attempt fields are:
+
+- `constructor_commit_tree_attempts`;
+- `local_ref_attempts`;
+- `remote_push_attempts`;
+- `merge_command_attempts`; and
+- `release_or_publication_attempts`.
+
+`admit_only` requires all five values to be zero. `constructor_dry_run` permits
+at most one constructor commit-tree attempt after terminal admission, in an
+isolated synthetic repository, and requires the other four values to remain
+zero. Neither mode grants ref, publication, merge, qualification, or release
+authority.
+If a rejected constructor invocation produced no parseable construction
+receipt, its constructor, local-ref, remote-push, and merge-command attempt
+counts are `null` (unknown), not zero. Publication reachability remains a
+separately proven zero because the closed harness has no publication command.
+
+After the immutable admission packet is independently enforced,
+`cargo xtask source-promotion finalize-admission-workflow` writes the separate
+final packet for admit-only normalization or the guarded constructor dry-run.
+
+`cargo xtask source-promotion verify-admission-workflow --packet <dir>
+--requested-identity <file> --requested-identity-sha256 <digest>` rereads the
+index, nested receipt semantics, packet bytes, and original request authority
+independently. `cargo xtask source-promotion
+enforce-admission-workflow --packet <dir> --expected-status admitted` fails for
+`rejected`, missing, malformed, unsupported, `not_run`, `unavailable`, non-zero
+producer exit, stale identity, failed reread, or packet/conclusion
+disagreement. The immutable admission packet uploads first, is downloaded to a
+fresh runner-owned path, verified, and enforced before constructor dry-run is
+reachable. The available final normalized packet uploads separately, so a
+terminal-red state still retains all evidence produced before the stop.
 
 ## GitHub PR Status Provider Observations
 

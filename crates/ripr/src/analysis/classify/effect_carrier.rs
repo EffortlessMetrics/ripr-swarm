@@ -973,8 +973,7 @@ impl EffectStateCarrier {
             return false;
         };
         let Some(function) = index.functions().iter().find(|function| {
-            function.body == body
-                && container_self_type(&function.item.container).as_deref() == Some(ty)
+            function.body == body && container_self_type(&function.item.container) == Some(ty)
         }) else {
             return false;
         };

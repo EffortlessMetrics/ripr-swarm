@@ -503,8 +503,9 @@ pub(crate) fn inventory_repair_scoped_seams_report(
             shared_context,
         )?;
     cancellation::checkpoint()?;
+    // A subset of the workspace, so the witness input is a partial index.
     let classified =
-        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(false));
+        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(true));
     cancellation::checkpoint()?;
     Ok(ScopedRepairInventory {
         classified,
@@ -560,6 +561,9 @@ fn inventory_classified_seams_report_collect(
     // Refuse an invalid seam-limit override (#4529) before the cache lookup
     // and the index build, not after the work it was meant to bound.
     let limit_and_source = repo_exposure_seam_limit()?;
+    // A repair start never reads the compact family, so it skips deriving
+    // it even when an explicit seam limit drops the widening ceiling below.
+    let repair_start = repair_ceiling.is_some();
     let repair_ceiling = repair_ceiling.filter(|ceiling| {
         matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
     });
@@ -904,7 +908,7 @@ fn inventory_classified_seams_report_collect(
                 // A repair start never reads the compact family: only the
                 // `repo-exposure-summary-json` renderer does, and it derives
                 // the family on its own miss (#1887).
-                if !stored || repair_ceiling.is_some() {
+                if !stored || repair_start {
                     return Ok(());
                 }
 
