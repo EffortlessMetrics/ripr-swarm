@@ -644,3 +644,33 @@ fn an_arm_under_an_unsettled_cfg_may_take_the_input_first() -> Result<(), String
     }
     Ok(())
 }
+
+/// #16945 review: a seam in an arm's own guard, on the line its body starts
+/// on, still sits in that arm: the guard runs only when the `match` reaches
+/// the arm, so a call that takes another arm does not activate it.
+const GUARDED: &str = "pub fn doubled(v: Option<u32>) -> u32 {\n    match v {\n        \
+None => 0,\n        Some(x) if x > 3 => return x * 2,\n        Some(x) => x,\n    }\n}\n";
+
+#[test]
+fn a_seam_in_an_arms_guard_keeps_that_arm() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(doubled(None), 0);");
+    let (_, _, class) = return_evidence(GUARDED, &tests, "x * 2")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+/// #16945 review: an arm a `#[cfg(..)]` no build satisfies never runs, so the
+/// shared line reading cannot select it either, even when its attribute and
+/// pattern share a line.
+const PRICES_STRIPPED_ARM: &str = "pub enum Size {\n    Small,\n    Medium,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        \
+#[cfg(any())] Size::Small => return 300,\n        \
+Size::Small => return 350,\n        Size::Medium => 450,\n    }\n}\n";
+
+#[test]
+fn a_stripped_arm_is_never_selected() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Small), 350);");
+    let (_, _, class) = return_evidence(PRICES_STRIPPED_ARM, &tests, "return 300")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}

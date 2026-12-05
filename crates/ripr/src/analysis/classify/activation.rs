@@ -4761,6 +4761,9 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
     super::arm_selection::enclosing_arms(owner, line, column)
         .into_iter()
         .all(|arm| {
+            if arm.stripped {
+                return false;
+            }
             // The shared reading reads the head line's first pattern, so an
             // arm after another on its line (`true => 1, false => 2,`) takes
             // only the emptiness reading below (#16945).

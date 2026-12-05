@@ -25,6 +25,9 @@ pub(in crate::analysis) struct EnclosingArm {
     /// line holding several arms (`true => 1, false => 2,`) is the first
     /// arm's pattern, so only that arm may take its reading (#16945).
     pub(in crate::analysis) first_on_head_line: bool,
+    /// Whether a `#[cfg(..)]` no build satisfies strips the arm: it never
+    /// runs, so no input selects it (#16945).
+    pub(in crate::analysis) stripped: bool,
     /// The arm's reading as a tuple of emptiness probes, when its match
     /// scrutinee is one.
     pub(in crate::analysis) emptiness: Option<EmptinessTupleArm>,
@@ -351,20 +354,24 @@ pub(in crate::analysis) fn enclosing_arms(
         if line < first || line > last {
             continue;
         }
+        let head = arm.syntax().text_range().start();
         if let Some(column) = column {
             // The arm's body ends before the seam starts on the shared line,
-            // or starts after it: the seam belongs to another arm.
+            // or the whole arm (its pattern and guard included) starts after
+            // it: the seam belongs to another arm. A seam in the arm's own
+            // pattern or guard keeps the arm, since it runs only when the
+            // `match` reaches that arm.
             if line == last && column_at(range.end()).is_some_and(|end| column >= end) {
                 continue;
             }
-            if line == first && column_at(range.start()).is_some_and(|start| column < start) {
+            if line == line_at(head) && column_at(head).is_some_and(|start| column < start) {
                 continue;
             }
         }
-        let head = arm.syntax().text_range().start();
         arms.push(EnclosingArm {
             head_line: line_at(head),
             first_on_head_line: first_on_line(head),
+            stripped: arm_configuration(&arm) == ArmConfiguration::Stripped,
             emptiness: emptiness_tuple_arm(owner, &arm),
         });
     }
