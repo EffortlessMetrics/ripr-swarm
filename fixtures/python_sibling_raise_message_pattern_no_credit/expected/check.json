@@ -163,6 +163,7 @@
       "observed_sink": "self.assertRaisesRegex(\n            ValueError, \"got 0, 1, and more\", lambda: one(iter(range(5)))\n        )",
       "oracle_alignment": "direct",
       "alignment_reason": "no_family_relevant_assertion",
+      "superseded_alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
     }
   ],

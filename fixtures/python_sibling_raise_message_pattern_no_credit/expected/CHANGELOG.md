@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_sibling_raise_message_pattern_no_credit (3)
+
+Reason:
+RIPR-SPEC-0238: #12539 adds superseded_alignment_reason to check.json findings; formatting-only, class unchanged
+
+Command:
+`cargo xtask goldens bless python_sibling_raise_message_pattern_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
