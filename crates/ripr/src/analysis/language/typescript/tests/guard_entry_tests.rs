@@ -943,3 +943,175 @@ fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn test_with_prelude(prelude: &str, calls: &[(&str, &str)]) -> String {
+    test_with(calls).replacen("test(\"price\"", &format!("{prelude}test(\"price\""), 1)
+}
+
+#[test]
+fn literal_test_file_constants_do_not_block_an_unentered_guard() -> Result<(), String> {
+    // #15261 follow-up: a file-level literal constant cannot change what a
+    // test passes the owner, so a skipping call still withdraws `exposed`.
+    for (label, test) in [
+        (
+            "const-empty-object",
+            test_with_prelude("const extra: any = {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-empty-array",
+            test_with_prelude("const seen: number[] = [];\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-primitive-read-in-body",
+            test_with_prelude("const EXPECTED = 20;\n", &[("price(2)", "EXPECTED")]),
+        ),
+        (
+            "const-primitives",
+            test_with_prelude(
+                "const LABEL = 'unused';\nconst RATE: number = -1.5;\nconst BIG = 10n;\nconst NONE = null;\nconst ON = true;\n",
+                &[("price(3, 'FULL')", "30")],
+            ),
+        ),
+    ] {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("`coupon === 'HALF'`")
+                    && line.contains("no related test call enters")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let options = options_else_arm(
+        "const-options-skip",
+        &test_with_prelude("const extra: any = {};\n", &[("price(2)", "\"ordered2\"")]),
+    )?;
+    assert_eq!(
+        options.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        options.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), String> {
+    let cases: Vec<(&str, String)> = vec![
+        // Entering calls keep the credit beside an inert constant.
+        (
+            "const-enter",
+            test_with_prelude("const extra: any = {};\n", &[("price(3, 'HALF')", "10")]),
+        ),
+        (
+            "const-mixed",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("price(2)", "20"), ("price(3, 'HALF')", "10")],
+            ),
+        ),
+        // A constant argument is not read as its literal, either way.
+        (
+            "const-arg-enters",
+            test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
+        ),
+        (
+            "const-arg-other",
+            test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]),
+        ),
+        // Shadowing a name the reader treats as a known literal.
+        (
+            "const-undefined-shadow",
+            test_with_prelude(
+                "const undefined = 'HALF';\n",
+                &[("price(3, undefined)", "10")],
+            ),
+        ),
+        (
+            "const-nan-shadow",
+            test_with_prelude("const NaN = 'HALF';\n", &[("price(3, NaN)", "10")]),
+        ),
+        // A mutable constant the file names again may reach the owner.
+        (
+            "const-object-mutated",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("(extra.c = 'HALF')", "'HALF'"), ("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-object-with-entry",
+            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
+        ),
+        // Initializers or statements that can run code, or are not read.
+        (
+            "const-template",
+            test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-call",
+            test_with_prelude("const C = String(1);\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-arrow",
+            test_with_prelude(
+                "const go = () => price(3, 'HALF');\n",
+                &[("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-function-type",
+            test_with_prelude("const f: () => void = () => {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-two-declarators",
+            test_with_prelude("const a = 1, b = 2;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "let-literal",
+            test_with_prelude("let K = 1;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-no-semicolon",
+            test_with_prelude("const K = 1\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-trailing-comment",
+            test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hidden-statement",
+            test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hex",
+            test_with_prelude("const K = 0x10;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-string-names-owner",
+            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

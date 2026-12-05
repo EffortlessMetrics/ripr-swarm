@@ -3607,6 +3607,20 @@ keys); do not take the next number.
   `a_renamed_registration_root_withdraws_exposed_like_its_test_spelling` and
   `a_renamed_registration_root_keeps_exposed_when_entered_or_unread` are the
   production-path positive and negative.
+- #15261 follow-up: the #8569 reader also tolerates a test-file `const`
+  outside every test body when its one-line initializer is a numeric literal,
+  a quoted string without escapes, `true`, `false`, `null`, `{}` or `[]`
+  (an optional plain type annotation allowed). A primitive constant cannot
+  change what a test passes the owner; an empty `{}`/`[]` constant counts only
+  when its declaration is the one place the file names it. A constant passed
+  as an argument stays an unread input. `let`, several declarators, a template
+  or call initializer, a missing `;`, trailing code or a comment, and a name
+  shadowing `undefined`, `NaN`, `Infinity` or a runner call keep the existing
+  verdict. `literal_test_file_constants_do_not_block_an_unentered_guard` and
+  `test_file_constants_keep_exposed_when_entered_or_unread` are the
+  production-path positive and negative, and the honesty-corpus fixture
+  `typescript_guard_skipped_beside_test_constants` refuses promotion
+  independently.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when
   some strong related assertion expects the arm's old or new literal (either
