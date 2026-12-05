@@ -61,6 +61,7 @@ fn associated_glob_memo_reuses_full_decisions_without_changing_refusals() -> Res
     let facts = index.files().get(&test.file).ok_or("test source missing")?;
     let source = facts.source.as_ref();
     let binding = FreeOwnerBinding {
+        doctest: false,
         name: &owner.name,
         owner_file: &owner.file,
         owner_start_line: owner.start_line,

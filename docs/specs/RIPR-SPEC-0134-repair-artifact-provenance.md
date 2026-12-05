@@ -572,3 +572,87 @@ cannot synthesize an attestation verification or waiver. A failed capture or
 changed execution attempt invalidates only its own prior receipt, preserving
 sibling evidence. The actual writer still needs live durable execution and
 per-write custody; read-only capture is independently useful but grants none.
+
+### Workflow input bootstrap
+
+The #1646 controller's read-only bootstrap obtains the four prepared input
+documents before live admission. A single closed, canonical data-locator block
+in the complete event-bound owner comment identifies the exact Actions
+repository ID/name, run/head, artifact ID and archive digest. The existing
+authorization packet and event-envelope schemas remain unchanged. The locator
+cannot select a channel, credential, environment or operation and grants no
+authorization or execution capability.
+
+The runner and actual in-progress Actions attempt, checkout, remote and delivered
+tag/continuation envelope are independently observed. The exact unedited comment
+body must match the event's digest before and after capture. An annotated-tag
+push requires unforced creation and equal local, remote and delivered tag
+identity. Runtime and source observations are repeated before outputs are
+written. Display names, latest-run selection and caller-supplied event facts
+cannot choose the data origin.
+
+The existing retained-origin owner captures one complete archive containing only
+`bindings.json`, `ship.json`, `catalog.json` and `request.json`. Each is a nonempty
+UTF-8 JSON object with no duplicate fields, bounded to 1 MiB; complete member
+bytes are bounded to 4 MiB and the archive to 8 MiB. All existing ZIP identity,
+inventory and regular-member checks apply. These are byte bounds, not a claim
+about peak memory or runtime. Original input bytes are written without execution
+and the receipt is written last. After successful argument parsing, the command
+invalidates its own prior receipt before observation while retaining sibling
+reports. Argument-parsing failures leave the previous receipt untouched.
+
+The receipt describes data capture only. Authorization and qualification remain
+unevaluated, artifact creation-attempt origin is unestablished, and execution
+start, external mutation and publication-credential requests remain false.
+The reachable live verifier and execution controller must construct their own
+current process-local capabilities from the captured documents; neither this
+receipt nor an eligibility-job output can replace that admission. Preparation
+and invocation are documented in
+[RELEASE_WORKFLOW_INPUTS.md](../RELEASE_WORKFLOW_INPUTS.md).
+
+### Fixed publication route admission
+
+The read-only `verify-publication-route` command uses the actual workflow,
+authenticated ship-input and complete retained-origin owners before emitting
+scheduling data. The closed route policy admits public RC GitHub prereleases,
+stable GitHub releases and stable crates.io transactions only. Each requires
+its exact publication channel set, durable consumption and environment
+permissions, one statically named environment and one credential identifier.
+Unsupported profiles, cross-channel names, extra credentials/environments and
+superseding packets without verified predecessor history refuse. GitHub routes
+additionally bind the exact UTF-8 release body and complete public-subject set
+to the authenticated request and the already captured bytes. Retained controls
+cannot become uploads. The [payload-custody contract](../reference/release-github-payload.md)
+retains exact names, sizes, digests, resource bounds and request identity.
+
+The authenticated route receipt also emits a data-only concurrency key over the
+exact repository, version, ref, candidate, profile and transaction identity.
+Different runs or grants for that identity share a key; RC/stable and distinct
+release identities remain separate. Selected writer jobs use that verified key
+with cancellation disabled. Source mapping is not native scheduler evidence.
+
+The route metadata names no secret value and is not a lease or write capability.
+Its receipt preserves the complete captured-input diagnostic and explicitly
+leaves write authority, execution start, external mutation and publication
+credential requests false. After successful argument parsing, the command
+invalidates only its own prior receipt before observation; parsing failures
+leave that receipt untouched. The workflow may schedule the corresponding fixed
+environment job from fresh admission output; execution must independently reconstruct current live
+capabilities and check the same route before durable start and credential use.
+No installed environment, account permission, native execution or publication
+is inferred from this source policy. Exact mappings and invocation are in
+[RELEASE_PUBLICATION_ROUTES.md](../RELEASE_PUBLICATION_ROUTES.md).
+
+### Execution-start recording
+
+The selected environment job may record the canonical execution start on the
+authorized issue after current workflow, retained-input, channel-route and
+authenticated control-account checks. The observer must independently find
+exactly one complete, unedited start for the same authorization, envelope,
+tag and run. Any successful POST response must identify that same comment.
+An uncertain response permits only reconciliation against the exact attempted
+bytes. A subsequent attempt may resume its retained start without posting.
+
+The checkpoint supplies no publishing capability. Workflow exclusion,
+per-operation intents, terminal records, native execution and independent
+artifact readback have their own evidence requirements.

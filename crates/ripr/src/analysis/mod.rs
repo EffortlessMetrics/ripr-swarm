@@ -42,6 +42,9 @@ pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
 // consumers outside `analysis` ask it instead of matching attribute text.
 pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
+// #16977: the MCP empty-scope hint names a deletion-only diff through the
+// same wording owner as the stderr disclosure.
+pub(crate) use diff_intake_disclosure::deletion_only_scope_sentence;
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;
@@ -92,14 +95,12 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
-pub(crate) use diff::parse_unified_diff_bounded_with_metadata_core;
+pub(crate) use diff::{
+    parse_unified_diff_bounded_with_metadata_core, parse_unified_diff_with_metadata,
+};
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
-/// Test-only construction handle for the deadline-refusal input-facts
-/// publisher (RIPR-SPEC-0241 #10796); production publishers run inside the
-/// analysis tree and name the type through inference.
-#[cfg(test)]
 pub(crate) use diff::LoadedDiff;
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -107,6 +108,7 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use diff::not_a_work_tree_message;
@@ -195,7 +197,7 @@ pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotInventoryDefault,
-    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput,
+    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING,
     REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
     SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
     announce_seam_facts_cache_misses, apply_pilot_seam_budget,
@@ -209,11 +211,11 @@ pub(crate) use seam_inventory::{
     inventory_diff_scoped_seam_at_with_config, inventory_diff_scoped_streamed_seams_at_with_config,
     inventory_diff_scoped_streamed_seams_with_optional_prepared,
     inventory_file_guidance_at_with_config, inventory_pilot_seams_report_at_with_config,
-    inventory_repair_seams_report, inventory_seams_at_with_config, inventory_stub_choices,
-    locate_seam_file_at_with_config, prepare_diff_scoped_classified_workspace,
-    probe_family_for_seam_kind, repo_exposure_seam_limit, scoped_file_seams,
-    seam_kind_for_probe_family, workspace_cache_key_and_production_files_at_with_config,
-    workspace_cache_key_at_with_config,
+    inventory_repair_scoped_seams_report, inventory_repair_seams_report,
+    inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
+    prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
+    repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
+    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -227,6 +229,8 @@ pub(crate) use syntax::fn_signature::{
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::parse_clean_source_file;
+#[cfg(test)]
+pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
 pub(crate) use executable_tests::{
     executable_test_function_bodies, executable_test_function_names,

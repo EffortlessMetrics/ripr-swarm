@@ -2,6 +2,8 @@ use super::*;
 
 mod sink_identity_tests;
 
+mod self_computed_cap;
+
 /// RIPR-SPEC-0228 rule 2: the field collection is read after the owner
 /// call on the same, unrebound binding; comments and strings never call.
 #[test]
@@ -2513,6 +2515,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
             None,
             None,
             &|_| false,
+            &|_, _| false,
         )
         .owner_pin_credited
     };

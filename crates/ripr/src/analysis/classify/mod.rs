@@ -5,6 +5,7 @@ mod arm_selection;
 mod binding_return_flow;
 mod boundary_pairing;
 pub(in crate::analysis) mod builder_override;
+pub(in crate::analysis) mod byte_peek;
 mod call_identity;
 mod caller_loop_selector;
 mod changed_span;
@@ -47,7 +48,9 @@ mod unowned_literal;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
-pub(in crate::analysis) use literal_assertion::asserts_only_dropped_literals;
+pub(in crate::analysis) use literal_assertion::{
+    asserts_only_dropped_literals, compares_fresh_field_projection,
+};
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;
@@ -108,8 +111,8 @@ pub(in crate::analysis) use activation::{
     owner_receiver_borrow, owner_writes_field_more_than_once, owner_writes_field_only_at_probe,
     predicate_line_bool_guards, pushed_collection_compared_whole,
     pushed_collection_compared_whole_with_getter, pushed_literal_path, repo_seam_arm_selected,
-    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
-    unresolved_guard_error_edge,
+    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    signature_parameters, test_binds_owner_type, unresolved_guard_error_edge,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -244,7 +247,8 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    bool_field_assertion, owner_record_read_masked_anywhere, use_may_rebind_owner,
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
+    owner_record_read_masked_anywhere, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,

@@ -287,10 +287,16 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             "tests/fixtures/verification/ripr/agent-packet.valid.json",
             "fixtures/boundary_gap/expected/editor-agent-loop/agent-packet.json",
         ],
-        excluded: &[(
-            "tests/fixtures/verification/ripr/agent-seam-packets.valid.json",
-            "a `ripr check --format agent-seam-packets-json` document, owned by agent-seam-packets.schema.json",
-        )],
+        excluded: &[
+            (
+                "tests/fixtures/verification/ripr/agent-seam-packets.valid.json",
+                "a `ripr check --format agent-seam-packets-json` document, owned by agent-seam-packets.schema.json",
+            ),
+            (
+                "tests/fixtures/verification/ripr/repair-start.valid.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
+            ),
+        ],
     },
     Binding {
         schema_path: "schemas/ripr/agent-seam-packets.schema.json",
@@ -308,10 +314,23 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
                 "a `ripr agent packet --seam-id` document, owned by agent-packet.schema.json",
             ),
             (
+                "tests/fixtures/verification/ripr/repair-start.valid.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
+            ),
+            (
                 "fixtures/boundary_gap/expected/editor-agent-loop/agent-packet.json",
                 "a `ripr agent packet --seam-id` document, owned by agent-packet.schema.json",
             ),
         ],
+    },
+    Binding {
+        schema_path: "schemas/ripr/agent-packet.schema.json",
+        pointer: Some("/$defs/repair_start"),
+        corpus: Corpus::Authority(
+            "narrower authority: repair_start_stdout_conforms_for_both_start_routes and saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block in crates/ripr/tests/repair_start_json_schema.rs validate the real CLI bytes of `ripr repair --json`, `ripr agent repair --phase before --json` and both saved agent-packet.json files and assert the run reached the prepared next block and the repair_attempt block, the start definitions live inside agent-packet.schema.json and reference its packet definitions, and published_start_schema_rejects_documents_it_forbids is the negative experiment; the document names the host's root, so the committed fixture is a portable capture kept as an edge fixture",
+        ),
+        edge_fixtures: &["tests/fixtures/verification/ripr/repair-start.valid.json"],
+        excluded: &[],
     },
     Binding {
         schema_path: "schemas/ripr/agent-gap-packet.schema.json",
@@ -492,9 +511,12 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/doctor.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
-            "`ripr doctor --json` writes its report to stdout per run; no committed document holds those bytes",
+            "`ripr doctor --json` writes host-specific stdout; the retained empty-root capture is an edge fixture",
         ),
-        edge_fixtures: &["tests/fixtures/verification/ripr/doctor.valid.json"],
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/doctor.valid.json",
+            "tests/fixtures/verification/ripr/doctor-empty-root.valid.json",
+        ],
         excluded: &[],
     },
     Binding {

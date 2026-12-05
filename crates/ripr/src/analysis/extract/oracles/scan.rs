@@ -86,7 +86,7 @@ pub(crate) fn extract_assertions_in(
         // observes the `Err` side. Join rustfmt-wrapped tails through the
         // first depth-0 `;` so the existing statement-start and receiver
         // gates see the whole statement (#7955).
-        let mut fact_offset = offset;
+        let mut origin = StatementOrigin::new(offset);
         if row_tables.starts_statement(offset)
             && row_tables.window_mentions_err_unwrap(offset)
             && let Some((err_facts, extra_lines, leftover)) =
@@ -98,11 +98,11 @@ pub(crate) fn extract_assertions_in(
             }
             match leftover {
                 Some(rest)
-                    if may_start_assertion(&rest)
-                        || starts_discarded_matcher_computation(&rest) =>
+                    if may_start_assertion(&rest.text)
+                        || starts_discarded_matcher_computation(&rest.text) =>
                 {
-                    trimmed = rest;
-                    fact_offset = offset + extra_lines;
+                    trimmed = rest.text;
+                    origin = rest.origin;
                 }
                 _ => continue,
             }
@@ -120,9 +120,9 @@ pub(crate) fn extract_assertions_in(
             // comparison whose receiver is not live code or sits in a closure.
             let mut expect_comparison = false;
             if has_expect_receiver_macro(&without_whitespace(&trimmed)) {
-                trimmed = row_tables.without_dead_prefix(body, &trimmed, fact_offset);
+                trimmed = row_tables.without_dead_prefix(body, &trimmed, &origin);
                 if crate::analysis::syntax::ra::is_expect_test_comparison_line(&trimmed) {
-                    if !row_tables.admits_expect_receiver(body, &trimmed, fact_offset) {
+                    if !row_tables.admits_expect_receiver(body, &trimmed, &origin) {
                         continue;
                     }
                     expect_comparison = true;
@@ -159,11 +159,11 @@ pub(crate) fn extract_assertions_in(
             let classification = without_unfilled_expected(
                 classification,
                 &trimmed,
-                &scope.on_line(body, fact_offset + preceding_lines, &trimmed),
+                &scope.on_line(body, origin.first_row + preceding_lines, &trimmed),
             );
             let observed_tokens = extract_identifier_tokens(&trimmed);
             out.push(OracleFact {
-                line: start_line + fact_offset + preceding_lines,
+                line: start_line + origin.first_row + preceding_lines,
                 text: trimmed,
                 kind: classification.kind,
                 strength: classification.strength,
@@ -2392,7 +2392,7 @@ fn collect_multiline_assertion<'a, I>(statement: &mut String, lines: &mut std::i
 where
     I: Iterator<Item = (usize, &'a str)>,
 {
-    while delimiter_depth(statement) > 0 {
+    while masked_group_depth(&mask_comments_and_strings(statement)) > 0 {
         let Some((_, next_line)) = lines.peek() else {
             return;
         };
@@ -2411,7 +2411,7 @@ where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
     let compact = without_whitespace(statement);
-    if !has_expect_receiver_macro(&compact) || has_expect_comparison_method(&compact) {
+    if !has_expect_receiver_macro(&compact) || has_expect_comparison_method(statement) {
         return;
     }
     let mut candidate = statement.clone();
@@ -2470,60 +2470,6 @@ where
     *statement = candidate;
     *lines = lookahead;
     true
-}
-
-fn delimiter_depth(text: &str) -> i32 {
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some('/') = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' => match chars.peek().copied() {
-                Some('/') => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some('*') => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth
 }
 
 /// Scan a test body for `let <var> = <expr>.unwrap_err()` and
@@ -3006,6 +2952,57 @@ fn extract_unwrap_err_binding(line: &str) -> Option<String> {
 /// later observer.
 const UNWRAP_ERR_JOIN_LIMIT: usize = 16;
 
+/// The last row of a joined error-observer scan can contain several
+/// surviving statements separated by discarded ones. Map each copied part
+/// back to its own original endpoint, even when another part follows it.
+#[derive(Default)]
+struct ProjectedRow {
+    text: String,
+    parts: Vec<(std::ops::Range<usize>, usize)>,
+}
+
+impl ProjectedRow {
+    fn push(&mut self, statement: &str, bytes_after: usize) {
+        if !self.parts.is_empty() {
+            self.text.push(' ');
+        }
+        let start = self.text.len();
+        let last_line = statement.rsplit('\n').next().unwrap_or(statement);
+        self.text.push_str(last_line);
+        self.parts.push((start..self.text.len(), bytes_after));
+    }
+
+    fn source_column(&self, source: &str, text: &str, column: usize) -> Option<usize> {
+        let projected = self.text.strip_suffix(text)?.len() + column;
+        let (part, bytes_after) = self
+            .parts
+            .iter()
+            .find(|(part, _)| part.contains(&projected))?;
+        let end = source.len().checked_sub(*bytes_after)?;
+        let prefix = source.get(..end)?.strip_suffix(&self.text[part.clone()])?;
+        Some(prefix.len() + (projected - part.start))
+    }
+}
+
+struct StatementOrigin {
+    first_row: usize,
+    projected_row: Option<(usize, ProjectedRow)>,
+}
+
+impl StatementOrigin {
+    fn new(first_row: usize) -> Self {
+        Self {
+            first_row,
+            projected_row: None,
+        }
+    }
+}
+
+struct RemainingStatement {
+    text: String,
+    origin: StatementOrigin,
+}
+
 /// Uncompared `unwrap_err` / `expect_err` statements that begin on body
 /// line `offset`, including rustfmt-wrapped tails and same-row siblings.
 /// Extra lines are continuations of those statements, not later rows.
@@ -3017,13 +3014,13 @@ fn uncompared_unwrap_err_facts_opening_on_line(
     body: &str,
     offset: usize,
     start_line: usize,
-) -> Option<(Vec<OracleFact>, usize, Option<String>)> {
+) -> Option<(Vec<OracleFact>, usize, Option<RemainingStatement>)> {
     let (first, extra_lines, first_suffix) = take_semicolon_terminated_statement(body, offset)?;
     let suffix_line = offset.saturating_add(extra_lines);
-    let mut statements = vec![(first, offset)];
+    let mut statements = vec![(first, offset, first_suffix.len())];
     let mut suffix = first_suffix;
     while let Some((next, rest)) = first_statement_in_text(&suffix) {
-        statements.push((next, suffix_line));
+        statements.push((next, suffix_line, rest.len()));
         suffix = rest;
     }
     let later = body
@@ -3033,11 +3030,12 @@ fn uncompared_unwrap_err_facts_opening_on_line(
         .join("\n");
     let mut facts = Vec::new();
     let mut leftover_parts = Vec::new();
-    for (index, (statement, line)) in statements.iter().enumerate() {
+    let mut first_row = suffix_line;
+    for (index, (statement, line, bytes_after)) in statements.iter().enumerate() {
         let rest = {
             let following = statements[(index + 1)..]
                 .iter()
-                .map(|(text, _)| text.as_str())
+                .map(|(text, _, _)| text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut parts = Vec::new();
@@ -3063,21 +3061,37 @@ fn uncompared_unwrap_err_facts_opening_on_line(
                 ok_value_observed: None,
             });
         } else {
-            leftover_parts.push(statement.trim().to_string());
+            if leftover_parts.is_empty() {
+                first_row = *line;
+            }
+            leftover_parts.push((statement.trim(), *bytes_after));
         }
     }
     let trailing = suffix.trim();
     if !trailing.is_empty() {
-        leftover_parts.push(trailing.to_string());
+        leftover_parts.push((trailing, 0));
     }
     if facts.is_empty() {
         None
     } else {
-        let leftover = if leftover_parts.is_empty() {
-            None
-        } else {
-            Some(leftover_parts.join(" "))
-        };
+        let leftover = (!leftover_parts.is_empty()).then(|| {
+            let mut row = ProjectedRow::default();
+            let mut text = String::new();
+            for (part, bytes_after) in leftover_parts {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(part);
+                row.push(part, bytes_after);
+            }
+            RemainingStatement {
+                text,
+                origin: StatementOrigin {
+                    first_row,
+                    projected_row: Some((suffix_line, row)),
+                },
+            }
+        });
         Some((facts, extra_lines, leftover))
     }
 }
@@ -3301,16 +3315,30 @@ impl RowTables {
     }
 
     /// The body byte where column `column` of the trimmed statement row `text`
-    /// sits, when `text` is the trailing part of body row `row`.
-    fn body_byte(&self, body: &str, row: usize, text: &str, column: usize) -> Option<usize> {
+    /// sits, when `text` ends at its recorded source boundary.
+    fn body_byte(
+        &self,
+        body: &str,
+        origin: &StatementOrigin,
+        relative_row: usize,
+        text: &str,
+        column: usize,
+    ) -> Option<usize> {
+        let row = origin.first_row + relative_row;
         let start = *self.row_starts.get(row)?;
         let end = body[start..].find('\n').map_or(body.len(), |at| start + at);
         let row_text = body[start..end].trim_end();
         let text = text.trim_end();
-        if !row_text.ends_with(text) || column >= text.len() {
+        if column >= text.len() {
             return None;
         }
-        Some(start + row_text.len() - text.len() + column)
+        let source_column = match &origin.projected_row {
+            Some((last_row, projection)) if row == *last_row => {
+                projection.source_column(row_text, text, column)?
+            }
+            _ => row_text.strip_suffix(text)?.len() + column,
+        };
+        Some(start + source_column)
     }
 
     /// Whether body byte `at` is code: the whole-body mask kept it.
@@ -3324,9 +3352,9 @@ impl RowTables {
     /// of that first row that a block comment or string opened on an earlier
     /// row still covers: `*/ expect![..].assert_eq(..)` reads from `expect`, and
     /// a comparison before `// */ code` drops out (#7878).
-    fn without_dead_prefix(&self, body: &str, statement: &str, first_row: usize) -> String {
+    fn without_dead_prefix(&self, body: &str, statement: &str, origin: &StatementOrigin) -> String {
         let (head, tail) = statement.split_once('\n').unwrap_or((statement, ""));
-        let Some(start) = self.body_byte(body, first_row, head, 0) else {
+        let Some(start) = self.body_byte(body, origin, 0, head, 0) else {
             return statement.to_string();
         };
         if head.is_empty() || self.is_live_byte(body, start) {
@@ -3349,7 +3377,12 @@ impl RowTables {
     /// body row `first_row`) has a receiver that is live code outside any
     /// closure, including a closure body opened on an earlier row (#7878).
     /// A receiver that cannot be placed in the body is refused.
-    fn admits_expect_receiver(&self, body: &str, statement: &str, first_row: usize) -> bool {
+    fn admits_expect_receiver(
+        &self,
+        body: &str,
+        statement: &str,
+        origin: &StatementOrigin,
+    ) -> bool {
         crate::analysis::syntax::ra::expect_test_comparison_receiver_offsets(statement)
             .into_iter()
             .any(|offset| {
@@ -3360,7 +3393,8 @@ impl RowTables {
                     .map_or(statement.len(), |at| row_start + at);
                 let Some(at) = self.body_byte(
                     body,
-                    first_row + row,
+                    origin,
+                    row,
                     &statement[row_start..row_end],
                     offset - row_start,
                 ) else {
@@ -3808,7 +3842,8 @@ fn has_expect_receiver_macro(compact: &str) -> bool {
     compact.contains("expect![") || compact.contains("expect_file![")
 }
 
-fn has_expect_comparison_method(compact: &str) -> bool {
+fn has_expect_comparison_method(statement: &str) -> bool {
+    let compact = without_whitespace(&mask_comments_and_strings(statement));
     EXPECT_COMPARISON_METHODS
         .iter()
         .any(|method| compact.contains(method))
@@ -3819,7 +3854,7 @@ fn may_start_assertion(line: &str) -> bool {
     // classifier checks the complete joined statement and its receiver.
     let compact = without_whitespace(line);
     let expect_comparison_start =
-        has_expect_receiver_macro(&compact) && has_expect_comparison_method(&compact);
+        has_expect_receiver_macro(&compact) && has_expect_comparison_method(line);
     expect_comparison_start || is_assertion_line(line)
 }
 

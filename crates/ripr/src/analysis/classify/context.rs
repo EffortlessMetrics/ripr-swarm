@@ -106,6 +106,7 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
     /// the owner without the tail line being the owner's only change
@@ -157,6 +158,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            byte_peek_change: None,
             bare_name_tail_unpaired: false,
         }
     }

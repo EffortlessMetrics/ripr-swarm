@@ -261,9 +261,7 @@ pub(super) fn ps_confirms_child_stopped(ps: &Path, pid: u32) -> bool {
         ps,
         &args,
         Path::new("/"),
-        // procps can warn on stderr solely because the runner's terminal
-        // geometry is invalid, even for an absent pid. Fix only this probe's
-        // display environment so genuine diagnostics still fail closed.
+        // A one-line terminal makes procps warn on stderr even for an absent PID.
         &[
             ("PATH", exec::CHILD_PATH),
             ("COLUMNS", "80"),

@@ -17,7 +17,7 @@ fn compact_windows_round_trip_payload_fallback_and_exact_requests() -> Result<()
     assert!(status.label.starts_with("sharded_ok"));
     assert_eq!(requests, [2, 2, 1]);
     let CacheLoad::Hit((actual, limit, actual_fallback)) =
-        cache.load_classified_seams_with_fallback(&key)
+        cache.load_classified_seams_with_fallback(&key)?
     else {
         return Err("windowed compact cache should be warm".into());
     };
@@ -193,7 +193,7 @@ fn compact_windows_empty_result_uses_no_producer_or_shards() -> Result<(), Strin
     assert_eq!(status.label, "ok");
     assert!(listed_generation_dirs(&cache, &key)?.is_empty());
     assert!(
-        matches!(cache.load_classified_seams_with_fallback(&key), CacheLoad::Hit((seams, None, paths)) if seams.is_empty() && paths == fallback)
+        matches!(cache.load_classified_seams_with_fallback(&key)?, CacheLoad::Hit((seams, None, paths)) if seams.is_empty() && paths == fallback)
     );
     let error = publish_compact_windows(&cache, &key, 0, &[], 0, 1_000_000, |_| {
         calls.set(calls.get() + 1);

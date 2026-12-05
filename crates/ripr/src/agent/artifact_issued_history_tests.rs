@@ -1,17 +1,34 @@
 //! Stored terminal evidence keeps structural validity without live currentness.
 use super::*;
 
-fn history_root() -> Result<PathBuf, String> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ripr-issued-history-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
-    root.canonicalize().map_err(|error| error.to_string())
+fn history_root() -> Result<(tempfile::TempDir, PathBuf), String> {
+    let guard = tempfile::Builder::new()
+        .prefix("ripr-issued-history-")
+        .tempdir()
+        .map_err(|error| format!("create issued-history fixture: {error}"))?;
+    let root = guard
+        .path()
+        .canonicalize()
+        .map_err(|error| format!("canonicalize {}: {error}", guard.path().display()))?;
+    Ok((guard, root))
+}
+
+#[test]
+fn issued_history_roots_are_exclusively_owned_until_close() -> Result<(), String> {
+    let (first_guard, first) = history_root()?;
+    let (second_guard, second) = history_root()?;
+    assert_ne!(first, second);
+    let sentinel = second.join("owned-by-second");
+    std::fs::write(&sentinel, b"second").map_err(|error| error.to_string())?;
+    first_guard.close().map_err(|error| error.to_string())?;
+    assert!(!first.exists());
+    assert_eq!(
+        std::fs::read(&sentinel).map_err(|error| error.to_string())?,
+        b"second"
+    );
+    second_guard.close().map_err(|error| error.to_string())?;
+    assert!(!second.exists());
+    Ok(())
 }
 
 fn history_document(root: &Path, producer: &str) -> Value {
@@ -47,7 +64,7 @@ fn seal_history(document: &Value) -> Result<String, String> {
 
 #[test]
 fn issued_history_accepts_recorded_producer_without_live_git() -> Result<(), String> {
-    let root = history_root()?;
+    let (guard, root) = history_root()?;
     let result = (|| -> Result<(), String> {
         assert!(!root.join(".git").exists());
         for producer in [env!("CARGO_PKG_VERSION"), "0.0.0-recorded-history"] {
@@ -75,13 +92,15 @@ fn issued_history_accepts_recorded_producer_without_live_git() -> Result<(), Str
         }
         Ok(())
     })();
-    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    guard
+        .close()
+        .map_err(|error| format!("close {}: {error}", root.display()))?;
     result
 }
 
 #[test]
 fn issued_history_and_live_findings_refuse_pre_run_owned_v4_identity() -> Result<(), String> {
-    let root = history_root()?;
+    let (guard, root) = history_root()?;
     let producer = env!("CARGO_PKG_VERSION");
     let result = (|| -> Result<(), String> {
         let mut legacy = history_document(&root, producer);
@@ -111,14 +130,16 @@ fn issued_history_and_live_findings_refuse_pre_run_owned_v4_identity() -> Result
         }
         Ok(())
     })();
-    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    guard
+        .close()
+        .map_err(|error| format!("close {}: {error}", root.display()))?;
     result
 }
 
 #[test]
 fn issued_history_preserves_structure_completeness_root_and_commitment_refusals()
 -> Result<(), String> {
-    let root = history_root()?;
+    let (guard, root) = history_root()?;
     let producer = "0.0.0-recorded-history";
     let result = (|| -> Result<(), String> {
         let valid = history_document(&root, producer);
@@ -178,6 +199,8 @@ fn issued_history_preserves_structure_completeness_root_and_commitment_refusals(
         );
         Ok(())
     })();
-    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    guard
+        .close()
+        .map_err(|error| format!("close {}: {error}", root.display()))?;
     result
 }

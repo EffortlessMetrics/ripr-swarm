@@ -425,6 +425,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    context.byte_peek_change = changed_file.and_then(|changed| {
+        super::classify::byte_peek::byte_peek_change(
+            &context,
+            changed,
+            candidate_index.module_declarations(),
+            candidate_index.owner_pin_syntax(),
+        )
+    });
     context.bare_name_tail_unpaired = bare_name_tail
         && context.owner_sole_change.is_none()
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
@@ -591,6 +599,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
         base_line: None,
     }

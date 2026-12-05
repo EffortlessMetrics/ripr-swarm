@@ -88,7 +88,7 @@ fn absent_changed_file_markdown_keeps_markup_inert() {
         "absent_changed_files": ["src/@octocat/`tick`.rs"]
     });
     let mut lines = Vec::new();
-    push_analysis_scope_summary(&mut lines, Some(&scope));
+    push_analysis_scope_summary(&mut lines, Some(&scope), None);
     let rendered = lines.join("\n");
     assert!(
         rendered.contains(&format!(
@@ -116,7 +116,7 @@ fn parser_declined_files_markdown_names_the_limitation_and_stays_inert() {
         "parser_declined_files": ["src/@octocat/`deep`.rs", "src/b.rs"]
     });
     let mut lines = Vec::new();
-    push_analysis_scope_summary(&mut lines, Some(&scope));
+    push_analysis_scope_summary(&mut lines, Some(&scope), None);
     let rendered = lines.join("\n");
     assert!(
         rendered.contains(&format!(
@@ -136,7 +136,7 @@ fn parser_declined_files_markdown_names_the_limitation_and_stays_inert() {
         let mut scope = scope.clone();
         scope["parser_declined_files"] = empty;
         none.clear();
-        push_analysis_scope_summary(&mut none, Some(&scope));
+        push_analysis_scope_summary(&mut none, Some(&scope), None);
         assert!(
             !none.join("\n").contains("parser_declined_files"),
             "{none:?}"
@@ -2190,8 +2190,14 @@ fn review_comments_markdown_fails_closed_when_source_location_is_missing() {
         "suppressed": []
     });
 
-    let rendered =
-        render_review_comments_markdown_value(Path::new("."), "main", "HEAD", &Mode::Draft, &value);
+    let rendered = render_review_comments_markdown_value(
+        Path::new("."),
+        "main",
+        "HEAD",
+        &Mode::Draft,
+        &value,
+        false,
+    );
 
     assert!(rendered.contains("`seam:unknown` @ `unknown:unknown`"));
     assert!(rendered.contains("state: `unknown`"));

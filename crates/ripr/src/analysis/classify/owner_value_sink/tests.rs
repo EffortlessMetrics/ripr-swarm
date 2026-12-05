@@ -21,7 +21,7 @@ fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValu
         let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
         generated: None,
     };
-    owner_field_value_flow(&test, assertion, "over", kept_field)
+    owner_field_value_flow(&test, assertion, "over", kept_field, None)
 }
 
 /// #14726: under the strict pairing reading, one reaching part does not

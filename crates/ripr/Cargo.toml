@@ -43,6 +43,7 @@ include = [
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
   "!src/analysis/classify/activation/rebinding_scan.rs",
+  "!src/analysis/classify/reveal/cap_contract.rs",
   "!src/analysis/classify/stop_reason_contract.rs",
   "!src/analysis/language/python/may_reach.rs",
   "!src/analysis/source_role_corpus.rs",
@@ -144,7 +145,7 @@ sha2 = "0.10"
 prost = "0.13"
 toml = "1"
 unicode-segmentation = "=1.13.3"
-unicode-width = "=0.2.2"
+unicode-width = "=0.2.3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "time", "macros", "sync", "signal"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 tower-lsp-server = "0.23.0"

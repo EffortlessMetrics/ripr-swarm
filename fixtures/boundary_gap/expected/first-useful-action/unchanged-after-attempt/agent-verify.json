@@ -5,9 +5,9 @@
   "changed_seams": [],
   "inputs": {
     "after": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/after.repo-exposure.json",
-    "after_content_sha256": "sha256:931a6e0c5c5d9fea6d8e648f09e520f7233a20e6d0dd6d607e21e6d5e237307a",
+    "after_content_sha256": "sha256:1c20c768d21d4a1d5678548ff88f2a335d15e61ed5d714705770ef564b292fda",
     "before": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/before.repo-exposure.json",
-    "before_content_sha256": "sha256:931a6e0c5c5d9fea6d8e648f09e520f7233a20e6d0dd6d607e21e6d5e237307a"
+    "before_content_sha256": "sha256:1c20c768d21d4a1d5678548ff88f2a335d15e61ed5d714705770ef564b292fda"
   },
   "new_gaps": [],
   "resolved_gaps": [],

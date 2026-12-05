@@ -97,6 +97,11 @@ one package channel and one payload target. A required row for a different
 channel or target fails;
 therefore a declared matrix spanning multiple targets cannot pass this schema.
 Multi-target qualification needs a receipt that binds each target's own payload.
+The command checks the release version against the product checkout by default.
+The release rehearsal supplies the selected version, target and package name
+explicitly. It compares the packed launcher's name and version with the
+candidate manifest and matches the qualified payload identity to the same
+version, source commit, tree and target before checking both digests.
 The gate's required-row `disposition` is `passed`, `missing`, `zero_subject`,
 `channel_mismatch` for a passed row whose channel differs from the package,
 `target_mismatch` for a passed row whose channel matches but target differs, or

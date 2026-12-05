@@ -1105,6 +1105,27 @@ fn default_tools_list_is_slim_and_full_is_the_opt_in() -> Result<(), String> {
             wire.len()
         ));
     }
+    // The quickstart quotes the whole default reply line in rounded decimal KB.
+    // Descriptor edits within that range do not change the published guidance.
+    let quickstart = std::fs::read_to_string(root.join("docs/AGENT_QUICKSTART.md"))
+        .map_err(|error| format!("read AGENT_QUICKSTART.md: {error}"))?;
+    let quickstart = quickstart.replace("\r\n", "\n");
+    let cost = quickstart
+        .split("\n\n")
+        .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|paragraph| paragraph.contains("default MCP tool list"))
+        .ok_or("AGENT_QUICKSTART.md is missing the default MCP tool list cost")?;
+    let rounded_kb = (wire.len() + 500) / 1000;
+    let numbers: Vec<_> = cost
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if numbers != [rounded_kb.to_string()] || !cost.contains(&format!("about {rounded_kb} KB")) {
+        return Err(format!(
+            "AGENT_QUICKSTART.md should quote about {rounded_kb} KB for a {}-byte default reply, without a byte-exact count: {cost}",
+            wire.len()
+        ));
+    }
     let mut session = SequentialStdio::spawn_with_env(&root, &[("RIPR_MCP_TOOLS_LIST", "full")])?;
     let timeout = Duration::from_mins(1);
     session.call("discover", "server/discover", json!({}), timeout)?;
@@ -3536,6 +3557,19 @@ fn empty_gap_pages_keep_structured_outcomes_at_the_response_bound() -> Result<()
 #[cfg(unix)]
 #[test]
 fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), String> {
+    held_refresh_orders_stdio(json!({ "source": "committed" }), "diff")
+}
+
+/// Pause the default-source probe itself. A later explicit refresh must be
+/// refused while the first caller still has no resolved source.
+#[cfg(unix)]
+#[test]
+fn omitted_source_claims_refresh_before_its_probe() -> Result<(), String> {
+    held_refresh_orders_stdio(json!({}), "status")
+}
+
+#[cfg(unix)]
+fn held_refresh_orders_stdio(arguments: Value, held_git_command: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let timeout = Duration::from_secs(30);
     let root = install_gap_filter_fixture()?;
@@ -3554,12 +3588,18 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
         .to_str()
         .filter(|text| !text.contains('\''))
         .ok_or("git executable cannot be quoted in the shim")?;
-    // Only the first `git diff` after `armed` exists is held, so discovery,
-    // startup status and the default-source probe are never the held call.
+    // Arm after discovery and hold only the first matching Git command.
     // The loop also ends when the control directory is removed, so a failed
     // run leaves no polling shim behind.
     let shim = format!(
-        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = diff ] && [ -e \"$RIPR_REFRESH_HOLD/armed\" ] && mkdir \"$RIPR_REFRESH_HOLD/held\" 2>/dev/null; then\n    while [ -d \"$RIPR_REFRESH_HOLD\" ] && [ ! -e \"$RIPR_REFRESH_HOLD/release\" ]; do sleep 0.05; done\n  fi\ndone\nexec '{git}' \"$@\"\n"
+        r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "{held_git_command}" ] && [ -e "$RIPR_REFRESH_HOLD/armed" ] && mkdir "$RIPR_REFRESH_HOLD/held" 2>/dev/null; then
+    while [ -d "$RIPR_REFRESH_HOLD" ] && [ ! -e "$RIPR_REFRESH_HOLD/release" ]; do sleep 0.05; done
+  fi
+done
+exec '{git}' "$@"
+"#
     );
     std::fs::write(control.join("git"), shim).map_err(|error| error.to_string())?;
     std::fs::set_permissions(control.join("git"), std::fs::Permissions::from_mode(0o700))
@@ -3582,6 +3622,23 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
     if discovery.get("result").is_none() {
         return Err(format!("discovery failed: {discovery}"));
     }
+    let defaulted = arguments.get("source").is_none();
+    if defaulted {
+        // A prior worktree snapshot stays available in status, but its source
+        // must not be reported as the still-unresolved input of this attempt.
+        let prior = session.call_tool(
+            "prior-worktree",
+            "ripr_refresh",
+            json!({ "source": "worktree" }),
+            timeout,
+        )?;
+        structured_tool_success(&prior, "prior worktree refresh")?;
+        std::fs::write(
+            root.join("src/uncovered.rs"),
+            "pub fn accepts() -> bool { true }\n",
+        )
+        .map_err(|error| error.to_string())?;
+    }
     std::fs::write(control.join("armed"), b"").map_err(|error| error.to_string())?;
     let tool_line = |id: &str, name: &str, arguments: Value| {
         line(json!({
@@ -3589,17 +3646,30 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
             "params": { "name": name, "arguments": arguments, "_meta": current_meta() }
         }))
     };
-    session.send_raw(&tool_line(
-        "held-refresh",
-        "ripr_refresh",
-        json!({ "source": "committed" }),
-    )?)?;
+    session.send_raw(&tool_line("held-refresh", "ripr_refresh", arguments)?)?;
     let deadline = Instant::now() + timeout;
     while !control.join("held").is_dir() {
         if Instant::now() > deadline {
-            return Err("the refresh never reached its held git diff".into());
+            return Err(format!(
+                "the refresh never reached its held git {held_git_command}"
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let repeated = session.call_tool(
+        "refresh-repeated",
+        "ripr_refresh",
+        json!({ "source": "committed" }),
+        timeout,
+    )?;
+    if repeated.pointer("/result/isError") != Some(&json!(true))
+        || repeated.pointer("/result/structuredContent/failure/code")
+            != Some(&json!("analysis_in_flight"))
+    {
+        return Err(format!(
+            "a repeated refresh was not refused in flight: {repeated}"
+        ));
     }
 
     let status = session.call_tool("status-during", "ripr_workspace_status", json!({}), timeout)?;
@@ -3607,6 +3677,17 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
     if status.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
         return Err(format!(
             "status during a refresh is not in_flight: {status}"
+        ));
+    }
+    if defaulted
+        && (status
+            .pointer("/session/current_desired_input/source")
+            .is_some()
+            || status.pointer("/session/last_completed_snapshot/source")
+                != Some(&json!("worktree")))
+    {
+        return Err(format!(
+            "status confused pending and captured sources: {status}"
         ));
     }
     let resource = session.call(
@@ -3638,21 +3719,6 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
             "tools/list was not answered during a refresh: {catalog}"
         ));
     }
-    let repeated = session.call_tool(
-        "refresh-repeated",
-        "ripr_refresh",
-        json!({ "source": "committed" }),
-        timeout,
-    )?;
-    if repeated.pointer("/result/isError") != Some(&json!(true))
-        || repeated.pointer("/result/structuredContent/failure/code")
-            != Some(&json!("analysis_in_flight"))
-    {
-        return Err(format!(
-            "a repeated refresh was not refused in flight: {repeated}"
-        ));
-    }
-
     // A snapshot read waits for the refresh, and nothing behind it is read.
     session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
     session.send_raw(&tool_line(
@@ -3674,6 +3740,14 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
         ));
     }
     let refresh = structured_tool_success(&refresh, "held refresh")?;
+    if defaulted
+        && (refresh.get("requested_source") != Some(&json!("default"))
+            || refresh.get("captured_source") != Some(&json!("worktree")))
+    {
+        return Err(format!(
+            "the first caller lost its default worktree input: {refresh}"
+        ));
+    }
     let snapshot = refresh
         .pointer("/snapshot/snapshot_id")
         .and_then(Value::as_str)

@@ -1416,3 +1416,56 @@ fn head_binding_rejects_mismatched_head() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #16511: only a failed cross-reference carries advice, and neither failure
+/// prescribes rewriting the receipt under its own id or passing `--gap`.
+#[test]
+fn failure_advice_is_state_specific() {
+    let report = |cross_ref, fingerprint: Option<&str>, rewrite_passes| ReceiptCheckReport {
+        message: String::new(),
+        cross_ref,
+        receipt_path: "stale.json".to_string(),
+        receipt_gap_id: "gap:old".to_string(),
+        ledger_fingerprint: fingerprint.map(str::to_string),
+        rewrite_passes,
+    };
+    assert_eq!(
+        report(ReceiptCrossRefResult::ReceiptOk, None, false).failure_advice(),
+        None
+    );
+    assert_eq!(
+        report(ReceiptCrossRefResult::NotAvailable, None, false).failure_advice(),
+        None
+    );
+
+    let orphan = report(ReceiptCrossRefResult::OrphanReceipt, None, false)
+        .failure_advice()
+        .unwrap_or_default();
+    let rewrite = report(
+        ReceiptCrossRefResult::ReceiptGapMismatch,
+        Some("gap:new"),
+        true,
+    )
+    .failure_advice()
+    .unwrap_or_default();
+    let no_rewrite = report(
+        ReceiptCrossRefResult::ReceiptGapMismatch,
+        Some("gap:elsewhere"),
+        false,
+    )
+    .failure_advice()
+    .unwrap_or_default();
+
+    assert!(orphan.contains("`gap:old`") && orphan.contains("receipt_missing"));
+    assert!(rewrite.contains("`ripr receipt write --gap gap:new "));
+    assert!(!no_rewrite.contains("ripr receipt write"));
+    assert!(!orphan.contains("ripr receipt write"));
+    for advice in [&orphan, &rewrite, &no_rewrite] {
+        assert!(
+            advice.contains("delete the stale receipt `stale.json`"),
+            "{advice}"
+        );
+        assert!(!advice.contains("regenerate the receipt"), "{advice}");
+        assert!(!advice.contains("--gap gap:old"), "{advice}");
+    }
+}

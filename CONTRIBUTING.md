@@ -210,7 +210,7 @@ The report derives requirements from the existing owners:
 | Requirement | Authority and execution boundary |
 | --- | --- |
 | Rust pin/components | `rust-toolchain.toml`; activation selects an installed compiler. An already built `ripr doctor --profile source-build --json` owns effective-compiler product diagnosis. |
-| Node and locked editor tools | `.github/workflows/vscode-e2e.yml`, `editors/vscode/package.json` and `package-lock.json`; install with `npm ci` explicitly. |
+| Node and locked editor tools | `.github/workflows/vscode-e2e.yml`, `editors/vscode/package.json` and `package-lock.json`; use Node 24 or later and npm 11 or later, with `corepack enable npm` selecting the package manifest's pinned npm before an explicit `npm ci`. |
 | LLVM and Nextest | `.github/workflows/rust-gates.yml` and the selected compiler's sysroot. The current Nextest install input has no version pin; record the actual `cargo nextest --version` result during verification. |
 | Editor host/version and network | The locked `@vscode/test-electron` downloader owns VS Code version selection, cache and update/download redirects. A network permission or proxy/CA setting is not a successful download. |
 | Native editor dependencies/display | A real host smoke below establishes that the selected host starts with the current native libraries and display. Provision these in the environment before verification. |
@@ -239,6 +239,7 @@ before Rust/xtask compilation:
 
 ```bash
 cd editors/vscode
+# Once, on the selected Node 24 runtime: corepack enable npm
 npm ci
 # Headless Linux, with Xvfb and native host libraries already provisioned:
 xvfb-run -a npm run setup:verify-editor
@@ -789,6 +790,10 @@ The following report commands are advisory and do not independently block a
 merge: `cargo xtask pr-triage-report`, `cargo xtask metrics`,
 `cargo xtask check-pr-shape`, and `cargo xtask module-health`.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 ```bash
 cargo xtask shape
 cargo xtask fix-pr
@@ -800,7 +805,6 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -811,7 +815,7 @@ cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy
 cargo xtask check-covered-by
-cargo xtask check-executable-files
+cargo policy check-executable-files # run from the workspace root
 cargo xtask check-workflows
 cargo xtask check-spec-format
 cargo xtask check-fixture-contracts
@@ -840,6 +844,7 @@ For changes under `editors/vscode`:
 
 ```bash
 cd editors/vscode
+# Once, on the selected Node 24 runtime: corepack enable npm
 npm ci
 npm run compile
 npm run package

@@ -69,7 +69,7 @@ pub(crate) fn verify_current_export_for_test(root: &Path, output: &Path) -> Resu
         );
         assert!(
             matches!(
-                copied.load_classified_seams_with_fallback(&key),
+                copied.load_classified_seams_with_fallback(&key)?,
                 CacheLoad::Hit(_)
             ),
             "current classified family must load"
@@ -247,7 +247,7 @@ fn copy_classified(
         relocated(&cache.sharded_dir, source, &report.cache_dir)?,
         report.cache_dir.clone(),
     );
-    match copied.load_classified_seams_with_fallback(key) {
+    match copied.load_classified_seams_with_fallback(key)? {
         CacheLoad::Hit(_) => {
             report.classified_entries += 1;
             Ok(true)

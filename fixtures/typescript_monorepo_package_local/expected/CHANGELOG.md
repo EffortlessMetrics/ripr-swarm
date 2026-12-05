@@ -791,3 +791,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_monorepo_package_local (46)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_monorepo_package_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

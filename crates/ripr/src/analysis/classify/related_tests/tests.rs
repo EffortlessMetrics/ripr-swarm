@@ -8377,6 +8377,93 @@ fn test_module_rebinds_free_function_matches_start_line_issue_8917() -> Result<(
 }
 
 #[test]
+fn imported_unit_variant_receiver_uses_the_tests_own_module() -> Result<(), String> {
+    let root = temp_dir("imported-unit-variant-own-module")?;
+    write_manifest(&root)?;
+    let path = write(
+        &root,
+        "src/lib.rs",
+        r#"
+enum Rule { Upper }
+impl Rule { fn apply(&self) -> i32 { 8 } }
+
+enum Decoy { Upper }
+impl Decoy { fn apply(&self) -> i32 { 3 } }
+
+#[cfg(test)]
+mod confirms {
+use super::Rule::*;
+#[test]
+fn own_import() { assert_eq!(Upper.apply(), 8); }
+}
+
+#[cfg(test)]
+mod wrong_receiver {
+use super::Decoy::*;
+#[test]
+fn sibling_import() { assert_eq!(Upper.apply(), 3); }
+}
+
+#[cfg(test)]
+mod sibling_binding {
+use super::Decoy;
+#[allow(non_upper_case_globals)]
+const Upper: Decoy = Decoy::Upper;
+}
+
+#[cfg(test)]
+mod shadowed {
+use super::Rule::*;
+use super::Decoy;
+#[allow(non_upper_case_globals)]
+const Upper: Decoy = Decoy::Upper;
+
+#[test]
+fn own_shadow() { assert_eq!(Upper.apply(), 3); }
+}
+
+#[cfg(test)]
+mod block_shadowed {
+use super::Rule::*;
+#[test]
+fn body_import() {
+    use super::Decoy::Upper;
+    assert_eq!(Upper.apply(), 3);
+}
+}
+"#,
+    )?;
+    let index = crate::analysis::facts::build_index(&root, &[path])?;
+    let mut owners = index.functions().iter().filter(|function| {
+        function.name == "apply"
+            && matches!(
+                &function.item.container,
+                FunctionContainer::Inherent { self_ty } if self_ty == "Rule"
+            )
+    });
+    let owner = owners.next().ok_or("fixture did not index Rule::apply")?;
+    assert!(owners.next().is_none(), "fixture duplicated Rule::apply");
+    for (name, expected) in [
+        ("own_import", true),
+        ("sibling_import", false),
+        ("own_shadow", false),
+        ("body_import", false),
+    ] {
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == name)
+            .ok_or_else(|| format!("fixture did not index {name}"))?;
+        assert_eq!(
+            inherent_receiver_call_resolves(test, "apply", "Rule", Some(&index), Some(owner)),
+            expected,
+            "{name}",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn inherent_receiver_corpus_boundary_and_live_scope() {
     for (body, method, ty, expected) in [
         (

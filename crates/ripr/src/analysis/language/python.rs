@@ -299,6 +299,7 @@ mod arm_activation;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
+mod call_failure;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;

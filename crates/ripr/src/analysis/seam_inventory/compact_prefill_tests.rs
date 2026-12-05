@@ -126,7 +126,7 @@ fn compact_windows_full_cold_run_populates_complete_summary_cache() -> Result<()
     );
     let key = state.cache_key();
     let cache = RepoSeamFactCache::at_compact_classified(&root);
-    match cache.load_classified_seams_with_fallback(&key) {
+    match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((complete, limit, loaded_fallback)) => {
             assert_eq!(complete.len(), baseline.len());
             assert!(limit.is_none());
@@ -233,7 +233,7 @@ fn compact_windows_admission_and_payload_limits_preserve_prior_generation() -> R
     ] {
         session.limits = limits;
         assert_eq!(session.run()?.label, "skipped_compact_prefill_input_limit");
-        match cache.load_classified_seams_with_fallback(&key) {
+        match cache.load_classified_seams_with_fallback(&key)? {
             CacheLoad::Hit((old, _, _)) => assert!(old.is_empty()),
             other => return Err(format!("admission replaced valid generation: {other:?}")),
         }
@@ -246,7 +246,7 @@ fn compact_windows_admission_and_payload_limits_preserve_prior_generation() -> R
         session.run().is_err(),
         "one-byte per-file payload cannot fit a real seam"
     );
-    match cache.load_classified_seams_with_fallback(&key) {
+    match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((old, _, _)) => assert!(old.is_empty()),
         other => {
             return Err(format!(
@@ -264,7 +264,7 @@ fn compact_windows_admission_and_payload_limits_preserve_prior_generation() -> R
     assert!(session.retention.window_bytes <= LIMITS.retained_bytes);
     assert!(session.retention.window_records <= LIMITS.window);
     assert!(session.retention.file_records <= LIMITS.file_shapes);
-    let loaded = match cache.load_classified_seams_with_fallback(&key) {
+    let loaded = match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((loaded, _, _)) => loaded,
         other => return Err(format!("admitted windows did not publish: {other:?}")),
     };
@@ -323,7 +323,7 @@ fn compact_windows_moved_inputs_and_wrong_total_refuse_without_replacing_cache()
         "moved source must not publish under the old key"
     );
     assert!(session.inputs_changed.get());
-    match cache.load_classified_seams_with_fallback(&key) {
+    match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((old, _, _)) => assert!(old.is_empty()),
         other => {
             return Err(format!(
@@ -397,7 +397,7 @@ fn compact_windows_verification_bounds_cumulative_moved_source() -> Result<(), S
         "wrong refusal: {error}"
     );
     assert!(session.inputs_changed.get());
-    match cache.load_classified_seams_with_fallback(&key) {
+    match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((old, _, _)) => assert!(old.is_empty()),
         other => return Err(format!("bounded reread refusal replaced cache: {other:?}")),
     }
@@ -481,7 +481,7 @@ fn compact_windows_unchanged_bom_at_byte_boundary_declines_or_fits_without_drift
     };
     assert!(session.run()?.label.starts_with("sharded_ok_"));
     assert!(!session.inputs_changed.get());
-    match cache.load_classified_seams_with_fallback(&key) {
+    match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((complete, _, _)) => assert_eq!(complete.len(), total),
         other => {
             return Err(format!(

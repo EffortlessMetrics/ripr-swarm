@@ -61,6 +61,11 @@ fill the slots, the whole scope is evaluated. Past the first ten hidden matching
 seams, omission warnings are counted per reason instead of named.
 It writes review-ready JSON and Markdown without posting to GitHub.
 
+When a base/head diff includes Python, the Markdown header explains that line
+annotations cover Rust seams and gives a committed-diff `ripr check` command
+for advisory Python analysis. If the review considered no Rust production
+files, that explanation replaces the large-repo repair route in Markdown.
+
 Generated CI should publish that report through the least intrusive useful
 surfaces first: job summary and check annotations by default, optional inline PR
 review comments only when explicitly enabled.

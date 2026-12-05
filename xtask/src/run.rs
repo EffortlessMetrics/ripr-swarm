@@ -1625,6 +1625,7 @@ fn wait_for_child_sampled(
     error_context: &str,
 ) -> Result<WaitOutcome, String> {
     let mut peak_rss_bytes = None;
+    let mut next_delay = child_poll_delays(sample_rss);
     loop {
         // Sample before polling exit: once the child is reaped its /proc
         // entry is gone. VmHWM is the kernel's own high-water mark, so the
@@ -1666,7 +1667,13 @@ fn wait_for_child_sampled(
             });
         }
 
-        thread::sleep(poll_interval(sample_rss));
+        let remaining = match deadline {
+            CaptureDeadline::FromStart(Some(limit)) if !sample_rss => {
+                Some(limit.saturating_sub(started.elapsed()))
+            }
+            _ => None,
+        };
+        thread::sleep(next_delay(remaining));
     }
 }
 
@@ -1674,6 +1681,23 @@ fn wait_for_child_sampled(
 /// rounded up to the next 100 ms tick; scoreboard timings depend on it.
 pub(crate) fn poll_interval(sample_rss: bool) -> Duration {
     Duration::from_millis(if sample_rss { 10 } else { 100 })
+}
+
+/// Ordinary captures often launch millisecond Git probes. Check those children
+/// early, then return to the normal cadence for longer commands. RSS samples
+/// keep their established interval from the first observation onward.
+fn child_poll_delays(sample_rss: bool) -> impl FnMut(Option<Duration>) -> Duration {
+    let ceiling = poll_interval(sample_rss);
+    let mut next = if sample_rss {
+        ceiling
+    } else {
+        Duration::from_millis(1)
+    };
+    move |remaining| {
+        let delay = remaining.map_or(next, |left| next.min(left));
+        next = next.saturating_mul(2).min(ceiling);
+        delay
+    }
 }
 
 /// Peak resident set size of a live process from `/proc/<pid>/status`
@@ -2295,6 +2319,27 @@ mod tests {
             super::poll_interval(false),
             super::Duration::from_millis(100)
         );
+    }
+
+    #[test]
+    fn ordinary_children_poll_early_then_resume_the_steady_cadence() {
+        let mut ordinary = super::child_poll_delays(false);
+        let mut measured = super::child_poll_delays(true);
+        for millis in [1, 2, 4, 8, 16, 32, 64, 100, 100, 100] {
+            assert_eq!(ordinary(None), super::Duration::from_millis(millis));
+            assert_eq!(measured(None), super::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ordinary_poll_sleep_is_bounded_by_the_remaining_deadline() {
+        let mut next = super::child_poll_delays(false);
+        for _ in 0..6 {
+            next(None);
+        }
+        let remaining = super::Duration::from_millis(37);
+        assert_eq!(next(Some(remaining)), remaining);
+        assert_eq!(next(Some(super::Duration::ZERO)), super::Duration::ZERO);
     }
 
     #[test]
