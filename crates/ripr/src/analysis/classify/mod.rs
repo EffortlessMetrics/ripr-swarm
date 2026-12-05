@@ -199,7 +199,9 @@ pub(in crate::analysis) use infection::{
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;
-pub(in crate::analysis) use operand_pin::{operand_only_pin, outer_imported_names};
+pub(in crate::analysis) use operand_pin::{
+    operand_only_pin, outer_imported_names, reversed_integer_guard,
+};
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
