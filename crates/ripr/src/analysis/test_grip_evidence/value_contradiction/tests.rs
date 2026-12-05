@@ -1032,3 +1032,39 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
     assert!(!invisible(CAP, "n.min(5)", "n.max(6)", low)?);
     Ok(())
 }
+
+/// #16481: a declared return width holds the owner's integer literals too.
+#[test]
+fn a_literal_beyond_the_declared_width_refuses_the_fold() {
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 200 }", &[120]),
+        None
+    );
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 100 }", &[120]),
+        Some(Value::Int(20))
+    );
+}
+
+/// #16772: the typed statement fold's range is the narrowest width the owner
+/// spells anywhere. A legal unsuffixed `i32` literal beyond it still folds,
+/// while an arithmetic result beyond it is refused as before.
+#[test]
+fn the_typed_statement_fold_does_not_hold_literals_to_the_named_width() {
+    let ints: BTreeMap<String, i128> = [("weight_g".to_string(), -14), ("divisor".to_string(), 7)]
+        .into_iter()
+        .collect();
+    let bools = BTreeMap::new();
+    let constant: &dyn Fn(&str) -> Option<(String, String)> = &|_| None;
+    let range = named_integer_range("pub fn f(weight_g: i8, divisor: i8) -> u32 { 0 }");
+    assert_eq!(range, Some((0, 127)));
+    let initializer = "if weight_g % divisor == 0 { 400 } else { 900 }";
+    assert_eq!(
+        fold_typed(initializer, &ints, &bools, constant, range),
+        Some(Value::Int(400))
+    );
+    assert_eq!(
+        fold_typed("weight_g * divisor * 3", &ints, &bools, constant, range),
+        None
+    );
+}
