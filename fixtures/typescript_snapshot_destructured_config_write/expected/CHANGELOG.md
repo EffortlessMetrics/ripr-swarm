@@ -49,3 +49,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_snapshot_destructured_config_write (5)
+
+Reason:
+RIPR-SPEC-0258: adopt main's #17010 repair-start wording
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_destructured_config_write --reason "..."`
+
+Updated:
+- `expected/human.txt`
