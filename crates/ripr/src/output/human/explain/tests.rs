@@ -36,6 +36,39 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
     );
 }
 
+#[test]
+fn no_path_verdict_names_a_traced_test_edge_instead_of_no_related_test() {
+    let mut finding = sample_perl_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.related_tests.clear();
+    finding.evidence = vec![format!(
+        "{}test `test_basic` (tests/req.rs:38) -> entry `assert_match_all`",
+        crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX
+    )];
+    let text = render_verdict_explanation(&finding, None);
+    assert!(
+        text.contains(
+            "ripr linked no test to this change; the limitation above names a test that may reach it."
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ripr found no test related to this change"),
+        "{text}"
+    );
+
+    // Discriminating control: an edge that names no test keeps the old line.
+    finding.evidence = vec![format!(
+        "{}the changed probe",
+        crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX
+    )];
+    let text = render_verdict_explanation(&finding, None);
+    assert!(
+        text.contains("ripr found no test related to this change."),
+        "{text}"
+    );
+}
+
 fn row(oracle: &str, strength: OracleStrength, miss: RelatedTestMiss) -> RelatedTest {
     RelatedTest {
         name: "parses_empty".to_string(),
