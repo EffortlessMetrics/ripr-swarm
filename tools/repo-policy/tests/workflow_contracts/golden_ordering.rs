@@ -75,22 +75,38 @@ fn golden_order_is_valid(source: &str) -> bool {
     )
 }
 
+fn has_step_property(step: &str, expected: &str) -> bool {
+    step.lines()
+        .any(|line| line.strip_prefix("        ") == Some(expected))
+}
+
+fn runs_command(step: &str, expected: &str) -> bool {
+    let mut lines = step.lines();
+    let run = lines.find_map(|line| line.strip_prefix("        run: "));
+    match run {
+        Some("|") => lines
+            .take_while(|line| line.trim().is_empty() || line.starts_with("          "))
+            .any(|line| line.strip_prefix("          ") == Some(expected)),
+        inline => inline == Some(expected),
+    }
+}
+
 fn required_proof_is_retained(source: &str) -> bool {
     let steps = gate_steps(source);
     [
-        (CURRENT, "uses: ./.github/actions/queue-group-current"),
         (GOLDENS, "cargo xtask goldens check-with-fixtures"),
-        (ALL_FEATURES, "run: cargo clippy -p ripr --all-targets --all-features -- -D warnings"),
-        (WORKSPACE, "run: cargo clippy --workspace --all-targets -- -D warnings"),
-        ("Remove fresh goldens worktree", "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
-        ("Retain wildcard calibration producer outputs", "if: always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
+        (ALL_FEATURES, "cargo clippy -p ripr --all-targets --all-features -- -D warnings"),
+        (WORKSPACE, "cargo clippy --workspace --all-targets -- -D warnings"),
     ]
     .into_iter()
-    .all(|(name, contract)| {
-        step_contents(steps, name)
-            .lines()
-            .any(|line| line.trim() == contract)
-    })
+    .all(|(name, command)| runs_command(step_contents(steps, name), command))
+        && [
+            (CURRENT, "uses: ./.github/actions/queue-group-current"),
+            ("Remove fresh goldens worktree", "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
+            ("Retain wildcard calibration producer outputs", "if: always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
+        ]
+        .into_iter()
+        .all(|(name, property)| has_step_property(step_contents(steps, name), property))
 }
 
 #[test]
@@ -140,4 +156,52 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
         "        # run: cargo clippy --workspace --all-targets -- -D warnings\n        run: true",
     );
     assert!(!required_proof_is_retained(&only_comment));
+
+    let lint = "cargo clippy --workspace --all-targets -- -D warnings";
+    let original = format!("        run: {lint}");
+    let changed = WORKFLOW.replace(
+        &original,
+        &format!(
+            "        env:\n          EVIDENCE_TEXT: |\n            run: {lint}\n        run: true"
+        ),
+    );
+    assert!(golden_order_is_valid(&changed));
+    assert!(
+        !required_proof_is_retained(&changed),
+        "nested env value satisfied lint"
+    );
+
+    let goldens = "cargo xtask goldens check-with-fixtures";
+    let changed = WORKFLOW.replace(
+        &format!("          {goldens}"),
+        &format!("          true\n        env:\n          EVIDENCE_TEXT: |\n            {goldens}"),
+    );
+    assert!(golden_order_is_valid(&changed));
+    assert!(
+        !required_proof_is_retained(&changed),
+        "nested env value satisfied goldens"
+    );
+
+    let current = format!(
+        "{}        uses: ./.github/actions/queue-group-current",
+        marker(CURRENT),
+    );
+    let changed = WORKFLOW.replace(
+        &current,
+        &format!(
+            "{}        env:\n          EVIDENCE_TEXT: |\n            uses: ./.github/actions/queue-group-current\n        run: true",
+            marker(CURRENT),
+        ),
+    );
+    assert!(golden_order_is_valid(&changed));
+    assert!(
+        !required_proof_is_retained(&changed),
+        "nested env value satisfied queue guard"
+    );
+
+    let block = WORKFLOW.replace(
+        &original,
+        &format!("        run: |\n          # lint unchanged\n          {lint}"),
+    );
+    assert!(required_proof_is_retained(&block));
 }
