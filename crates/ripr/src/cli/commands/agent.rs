@@ -5486,7 +5486,7 @@ fn run_gap_bound_before_phase(
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
             return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself. No repair attempt was started."
+                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
             ));
         }
     };
