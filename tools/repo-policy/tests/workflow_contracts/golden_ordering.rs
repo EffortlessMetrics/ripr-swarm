@@ -7,6 +7,7 @@ const CURRENT_BEFORE_CLIPPY: &str = "Check native queue group before Clippy";
 const GOLDENS: &str = "Golden and fixture contracts";
 const ALL_FEATURES: &str = "Strict all-features ripr Clippy";
 const WORKSPACE: &str = "Strict workspace Clippy";
+const LINT_REPORT_IF: &str = "${{ always() && !inputs.use-scratch && steps.lint_memory_baseline.outcome == 'success' && (steps.all_features_check.outcome == 'success' || steps.all_features_check.outcome == 'failure') }}";
 
 fn marker(name: &str) -> String {
     format!("      - name: {name}\n")
@@ -51,13 +52,15 @@ fn golden_order_is_valid(source: &str) -> bool {
                 GOLDENS,
                 "Remove fresh goldens worktree",
                 "Retain wildcard calibration producer outputs",
-                CURRENT_BEFORE_CLIPPY,
                 "Record lint memory baseline",
+                CURRENT_BEFORE_CLIPPY,
                 ALL_FEATURES,
                 WORKSPACE,
                 "Report lint memory pressure",
             ],
-        )
+        ) && one_step(&steps, CURRENT_BEFORE_CLIPPY)
+            .zip(one_step(&steps, ALL_FEATURES))
+            .is_some_and(|((guard, _), (lint, _))| guard + 1 == lint)
     })
 }
 
@@ -94,6 +97,7 @@ fn required_proof_is_retained(source: &str) -> bool {
             })
         })
         && [
+            ("Report lint memory pressure", LINT_REPORT_IF),
             ("Remove fresh goldens worktree", "always() && steps.goldens_fresh_merge.outputs.worktree != ''"),
             ("Retain wildcard calibration producer outputs", "always() && (steps.goldens_fixtures.outcome == 'success' || steps.goldens_fixtures.outcome == 'failure')"),
         ]
@@ -235,5 +239,27 @@ fn swapped_or_unguarded_steps_do_not_satisfy_the_contract() {
         let disabled = WORKFLOW.replace(&exact, &format!("{exact}\n        {weakening}"));
         assert!(golden_order_is_valid(&disabled));
         assert!(!required_proof_is_retained(&disabled));
+    }
+}
+
+#[test]
+fn lint_report_requires_an_executed_lint_and_guard_is_adjacent() {
+    let gap = WORKFLOW.replace(
+        &marker(ALL_FEATURES),
+        &format!(
+            "      - name: Intervening step\n        run: true\n{}",
+            marker(ALL_FEATURES)
+        ),
+    );
+    assert_ne!(gap, WORKFLOW);
+    assert!(!golden_order_is_valid(&gap));
+
+    for outcome_predicate in [
+        " && (steps.all_features_check.outcome == 'success' || steps.all_features_check.outcome == 'failure')",
+        " || steps.all_features_check.outcome == 'failure'",
+    ] {
+        let weakened = WORKFLOW.replace(outcome_predicate, "");
+        assert_ne!(weakened, WORKFLOW);
+        assert!(!required_proof_is_retained(&weakened));
     }
 }

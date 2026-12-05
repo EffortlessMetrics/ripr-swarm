@@ -708,14 +708,14 @@ jobs:
       # Lint optional-feature code as well as type-checking it (#13152).
       # Keep the default-feature workspace pass below: cfg(not(feature = ...))
       # branches are absent from this all-features build.
-      - name: Check native queue group before Clippy
-        uses: ./.github/actions/queue-group-current
-
       - name: Record lint memory baseline
         id: lint_memory_baseline
         if: ${{ !inputs.use-scratch }}
         run: |
           awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_before_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
+
+      - name: Check native queue group before Clippy
+        uses: ./.github/actions/queue-group-current
 
       - name: Strict all-features ripr Clippy
         id: all_features_check
@@ -732,10 +732,11 @@ jobs:
       # #15935: retain what the lint builds cost in memory. The counters are
       # host totals since boot, so read them against the `lint_memory_before_`
       # lines from the lint baseline: the difference is what the two lint
-      # passes swapped out and whether the kernel ended a process. A lost
-      # runner never reaches this step, so it reports surviving runs only.
+      # passes swapped out and whether the kernel ended a process. These are
+      # host counters and include the short guard interval. An unstarted lint
+      # or a lost runner emits no after sample.
       - name: Report lint memory pressure
-        if: ${{ always() && !inputs.use-scratch && steps.lint_memory_baseline.outcome == 'success' }}
+        if: ${{ always() && !inputs.use-scratch && steps.lint_memory_baseline.outcome == 'success' && (steps.all_features_check.outcome == 'success' || steps.all_features_check.outcome == 'failure') }}
         run: |
           free -m
           swapon --show || true
