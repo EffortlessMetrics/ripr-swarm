@@ -1054,7 +1054,7 @@ kind = "external_schema_fixture"
 owner = "output/sarif"
 surface = "fixtures"
 classification = "fixture"
-reason = "Byte-for-byte copy of the normative OASIS SARIF 2.1.0 errata01 JSON schema (provenance and SHA-256 in the sibling README); rendered SARIF and committed SARIF goldens are validated against it."
+reason = "Value-identical one-line copy of the normative OASIS SARIF 2.1.0 errata01 JSON schema (provenance and SHA-256s in the sibling README); rendered SARIF and committed SARIF goldens are validated against it."
 covered_by = ["cargo test -p xtask output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
 
 [[allow]]

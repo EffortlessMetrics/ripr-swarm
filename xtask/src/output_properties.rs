@@ -342,7 +342,7 @@ fn validate(value_text: &str, schema: &exact_schema_json::Value) -> Result<(), S
     }
 }
 
-/// Normative OASIS SARIF 2.1.0 (errata01) schema, retained byte for byte with
+/// Normative OASIS SARIF 2.1.0 (errata01) schema, retained value for value with
 /// its provenance in the sibling README.
 const OASIS_SARIF_SCHEMA_PATH: &str = "xtask/tests/fixtures/sarif-2.1.0/sarif-schema-2.1.0.json";
 
