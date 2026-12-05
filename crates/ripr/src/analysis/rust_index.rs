@@ -987,7 +987,9 @@ pub(crate) fn is_test_file(path: &Path) -> bool {
     normalized == "tests" || normalized.starts_with("tests/") || normalized.contains("/tests/")
 }
 
-/// Paths that may hold Rust test functions the index did not load (#5316).
+/// Unindexed paths whose name alone says they may hold Rust tests (#5316).
+/// An inline `#[cfg(test)]` module in an ordinary source file is not named
+/// here; [`unindexed_file_may_hold_rust_tests`] reads the content for it.
 pub(crate) fn path_may_hold_unindexed_rust_tests(path: &Path) -> bool {
     if is_test_file(path) {
         return true;
@@ -1001,6 +1003,38 @@ pub(crate) fn path_may_hold_unindexed_rust_tests(path: &Path) -> bool {
                 || (name.starts_with("test_") && name.ends_with(".rs"))
                 || name == "integration_tests.rs"
         })
+}
+
+/// #5316: whether an unindexed Rust file may hold tests, by name first and
+/// then by content. A file that cannot be read fails closed as "may hold".
+pub(crate) fn unindexed_file_may_hold_rust_tests(root: &Path, path: &Path) -> bool {
+    path_may_hold_unindexed_rust_tests(path)
+        || std::fs::read_to_string(root.join(path))
+            .map_or(true, |source| source_may_hold_rust_tests(&source))
+}
+
+/// #5316: source text with an attribute that names a test, such as
+/// `#[cfg(test)]`, `#[cfg(all(test, unix))]`, `#[test]`, `#[tokio::test]`,
+/// `#[test_case(..)]`, `#[rstest]` or `#![cfg(test)]`. Over-matching only
+/// widens the abstention to `static_unknown`; it never adds reach.
+pub(crate) fn source_may_hold_rust_tests(source: &str) -> bool {
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        let Some(attribute) = line
+            .strip_prefix("#[")
+            .or_else(|| line.strip_prefix("#!["))
+        else {
+            return false;
+        };
+        attribute
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|token| {
+                token == "test"
+                    || token.starts_with("test_")
+                    || token == "rstest"
+                    || token == "quickcheck"
+            })
+    })
 }
 
 #[cfg(test)]

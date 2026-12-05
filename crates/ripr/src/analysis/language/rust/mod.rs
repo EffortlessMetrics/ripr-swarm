@@ -3305,13 +3305,19 @@ impl RustAdapter {
         // purpose; withholding there would break narrowed/full parity.
         let partial_index_from_selection =
             matches!(options.mode, AnalysisMode::Instant) || !options.include_unchanged_tests;
-        let unindexed_test_reach_abstains = dependent_scope.is_none()
-            && partial_index_from_selection
-            && !workspace_index_complete
+        let unindexed_test_reach_possible =
+            dependent_scope.is_none() && partial_index_from_selection && !workspace_index_complete;
+        // An unchanged source file with an inline `#[cfg(test)]` module is the
+        // common Rust layout, so names alone cannot decide. Test paths decide
+        // at once; otherwise unindexed files are read for test attributes, and
+        // only when a finding would otherwise read a definite no-path.
+        let unindexed_test_paths_present = unindexed_test_reach_possible
             && analyzable_rust_files.iter().any(|path| {
                 !index_file_set.contains(path)
                     && rust_index::path_may_hold_unindexed_rust_tests(path)
             });
+        let mut unindexed_tests_present: Option<bool> =
+            unindexed_test_paths_present.then_some(true);
         let partial_index_reach_scope_note =
             partial_index_reach_scope_note(options.mode, options.include_unchanged_tests);
 
@@ -3832,7 +3838,18 @@ impl RustAdapter {
                 // #8999: after the witness searches, so a concrete pointer
                 // they found stays; proc-macro `no_static_path` is unknown.
                 classifier::withhold_proc_macro_no_path_as_unknown(&mut finding, &index);
-                if unindexed_test_reach_abstains {
+                if unindexed_test_reach_possible
+                    && finding.class == ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && *unindexed_tests_present.get_or_insert_with(|| {
+                        analyzable_rust_files
+                            .iter()
+                            .filter(|path| !index_file_set.contains(path))
+                            .any(|path| {
+                                rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
+                            })
+                    })
+                {
                     classifier::withhold_unindexed_test_reach_as_unknown(
                         &mut finding,
                         partial_index_reach_scope_note,
