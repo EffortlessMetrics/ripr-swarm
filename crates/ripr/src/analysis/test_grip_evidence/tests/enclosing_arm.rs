@@ -564,8 +564,7 @@ left.cmp(right)\n}\n";
 #[test]
 fn arms_sharing_a_line_each_take_their_own_reading() -> Result<(), String> {
     let tests = cmp_pre_tests(CMP_PRE_BODY);
-    let (full, compact, class) =
-        return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Greater")?;
+    let (full, compact, class) = return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Greater")?;
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
     }
@@ -694,6 +693,30 @@ Size::Small => return 350,\n        Size::Medium => 450,\n    }\n}\n";
 fn a_stripped_arm_is_never_selected() -> Result<(), String> {
     let tests = price_tests("    assert_eq!(price_cents(Size::Small), 350);");
     let (_, _, class) = return_evidence(PRICES_STRIPPED_ARM, &tests, "return 300")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+/// `PRICES` with a block comment ahead of each enum arm's pattern on its head
+/// line. The comment is not another arm, so each arm is still its line's
+/// first and keeps the shared reading.
+const PRICES_COMMENTED_ARMS: &str = "pub enum Size {\n    Small,\n    Medium,\n    Large,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        /* small */ Size::Small => {\n            \
+return 300;\n        }\n        /* medium */ Size::Medium => {\n            \
+return 450;\n        }\n        Size::Large => 500,\n    }\n}\n";
+
+#[test]
+fn a_comment_before_an_arm_keeps_its_reading() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Medium), 450);");
+    let (full, compact, class) = return_evidence(PRICES_COMMENTED_ARMS, &tests, "450")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    let (full, compact, class) = return_evidence(PRICES_COMMENTED_ARMS, &tests, "300")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }

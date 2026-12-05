@@ -334,12 +334,18 @@ pub(in crate::analysis) fn enclosing_arms(
         let line_start = body[..offset].rfind('\n')? + 1;
         Some(body[line_start..offset].chars().count() + 1)
     };
-    // Whether the text between the start of `offset`'s line and `offset` is
+    // Whether the code between the start of `offset`'s line and `offset` is
     // only whitespace: no other arm (or other code) precedes it there.
+    // Comments do not count (`/* small */ Size::Small => ...` is still the
+    // line's first arm), so the prefix is read from the masked body, whose
+    // byte offsets and newlines match `body`.
+    let masked_for_prefix = mask_comments_and_strings(body);
     let first_on_line = |offset: ra_ap_syntax::TextSize| {
         let offset = usize::from(offset);
         let line_start = body[..offset].rfind('\n').map_or(0, |at| at + 1);
-        body[line_start..offset].trim().is_empty()
+        masked_for_prefix
+            .get(line_start..offset)
+            .is_some_and(|prefix| prefix.trim().is_empty())
     };
     let mut arms = Vec::new();
     for node in tree.syntax().descendants() {
