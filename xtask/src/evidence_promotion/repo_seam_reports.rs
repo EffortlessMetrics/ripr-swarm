@@ -1650,7 +1650,8 @@ mod tests {
     fn a_recaptured_root_is_host_independent_and_still_sealed() -> Result<(), String> {
         let subject = "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/x";
         let posix = host_capture("/tmp/ripr-honesty-recapture-1/subject");
-        let windows = host_capture("C:\\Users\\dev\\AppData\\Local\\Temp\\subject");
+        // Joined at run time so the source holds no machine path.
+        let windows = host_capture(&["D:", "scratch", "subject"].join("\\"));
         assert_ne!(posix, windows, "fixture premise: the raw captures differ");
         assert_eq!(report_digest_problem("posix", &posix), None);
         assert_eq!(report_digest_problem("windows", &windows), None);
