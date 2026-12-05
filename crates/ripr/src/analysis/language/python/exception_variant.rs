@@ -230,33 +230,128 @@ pub(super) fn imported_raise_class_sole_site(
     sources: &std::collections::HashMap<std::path::PathBuf, String>,
     admitted: impl Fn(&Path) -> Option<super::module_value::ForeignWrites>,
 ) -> bool {
-    let Some(name) = raised_type_name(line_text) else {
+    let Some((name, file, source)) =
+        imported_class_module(line_text, owner_file, owner_imports, sources)
+    else {
         return false;
     };
-    let Some(import) = plain_class_import(owner_imports, &name) else {
+    if sources.iter().any(|(other, text)| {
+        other != file
+            && other != owner_file
+            && (!super::source_utils::is_test_file(other)
+                || other.file_name().is_some_and(|name| name == "conftest.py"))
+            && mentions_identifier(text, &name)
+    }) {
         return false;
-    };
+    }
+    admitted(file).is_some_and(|foreign| sole_plain_exception_class(file, source, &name, &foreign))
+}
+
+/// The class a changed `raise Name(...)` constructs, when the owner module
+/// binds `Name` by one plain `from M import Name`, `Name` is not a builtin
+/// exception spelling, and exactly one workspace source other than the owner
+/// is module `M`: that source and its text.
+fn imported_class_module<'a>(
+    line_text: &str,
+    owner_file: &Path,
+    owner_imports: &[super::PythonImport],
+    sources: &'a std::collections::HashMap<std::path::PathBuf, String>,
+) -> Option<(String, &'a std::path::PathBuf, &'a String)> {
+    let name = raised_type_name(line_text)?;
+    let import = plain_class_import(owner_imports, &name)?;
     if name == "BaseException" || builtin_exception_parent(&name).is_some() {
-        return false;
+        return None;
     }
     let mut defining = sources
         .iter()
         .filter(|(file, _)| owner_module_paths(file).contains(&import.source_module));
     let (Some((file, source)), None) = (defining.next(), defining.next()) else {
+        return None;
+    };
+    (file != owner_file).then_some((name, file, source))
+}
+
+/// Whether the imported class a changed `raise Name(...)` constructs is a
+/// class of its own, never an alias of a builtin (#15356 residual): the
+/// defining module ([`imported_class_module`]) holds the unshadowed-import
+/// fact through `admitted` and binds `Name` once, by an undecorated
+/// `class Name(...)` without keywords whose bases are `Exception`, untouched
+/// builtin exceptions, or same-module classes of the same shape. No instance
+/// of a builtin exception is then an instance of `Name`, so a context that
+/// expects exactly `Name` fails against an old builtin raise. Unlike the
+/// sole-site fact, other sources may name or raise the class, and the class
+/// body is not read: it cannot change which builtin instances it accepts.
+/// `InvalidVersion = ValueError`, `from builtins import ValueError as
+/// InvalidVersion`, a decorator or a metaclass keyword grant nothing.
+pub(super) fn imported_raise_class_distinct(
+    line_text: &str,
+    owner_file: &Path,
+    owner_imports: &[super::PythonImport],
+    sources: &std::collections::HashMap<std::path::PathBuf, String>,
+    admitted: impl Fn(&Path) -> Option<super::module_value::ForeignWrites>,
+) -> bool {
+    let Some((name, file, source)) =
+        imported_class_module(line_text, owner_file, owner_imports, sources)
+    else {
         return false;
     };
-    if file == owner_file
-        || sources.iter().any(|(other, text)| {
-            other != file
-                && other != owner_file
-                && (!super::source_utils::is_test_file(other)
-                    || other.file_name().is_some_and(|name| name == "conftest.py"))
-                && mentions_identifier(text, &name)
-        })
-    {
+    let Some(foreign) = admitted(file) else {
+        return false;
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+        return false;
+    };
+    let facts = ModuleBindingFacts::of(source, &module.body);
+    distinct_class_statement(&module.body, &facts, &name, file, &foreign, 0)
+        && facts.unbound("Exception")
+        && !mentions_identifier(source, "__builtins__")
+        && !mentions_reflection(source)
+        && !names_may_differ(source)
+        && !facts.assigns_dunder()
+        && !foreign.reflection_elsewhere()
+        && !foreign.names_may_differ_elsewhere()
+        && !foreign.writes_dunder()
+        && !foreign.may_rebind("Exception", file)
+}
+
+/// Whether `name` is bound once in the module, by an undecorated keyword-free
+/// class statement whose every base is `Exception`, an untouched builtin
+/// exception, or (at most eight levels deep) another such class.
+fn distinct_class_statement(
+    body: &[Stmt],
+    facts: &ModuleBindingFacts,
+    name: &str,
+    file: &Path,
+    foreign: &super::module_value::ForeignWrites,
+    depth: usize,
+) -> bool {
+    if depth > 8 || !facts.bound_once(name) || foreign.may_rebind(name, file) {
         return false;
     }
-    admitted(file).is_some_and(|foreign| sole_plain_exception_class(file, source, &name, &foreign))
+    let Some(class) = body.iter().find_map(|statement| match statement {
+        Stmt::ClassDef(class) if class.name.as_str() == name => Some(class),
+        _ => None,
+    }) else {
+        return false;
+    };
+    class.keywords.is_empty()
+        && class.decorator_list.is_empty()
+        && class.type_params.is_empty()
+        && !class.bases.is_empty()
+        && class.bases.iter().all(|base| {
+            let Expr::Name(base) = base else {
+                return false;
+            };
+            let base = base.id.as_str();
+            if base == name {
+                return false;
+            }
+            if base == "Exception" || builtin_exception_ancestors(base).is_some() {
+                facts.unbound(base) && !foreign.may_rebind(base, file)
+            } else {
+                distinct_class_statement(body, facts, base, file, foreign, depth + 1)
+            }
+        })
 }
 
 /// Whether `source` defines `name` once as `class name(Base): pass` (a

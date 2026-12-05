@@ -45,7 +45,8 @@ fn classify_in(
 }
 
 /// `sole_site` is the workspace fact the diff pipeline computes with
-/// `imported_raise_class_sole_site`.
+/// `imported_raise_class_sole_site`. The imported class is read as a class
+/// statement of its own (`imported_raise_class_distinct`), as `ERRORS` is.
 fn classify_with(
     source: &str,
     tests: &str,
@@ -53,6 +54,20 @@ fn classify_with(
     new: &str,
     workspace: &[&str],
     sole_site: bool,
+) -> Result<Finding, String> {
+    classify_facts(source, tests, old, new, workspace, sole_site, true)
+}
+
+/// `distinct` is the workspace fact the diff pipeline computes with
+/// `imported_raise_class_distinct`.
+fn classify_facts(
+    source: &str,
+    tests: &str,
+    old: Option<&str>,
+    new: &str,
+    workspace: &[&str],
+    sole_site: bool,
+    distinct: bool,
 ) -> Result<Finding, String> {
     let file = Path::new("src/verlib/version.py");
     let mut owners = extract_owners(file, source);
@@ -81,6 +96,7 @@ fn classify_with(
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
             imported_raise_class_sole_site: sole_site,
+            imported_raise_class_distinct: distinct,
             ..PythonNoBehaviorContext::default()
         },
         Some(source),
@@ -490,18 +506,32 @@ fn an_imported_name_spelling_a_builtin_is_not_the_builtin_class() -> Check {
     Ok(())
 }
 
-/// Pins the documented residual: the imported module is not read, so
-/// `InvalidVersion = ValueError` there (making the asserted class the old one)
-/// is still credited. A future cross-file class resolver should flip this to
-/// `assert_ne!`.
+/// The former residual: `InvalidVersion = ValueError` in the imported module
+/// makes the asserted class the old one, so the exact context passes against
+/// both raises. Only the workspace fact that the class is a class statement
+/// of its own lets the exact context credit the swap.
 #[test]
-fn residual_an_imported_alias_of_the_old_builtin_is_still_credited() -> Check {
+fn an_imported_class_not_known_to_be_its_own_class_credits_nothing() -> Check {
     let tests = matching_tests(
         &format!("from verlib.errors import InvalidVersion\n{IMPORT_RELEASE}"),
         "InvalidVersion",
     );
-    let finding = classify(SOURCE, &tests, Some(OLD), NEW)?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let finding = classify_facts(SOURCE, &tests, Some(OLD), NEW, &[], false, false)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    // The gap says why the exact context is not credited, not that it is
+    // missing.
+    let text = format!("{finding:?}");
+    assert!(
+        text.contains("by a class statement of its own") && !text.contains("no strong related"),
+        "{text}"
+    );
+    // Control: the same test with the fact reads exposed.
+    let finding = classify_facts(SOURCE, &tests, Some(OLD), NEW, &[], false, true)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "control: {finding:?}"
+    );
     Ok(())
 }
 
@@ -724,6 +754,78 @@ fn workspace_fact(files: &[(&str, &str)], admitted: bool) -> bool {
         &sources,
         |_| admitted.then(super::module_value::ForeignWrites::default),
     )
+}
+
+fn distinct_fact(files: &[(&str, &str)], admitted: bool) -> bool {
+    let sources = files
+        .iter()
+        .map(|(file, text)| (PathBuf::from(file), (*text).to_string()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let owner_file = Path::new("src/verlib/version.py");
+    let owners = extract_owners(owner_file, SOURCE);
+    let Some(owner) = owners.iter().find(|owner| owner.name == "parse_release") else {
+        return false;
+    };
+    super::exception_variant::imported_raise_class_distinct(
+        NEW,
+        owner_file,
+        &owner.imports,
+        &sources,
+        |_| admitted.then(super::module_value::ForeignWrites::default),
+    )
+}
+
+#[test]
+fn distinct_fact_reads_a_class_statement_and_never_a_builtin_alias() {
+    let version = ("src/verlib/version.py", SOURCE);
+    let errors = ("src/verlib/errors.py", ERRORS);
+    let shared = (
+        "src/verlib/cli.py",
+        "from verlib.errors import InvalidVersion\n\n\ndef fail():\n    raise InvalidVersion(\"x\")\n",
+    );
+    assert!(distinct_fact(&[version, errors], true));
+    // Unlike the sole-site fact, other sources may raise the class, the
+    // module may name it again, and the body is not read.
+    assert!(distinct_fact(&[version, errors, shared], true));
+    for errors in [
+        "class InvalidVersion(ValueError):\n    pass\n\n\ndef fail():\n    raise InvalidVersion(\"x\")\n",
+        "class InvalidVersion(ValueError):\n    def __str__(self):\n        return \"bad\"\n",
+        "class VerlibError(Exception):\n    pass\n\n\nclass InvalidVersion(VerlibError, ValueError):\n    pass\n",
+    ] {
+        assert!(
+            distinct_fact(&[version, ("src/verlib/errors.py", errors)], true),
+            "{errors}"
+        );
+    }
+    // The defining module must hold the unshadowed-import fact, and be one
+    // source other than the owner.
+    assert!(!distinct_fact(&[version, errors], false));
+    assert!(!distinct_fact(&[version], true));
+    assert!(!distinct_fact(
+        &[version, errors, ("verlib/errors.py", ERRORS)],
+        true
+    ));
+    // An alias of a builtin, a rebinding, a decorator, a metaclass, a base the
+    // module cannot read, or a shadowed builtin base grant nothing.
+    for errors in [
+        "InvalidVersion = ValueError\n",
+        "InvalidVersion = Exception\n",
+        "from builtins import ValueError as InvalidVersion\n",
+        "class InvalidVersion(ValueError):\n    pass\n\n\nInvalidVersion = ValueError\n",
+        "class InvalidVersion(ValueError):\n    pass\n\n\ndef reset():\n    global InvalidVersion\n    InvalidVersion = ValueError\n",
+        "@functools.cache\nclass InvalidVersion(ValueError):\n    pass\n",
+        "class InvalidVersion(ValueError, metaclass=Meta):\n    pass\n",
+        "from base import Base\n\n\nclass InvalidVersion(Base):\n    pass\n",
+        "class VerlibError(Exception, metaclass=Meta):\n    pass\n\n\nclass InvalidVersion(VerlibError):\n    pass\n",
+        "ValueError = KeyError\n\n\nclass InvalidVersion(ValueError):\n    pass\n",
+        "class InvalidVersion:\n    pass\n",
+        "globals()[\"InvalidVersion\"] = ValueError\n\n\nclass InvalidVersion(ValueError):\n    pass\n",
+    ] {
+        assert!(
+            !distinct_fact(&[version, ("src/verlib/errors.py", errors)], true),
+            "{errors}"
+        );
+    }
 }
 
 #[test]

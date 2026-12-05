@@ -2124,7 +2124,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 4) {
+    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
+    // context on an imported class its module binds as a builtin alias
+    // weakly exposed; its card reads `no_family_relevant_assertion` and
+    // stays packet-ineligible, a fifth family-selection card.
+    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

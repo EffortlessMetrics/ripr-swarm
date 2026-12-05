@@ -646,6 +646,18 @@ one changed raise only (#12952); the general class-only table row stays weak.
    passes against both raises and stays weak, as does the same spelling
    imported from another module, a second production use of the class, a
    class body other than `pass`, or any name the scan cannot count.
+   An exact context with a literal `match=` pattern on an imported new
+   class does not need the sole construction site, but it credits the swap
+   only when the class's one defining module holds the same per-file
+   admission and binds the name once by an undecorated, keyword-free class
+   statement whose bases are `Exception`, builtin exceptions the module
+   leaves unbound, or same-module classes of that shape. A builtin instance
+   is then never an instance of the new class. An alias of a builtin
+   (`InvalidVersion = ValueError`, `from builtins import ValueError as
+   InvalidVersion`), a decorator, a metaclass keyword, a base imported from
+   another module or an unread module keeps the finding `weakly_exposed`,
+   and the gap says the module does not bind the class by a class statement
+   of its own (#15356 residual).
    Module identity needs a separate positive per-file admission, defaulting
    to false and computed from the raw foreign-module view before legacy path
    refusal flags. Every supported dotted spelling is checked at all known

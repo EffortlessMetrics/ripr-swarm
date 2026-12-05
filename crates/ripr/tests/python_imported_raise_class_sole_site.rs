@@ -233,3 +233,55 @@ fn a_class_module_spelled_with_the_layout_root_stays_a_gap() -> Result<(), Strin
     }
     Ok(())
 }
+
+const MATCH_TEST: &str = "import pytest\n\nfrom verlib.core import parse\nfrom verlib.errors import InvalidVersion\n\n\ndef test_empty():\n    with pytest.raises(InvalidVersion, match=\"empty version\"):\n        parse(\"\")\n";
+const SECOND_USE: (&str, &str) = (
+    "src/verlib/strict.py",
+    "from verlib.errors import InvalidVersion\n\n\ndef strict(text):\n    raise InvalidVersion(text)\n",
+);
+
+/// The defining module binds the imported name to a builtin the old raise
+/// already constructs (or to one of its ancestors). `pytest.raises(InvalidVersion,
+/// match=...)` then passes against both raises: pytest 9.1 ran it green on the
+/// old and the new source alike. Each stays a gap, with or without another
+/// production use of the name.
+#[test]
+fn a_match_context_on_an_imported_alias_of_a_builtin_stays_a_gap() -> Result<(), String> {
+    for errors in [
+        "InvalidVersion = ValueError\n",
+        "InvalidVersion = Exception\n",
+        "from builtins import ValueError as InvalidVersion\n",
+    ] {
+        for second_use in [false, true] {
+            let mut extra = vec![("src/verlib/errors.py", errors)];
+            if second_use {
+                extra.push(SECOND_USE);
+            }
+            let class = Repo::create(MATCH_TEST, &extra)?.classification()?;
+            if class != "weakly_exposed" {
+                return Err(format!(
+                    "{errors:?} (second use {second_use}) accepts the old raise; got {class}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Control: a class statement of its own over `ValueError` is not satisfied
+/// by the old `ValueError` raise, so the same context still discriminates
+/// when another module raises the class too (pytest 9.1: fails on the old
+/// source, passes on the new).
+#[test]
+fn a_match_context_on_an_imported_class_of_its_own_is_exposed() -> Result<(), String> {
+    for extra in [vec![], vec![SECOND_USE]] {
+        let class = Repo::create(MATCH_TEST, &extra)?.classification()?;
+        if class != "exposed" {
+            return Err(format!(
+                "a distinct InvalidVersion class is told apart from ValueError ({} extra); got {class}",
+                extra.len()
+            ));
+        }
+    }
+    Ok(())
+}
