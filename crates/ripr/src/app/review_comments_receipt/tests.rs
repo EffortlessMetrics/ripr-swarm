@@ -54,6 +54,75 @@ fn sample_receipt() -> ReviewCommentsReceiptRun {
     )
 }
 
+/// #1604: phase history must survive terminalization. A completed phase
+/// and each named step are recorded in transition order; a timeout
+/// records the active phase/step as not completed with the partial time
+/// already spent there instead of losing it.
+#[test]
+fn phase_timings_record_completed_steps_and_the_active_timeout_phase() -> Result<(), String> {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+    let mut receipt = sample_receipt();
+    receipt.phase("input_validation", "configuration");
+    receipt.phase("configuration", "language_facts");
+    receipt.step("corpus_admission");
+    receipt.step("test_change_detection");
+    receipt.phase("language_facts", "canonical_analysis");
+    receipt.step("seam_scan");
+    pause();
+    receipt.limited_timeout("canonical_analysis");
+    let value = serde_json::to_value(&*receipt).map_err(|err| err.to_string())?;
+    let timings = value["phase_timings"]
+        .as_array()
+        .ok_or("phase_timings must be an array")?;
+    let recorded: Vec<(&str, bool, Vec<(&str, bool)>)> = timings
+        .iter()
+        .map(|timing| {
+            let steps = timing["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .map(|step| {
+                            (
+                                step["step"].as_str().unwrap_or_default(),
+                                step["completed"].as_bool().unwrap_or_default(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                timing["phase"].as_str().unwrap_or_default(),
+                timing["completed"].as_bool().unwrap_or_default(),
+                steps,
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            ("input_validation", true, Vec::new()),
+            ("configuration", true, Vec::new()),
+            (
+                "language_facts",
+                true,
+                vec![("corpus_admission", true), ("test_change_detection", true)]
+            ),
+            ("canonical_analysis", false, vec![("seam_scan", false)]),
+        ]
+    );
+    // The active phase and step spent real time before the timeout, so a
+    // clock that never advances (or a dropped partial step) is caught.
+    let active = &timings[3];
+    assert!(active["elapsed_ms"].as_u64().is_some_and(|ms| ms >= 3));
+    assert!(
+        active["steps"][0]["elapsed_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms >= 3)
+    );
+    Ok(())
+}
+
 /// A timeout inside a multi-pass phase names the pass (#1604). The step is
 /// absent from the serialized receipt when no pass is active, and a phase
 /// transition or completion clears it so a stale pass is never reported.
