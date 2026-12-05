@@ -3252,6 +3252,7 @@ fn unindexed_test_reach_withholds_definite_no_path_as_static_unknown() {
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        superseded_alignment_reason: None,
     };
 
     withhold_unindexed_test_reach_as_unknown(

@@ -1020,10 +1020,7 @@ pub(crate) fn unindexed_file_may_hold_rust_tests(root: &Path, path: &Path) -> bo
 pub(crate) fn source_may_hold_rust_tests(source: &str) -> bool {
     source.lines().any(|line| {
         let line = line.trim_start();
-        let Some(attribute) = line
-            .strip_prefix("#[")
-            .or_else(|| line.strip_prefix("#!["))
-        else {
+        let Some(attribute) = line.strip_prefix("#[").or_else(|| line.strip_prefix("#![")) else {
             return false;
         };
         attribute

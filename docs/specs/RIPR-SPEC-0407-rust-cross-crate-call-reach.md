@@ -288,8 +288,12 @@ starts. An explicit `ripr repair
   partial-index reach limitation there rather than a no-path reading (repair,
   which has no mode, reads the workspace whole). The abstention recognizes
   unindexed test files by path (`tests/`, `tests.rs`, `*_test.rs`,
-  `*_tests.rs`, `test_*.rs`); an inline `#[cfg(test)]` module in an unchanged
-  source file that the narrow modes skip does not trigger it.
+  `*_tests.rs`, `test_*.rs`) and, when none matches, reads the other unindexed
+  Rust files for an attribute that names a test (`#[cfg(test)]`, `#[test]`,
+  `#[tokio::test]`, `#[rstest]` and the like), so an inline test module in an
+  unchanged source file also triggers it. An unreadable file counts as one
+  that may hold tests. A workspace whose unindexed files hold no test
+  attribute keeps the no-path reading.
 - Not followed: a glob import, an aliased or nested import, a re-exported
   path (`pub use`), a module path through a non-public or attributed module, a
   method or associated function, a chain longer than the existing hop bound

@@ -181,8 +181,8 @@ fn source_may_hold_rust_tests_reads_test_attributes() {
 }
 
 #[test]
-fn unindexed_file_may_hold_rust_tests_reads_inline_modules_and_fails_closed()
--> Result<(), String> {
+fn unindexed_file_may_hold_rust_tests_reads_inline_modules_and_fails_closed() -> Result<(), String>
+{
     let root = std::env::temp_dir().join(format!("ripr-unindexed-tests-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
