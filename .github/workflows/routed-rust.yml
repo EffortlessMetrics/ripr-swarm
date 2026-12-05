@@ -751,7 +751,33 @@ jobs:
     outputs:
       selected: ${{ steps.surface.outputs.selected }}
     steps:
+      - name: Fetch exact extension comparison history without blobs
+        id: extension_history
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || needs.admission.outputs.head }}
+        run: |
+          set -euo pipefail
+          # Selection needs commits and trees, not a working copy. Preserve the
+          # original checkout on any miss and its current destination read below.
+          [ "$SERVER_URL" = https://github.com ] && [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || exit 0
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          history="$(mktemp -d "$RUNNER_TEMP/ripr-extension-history.XXXXXX")" || exit 0
+          if git init --bare --quiet "$history" &&
+             git -C "$history" remote add origin "$SERVER_URL/$REPOSITORY.git" &&
+             timeout --kill-after=5s 120s git -C "$history" -c protocol.version=2 fetch --quiet --no-tags --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA" &&
+             [ "$(git -C "$history" rev-parse --is-shallow-repository)" = false ] &&
+             [ "$(git -C "$history" cat-file -t "$BASE_SHA" 2>/dev/null)" = commit ] &&
+             [ "$(git -C "$history" cat-file -t "$HEAD_SHA" 2>/dev/null)" = commit ] &&
+             git -C "$history" diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" >/dev/null; then
+            printf 'git_dir=%s\n' "$history" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Exact extension history unavailable; using the full checkout"
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: '!steps.extension_history.outputs.git_dir'
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -759,6 +785,7 @@ jobs:
       - name: Detect extension surface change
         id: surface
         env:
+          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ needs.admission.outputs.head }}
           LABELS: ${{ needs.admission.outputs.labels }}
@@ -781,6 +808,7 @@ jobs:
             reason=invalid_identity
             [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
             reason=unavailable_history
+            if [ -n "${EXTENSION_GIT_DIR:-}" ]; then cd "$EXTENSION_GIT_DIR" || return 0; fi
             if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || return 0
             fi
@@ -791,7 +819,7 @@ jobs:
               reason=invalid_destination_ref
               [[ "$GROUP_BASE_REF" == refs/heads/* ]] && git check-ref-format "$GROUP_BASE_REF" >/dev/null 2>&1 || return 0
               reason=unavailable_destination
-              git fetch --no-tags origin "$GROUP_BASE_REF" 2>/dev/null || return 0
+              git fetch --no-tags --filter=blob:none origin "$GROUP_BASE_REF" 2>/dev/null || return 0
               destination_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)" || return 0
               [[ "$destination_sha" =~ ^[0-9a-f]{40}$ ]] || return 0
               [ "$(git rev-parse --is-shallow-repository)" = false ] || return 0
@@ -870,7 +898,7 @@ jobs:
           toolchain: 1.95.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ripr-docs-gate
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
           # A queue ref's cache cannot warm the next merge group.
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: Prepare locked workspace and fixture dependencies

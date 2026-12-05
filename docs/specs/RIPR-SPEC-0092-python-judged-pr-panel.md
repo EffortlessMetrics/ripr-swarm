@@ -21,7 +21,7 @@ totals, and diff/anchor proofs over the retained inventory, and keeps null
 labels unjudged.
 
 Status note (2026-09-04, #3555 PR B): an offline replay lane now exists —
-`cargo xtask python-judged-panel replay [--check] [--limit <n>] [--network]`
+`cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]`
 (`xtask/src/python_judged_panel_replay.rs`) consumes the same validated
 loader, materializes diff-proved temp workspaces for rows whose base/head
 content is fully determined by the retained diff, invokes the real `ripr
@@ -145,6 +145,19 @@ marks them `stale_row` with stored-vs-current digests; report.json and
 report.md publish as one generation with rollback on partial publication;
 independence of the two recorded roles/identities is disclosed as
 self-claimed, not verified. The status stays **proposed**.
+
+Status note (2026-11-29, #3562): replay now binds one explicit analyzer and
+one separated candidate output root. `--ripr-bin <path>` is mandatory and
+must name an existing file; it is resolved to an absolute path before any
+invocation, so PATH cannot silently select an installed binary. `--out <dir>`
+selects the candidate root (default `target/ripr/python-judged-panel`) and
+records still land only in its `replay/` child; canonicalized separation
+rejects output that overlaps accepted state under `fixtures/`, including a
+symlinked output path, and rejects the repository root or an ancestor of it.
+The `replay/` child must be the dedicated directory itself: a `replay` link
+that resolves elsewhere (for example to an adjudications directory) is refused.
+Live network materialization remains deferred and `--network` remains a typed
+refusal.
 
 Owner: language-adapter / swarm
 
@@ -333,7 +346,7 @@ ripr fails closed to static_unknown with no card -> limitation_quality = "precis
 The panel now has a typed loader and semantic validator
 (`xtask/src/python_judged_panel.rs`, `cargo xtask python-judged-panel check`),
 an offline replay lane (`xtask/src/python_judged_panel_replay.rs`,
-`cargo xtask python-judged-panel replay`), and an adjudication + reporting
+`cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`), and an adjudication + reporting
 lane (`xtask/src/python_judged_panel_report.rs`, `cargo xtask
 python-judged-panel adjudicate` / `report`). The manifest-only fixture helper
 only exempts this schema fixture from an unrelated generic requirement; doc
@@ -451,8 +464,8 @@ Landed with #3555 PR C (adjudication + reports):
 | Typed loader + semantic validator | `xtask/src/python_judged_panel.rs` |
 | Panel check command | `cargo xtask python-judged-panel check [--check]`; precommit alias `cargo xtask check-python-judged-panel` |
 | Offline replay lane (implementation) | `xtask/src/python_judged_panel_replay.rs` |
-| Panel replay command | `cargo xtask python-judged-panel replay [--check] [--limit <n>] [--network]` |
-| Replay record output | one record per case at `target/ripr/python-judged-panel/replay/<stable_case_slug(case_id)>.json` — slug collisions fail the run before any execution (`python_judged_panel_replay_record` 0.1: binary/diff/config identity, head+base workspace digests, reconstruction disclosure, typed outcome, comparison) |
+| Panel replay command | `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]` |
+| Replay record output | one record per case at `<out>/replay/<stable_case_slug(case_id)>.json` (default `target/ripr/python-judged-panel/replay/`) — slug collisions fail the run before any execution (`python_judged_panel_replay_record` 0.1: binary/diff/config identity, head+base workspace digests, reconstruction disclosure, typed outcome, comparison) |
 | Replay tests | `xtask/src/python_judged_panel_replay.rs` `mod tests` (end-to-end real-binary run, panel immutability, typed mismatches, `not_run` identity, stale/current notes, limit accounting, network refusal, reconstruction, record clearing, slug collisions, comparison availability, owner binding, parse survival, workspace guard) |
 | Adjudication + report lane (implementation) | `xtask/src/python_judged_panel_report.rs` |
 | Panel adjudicate command | `cargo xtask python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> \| env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]` |

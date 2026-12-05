@@ -926,6 +926,10 @@ fn persist_before_repair_attempt(
         // guidance matches the seam-bound one except for the committed test.
         let edit = if first_packet.and_then(existing_python_repair_test).is_some() {
             "strengthen the named existing test in the packet's test file and commit it"
+        } else if policy.external_test_file_target {
+            // #17030: a Rust test-file cage admits only newly inserted test
+            // functions, so "strengthen" an existing test fails the attempt.
+            "add one new focused test function to the packet's test file, leave existing tests unchanged, and commit it"
         } else {
             "add or strengthen one focused test in the packet's test file and commit it"
         };
@@ -942,6 +946,13 @@ fn persist_before_repair_attempt(
             "ripr: repair started. Next: add one new focused test function inside the existing `#[cfg(test)]` module of {} (leave production code, the module declaration, and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
             policy.selected_target.path()
         );
+    } else if policy.external_test_file_target {
+        // #17030: the external Rust test-file cage admits only a pure
+        // insertion of new test functions (#8710).
+        eprintln!(
+            "ripr: repair started. Next: add one new focused test function to {} (leave production code and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
+            policy.selected_target.path()
+        );
     } else {
         eprintln!(
             "ripr: repair started. Next: add or strengthen one focused test (leave production code unchanged), then run the command printed below. Editing any file outside that test file fails the attempt."
@@ -952,17 +963,12 @@ fn persist_before_repair_attempt(
     } else {
         "target/ripr/workflow/agent-packet.json"
     };
+    let redirect_guidance = "ripr: write this command's output outside the repo to avoid counting a log as an edit. Only the before phase supports redirecting under target/ripr/. For `ripr continue`, keep stdout and stderr outside the repo. For example, from the repository root, use fresh files in its parent (`> ../ripr-continue.out 2> ../ripr-continue.err`).";
     if stdout_owns_start {
         // The stdout summary already names the packet path.
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The same applies to the next step."
-        );
+        eprintln!("{redirect_guidance}");
     } else {
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The packet is already at {packet_location}. The same applies to the next step."
-        );
-    }
-    if !stdout_owns_start {
+        eprintln!("{redirect_guidance} The packet is already at {packet_location}.");
         // With `--json` (or an unreadable or ambiguous summary) stderr keeps
         // the protocol-bearing attempt lines; otherwise stdout's
         // `Next, after the test edit:` line is the one copy, and the

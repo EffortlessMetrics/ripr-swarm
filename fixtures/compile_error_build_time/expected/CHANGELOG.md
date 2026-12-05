@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — compile_error_build_time (4)
+
+Reason:
+RIPR-SPEC-0411:conditional-compile-time-wording
+
+Command:
+`cargo xtask goldens bless compile_error_build_time --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

@@ -73,14 +73,22 @@ The package `@effortlessmetrics/ripr`:
 - sets `publishConfig.tag` to an explicit literal non-`latest` dist-tag for a
   prerelease (version containing `-`) and omits it (or uses `latest`) for a
   stable version, and `bump-version` maintains that tag in both directions;
-- rejects any in-tree workflow `npm publish` that lacks exactly one literal
-  non-`latest` `--tag` (including `\`-continued, chained, interpolated or
-  repeated forms) and any `npm dist-tag add/set` of a non-literal or `latest` tag;
+- rejects any in-tree workflow `npm publish`/`npm pub` that lacks exactly one
+  literal non-`latest` `--tag` (including `\`-continued, PowerShell
+  backtick-continued, chained, interpolated, redirection-adjacent or repeated
+  forms) and any `npm dist-tag add/set` of a non-literal or `latest` tag;
 - scans only workflow script text (`run:` values and block bodies), not YAML
   metadata such as `name:`, `description:` or `if:`;
-- scopes the workflow scan to `npm publish` and `npm dist-tag(s)` commands only:
-  `pnpm`/`yarn publish`, `NPM_CONFIG_TAG` and composite or reusable actions are
-  out of scope, and `npm publish --dry-run` is exempt;
+- scopes the workflow scan to `npm publish`/`pub` and `npm dist-tag(s)`
+  commands only, including case-insensitive npm executable spellings and the
+  abbreviated/conservative `--t`/`--ta` tag spellings: `pnpm`/`yarn publish`,
+  `NPM_CONFIG_TAG` and
+  composite or reusable actions are out of scope. Bare `--dry-run` and
+  `--dry-run=true` are exempt; other explicit dry-run values are treated
+  conservatively as publication. Because this is a fail-closed textual guard,
+  quoted prose that embeds an npm publish/dist-tag command can be read as shell
+  content even when it was only documentation; write such prose without the
+  executable command spelling;
 - runs tests through a guarded runner that fails unless the required named
   package, negative, and signal controls actually execute and pass.
 
@@ -167,10 +175,12 @@ The package `@effortlessmetrics/ripr`:
 9. A prerelease launcher version with no `publishConfig.tag`, tag `latest`, or an
    empty tag fails `check-release-targets`; the same version with tag `next`
    passes, and a stable version with tag `next` fails.
-10. A workflow `npm publish` split across `\` continuation lines, without a
-    `--tag`, with `--tag latest`, with `--tag "$VAR"`, or with more than one
-    `--tag` option fails; `npm publish --tag next` passes. An unreadable workflow
-    file or directory fails the check rather than being skipped.
+10. A workflow `npm publish` split across `\` or PowerShell backtick
+    continuation lines, hidden behind escaped quotes or `2>&1`, spelled `npm pub`
+    or `NPM`, without a `--tag`, with `--tag latest`, with `--tag "$VAR"`, or
+    with more than one `--tag` option fails; `npm publish --tag next` passes. An
+    unreadable workflow file or directory fails the check rather than being
+    skipped, and the scan root does not depend on the caller's working directory.
 11. `cargo xtask bump-version` to a prerelease adds `"tag": "next"` and to a
     stable version removes it, and the resulting manifest validates.
 12. `check-release-targets` fails when `editors/vscode/package.json`, its

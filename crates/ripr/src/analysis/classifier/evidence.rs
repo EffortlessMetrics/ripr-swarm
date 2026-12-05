@@ -556,6 +556,37 @@ impl ClassifiedProbeEvidence {
             &mut gathered,
         );
         let mut activation = gathered.activation;
+        let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
+            let change = context.byte_peek_change?;
+            if !activation_credited
+                .iter()
+                .any(|credited| std::ptr::eq(*credited, test))
+            {
+                return None;
+            }
+            change.assertion_distinguishes(context, pin_syntax, test, assertion)
+        };
+        let byte_peek_assertions = || {
+            context.related_tests.iter().flat_map(|(test, _)| {
+                test.assertions
+                    .iter()
+                    .map(|assertion| byte_peek_assertion(test, assertion))
+            })
+        };
+        let byte_peek_asserted = context.byte_peek_change.is_some()
+            && byte_peek_assertions().any(|result| result == Some(true));
+        // Only downgrade a legacy strong oracle when every related
+        // assertion was read and checked the same result in both versions.
+        let byte_peek_missed = context.byte_peek_change.is_some()
+            && !byte_peek_asserted
+            && byte_peek_assertions().try_fold(false, |_, result| {
+                result.map(|distinguishes| !distinguishes)
+            }) == Some(true);
+        if byte_peek_asserted {
+            activation
+                .missing_discriminators
+                .retain(|fact| fact.value != context.probe.expression);
+        }
         // #3731 review (F11, G1): the changed owner's package scope, computed
         // once — the cross-package same-name defeats compare each related
         // test's package against it.
@@ -665,6 +696,15 @@ impl ClassifiedProbeEvidence {
             owner_has_other_callers,
             assertion_macros_rebound,
         );
+        let infect = if byte_peek_asserted {
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Medium,
+                "A related assertion uses a byte string that makes the comparison return a different result",
+            )
+        } else {
+            infect
+        };
         // #15034: the #8659 invisibility reading declines when another
         // function holds the owner, since that caller may feed other inputs.
         // A pure forwarding wrapper (`pub fn w(a) -> T { owner(a) }`, the
@@ -1104,17 +1144,8 @@ impl ClassifiedProbeEvidence {
                     // identity gates, as boundary pairing reads it.
                     .with_helper_loans(
                         context.related_tests.iter().map(|(test, _)| *test),
-                        |test, assertion| {
-                            pin_syntax
-                                .helper_loan(test, assertion, context.index)
-                                .filter(|loan| {
-                                    helper_pins_owner_call(
-                                        &loan.helper,
-                                        &mask_comments_and_strings(&test.body),
-                                        context.owner_fn.map_or("", |owner| owner.name.as_str()),
-                                    )
-                                })
-                        },
+                        pin_syntax,
+                        context.index,
                     )
                     // RIPR-SPEC-0229 decision 7: a constant-row table's cells (#5328).
                     .with_table_rows(context.related_tests.iter().map(|(test, _)| *test))
@@ -1166,12 +1197,12 @@ impl ClassifiedProbeEvidence {
         // RIPR-SPEC-0094 Part D: the state a deleted `self.callee(..)` writes,
         // established once per probe; `None` keeps the Part C reading.
         let effect_carrier = context.owner_fn.and_then(|owner| {
-            EffectStateCarrier::establish_with_names(
+            EffectStateCarrier::establish_with_methods(
                 context.probe,
                 owner,
                 context.index,
                 context.workspace_complete,
-                &proximity_reach.effect_method_names,
+                &proximity_reach.effect_methods,
             )
         });
         let package_defeats_by_file = FileDefeatMemo::default();
@@ -1361,6 +1392,7 @@ impl ClassifiedProbeEvidence {
                     })
                 });
             entry_pinned
+                || byte_peek_assertion(test, assertion) == Some(true)
                 || fmt_display_pin(test, assertion)
                 || field_projection.as_ref().is_some_and(|receipt| {
                     receipt.valid_for(context.probe) && receipt.admits(test, assertion)
@@ -1653,9 +1685,15 @@ impl ClassifiedProbeEvidence {
                 sibling_exclusion_admitted: &sibling_exclusion_admitted,
                 proximity_may_reach_owner: &|test| {
                     context.owner_fn.is_none_or(|owner| {
-                        owner_reach
-                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .test_may_reach(test)
+                        let reach =
+                            owner_reach.get_or_init(|| proximity_reach.owner_reach(&owner.name));
+                        reach.test_may_reach(test)
+                            && !(owner.file == test.file
+                                && crate::analysis::classify::field_assignment_target(
+                                    &context.probe.expression,
+                                )
+                                .is_some()
+                                && reach.only_other_tests_use_owner(test))
                     })
                 },
                 assertion_pins_other_function: &|test, assertion| {
@@ -2016,6 +2054,7 @@ impl ClassifiedProbeEvidence {
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
+            && !byte_peek_asserted
             && !gathered
                 .literal_length_boundary
                 .as_ref()
@@ -2123,6 +2162,15 @@ impl ClassifiedProbeEvidence {
                     }),
                 context.index,
             ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                same_test_pairing_missing_summary(),
+            )
+        } else {
+            discriminate
+        };
+        let discriminate = if byte_peek_missed && discriminate.state == StageState::Yes {
             StageEvidence::new(
                 StageState::Weak,
                 Confidence::Medium,
@@ -2435,12 +2483,11 @@ impl ClassifiedProbeEvidence {
         // two exact no-assertion summaries are replaced; the states stay `no`.
         let forwarded =
             super::super::classify::name_forwarded_callback_limits(context, &mut related_tests);
-        let (observe, discriminate) = if forwarded.only_limits
-            && observe.state == StageState::No
+        let reports_no_assertion = observe.state == StageState::No
             && observe.summary == NO_OBSERVING_ASSERTION_SUMMARY
             && discriminate.state == StageState::No
-            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY
-        {
+            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY;
+        let (observe, discriminate) = if reports_no_assertion && forwarded.only_limits {
             (
                 StageEvidence::new(
                     StageState::No,
@@ -2451,6 +2498,25 @@ impl ClassifiedProbeEvidence {
                     StageState::No,
                     discriminate.confidence.clone(),
                     ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
+                ),
+            )
+        } else if reports_no_assertion
+            && assigned_path.is_some()
+            && !assigned_field_weakly_read
+            && reach.state == StageState::Yes
+        {
+            // An assertion-free caller can still observe the write through a
+            // later computation. Only the unread-field proof above places it.
+            (
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "Whether the reaching test observes the written field is unestablished",
+                ),
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "Whether the reaching test discriminates the field write is unestablished",
                 ),
             )
         } else {
