@@ -47,7 +47,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/error_variant_wrapper_callee_only_pin/input --diff <cwd>/fixtures/error_variant_wrapper_callee_only_pin/diff.patch --mode fast probe:src_lib.rs:call_deletion:07741fa8
   ripr context --root <cwd>/fixtures/error_variant_wrapper_callee_only_pin/input --diff <cwd>/fixtures/error_variant_wrapper_callee_only_pin/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:07741fa8
 
-WARNING ./src/lib.rs:26
+NOTE ./src/lib.rs:26
   id: probe:src_lib.rs:error_path:edac60ec
 
 Changed
@@ -61,7 +61,7 @@ Change type
   owner:  src/lib.rs::parse_summary
 
 Static exposure
-  weakly_exposed (warning, confidence 0.66)
+  weakly_exposed (note, confidence 0.66)
 
 Evidence
   - reach weak: Related tests exercise the wrapper seam's converted callee (the changed owner is not invoked by them): try_parse_summary_pins_malformed_source

@@ -729,3 +729,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_variant_wrapper_foreign_pin (57)
+
+Reason:
+RIPR-SPEC-0122:15336-callee-only-reach-note-severity
+
+Command:
+`cargo xtask goldens bless error_variant_wrapper_foreign_pin --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
