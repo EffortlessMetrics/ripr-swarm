@@ -11,9 +11,9 @@ use crate::analysis::test_stub::TestStubPlacement;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::test_stub::{
     AlreadyPresentRevalidation, StubNextRepair, StubPlacementDivergence, TargetLookup,
-    TestStubError, TestStubSelector, integration_target_lookup, line_of_offset,
-    package_manifest_for, resolve_test_stub, revalidate_already_present_stub, run_command,
-    write_test_stub,
+    TestStubError, TestStubSelector, TestTargetRegistration, integration_target_lookup,
+    line_of_offset, package_manifest_for, resolve_test_stub, revalidate_already_present_stub,
+    run_command, test_target_registration, write_test_stub,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
@@ -193,18 +193,37 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     let lookup = owning_manifest
         .as_ref()
         .map(|manifest| integration_target_lookup(&options.root, manifest, stub));
+    let manifest_display = |manifest: &std::path::Path| {
+        let manifest = options.root.join(manifest);
+        manifest
+            .strip_prefix(".")
+            .unwrap_or(&manifest)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     let run = owning_manifest.as_ref().and_then(|manifest| {
         let target = match &lookup {
             Some(TargetLookup::Name(name)) => Some(name.clone()),
             _ => None,
         };
-        let manifest = options.root.join(manifest);
-        let manifest = manifest
-            .strip_prefix(".")
-            .unwrap_or(&manifest)
-            .to_string_lossy()
-            .replace('\\', "/");
-        run_command(&shell_arg(&manifest), stub, target.as_deref())
+        run_command(
+            &shell_arg(&manifest_display(manifest)),
+            stub,
+            target.as_deref(),
+        )
+    });
+    // #16061: with test discovery off, name the `[[test]]` entry that makes
+    // the placed file build, and the command that runs it once registered.
+    // The JSON `run_command` stays null: nothing runs until the entry exists.
+    let registration = owning_manifest.as_ref().and_then(|manifest| {
+        let entry = test_target_registration(&options.root, manifest, stub)?;
+        let display = manifest_display(manifest);
+        let run_after = run_command(&shell_arg(&display), stub, Some(&entry.name));
+        Some(RegistrationHint {
+            manifest: display,
+            entry,
+            run_after,
+        })
     });
 
     if options.json {
@@ -283,7 +302,8 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             run.as_deref(),
             owning_manifest.is_some(),
             lookup.as_ref(),
-            &file
+            &file,
+            registration.as_ref(),
         )
     );
     // #8727: the stub feeds a repair journey; name its start, and when the
@@ -324,6 +344,13 @@ fn stub_detail_lines(stub: &crate::analysis::test_stub::RustTestStub) -> Vec<Str
     lines
 }
 
+/// The `[[test]]` entry a stub's file needs before Cargo builds it (#16061).
+struct RegistrationHint {
+    manifest: String,
+    entry: TestTargetRegistration,
+    run_after: Option<String>,
+}
+
 /// The human "Run it" line: the command, or why none is offered. Only a
 /// positive determination says the file is not a registered cargo target;
 /// an unresolved lookup says the target is not established.
@@ -332,12 +359,28 @@ fn run_line(
     has_owning_manifest: bool,
     lookup: Option<&TargetLookup>,
     file: &str,
+    registration: Option<&RegistrationHint>,
 ) -> String {
     match run {
         Some(run) => format!("Run it: {run}"),
-        None if has_owning_manifest && lookup == Some(&TargetLookup::NotRegistered) => format!(
-            "Run it: {file} is not a registered cargo test target (check [[test]] entries and autotests in Cargo.toml); no command is offered."
-        ),
+        None if has_owning_manifest && lookup == Some(&TargetLookup::NotRegistered) => {
+            let Some(hint) = registration else {
+                return format!(
+                    "Run it: {file} is not a registered cargo test target (check [[test]] entries and autotests in Cargo.toml); no command is offered."
+                );
+            };
+            let mut line = format!(
+                "Run it: {file} is not a registered cargo test target because test auto-discovery is off for this package, so no command is offered. Register it by adding these lines to {}:",
+                hint.manifest
+            );
+            for toml in hint.entry.toml_lines() {
+                line.push_str(&format!("\n  {toml}"));
+            }
+            if let Some(run_after) = &hint.run_after {
+                line.push_str(&format!("\nThen run it: {run_after}"));
+            }
+            line
+        }
         None if has_owning_manifest => format!(
             "Run it: the cargo test target for {file} is not established (the manifest, edition, harness or required-features could not be resolved to a runnable target); no command is offered."
         ),
