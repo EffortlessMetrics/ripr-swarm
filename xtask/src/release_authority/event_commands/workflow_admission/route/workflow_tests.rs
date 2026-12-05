@@ -19,7 +19,11 @@ const ADMISSION: [&str; 2] = [
 const START: &str = "release-authority record-publication-start";
 /// Text the controller must never reach: the retired legacy uploader and
 /// generic publish tools bypass the typed transactions.
-const FORBIDDEN: [&str; 6] = [
+const FORBIDDEN: [&str; 8] = [
+    // A step could rewrite the env gate for later steps, or put a tool first
+    // on PATH, while the job still declares `absent`.
+    "GITHUB_ENV",
+    "GITHUB_PATH",
     "release-upload-assets",
     "gh release",
     "cargo publish",
@@ -61,22 +65,46 @@ fn keys(value: &Yaml) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// Every `secrets.` reference in a mapping of environment values.
-fn secret_names(env: &Yaml) -> Vec<String> {
-    env.as_hash()
-        .into_iter()
-        .flatten()
-        .filter_map(|(_, value)| value.as_str())
-        .filter_map(|value| {
-            let inner = value.strip_prefix("${{ secrets.")?.strip_suffix(" }}")?;
-            Some(inner.to_string())
-        })
-        .collect()
+/// The secrets a step's environment names. Any reference other than the plain
+/// `${{ secrets.NAME }}` value (index syntax, `toJSON(secrets)`, a secret
+/// outside `env`) is refused so the credential inventory cannot be bypassed.
+fn secret_names(step: &Yaml) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for (key, value) in step.as_hash().into_iter().flatten() {
+        let in_env = key.as_str() == Some("env");
+        if !in_env {
+            if mentions_secret(value) {
+                return Err("a secret may appear only as a step env value".into());
+            }
+            continue;
+        }
+        for (_, value) in value.as_hash().into_iter().flatten() {
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            if !text.contains("secrets") {
+                continue;
+            }
+            let name = text
+                .strip_prefix("${{ secrets.")
+                .and_then(|rest| rest.strip_suffix(" }}"))
+                .filter(|name| {
+                    name.chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                })
+                .ok_or_else(|| {
+                    format!("secret reference `{text}` is not a plain secrets.NAME value")
+                })?;
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
 }
 
 fn mentions_secret(value: &Yaml) -> bool {
     match value {
-        Yaml::String(text) => text.contains("secrets."),
+        // Any form of the secrets context: `secrets.X`, `secrets['X']`, `toJSON(secrets)`.
+        Yaml::String(text) => text.contains("secrets"),
         Yaml::Array(items) => items.iter().any(mentions_secret),
         Yaml::Hash(hash) => hash
             .iter()
@@ -100,6 +128,12 @@ fn check_permissions(doc: &Yaml) -> Result<(), String> {
         ));
     }
     for (scope, permissions) in scopes {
+        if permissions.is_badvalue() && scope != "workflow" {
+            continue;
+        }
+        if permissions.as_hash().is_none() {
+            return Err(format!("{scope} permissions must be a read-only mapping"));
+        }
         for (key, value) in permissions.as_hash().into_iter().flatten() {
             if value.as_str() != Some("read") {
                 return Err(format!(
@@ -199,7 +233,10 @@ fn check_writer_job(
                 "{name} passes a secret before the controller is built"
             ));
         }
-        for secret in secret_names(&step["env"]) {
+        if step["env"]["RIPR_PUBLICATION_WRITERS"].as_str().is_some() {
+            return Err(format!("{name} step {index} overrides the writer gate"));
+        }
+        for secret in secret_names(step)? {
             if secret != "RIPR_RELEASE_CONTROL_TOKEN" {
                 publication_credentials.push((index, secret));
             }
@@ -383,6 +420,56 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             usage,
         ),
         ("build after credentials", build_late(&workflow), usage),
+        (
+            "write-all permission string",
+            workflow.replacen("permissions:\n  contents: read", "permissions: write-all", 1),
+            usage,
+        ),
+        (
+            "job write-all permission string",
+            workflow.replacen(
+                "    permissions:\n      contents: read\n      actions: read\n      issues: read\n    env:",
+                "    permissions: write-all\n    env:",
+                1,
+            ),
+            usage,
+        ),
+        (
+            "bracket secret on an ungated step",
+            workflow.replacen(
+                "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ github.token }}",
+                "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ secrets['RIPR_RELEASE_CONTROL_TOKEN'] }}",
+                1,
+            ),
+            usage,
+        ),
+        (
+            "whole secrets context",
+            workflow.replacen(
+                "          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}",
+                "          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}",
+                1,
+            ),
+            usage,
+        ),
+        (
+            "gate flipped through GITHUB_ENV",
+            workflow.replacen(
+                "run: cargo build --locked -p xtask\n\n      - name: Capture",
+                "run: |\n          cargo build --locked -p xtask\n          echo RIPR_PUBLICATION_WRITERS=installed >> \"$GITHUB_ENV\"\n\n      - name: Capture",
+                2,
+            ),
+            usage,
+        ),
+        (
+            "step-level gate override",
+            workflow.replacen(
+                "        env:\n          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n        run: |",
+                "        env:\n          RIPR_PUBLICATION_WRITERS: installed\n          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n        run: |",
+                1,
+            ),
+            usage,
+        ),
     ];
     for (label, mutated, usage) in cases {
         if mutated == workflow {
