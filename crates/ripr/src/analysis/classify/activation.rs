@@ -4752,15 +4752,27 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
 pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
     file: &std::path::Path,
     line: usize,
+    column: Option<usize>,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
     pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
-    super::arm_selection::enclosing_arms(owner, line)
+    super::arm_selection::enclosing_arms(owner, line, column)
         .into_iter()
         .all(|arm| {
-            if repo_seam_arm_selected(file, arm.head_line, owner, related_tests, index, pin_syntax)
+            // The shared reading reads the head line's first pattern, so an
+            // arm after another on its line (`true => 1, false => 2,`) takes
+            // only the emptiness reading below (#16945).
+            if arm.first_on_head_line
+                && repo_seam_arm_selected(
+                    file,
+                    arm.head_line,
+                    owner,
+                    related_tests,
+                    index,
+                    pin_syntax,
+                )
             {
                 return true;
             }

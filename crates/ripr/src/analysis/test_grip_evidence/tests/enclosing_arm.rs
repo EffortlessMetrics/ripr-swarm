@@ -540,3 +540,107 @@ fn an_ignored_test_credits_no_shared_reading_arm() -> Result<(), String> {
     assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
     Ok(())
 }
+
+/// #16945: two emptiness arms on one line. Each `return` belongs to its own
+/// arm by column, so a test that selects only the second arm credits its
+/// seam and not the first arm's.
+const CMP_PRE_SHARED_LINE: &str = "use std::cmp::Ordering;\n\n\
+pub fn cmp_pre(left: &str, right: &str) -> Ordering {\n    \
+match (left.is_empty(), right.is_empty()) {\n        \
+(true, true) => return Ordering::Equal, (true, false) => return Ordering::Greater,\n        \
+(false, true) => return Ordering::Less,\n        \
+(false, false) => {}\n    }\n    \
+left.cmp(right)\n}\n";
+
+#[test]
+fn arms_sharing_a_line_each_take_their_own_reading() -> Result<(), String> {
+    let tests = cmp_pre_tests(CMP_PRE_BODY);
+    let (full, compact, class) =
+        return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The arm before it on the same line is not entered.
+    let (_, _, class) = return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Equal")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+/// #16945: enum arms on one line. The shared selector reads a line's text up
+/// to its first `=>`, so a later arm on the line never takes that reading:
+/// an input that selects `Size::Small` must not credit the `Size::Medium`
+/// arm beside it. (The selector does not read a line holding two arms at
+/// all yet, so the first arm stays unread too; that only withholds credit.)
+const PRICES_SHARED_LINE: &str = "pub enum Size {\n    Small,\n    Medium,\n    Large,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        \
+Size::Small => return 300, Size::Medium => return 450,\n        \
+Size::Large => 500,\n    }\n}\n";
+
+#[test]
+fn a_later_arm_on_a_line_never_takes_the_first_arms_reading() -> Result<(), String> {
+    for (input, expected) in [("Small", "300"), ("Medium", "450")] {
+        let tests = price_tests(&format!(
+            "    assert_eq!(price_cents(Size::{input}), {expected});"
+        ));
+        for returned in ["300", "450"] {
+            let (_, _, class) = return_evidence(PRICES_SHARED_LINE, &tests, returned)?;
+            assert_eq!(
+                class,
+                [SeamGripClass::ActivationUnknown; 2],
+                "{input} {returned}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmp_pre_with_disabled_arm(attribute: &str) -> String {
+    format!(
+        "use std::cmp::Ordering;\n\n\
+pub fn cmp_pre(left: &str, right: &str) -> Ordering {{\n    \
+match (left.is_empty(), right.is_empty()) {{\n        \
+(true, true) => return Ordering::Equal,\n        \
+{attribute}\n        \
+(true, false) => return Ordering::Less,\n        \
+(true, false) => return Ordering::Greater,\n        \
+(false, _) => {{}}\n    }}\n    \
+left.cmp(right)\n}}\n"
+    )
+}
+
+#[test]
+fn an_arm_no_build_compiles_takes_no_input() -> Result<(), String> {
+    let tests = cmp_pre_tests("    assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater);");
+    let source = cmp_pre_with_disabled_arm("#[cfg(any())]");
+    let (full, compact, class) = return_evidence(&source, &tests, "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The stripped arm itself never runs.
+    let (_, _, class) = return_evidence(&source, &tests, "Ordering::Less")?;
+    assert_ne!(class[0], SeamGripClass::StronglyGripped);
+    assert_ne!(class[1], SeamGripClass::StronglyGripped);
+    Ok(())
+}
+
+#[test]
+fn an_arm_under_an_unsettled_cfg_may_take_the_input_first() -> Result<(), String> {
+    let tests = cmp_pre_tests("    assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater);");
+    for attribute in [
+        "#[cfg(feature = \"legacy\")]",
+        "#[cfg_attr(any(), allow(unused))]",
+    ] {
+        let source = cmp_pre_with_disabled_arm(attribute);
+        for returned in ["Ordering::Greater", "Ordering::Less"] {
+            let (_, _, class) = return_evidence(&source, &tests, returned)?;
+            assert_eq!(
+                class,
+                [SeamGripClass::ActivationUnknown; 2],
+                "{attribute} {returned}"
+            );
+        }
+    }
+    Ok(())
+}

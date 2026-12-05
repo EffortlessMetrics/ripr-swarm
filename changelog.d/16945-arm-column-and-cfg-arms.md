@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust no longer credits a `return` inside a `match` arm that no build compiles (`#[cfg(any())]`) from the input the live arm below it takes; such a seam now reads activation unknown, and an arm under an unsettled `cfg` or `cfg_attr` withholds the emptiness arm reading. A seam in the second of two arms on one line (`(true, true) => return a, (true, false) => return b,`) now takes its own arm's reading instead of both arms' (#16945).
