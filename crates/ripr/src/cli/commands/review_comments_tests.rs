@@ -3381,8 +3381,10 @@ fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
     analysis::evaluation_probe::on_next_observation(move || {
         progress.set(true);
         if !stale {
-            let token = analysis::cancellation::current_token().expect("active review token");
-            assert!(token.cancel(analysis::cancellation::AnalysisAbortKind::Cancelled));
+            let cancelled = analysis::cancellation::current_token().is_some_and(|token| {
+                token.cancel(analysis::cancellation::AnalysisAbortKind::Cancelled)
+            });
+            assert!(cancelled, "expected an active review token to cancel");
         }
     });
     let injected = Rc::new(Cell::new(false));
@@ -3399,13 +3401,11 @@ fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
                 "this pass must have captured a generation"
             );
             // Every captured path includes its ancestor Cargo.toml in the fingerprint.
-            std::fs::OpenOptions::new()
+            let wrote = std::fs::OpenOptions::new()
                 .append(true)
                 .open(manifest)
-                .unwrap()
-                .write_all(b"\n# new generation\n")
-                .unwrap();
-            injected.set(true);
+                .and_then(|mut file| file.write_all(b"\n# new generation\n"));
+            injected.set(wrote.is_ok());
         });
     }
     let result = run("attempt");
@@ -3416,7 +3416,9 @@ fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
             "expected the edit after the second classifier returned"
         );
     }
-    let error = result.expect_err("a provisional review cannot complete after this fault");
+    let Err(error) = result else {
+        return Err("a provisional review cannot complete after this fault".into());
+    };
     let expected = if stale {
         "filesystem generation changed during evidence pass"
     } else {
