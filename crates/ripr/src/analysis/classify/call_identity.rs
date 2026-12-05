@@ -93,7 +93,7 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 mod rename_spellings;
 
 /// `(bare name, enum name, test file)`.
-type EnumVariantValueKey = (String, String, std::path::PathBuf);
+type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
 /// Per-index memos for the call-identity family (#7716 residual).
 ///
@@ -379,20 +379,22 @@ impl CallIdentityMemos {
         answer
     }
 
-    /// The memoized answer for one `(name, enum, test file)` variant query,
-    /// computed by `compute` on first use (recomputed, not cached, if the
+    /// The memoized answer for one `(name, enum, test file, test)` variant
+    /// query (the answer depends on the test's own module scope), computed by `compute` on first use (recomputed, not cached, if the
     /// lock is poisoned).
     pub(super) fn enum_variant_value(
         &self,
         name: &str,
         enum_name: &str,
         test_file: &std::path::Path,
+        test_key: &str,
         compute: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             name.to_string(),
             enum_name.to_string(),
             test_file.to_path_buf(),
+            test_key.to_string(),
         );
         if let Ok(cache) = self.enum_variant_values.lock()
             && let Some(found) = cache.get(&key)

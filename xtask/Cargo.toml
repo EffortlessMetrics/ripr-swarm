@@ -10,6 +10,7 @@ rust-version.workspace = true
 bigdecimal = { version = "0.4", optional = true }
 home = { version = "=0.5.12", optional = true }
 num-bigint = { version = "0.4", optional = true }
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 repo-policy = { path = "../tools/repo-policy", optional = true }
 ripr = { path = "../crates/ripr", optional = true }
 ra_ap_syntax = { version = "0.0.349", optional = true }
@@ -38,6 +39,7 @@ automation = ["policy", "product", "resident-session"]
 # `rustix`) are also required by product code, so they appear in both.
 policy = [
     "dep:repo-policy",
+    "dep:pulldown-cmark",
     "dep:serde",
     "dep:sha2",
     "dep:toml",

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "task_first_facade/gate_receipt.rs"]
+mod gate_receipt;
+
 #[path = "common/printed_words.rs"]
 mod printed_words;
 

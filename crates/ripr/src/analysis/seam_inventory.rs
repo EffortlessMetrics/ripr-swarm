@@ -61,6 +61,18 @@ pub(crate) const REPO_EXPOSURE_SEAM_LIMIT_ENV: &str = "RIPR_REPO_EXPOSURE_SEAM_L
 /// on giant workspaces. Operators can opt out via `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`.
 pub(crate) const DEFAULT_REPO_EXPOSURE_SEAM_LIMIT: usize = 10_000;
 
+/// Largest repository a repair start widens the built-in seam cap to cover.
+/// Past it the refusal stands, so the cap still bounds pathological monorepos.
+pub(crate) const REPAIR_SEAM_CEILING: usize = 2 * DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
+
+/// The one rule for lifting a seam cut when repair judges an inventory: only a
+/// built-in default cut of a repository within [`REPAIR_SEAM_CEILING`] widens
+/// (to its exact total, when every Rust file was admitted). An explicit
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT` is the operator's choice and never widens.
+pub(crate) fn repair_widens_cut(source: &SeamLimitSource, total: usize) -> bool {
+    *source == SeamLimitSource::Default && total <= REPAIR_SEAM_CEILING
+}
+
 /// Environment variable that overrides the pilot artifact seam budget.
 /// Set to `0` to remove the cap (unbounded); any positive integer sets
 /// the budget explicitly.  When unset, `DEFAULT_PILOT_SEAM_BUDGET` applies.
@@ -414,6 +426,91 @@ pub(crate) fn inventory_repair_seams_report(
     inventory_classified_seams_report_inner(root, config, None, Some(ceiling))
 }
 
+/// A repair start scoped to the seams a change can touch (#17045).
+#[derive(Debug)]
+pub(crate) struct ScopedRepairInventory {
+    /// The classified seams `keep` selected, in inventory order.
+    pub(crate) classified: Vec<ClassifiedSeam>,
+    /// Every seam the repository holds, examined or not.
+    pub(crate) total_seams: usize,
+    pub(crate) limit_info: Option<SeamLimitInfo>,
+    pub(crate) evidence_limitations: Vec<AnalysisLimitation>,
+}
+
+impl ScopedRepairInventory {
+    /// Same fail-closed refusal as [`ClassifiedSeamsReport`].
+    pub(crate) fn require_complete_evidence(&self, consumer: &str) -> Result<(), String> {
+        refuse_failed_evidence(&self.evidence_limitations, consumer)
+    }
+}
+
+/// The repair inventory with evidence and classification only for the seams
+/// `keep` selects. Discovery still counts every seam, so the seam-limit fact,
+/// the widening rule and the total are those of the whole-repository walk; a
+/// cut inventory classifies nothing, because its caller refuses it anyway.
+/// Each seam's evidence is independent of the others, so a kept seam reads
+/// exactly as it does in the whole-repository pass.
+pub(crate) fn inventory_repair_scoped_seams_report(
+    root: &Path,
+    config: &RiprConfig,
+    ceiling: usize,
+    keep: &dyn Fn(&RepoSeam) -> bool,
+) -> Result<ScopedRepairInventory, String> {
+    let limit_and_source = repo_exposure_seam_limit()?;
+    let prepared = prepare_diff_scoped_classified_workspace(root, config, None)?;
+    let index = &prepared.cached.index;
+    let ceiling = Some(ceiling)
+        .filter(|ceiling| {
+            matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
+        })
+        .filter(|_| rust_index::declined_rust_files(index).is_empty());
+    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
+    let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
+        &prepared.production_files,
+        index,
+        ceiling.or(limit),
+    )?;
+    cancellation::checkpoint()?;
+    let total_seams = bounded.total_unique;
+    let cap = ceiling.or(limit);
+    let limit_info = limit_and_source.and_then(|(limit, source)| {
+        cap.filter(|cap| total_seams > *cap).map(|_| SeamLimitInfo {
+            analyzed: bounded.seams.len().min(limit),
+            total: total_seams,
+            source,
+        })
+    });
+    if limit_info.is_some() {
+        return Ok(ScopedRepairInventory {
+            classified: Vec::new(),
+            total_seams,
+            limit_info,
+            evidence_limitations: Vec::new(),
+        });
+    }
+    let kept = bounded
+        .seams
+        .into_iter()
+        .filter(|seam| keep(seam))
+        .collect::<Vec<_>>();
+    let (evidence, evidence_limitations) =
+        test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
+            &kept,
+            index,
+            shared_context,
+        )?;
+    cancellation::checkpoint()?;
+    let classified =
+        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(false));
+    cancellation::checkpoint()?;
+    Ok(ScopedRepairInventory {
+        classified,
+        total_seams,
+        limit_info: None,
+        evidence_limitations,
+    })
+}
+
 /// Diff-aware pilot selection, using ordinary selected-path/byte cache identity.
 pub(crate) fn inventory_pilot_seams_report_at_with_config(
     root: &Path,
@@ -471,9 +568,9 @@ fn inventory_classified_seams_report_collect(
         key.seam_limit_key.push_str(&format!("_repair_{ceiling}"));
         key
     };
-    let load = |key: &RepoSeamCacheKey| {
+    let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key));
+        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -488,13 +585,14 @@ fn inventory_classified_seams_report_collect(
                     trace_latency_phase("cache_load", "corrupt_ignored", started.elapsed());
                     eprintln!("ripr: repo seam cache entry ignored ({reason})");
                 }
-                _ => return (None, ordinary),
+                _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened));
-            return (Some(widened), loaded);
+            let loaded =
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            return Ok((Some(widened), loaded));
         }
-        (None, ordinary)
+        Ok((None, ordinary))
     };
     let collect_started = Instant::now();
     let selection = match changed_paths {
@@ -538,10 +636,7 @@ fn inventory_classified_seams_report_collect(
             collect_started.elapsed(),
         );
         let cache_started = Instant::now();
-        // Cooperative cancellation (#1972): a superseded or
-        // deadline-expired refresh stops before the cache load path.
-        cancellation::checkpoint()?;
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -646,7 +741,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
-    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures);
+    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
     let cache_started = Instant::now();
@@ -655,9 +750,6 @@ fn inventory_classified_seams_report_collect(
         &format!("start_files_{}", state.files.len()),
         Duration::ZERO,
     );
-    // Cooperative cancellation (#1972): a superseded or deadline-expired
-    // refresh stops before the post-build cache load.
-    cancellation::checkpoint()?;
     // The fingerprint fast path already missed under this exact key, so
     // reloading cannot hit; disclose that known miss once (#12505). Any
     // other key (no mapping, or the corpus moved during the build) still
@@ -668,7 +760,7 @@ fn inventory_classified_seams_report_collect(
     } else {
         // The content-hash path (always used on Windows) must apply the
         // same ordinary-versus-widened selection and trust checks.
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -905,6 +997,7 @@ fn workspace_cache_key_for_corpus(
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {
+        cancellation::checkpoint()?;
         key.require_reusable()?;
         return Ok(key);
     }
@@ -918,7 +1011,7 @@ fn workspace_cache_key_for_corpus(
         corpus.fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     Ok(key)
 }
 
@@ -1264,7 +1357,7 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
     if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
         let cache_started = Instant::now();
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -1316,14 +1409,14 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
         fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let cache_started = Instant::now();
     if fingerprint_miss_key.as_ref() == Some(&key) {
         // The fingerprint load already missed under this exact key.
         trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
         disclose_seam_facts_cache_miss(true);
     } else {
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -1558,6 +1651,8 @@ fn inventory_classified_seams_from_state_with_config(
     // retains at most K seam objects instead of materializing the full
     // vector and truncating after. An invalid limit errors here, before
     // inventory work, rather than after; every other behavior is unchanged.
+    // A repair start never reads the compact family, so it skips deriving it.
+    let repair_start = repair_ceiling.is_some();
     let repair_ceiling =
         repair_ceiling.filter(|_| rust_index::declined_rust_files(&cached.index).is_empty());
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
@@ -1629,6 +1724,11 @@ fn inventory_classified_seams_from_state_with_config(
     let compact_classified = match limit_info {
         Some(_) => None,
         None if !evidence_limitations.is_empty() => None,
+        // The compact derivation re-walks every seam's evidence (~a third of
+        // a cold repair start on a large repository). Only the
+        // `repo-exposure-summary-json` renderer reads that family, and it
+        // derives it on its own miss, so a repair start leaves it unpublished.
+        None if repair_start => None,
         None => {
             let compact_started = Instant::now();
             trace_latency_phase(
@@ -3586,8 +3686,16 @@ fn repo_seam_limit_from_index(
     };
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
+    let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     Ok(Ok(limit_and_source.and_then(|(limit, source)| {
-        (bounded.total_unique > limit).then_some(SeamLimitInfo {
+        // The consumer of this fact judges completeness the way `ripr repair`
+        // does: a built-in default cut of a repository within the repair
+        // ceiling is lifted to the exact total when every file was admitted
+        // (`repair_widens_cut`). That verdict needs only the seam count this
+        // walk already has, so it is decided here instead of by a second,
+        // repo-wide classification whose seams were discarded.
+        let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
+        (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
             analyzed: bounded.seams.len(),
             total: bounded.total_unique,
             source,
@@ -4307,15 +4415,16 @@ fn store_corpus_fingerprint_mapping(
     pre_read_fingerprint: Option<String>,
     key: &RepoSeamCacheKey,
     store_failures: &mut FileFactCacheStats,
-) {
+) -> Result<(), String> {
     let Some(fingerprint) = pre_read_fingerprint else {
-        return;
+        return cancellation::checkpoint();
     };
     let post_read = corpus_fingerprint(&state.workspace_root, &state.files);
+    cancellation::checkpoint()?;
     if post_read.as_deref() != Some(fingerprint.as_str()) {
         // The corpus changed while it was being read; the signature no
         // longer describes the hashed bytes, so storing would be dishonest.
-        return;
+        return Ok(());
     }
     if let Err(reason) = RepoCorpusFingerprintCache::at(&state.workspace_root).store(
         &state.workspace_root,
@@ -4331,6 +4440,7 @@ fn store_corpus_fingerprint_mapping(
             },
         );
     }
+    cancellation::checkpoint()
 }
 
 /// Identity input only (hashed, never echoed). Read through the same

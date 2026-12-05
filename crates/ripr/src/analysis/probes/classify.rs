@@ -13,20 +13,22 @@ use std::path::Path;
 
 mod declarations;
 
-/// Changed lines handed to `declarations::type_bound_lines` between two
-/// cancellation checkpoints. A whole-file change (an unsaved buffer) puts
-/// thousands of lines in one call, and the verdict work grows faster than
-/// the line count, so one call could outlast a `shutdown` by many seconds
-/// (#11439). Each verdict depends only on its own line, so the chunking does
-/// not change any result.
+/// Changed lines examined between cancellation checkpoints. Preparation is
+/// shared only within this source invocation; each verdict still depends on
+/// its own exact source line (#11439).
 const TYPE_BOUND_CHUNK_LINES: usize = 256;
 
 fn cancellable_type_bound_lines(
     source: &str,
     lines: &[crate::analysis::diff::ChangedLine],
 ) -> Vec<bool> {
+    // Initialize after the first checkpoint, including a failed parse. Empty
+    // or already-cancelled requests must not pay any preparation cost.
+    let mut prepared = None;
     verdicts_in_cancellable_chunks(lines, TYPE_BOUND_CHUNK_LINES, |chunk| {
-        declarations::type_bound_lines(source, chunk)
+        prepared
+            .get_or_insert_with(|| declarations::TypeBoundLines::new(source))
+            .verdicts(chunk)
     })
 }
 
