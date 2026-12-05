@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { FixtureProducerError, runFixtureProducer } from '../actionableQueueFixture';
 import { requireEditorDisplay, verifyHostPrerequisites } from '../hostPrerequisites';
+import { sigkillIfPresent } from '../ownedProcessCleanup';
 import { verifyEditorSetup, type EditorSetupRuntime } from '../verifySetup';
 
 interface SetupReport {
@@ -87,7 +88,7 @@ suite('Developer setup capability boundary', function () {
       if (fs.existsSync(file)) ownedPids.add(Number(fs.readFileSync(file, 'utf8')));
     }
     for (const pid of ownedPids) {
-      if (alive(pid)) process.kill(pid, 'SIGKILL');
+      if (alive(pid)) sigkillIfPresent(pid);
       await waitFor(() => !alive(pid), 'owned setup process remained active during teardown');
     }
     ownedPids.clear();
@@ -115,6 +116,15 @@ suite('Developer setup capability boundary', function () {
     assert.strictEqual(alive(process.pid), true);
     const denied = Object.assign(new Error('EACCES: permission denied, read'), { code: 'EACCES' });
     assert.throws(() => alive(process.pid, () => { throw denied; }), /EACCES/);
+  });
+
+  test('a teardown kill of a process reaped after the liveness probe is not an error', () => {
+    const reaped = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    const sent: Array<[number, string]> = [];
+    assert.doesNotThrow(() => sigkillIfPresent(4242, (pid, signal) => { sent.push([pid, signal]); throw reaped; }));
+    assert.deepStrictEqual(sent, [[4242, 'SIGKILL']]);
+    const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    assert.throws(() => sigkillIfPresent(4242, () => { throw denied; }), /EPERM/);
   });
 
   test('reads changed source requirements and leaves execution capabilities unclaimed', () => {
