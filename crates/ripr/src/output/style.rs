@@ -98,9 +98,20 @@ pub(crate) fn style_human_report(report: &str, enabled: bool) -> String {
 }
 
 fn style_line(line: &str) -> String {
-    for prefix in ["Finding ", "Check:", "Summary:", "Evidence terms:"] {
+    for prefix in ["Finding ", "Check:", "Summary:", "  Evidence terms:"] {
         if let Some(rest) = line.strip_prefix(prefix) {
             return format!("{}{}", paint(true, Style::Heading, prefix), rest);
+        }
+    }
+    // Doctor's status glyphs are ripr-owned line starts: a pass, a failure
+    // and an advisory never borrow their meaning from repository text.
+    for (glyph, style) in [
+        ("✓ ", Style::Success),
+        ("! ", Style::Error),
+        ("~ ", Style::Dim),
+    ] {
+        if let Some(rest) = line.strip_prefix(glyph) {
+            return format!("{}{}", paint(true, style, glyph), rest);
         }
     }
     // Severity styling is restricted to the ripr-owned `Static exposure:`

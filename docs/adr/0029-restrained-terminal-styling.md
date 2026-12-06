@@ -20,8 +20,10 @@ so repository text cannot carry terminal control sequences.
 `ripr check` human output may carry ANSI styling, owned by one shared
 policy (`crates/ripr/src/output/style.rs`):
 
-- The choice is explicit: `RIPR_COLOR=auto|always|never` (unknown values
-  read as `auto`; the default is `auto`). There is no flag.
+- The choice is explicit: `ripr check --color auto|always|never`, with
+  the `RIPR_COLOR` environment variable as its documented twin (unknown
+  values read as `auto`; the default is `auto`). The flag wins over the
+  environment variable. Doctor reads the environment variable only.
 - `auto` styles only when stdout is a terminal. `always` styles even when
   redirected; it is an explicit user opt-in that knowingly changes piped
   bytes. `never` never styles.

@@ -1224,9 +1224,10 @@ Analysis formats, diff-scoped:
 
 Terminal behavior of `human` and `human-full`: the report on stdout carries
 no ANSI styling unless the shared styling policy allows it (ADR 0029).
-`RIPR_COLOR=auto` (the default) styles only on a terminal, `always` styles
-even when redirected, and `never` never styles; `NO_COLOR` (any value) turns
-styling off under every choice. Styling touches only ripr-owned structural
+`--color auto` (or `RIPR_COLOR=auto`, the default) styles only on a
+terminal, `always` styles even when redirected, and `never` never styles;
+the flag wins over the environment variable, and `NO_COLOR` (any value)
+turns styling off under every choice. Styling touches only ripr-owned structural
 tokens after terminal escaping; repository text is never painted, machine
 formats are never styled, and a line's meaning never depends on its color.
 Pagers and redirected stdout therefore see plain bytes unless the user
