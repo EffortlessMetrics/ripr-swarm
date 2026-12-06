@@ -283,21 +283,33 @@ const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
     AnalysisLimitationKind::RequestedScopeExcluded,
 ];
 
+/// Fails to compile when an ordinal has no slot in
+/// `ALL_ANALYSIS_LIMITATION_KINDS`, so a new kind cannot take the next
+/// ordinal without joining the list.
+const fn listed_limitation_ordinal(ordinal: usize) -> usize {
+    assert!(ordinal < ALL_ANALYSIS_LIMITATION_KINDS.len());
+    ordinal
+}
+
 fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
     match kind {
-        AnalysisLimitationKind::CombinedHunkUnsupported => 0,
-        AnalysisLimitationKind::UnresolvedConflictMarkers => 1,
-        AnalysisLimitationKind::MalformedDiff => 2,
-        AnalysisLimitationKind::DiffScopeOversized => 3,
-        AnalysisLimitationKind::LanguageAdapterUnavailable => 4,
-        AnalysisLimitationKind::LanguageScopeUnsupported => 5,
-        AnalysisLimitationKind::ChangedFileAbsentFromWorktree => 6,
-        AnalysisLimitationKind::ProducerTimeout => 7,
-        AnalysisLimitationKind::ProducerFailure => 8,
-        AnalysisLimitationKind::EolOnlyChurn => 9,
-        AnalysisLimitationKind::VerificationOnlyChange => 10,
-        AnalysisLimitationKind::UnevaluatedCondition => 11,
-        AnalysisLimitationKind::RequestedScopeExcluded => 12,
+        AnalysisLimitationKind::CombinedHunkUnsupported => const { listed_limitation_ordinal(0) },
+        AnalysisLimitationKind::UnresolvedConflictMarkers => const { listed_limitation_ordinal(1) },
+        AnalysisLimitationKind::MalformedDiff => const { listed_limitation_ordinal(2) },
+        AnalysisLimitationKind::DiffScopeOversized => const { listed_limitation_ordinal(3) },
+        AnalysisLimitationKind::LanguageAdapterUnavailable => {
+            const { listed_limitation_ordinal(4) }
+        }
+        AnalysisLimitationKind::LanguageScopeUnsupported => const { listed_limitation_ordinal(5) },
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree => {
+            const { listed_limitation_ordinal(6) }
+        }
+        AnalysisLimitationKind::ProducerTimeout => const { listed_limitation_ordinal(7) },
+        AnalysisLimitationKind::ProducerFailure => const { listed_limitation_ordinal(8) },
+        AnalysisLimitationKind::EolOnlyChurn => const { listed_limitation_ordinal(9) },
+        AnalysisLimitationKind::VerificationOnlyChange => const { listed_limitation_ordinal(10) },
+        AnalysisLimitationKind::UnevaluatedCondition => const { listed_limitation_ordinal(11) },
+        AnalysisLimitationKind::RequestedScopeExcluded => const { listed_limitation_ordinal(12) },
     }
 }
 
@@ -468,18 +480,28 @@ const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] =
     AnalysisRecoveryKind::RenameGeneratedMarkedSource,
 ];
 
+/// Fails to compile when an ordinal has no slot in
+/// `ALL_ANALYSIS_RECOVERY_KINDS`, so a new kind cannot take the next
+/// ordinal without joining the list.
+const fn listed_recovery_ordinal(ordinal: usize) -> usize {
+    assert!(ordinal < ALL_ANALYSIS_RECOVERY_KINDS.len());
+    ordinal
+}
+
 fn analysis_recovery_kind_ordinal(kind: AnalysisRecoveryKind) -> usize {
     match kind {
-        AnalysisRecoveryKind::NarrowDiff => 0,
-        AnalysisRecoveryKind::UseTwoWayDiff => 1,
-        AnalysisRecoveryKind::ResolveConflicts => 2,
-        AnalysisRecoveryKind::EnableLanguage => 3,
-        AnalysisRecoveryKind::IncreaseConfiguredLimit => 4,
-        AnalysisRecoveryKind::Retry => 5,
-        AnalysisRecoveryKind::InspectFailure => 6,
-        AnalysisRecoveryKind::DeclareHandwrittenFiles => 7,
-        AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => 8,
-        AnalysisRecoveryKind::RenameGeneratedMarkedSource => 9,
+        AnalysisRecoveryKind::NarrowDiff => const { listed_recovery_ordinal(0) },
+        AnalysisRecoveryKind::UseTwoWayDiff => const { listed_recovery_ordinal(1) },
+        AnalysisRecoveryKind::ResolveConflicts => const { listed_recovery_ordinal(2) },
+        AnalysisRecoveryKind::EnableLanguage => const { listed_recovery_ordinal(3) },
+        AnalysisRecoveryKind::IncreaseConfiguredLimit => const { listed_recovery_ordinal(4) },
+        AnalysisRecoveryKind::Retry => const { listed_recovery_ordinal(5) },
+        AnalysisRecoveryKind::InspectFailure => const { listed_recovery_ordinal(6) },
+        AnalysisRecoveryKind::DeclareHandwrittenFiles => const { listed_recovery_ordinal(7) },
+        AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => {
+            const { listed_recovery_ordinal(8) }
+        }
+        AnalysisRecoveryKind::RenameGeneratedMarkedSource => const { listed_recovery_ordinal(9) },
     }
 }
 
