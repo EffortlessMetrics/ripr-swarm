@@ -1,5 +1,6 @@
 use crate::app::agent_brief::AgentBriefResolvedWorkingSet;
 use crate::output::gap_decision_ledger::GapRecord;
+use ripr_contract::analysis::language_outcome::LanguageCompletenessRow;
 use std::path::Path;
 
 use super::{display_paths, normalize_path_text};
@@ -17,6 +18,7 @@ pub(crate) struct ReviewCommentsAnalysisScope {
     pub(crate) run_status: &'static str,
     pub(crate) basis: &'static str,
     pub(crate) changed_files: Vec<String>,
+    pub(crate) excluded_languages: Vec<LanguageCompletenessRow>,
     pub(crate) changed_lines: usize,
     pub(crate) changed_owner_functions: usize,
     pub(crate) changed_production_files: Vec<String>,
@@ -52,6 +54,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "limited_diff_scope",
             basis: "changed_production_files_plus_immediate_callers",
             changed_files: display_paths(&working_set.files),
+            excluded_languages: Vec::new(),
             changed_lines: working_set.changed_lines.len(),
             changed_owner_functions: working_set.changed_owners.len(),
             changed_production_files: display_paths(&inventory.changed_production_files),
@@ -81,6 +84,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "scoped",
             basis: working_set.source.as_str(),
             changed_files: display_paths(&working_set.files),
+            excluded_languages: Vec::new(),
             changed_lines: working_set.changed_lines.len(),
             changed_owner_functions: working_set.changed_owners.len(),
             changed_production_files: Vec::new(),
@@ -129,6 +133,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "artifact_scope",
             basis: "supplied_gap_decision_ledger",
             changed_files: anchor_files.clone(),
+            excluded_languages: Vec::new(),
             changed_lines: anchored_lines,
             changed_owner_functions: 0,
             changed_production_files: anchor_files.clone(),

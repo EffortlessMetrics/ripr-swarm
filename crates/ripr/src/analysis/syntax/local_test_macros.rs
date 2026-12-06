@@ -23,10 +23,11 @@
 //!   invocation, which sits in the same scope or a nested one;
 //! - the invocation is at item position;
 //! - every arm up to the selected one has a matcher of comma-separated
-//!   `$name:fragment` metavariables only, and the selected arm is the first
-//!   whose metavariable count matches the invocation's top-level arguments
-//!   (an `ident`, `literal`, `block` or `tt` argument must also have that
-//!   shape);
+//!   `$name:fragment` metavariables only, or the closure-callback shape
+//!   `$name:ident, [$input:expr,] |$param:ident| $body:block` (#6649);
+//!   the selected arm is the first whose metavariable count matches the
+//!   invocation's top-level arguments (an `ident`, `literal`, `block` or `tt`
+//!   argument must also have that shape);
 //! - the selected transcriber contains `#[test]`; its only repetition is
 //!   the table form below;
 //! - no `use` in the file imports the generator's name, and the expansion
@@ -311,6 +312,7 @@ pub(super) fn inner_elements(tree: &SyntaxNode) -> Vec<NodeOrToken<SyntaxNode, S
 
 /// One invocation argument: its source text and the kinds of its
 /// top-level elements.
+#[derive(Clone)]
 struct Argument {
     text: String,
     kinds: Vec<SyntaxKind>,
@@ -371,6 +373,188 @@ fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
     inner_elements(invocation.syntax())
         .last()
         .is_some_and(|element| element.kind() == SyntaxKind::COMMA)
+}
+
+/// A matcher `$name:ident, [$input:expr,] |$param:ident| $body:block` for
+/// test generators that run asserts inside a closure the generated test
+/// always calls (#6649).
+struct ClosureCallbackMatcher {
+    variables: Vec<(String, String)>,
+    param: String,
+    body: String,
+}
+
+fn closure_callback_matcher(matcher: &SyntaxNode) -> Option<ClosureCallbackMatcher> {
+    let elements = inner_elements(matcher);
+    let mut index = 0;
+    let mut variables = Vec::new();
+    while index < elements.len() {
+        let dollar = elements.get(index)?;
+        if dollar.kind() != SyntaxKind::DOLLAR {
+            return None;
+        }
+        let name = elements.get(index + 1)?;
+        let colon = elements.get(index + 2)?;
+        let fragment = elements.get(index + 3)?;
+        if !is_identifier(name.kind())
+            || colon.kind() != SyntaxKind::COLON
+            || !is_identifier(fragment.kind())
+        {
+            return None;
+        }
+        let fragment = element_text(fragment);
+        if !matches!(fragment.as_str(), "ident" | "expr" | "block") {
+            return None;
+        }
+        variables.push((element_text(name), fragment));
+        index += 4;
+        if index >= elements.len() {
+            break;
+        }
+        // The binder splits the invocation at commas, so a callback without
+        // the comma before its `|` is outside the shape and refuses.
+        if elements.get(index)?.kind() != SyntaxKind::COMMA {
+            return None;
+        }
+        index += 1;
+        if index >= elements.len() {
+            return None;
+        }
+        if elements.get(index)?.kind() == SyntaxKind::PIPE {
+            break;
+        }
+    }
+    if variables.is_empty()
+        || variables.first()?.1 != "ident"
+        || variables.len() > 3
+        || (variables.len() == 3 && variables.get(1)?.1 != "expr")
+    {
+        return None;
+    }
+    if elements.get(index)?.kind() != SyntaxKind::PIPE {
+        return None;
+    }
+    index += 1;
+    let param = parse_metavariable(&elements, &mut index, "ident")?;
+    if elements.get(index)?.kind() != SyntaxKind::PIPE {
+        return None;
+    }
+    index += 1;
+    let body = parse_metavariable(&elements, &mut index, "block")?;
+    if index != elements.len() {
+        return None;
+    }
+    Some(ClosureCallbackMatcher {
+        variables,
+        param,
+        body,
+    })
+}
+
+fn parse_metavariable(
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+    index: &mut usize,
+    fragment: &str,
+) -> Option<String> {
+    let dollar = elements.get(*index)?;
+    let name = elements.get(*index + 1)?;
+    let colon = elements.get(*index + 2)?;
+    let kind = elements.get(*index + 3)?;
+    if dollar.kind() != SyntaxKind::DOLLAR
+        || !is_identifier(name.kind())
+        || colon.kind() != SyntaxKind::COLON
+        || !is_identifier(kind.kind())
+        || element_text(kind) != fragment
+    {
+        return None;
+    }
+    let name = element_text(name);
+    *index += 4;
+    Some(name)
+}
+
+/// Parses `|ident| { .. }` from one invocation argument, reading its
+/// top-level tokens with trivia skipped. The outer `None` means ripr cannot
+/// tell whether rustc matches (a keyword parameter, a comment inside the
+/// shape) and the invocation is refused; `Some(None)` is a shape rustc
+/// rejects, so it tries the next arm.
+fn closure_callback_tail(argument: &Argument) -> Option<Option<(String, Argument)>> {
+    let [
+        SyntaxKind::PIPE,
+        param_kind,
+        SyntaxKind::PIPE,
+        SyntaxKind::TOKEN_TREE,
+    ] = argument.kinds.as_slice()
+    else {
+        return Some(None);
+    };
+    if param_kind.is_keyword(ra_ap_syntax::Edition::CURRENT) {
+        return None;
+    }
+    if *param_kind != SyntaxKind::IDENT {
+        return Some(None);
+    }
+    // The argument text starts at its first token, the opening `|`. An
+    // identifier holds no `|`, so the next one closes the parameter unless
+    // a comment sits between them, which is refused below.
+    let rest = argument.text.strip_prefix('|')?;
+    let (param, body_text) = rest.split_once('|')?;
+    let param = param.trim();
+    if param.is_empty() || param.contains(|ch: char| ch.is_whitespace() || ch == '/') {
+        return None;
+    }
+    // Exactly one token tree follows the parameter; a comment before it
+    // is refused, and only a brace-delimited tree is a `block`.
+    let body_text = body_text.trim_start();
+    if body_text.starts_with('/') {
+        return None;
+    }
+    if !body_text.starts_with('{') {
+        return Some(None);
+    }
+    let body = Argument {
+        text: body_text.to_string(),
+        kinds: vec![SyntaxKind::TOKEN_TREE],
+    };
+    Some(Some((param.to_string(), body)))
+}
+
+/// Binds the closure-callback matcher to the invocation's arguments. The
+/// outer `None` means a fragment cannot be decided (the expander refuses);
+/// `Some(None)` means rustc would reject this arm and try the next one. The
+/// closure parameter is any identifier: it is substituted with the actual
+/// name the invocation wrote.
+fn closure_callback_bindings(
+    matcher: &ClosureCallbackMatcher,
+    arguments: &[Argument],
+) -> Option<Option<BTreeMap<String, (String, Argument)>>> {
+    let expected = matcher.variables.len() + 1;
+    if arguments.len() != expected {
+        return Some(None);
+    }
+    let Some((param, body)) = closure_callback_tail(arguments.get(matcher.variables.len())?)?
+    else {
+        return Some(None);
+    };
+    let mut bindings = BTreeMap::new();
+    for ((name, fragment), argument) in matcher.variables.iter().zip(arguments) {
+        if !argument_fits(fragment, argument)? {
+            return Some(None);
+        }
+        bindings.insert(name.clone(), (fragment.clone(), argument.clone()));
+    }
+    bindings.insert(
+        matcher.param.clone(),
+        (
+            "ident".to_string(),
+            Argument {
+                text: param,
+                kinds: vec![SyntaxKind::IDENT],
+            },
+        ),
+    );
+    bindings.insert(matcher.body.clone(), ("block".to_string(), body));
+    Some(Some(bindings))
 }
 
 /// A matcher of comma-separated `$name:fragment` metavariables, as
@@ -490,6 +674,29 @@ fn expand(
                 .iter()
                 .any(|item| matches!(item, RowItem::Separator(RowSeparator::FatArrow)));
             return expand_rows(&transcriber, &rows, local_macros, arrow_rows);
+        }
+        if let Some(callback) = closure_callback_matcher(&matcher) {
+            let arguments = arguments?;
+            if invocation_ends_with_comma(invocation) {
+                return None;
+            }
+            // A shape mismatch is rustc moving to the next arm, not a
+            // reason to abandon the whole expansion.
+            let Some(bindings) = closure_callback_bindings(&callback, arguments)? else {
+                continue;
+            };
+            let tree = ast::TokenTree::cast(transcriber.clone())?;
+            if !has_test_attribute(&tree) || invokes_local_macro(&tree, local_macros) {
+                return None;
+            }
+            let text = substitute(&transcriber, |name| {
+                bindings
+                    .get(name)
+                    .map(|(fragment, argument)| (fragment.as_str(), argument))
+            })?;
+            return (!text_invokes_local_macro(&text, local_macros)
+                && !text_has_conditional_attribute(&text))
+            .then_some(text);
         }
         let variables = simple_matcher(&matcher)?;
         // `top_level_arguments` drops a trailing comma, which a matcher

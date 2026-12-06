@@ -683,6 +683,23 @@
           "type": "integer",
           "minimum": 0
         },
+        "excluded_languages": {
+          "description": "Changed source outside adapter scope on the base/head route. Each row uses the check language-completeness projection. These rows are disclosure only and contribute no recommendations. Absent when there are no such rows, including on older documents.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["language", "status", "findings", "limitations", "disclosure"],
+            "properties": {
+              "language": { "type": "string", "minLength": 1 },
+              "status": { "const": "unsupported" },
+              "findings": { "const": 0 },
+              "limitations": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+              "disclosure": { "const": "typed_limitation" }
+            }
+          }
+        },
         "static_limited_omitted_seams": {
           "description": "The part of omitted_by_policy withheld because static evidence is opaque or unknown at a stage: seams whose class is itself a static limitation (the *_unknown classes and opaque, unless configured off), gap-class seams with a limited stage, and seams naming an unresolved panic outcome or framework oracle. ripr could not judge these changed seams, so their absence from this document is not a clean result; the gate adds a warning and never reports pass. Present only when at least one such seam was withheld.",
           "type": "integer",

@@ -816,6 +816,18 @@ fn review_comments_with_admission(
         .chain(&parsed.copy_destination_paths)
         .chain(&parsed.binary_paths)
         .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
+    let artifact_roots = analysis::ripr_artifact_roots(
+        &input.root,
+        &analysis::seam_cache::cache_base_dir(&input.root),
+        config.perl().cache_dir(),
+    );
+    let excluded_languages = analysis::unsupported_diff_outcomes(
+        parsed.changed_files.iter().filter(|file| {
+            !parsed.pure_rename_paths.contains(&file.path)
+                && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
+        }),
+        "diff_scoped_changed_files",
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
@@ -1085,6 +1097,14 @@ fn review_comments_with_admission(
             &scoped_inventory,
         );
     analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
+    analysis_scope.excluded_languages = excluded_languages
+        .iter()
+        .map(|child| {
+            ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
+                child.mode, child,
+            )
+        })
+        .collect();
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,

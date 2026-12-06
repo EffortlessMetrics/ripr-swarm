@@ -4,6 +4,7 @@
 //! No suite changes the parent process environment or working directory.
 
 mod workflow_contracts {
+    mod golden_ordering;
     mod hosted_cache_continuity;
     mod inventory_contract;
     mod runner_inventory_diagnostics;

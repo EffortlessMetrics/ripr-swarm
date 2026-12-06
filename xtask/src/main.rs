@@ -112,6 +112,8 @@ mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
 mod termination_qualification;
+#[cfg(test)]
+mod test_binary;
 mod tool_capabilities;
 mod types;
 mod warm_ab;
@@ -1955,7 +1957,6 @@ fn vscode_verify_vsix(args: &[String]) -> Result<(), String> {
     let vsix_path = vscode_verify_vsix_path(args)?;
     let notices = load_repository_license_notices(&repo_root()?)?;
     let summary = verify_packaged_vsix(&vsix_path, &notices)?;
-    verify_packaged_vsix_version(&vsix_path)?;
     println!("{summary}");
     Ok(())
 }
@@ -2079,15 +2080,14 @@ fn package_and_verify_vsix(
     verify_packaged_vsix(&dist.join(format!("ripr-{version}.vsix")), notices)
 }
 
-/// Reads the built VSIX and applies the production inventory bounds plus
-/// regular-file complete-notice membership. Returns the one-line summary
-/// `vscode-package` prints.
+/// Verify the inventory, license notices and version of a freshly built or reused VSIX.
 fn verify_packaged_vsix(
     vsix_path: &Path,
     notices: &RepositoryLicenseNotices,
 ) -> Result<String, String> {
     let summary = verify_packaged_vsix_inventory(vsix_path)?;
     verify_packaged_vsix_license_notices(vsix_path, notices)?;
+    verify_packaged_vsix_version(vsix_path)?;
     Ok(summary)
 }
 

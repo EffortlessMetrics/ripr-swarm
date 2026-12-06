@@ -142,6 +142,22 @@ fn relations(finding: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+/// A withheld finding links no test and counts the proximity relations it
+/// dropped.
+fn assert_unlinked(finding: &Value) {
+    assert!(
+        finding["related_tests"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{finding}"
+    );
+    let evidence = finding["evidence"].to_string();
+    assert!(
+        evidence.contains("proximity_tests_unlinked: 1 test(s)"),
+        "{evidence}"
+    );
+}
+
 #[test]
 fn a_help_table_copy_edit_is_withheld_not_a_gap() -> Result<(), String> {
     let (json, found) = checked(&source(UNRELATED_ASSERTION), Some(SUMMARY_BEFORE), SUMMARY)?;
@@ -155,10 +171,10 @@ fn a_help_table_copy_edit_is_withheld_not_a_gap() -> Result<(), String> {
     for finding in &found {
         assert_eq!(class(finding), "static_unknown", "{finding}");
         assert_eq!(limit(finding), Some(LIMIT), "{finding}");
-        // The rule only withholds: reach is still the weak same-file reading
-        // and the neighbour is still listed, as a place to look.
+        // The rule only withholds: reach is still the weak same-file reading.
+        // The neighbour never reaches the text, so it is no longer linked.
         assert_eq!(finding["ripr"]["reach"]["state"], "weak", "{finding}");
-        assert_eq!(relations(finding), ["same_test_file"], "{finding}");
+        assert_unlinked(finding);
         let next = finding["recommended_next_step"].as_str().unwrap_or("");
         assert!(next.contains("golden file"), "{next}");
         assert!(
@@ -241,5 +257,75 @@ fn a_row_inserted_beside_an_edited_row_keeps_its_gap() -> Result<(), String> {
         assert_eq!(limit(finding), None, "{finding}");
     }
     assert_eq!(json["summary"]["static_unknown"], 0, "{}", json["summary"]);
+    Ok(())
+}
+
+/// A help table written one row per line, with a same-file test that only
+/// counts the rows.
+fn one_line_rows(first: &str, second: &str, assertion: &str) -> String {
+    format!(
+        "pub struct C {{\n    pub id: &'static str,\n    pub w: u32,\n}}\n\npub static ROWS: &[C] = &[\n{first}\n{second}\n];\n\npub fn ids() -> Vec<&'static str> {{\n    ROWS.iter().map(|row| row.id).collect()\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn rows_are_listed() {{\n        {assertion}\n    }}\n}}\n"
+    )
+}
+
+const ROW: &str = "    C { id: \"start\", w: 1 },";
+const ROW_BEFORE: &str = "    C { id: \"init\", w: 1 },";
+const OTHER_ROW: &str = "    C { id: \"check\", w: 1 },";
+const COUNTING_ASSERTION: &str = "assert_eq!(ids().len(), 2);";
+
+/// A one-line row yields a probe for each side of the replacement. The
+/// removed side carries the old text as its expression; it is read through the
+/// same diff pair and withheld with the added side.
+#[test]
+fn a_one_line_row_copy_edit_is_withheld_on_both_sides() -> Result<(), String> {
+    let source = one_line_rows(ROW, OTHER_ROW, COUNTING_ASSERTION);
+    let (json, found) = checked(&source, Some(ROW_BEFORE), ROW)?;
+    let expressions: Vec<&str> = found
+        .iter()
+        .filter_map(|finding| finding["probe"]["expression"].as_str())
+        .collect();
+    assert!(expressions.contains(&ROW.trim()), "{expressions:?}");
+    assert!(expressions.contains(&ROW_BEFORE.trim()), "{expressions:?}");
+    for finding in &found {
+        assert_eq!(class(finding), "static_unknown", "{finding}");
+        assert_eq!(limit(finding), Some(LIMIT), "{finding}");
+        assert_unlinked(finding);
+    }
+    assert_eq!(json["summary"]["weakly_exposed"], 0, "{}", json["summary"]);
+    Ok(())
+}
+
+/// Controls for the removed side: a changed number is code, and two paired
+/// removed rows with the same text cannot say which added row replaced which,
+/// so neither base-side probe is read as a copy edit.
+#[test]
+fn a_one_line_row_without_a_unique_literal_pair_keeps_its_gap() -> Result<(), String> {
+    let source = one_line_rows(
+        "    C { id: \"init\", w: 2 },",
+        OTHER_ROW,
+        COUNTING_ASSERTION,
+    );
+    for finding in &findings(&source, Some(ROW_BEFORE), "    C { id: \"init\", w: 2 },")? {
+        assert_eq!(class(finding), "weakly_exposed", "{finding}");
+        assert_eq!(limit(finding), None, "{finding}");
+        assert_eq!(relations(finding), ["same_test_file"], "{finding}");
+    }
+
+    const FIRST: &str = "    C { id: \"a\", w: 1 },";
+    const SECOND: &str = "    C { id: \"b\", w: 1 },";
+    let source = one_line_rows(FIRST, SECOND, COUNTING_ASSERTION);
+    let line = line_of(&source, FIRST)?;
+    let hunk =
+        format!("@@ -{line},2 +{line},2 @@\n-{ROW_BEFORE}\n-{ROW_BEFORE}\n+{FIRST}\n+{SECOND}\n");
+    let json = report(&source, &hunk)?;
+    let base_side: Vec<Value> = on_line(&json, line)?
+        .into_iter()
+        .filter(|finding| finding["probe"]["expression"] == ROW_BEFORE.trim())
+        .collect();
+    assert!(!base_side.is_empty(), "{json}");
+    for finding in &base_side {
+        assert_eq!(class(finding), "weakly_exposed", "{finding}");
+        assert_eq!(limit(finding), None, "{finding}");
+    }
     Ok(())
 }
