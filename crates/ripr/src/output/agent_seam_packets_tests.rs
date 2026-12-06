@@ -3427,6 +3427,59 @@ fn generic_assertion_templates_without_consumed_discriminator_stay_unresolved() 
     }
 }
 
+/// A match-arm seam whose arm the producer names as missing (a repair start
+/// or an arm no related test runs) gets a template that names the arm the
+/// drafted call must select; a guard or wildcard arm names no input, and
+/// without the producer fact the template stays unresolved (above).
+#[test]
+fn match_arm_template_names_the_arm_its_input_must_select() {
+    let entry_for = |arm: &str| {
+        let mut entry = classified_with(
+            seam_with(
+                "pricing::price_cents",
+                SeamKind::MatchArm,
+                RequiredDiscriminator::MatchArmTaken {
+                    arm: arm.to_string(),
+                },
+                ExpectedSink::ReturnValue,
+            ),
+            SeamGripClass::WeaklyGripped,
+            Vec::new(),
+        );
+        entry.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
+            value: arm.to_string(),
+            reason: "no related test asserts the exact result of the changed match arm".to_string(),
+            flow_sink: None,
+            shape: DiscriminatorShape::Other,
+            drafted_boundary: None,
+        }];
+        entry
+    };
+    for (arm, pattern) in [
+        ("Size::Medium =>", "Size::Medium"),
+        ("2 =>", "2"),
+        ("\"silver\" => 5,", "\"silver\""),
+    ] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Concrete, "{arm}");
+        assert_eq!(
+            shape.example(),
+            Some(
+                format!(
+                    "assert_eq!(price_cents(/* an input that selects the `{pattern}` arm */), /* expected */)"
+                )
+                .as_str()
+            ),
+            "{arm}"
+        );
+    }
+    for arm in ["_ =>", "n if n > 3 =>", "x /* */ =>", "=>"] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Unresolved, "{arm}");
+        assert!(shape.example().is_none(), "{arm}");
+    }
+}
+
 #[test]
 fn packet_v2_carries_side_effect_and_call_observer_guidance() -> Result<(), String> {
     let side_effect = seam_with(

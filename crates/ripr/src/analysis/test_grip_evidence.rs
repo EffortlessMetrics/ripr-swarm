@@ -1354,21 +1354,11 @@ fn evidence_for_seam_with_context<'a>(
         .count();
 
     // For a changed match arm: which related tests run the arm through their
-    // one call of the owner, passing the arm's own literal in the argument
-    // the arm's match reads (aligned with `related_tests`). Empty when the arm
-    // is not a plain literal arm of the owner's top-level match on a bare
-    // parameter, so the start withholds.
+    // one call of the owner (aligned with `related_tests`). Empty when
+    // neither reading below can say so, so the start withholds.
     let arm_literal_tests: Vec<bool> = owner_fn
         .filter(|_| seam.kind() == SeamKind::MatchArm)
-        .and_then(|owner| arm_scrutinee_argument(seam, owner).map(|arm| (owner, arm)))
-        .map(|(owner, (parameter, literal))| {
-            related_with_reason
-                .iter()
-                .map(|(indexed, _)| {
-                    test_runs_arm_in_its_one_owner_call(indexed.test, owner, parameter, &literal)
-                })
-                .collect()
-        })
+        .map(|owner| arm_selecting_one_call_tests(seam, owner, &related, context.index))
         .unwrap_or_default();
     if activate.state == StageState::Yes {
         let reaching: Vec<&TestSummary> = related_with_reason
@@ -2164,6 +2154,57 @@ fn same_literal_value(left: &str, right: &str) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => true,
     }
+}
+
+/// For each related test, whether it runs the changed match arm through its
+/// one call of `owner`. Two readings say so, and either suffices:
+///
+/// - the plain-literal reading: the arm is a plain literal arm of the
+///   owner's whole-body `match` on a bare parameter, and the call passes
+///   that literal in the parameter ([`arm_scrutinee_argument`]);
+/// - the shared arm reading `check` uses
+///   ([`super::classify::repo_seam_arm_direct_selections`]), which also
+///   reads qualified enum variants (`Tier::Gold =>`), `Option` arms and
+///   ranges, for a tail `match` on a named parameter whose result is the
+///   owner's return value. The call must still be the test's one owner
+///   call in a shape [`arm_owner_call_argument`] admits, so the result an
+///   assertion reads can only be that call's.
+///
+/// Empty when neither reading applies.
+fn arm_selecting_one_call_tests(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    related: &[&TestSummary],
+    index: &RustIndex,
+) -> Vec<bool> {
+    let literal = arm_scrutinee_argument(seam, owner);
+    let shared = super::classify::repo_seam_arm_direct_selections(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    )
+    .and_then(|(scrutinee, selections)| {
+        let (_, parameters) = arm_owner_signature(owner)?;
+        let parameter = parameters.iter().position(|name| *name == scrutinee)?;
+        Some((parameter, selections))
+    });
+    if literal.is_none() && shared.is_none() {
+        return Vec::new();
+    }
+    related
+        .iter()
+        .enumerate()
+        .map(|(position, test)| {
+            literal.as_ref().is_some_and(|(parameter, literal)| {
+                test_runs_arm_in_its_one_owner_call(test, owner, *parameter, literal)
+            }) || shared.as_ref().is_some_and(|(parameter, selections)| {
+                selections.get(position).copied().unwrap_or(false)
+                    && arm_owner_call_argument(test, owner, *parameter).is_some()
+            })
+        })
+        .collect()
 }
 
 /// Whether `test` runs the changed arm through its one call of `owner`: the

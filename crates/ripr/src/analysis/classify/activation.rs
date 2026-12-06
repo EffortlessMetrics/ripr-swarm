@@ -4740,6 +4740,45 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     })
 }
 
+/// The repair-start view of the shared arm reading: for each related test,
+/// whether one of its direct owner calls passes an input the arm reading
+/// ([`super::arm_selection::ArmSelector`]) reads as selecting the
+/// `match_arm` seam on `line` of `owner`. Unlike [`repo_seam_arm_selected`],
+/// an input lent by a helper or a table row is not read: a repair start
+/// names a test whose own call runs the arm. The arm's result must be the
+/// owner's return value (a tail `match` the owner always reaches, not
+/// consumed before it returns), so an exact assertion on the call's result
+/// reads this arm's value. `None` when the arm cannot be read that way, so
+/// the caller withholds; an `#[ignore]`d test or one whose owner name may
+/// resolve elsewhere reads `false`.
+pub(in crate::analysis) fn repo_seam_arm_direct_selections(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, Vec<bool>)> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let selector = super::arm_selection::ArmSelector::establish(&probe, owner)?;
+    if !selector.match_is_tail() || selector.result_remapped() {
+        return None;
+    }
+    let unique = arm_reading_owner_identity(owner, index)?;
+    let selector =
+        selector.in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    let selections = related_tests
+        .iter()
+        .map(|test| {
+            !test_may_be_ignored(test)
+                && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                && selector.some_call_selects(test)
+        })
+        .collect();
+    Some((selector.scrutinee().to_string(), selections))
+}
+
 /// #15401: whether every `match` arm holding `line` of `owner` is read as
 /// selected by some related test, so a seam inside the arm (a `return`
 /// value, a field, an error variant) runs under it. A line in no arm is

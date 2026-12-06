@@ -3694,6 +3694,8 @@ fn assertion_guidance_for(
     let basis = if drafted_boundary_from_evidence(evidence).is_some() {
         Some(AssertionBasis::DraftedStaticFold)
     } else if assertion_template_uses_required_discriminator(kind, required)
+        || (matches!(kind, SeamKind::MatchArm)
+            && match_arm_input_hint(required, evidence).is_some())
         || (matches!(kind, SeamKind::FieldConstruction)
             && field_write.is_some()
             && matches!(
@@ -3764,6 +3766,32 @@ fn assertion_template_uses_required_discriminator(
         }
         _ => false,
     }
+}
+
+/// The changed arm's pattern, for a match-arm template that names which arm
+/// the drafted call must select, when the producer named that arm as the
+/// missing discriminator (a repair start, or an arm no related test runs).
+/// Without such a fact the template stays a generic placeholder. A guard,
+/// a wildcard, or text that would end the template's comment early names no
+/// selectable input, so it yields `None`.
+fn match_arm_input_hint(
+    required: Option<&RequiredDiscriminator>,
+    evidence: &TestGripEvidence,
+) -> Option<String> {
+    let Some(RequiredDiscriminator::MatchArmTaken { arm }) = required else {
+        return None;
+    };
+    if evidence.missing_discriminators.is_empty() {
+        return None;
+    }
+    let pattern = arm.split("=>").next().unwrap_or(arm).trim();
+    let unreadable = pattern.is_empty()
+        || pattern == "_"
+        || pattern.contains(['\n', '`'])
+        || pattern.contains("/*")
+        || pattern.contains("*/")
+        || pattern.split_whitespace().any(|word| word == "if");
+    (!unreadable).then(|| pattern.to_string())
 }
 
 fn assertion_kind_for(kind: SeamKind) -> AssertionKind {
@@ -4110,10 +4138,13 @@ fn suggested_assertions_for(
             "// arrange a mock/observer; assert {} produced the expected effect",
             call("...")
         )],
-        SeamKind::MatchArm => vec![format!(
-            "assert_eq!({}, /* expected */)",
-            call("/* input selecting this arm */")
-        )],
+        SeamKind::MatchArm => {
+            let input = match match_arm_input_hint(required, evidence) {
+                Some(pattern) => format!("/* an input that selects the `{pattern}` arm */"),
+                None => "/* input selecting this arm */".to_string(),
+            };
+            vec![format!("assert_eq!({}, /* expected */)", call(&input))]
+        }
         SeamKind::CallPresence => vec![format!(
             "// assert that {owner_short} called the expected target"
         )],
