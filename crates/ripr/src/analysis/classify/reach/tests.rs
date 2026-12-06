@@ -987,6 +987,24 @@ fn out_of_root_member_identity_follows_its_traits_and_manifest()
     Ok(())
 }
 
+#[test]
+fn reach_imported_names_matches_the_separate_foreign_and_workspace_scans() {
+    let source = "use workspace::Add;
+use dep::Sub;
+use crate::Local;
+                  mod inner { use workspace::inner::Mul; }
+";
+    let crates = BTreeSet::from(["workspace".to_string()]);
+    let (foreign, workspace) = reach_imported_names(source, &crates);
+    assert_eq!(foreign, foreign_imported_names(source));
+    assert_eq!(workspace, workspace_imported_names(source, &crates));
+    assert!(foreign.iter().any(|name| name == "Add"));
+    assert!(foreign.iter().any(|name| name == "Sub"));
+    assert!(!foreign.iter().any(|name| name == "Local"));
+    assert!(workspace.iter().any(|name| name == "Add"));
+    assert!(!workspace.iter().any(|name| name == "Sub"));
+}
+
 /// #9169 review: the `use` scan reads items, not text. A word ending in
 /// `use` before a real import, a newline after `use`, and a commented-out
 /// import all resolve like the plain `use std::ops::Add;`.

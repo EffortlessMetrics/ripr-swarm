@@ -360,28 +360,50 @@ impl UnseenReachNames {
         }
         let workspace_traits = workspace_trait_names(index);
         let workspace_crates = index.workspace_member_crates().clone();
-        let foreign_imports = index
+        let import_files: Vec<(&PathBuf, &str)> = index
             .files()
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> = foreign_imported_names(&file.source)
-                    .into_iter()
-                    .filter(|name| workspace_traits.contains(name))
-                    .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
-            })
+            .map(|(path, file)| (path, file.data().source.as_ref()))
             .collect();
-        let workspace_imports = index
-            .files()
+        // The same masked-use scan answers both import questions. Like the
+        // name tallies above, it is pure in the source text and the workspace
+        // crate set, so the run memo serves overlapping reach indexes instead
+        // of masking every file again.
+        let mut crates_key = String::new();
+        for krate in &workspace_crates {
+            crates_key.push_str(&krate.len().to_string());
+            crates_key.push(':');
+            crates_key.push_str(krate);
+            crates_key.push(';');
+        }
+        let import_queries: Vec<crate::analysis::syntax::run_memo::MemoQuery<'_>> = import_files
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> =
-                    workspace_imported_names(&file.source, &workspace_crates)
-                        .into_iter()
-                        .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
+            .map(|(_, source)| crate::analysis::syntax::run_memo::MemoQuery {
+                discriminator: 0,
+                extra: &crates_key,
+                source,
             })
             .collect();
+        let import_batches = crate::analysis::syntax::run_memo::memoize_many_with(
+            crate::analysis::syntax::run_memo::Product::ReachImportNames,
+            &import_queries,
+            |query| reach_imported_names(query.source, &workspace_crates),
+        );
+        let mut foreign_imports = HashMap::new();
+        let mut workspace_imports = HashMap::new();
+        for ((path, _), (foreign, workspace)) in import_files.iter().zip(import_batches) {
+            let foreign: HashSet<String> = foreign
+                .into_iter()
+                .filter(|name| workspace_traits.contains(name))
+                .collect();
+            if !foreign.is_empty() {
+                foreign_imports.insert((*path).clone(), foreign);
+            }
+            let workspace: HashSet<String> = workspace.into_iter().collect();
+            if !workspace.is_empty() {
+                workspace_imports.insert((*path).clone(), workspace);
+            }
+        }
         Self {
             workspace_traits,
             foreign_imports,
@@ -725,10 +747,41 @@ fn workspace_imported_names(source: &str, workspace_crates: &BTreeSet<String>) -
     imported_names(source, |root| workspace_crates.contains(root))
 }
 
+/// Foreign and workspace-member imports of one source from one masked walk.
+/// A workspace-rooted import is also foreign by the foreign scan's rule, so
+/// both vectors receive it exactly as the separate scans did.
+fn reach_imported_names(
+    source: &str,
+    workspace_crates: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut foreign = Vec::new();
+    let mut workspace = Vec::new();
+    scan_imported_names(
+        source,
+        |root| !matches!(root, "crate" | "self" | "super"),
+        |root, names| {
+            if workspace_crates.contains(root) {
+                workspace.extend(names.iter().cloned());
+            }
+            foreign.extend(names);
+        },
+    );
+    (foreign, workspace)
+}
+
 fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut imported = Vec::new();
+    scan_imported_names(source, keep_root, |_, names| imported.extend(names));
+    imported
+}
+
+fn scan_imported_names(
+    source: &str,
+    keep_root: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, Vec<String>),
+) {
     let masked = mask_comments_and_strings(source);
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut names = Vec::new();
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -750,11 +803,15 @@ fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String>
         let body = masked[from..end].trim_start();
         let root = body.split(|c: char| !is_ident(c)).next().unwrap_or("");
         if keep_root(root) {
-            names.extend(identifiers_outside_fn_definition(body).map(str::to_string));
+            visit(
+                root,
+                identifiers_outside_fn_definition(body)
+                    .map(str::to_string)
+                    .collect(),
+            );
         }
         from = end;
     }
-    names
 }
 
 /// How many production caller hops [`owner_tested_through_production_caller`]

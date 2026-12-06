@@ -455,6 +455,30 @@ fn opaque_declarations_do_not_supply_body_owner_calls() {
 }
 
 #[test]
+fn parallel_candidate_scans_match_the_serial_scans_in_test_order() {
+    let first = test(
+        "tests/first.rs",
+        "first_case",
+        "assert_eq!(helper(1), 1); format!(\"{}\", helper(1));",
+    );
+    let second = test(
+        "tests/second.rs",
+        "second_case",
+        "assert_ne!(other(2), 3); proptest!(|value| { forward(value) });",
+    );
+    let tests = [&first, &second];
+    let serial = scan_test_candidates(&tests, false);
+    let parallel = scan_test_candidates(&tests, true);
+
+    assert_eq!(parallel, serial);
+    assert_eq!(parallel.len(), 2);
+    assert!(parallel[0].may_dispatch_fmt);
+    assert!(parallel[0].equality_assert);
+    assert!(parallel[0].lexical_call_names.contains("helper"));
+    assert!(parallel[1].lexical_call_names.contains("forward"));
+}
+
+#[test]
 fn candidate_index_bounds_large_unrelated_test_set() {
     let owner = function("src/lib.rs", "target_owner");
     let mut tests = (0..2_000)
