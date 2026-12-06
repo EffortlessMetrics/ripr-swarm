@@ -45,11 +45,11 @@ pub(super) fn parse_native(json: &str) -> Result<NativeDocument, String> {
     )?;
     let mut decoder = serde_json::Deserializer::from_str(json);
     let document = UniqueValue::deserialize(&mut decoder)
-        .map_err(|error| format!("invalid native JSON: {error}; see `ripr help`"))?
+        .map_err(|error| format!("invalid native JSON: {error}; see `ripr reports kani --help`"))?
         .0;
     decoder
         .end()
-        .map_err(|error| format!("invalid native JSON: {error}; see `ripr help`"))?;
+        .map_err(|error| format!("invalid native JSON: {error}; see `ripr reports kani --help`"))?;
     let root = object(&document, "native")?;
     let version = string(field(root, "schema_version")?, "schema_version")?;
     require(
@@ -124,7 +124,7 @@ pub(super) fn parse_native(json: &str) -> Result<NativeDocument, String> {
             matched_count,
             missing_count: matched_count
                 .checked_sub(imported)
-                .ok_or("invalid selected count; see `ripr help`")?,
+                .ok_or("invalid selected count; see `ripr reports kani --help`")?,
             harnesses,
         },
         document,
@@ -263,10 +263,10 @@ fn validate_harness(value: &Value) -> Result<NativeHarness, String> {
             let total = sum([
                 checks
                     .total
-                    .ok_or("missing checks.total; see `ripr help`")?,
+                    .ok_or("missing checks.total; see `ripr reports kani --help`")?,
                 covers
                     .total
-                    .ok_or("missing covers.total; see `ripr help`")?,
+                    .ok_or("missing covers.total; see `ripr reports kani --help`")?,
             ])?;
             require(
                 properties == Some(total),
@@ -332,10 +332,9 @@ fn validate_harness(value: &Value) -> Result<NativeHarness, String> {
                     None
                 } else {
                     Some(
-                        i32::try_from(
-                            code.as_i64()
-                                .ok_or("crash code must be an integer or null; see `ripr help`")?,
-                        )
+                        i32::try_from(code.as_i64().ok_or(
+                            "crash code must be an integer or null; see `ripr reports kani --help`",
+                        )?)
                         .map_err(|error| format!("crash code is outside i32: {error}"))?,
                     )
                 };
@@ -356,7 +355,7 @@ fn validate_harness(value: &Value) -> Result<NativeHarness, String> {
         }
         _ => {
             return Err(format!(
-                "unsupported native outcome.kind: {kind:?}; see `ripr help`"
+                "unsupported native outcome.kind: {kind:?}; see `ripr reports kani --help`"
             ));
         }
     };
@@ -540,7 +539,7 @@ fn validate_properties(
             if status == "FAILURE" {
                 let failed_record = records
                     .get(id)
-                    .ok_or("unsupported failure missing from failed_properties; see `ripr help`")?;
+                    .ok_or("unsupported failure missing from failed_properties; see `ripr reports kani --help`")?;
                 for key in [
                     "id",
                     "status",
@@ -562,7 +561,7 @@ fn validate_properties(
         successes
             <= checks
                 .success
-                .ok_or("missing successful check count; see `ripr help`")?,
+                .ok_or("missing successful check count; see `ripr reports kani --help`")?,
         "unsupported successes exceed checks.success",
     )?;
     require(
@@ -649,11 +648,11 @@ fn require(condition: bool, message: &str) -> Result<(), String> {
 }
 fn object<'a>(v: &'a Value, path: &str) -> Result<&'a Map<String, Value>, String> {
     v.as_object()
-        .ok_or_else(|| format!("{path} must be an object; see `ripr help`"))
+        .ok_or_else(|| format!("{path} must be an object; see `ripr reports kani --help`"))
 }
 fn field<'a>(v: &'a Map<String, Value>, key: &str) -> Result<&'a Value, String> {
     v.get(key)
-        .ok_or_else(|| format!("missing required field {key}; see `ripr help`"))
+        .ok_or_else(|| format!("missing required field {key}; see `ripr reports kani --help`"))
 }
 fn absent(v: &Map<String, Value>, key: &str) -> Result<(), String> {
     require(
@@ -663,7 +662,7 @@ fn absent(v: &Map<String, Value>, key: &str) -> Result<(), String> {
 }
 fn string<'a>(v: &'a Value, path: &str) -> Result<&'a str, String> {
     v.as_str()
-        .ok_or_else(|| format!("{path} must be a string; see `ripr help`"))
+        .ok_or_else(|| format!("{path} must be a string; see `ripr reports kani --help`"))
 }
 fn nullable_string<'a>(v: &'a Value, path: &str) -> Result<Option<&'a str>, String> {
     if v.is_null() {
@@ -673,8 +672,9 @@ fn nullable_string<'a>(v: &'a Value, path: &str) -> Result<Option<&'a str>, Stri
     }
 }
 fn count(v: &Value, path: &str) -> Result<u64, String> {
-    v.as_u64()
-        .ok_or_else(|| format!("{path} must be a nonnegative integer; see `ripr help`"))
+    v.as_u64().ok_or_else(|| {
+        format!("{path} must be a nonnegative integer; see `ripr reports kani --help`")
+    })
 }
 fn nullable_count(v: &Value, path: &str) -> Result<Option<u64>, String> {
     if v.is_null() {
@@ -685,11 +685,11 @@ fn nullable_count(v: &Value, path: &str) -> Result<Option<u64>, String> {
 }
 fn boolean(v: &Value, path: &str) -> Result<bool, String> {
     v.as_bool()
-        .ok_or_else(|| format!("{path} must be a boolean; see `ripr help`"))
+        .ok_or_else(|| format!("{path} must be a boolean; see `ripr reports kani --help`"))
 }
 fn array<'a>(v: &'a Value, path: &str) -> Result<&'a Vec<Value>, String> {
     v.as_array()
-        .ok_or_else(|| format!("{path} must be an array; see `ripr help`"))
+        .ok_or_else(|| format!("{path} must be an array; see `ripr reports kani --help`"))
 }
 fn strings<'a>(v: &'a Value, path: &str) -> Result<Vec<&'a str>, String> {
     array(v, path)?.iter().map(|v| string(v, path)).collect()
@@ -711,7 +711,7 @@ fn duration(v: &Value, nullable: bool, path: &str) -> Result<(), String> {
     }
     let n = v
         .as_f64()
-        .ok_or_else(|| format!("{path} must be a number; see `ripr help`"))?;
+        .ok_or_else(|| format!("{path} must be a number; see `ripr reports kani --help`"))?;
     require(
         n.is_finite() && n >= 0.0,
         &format!("{path} must be nonnegative and finite"),
@@ -739,7 +739,7 @@ fn validate_timestamp(value: &str) -> Result<(), String> {
     let n = |a: usize, z: usize| {
         value[a..z]
             .parse::<u32>()
-            .map_err(|error| format!("invalid started_at: {error}; see `ripr help`"))
+            .map_err(|error| format!("invalid started_at: {error}; see `ripr reports kani --help`"))
     };
     let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);

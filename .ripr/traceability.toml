@@ -7924,6 +7924,7 @@ spec = "docs/specs/RIPR-SPEC-0068-pr-review-card-use-case.md"
 tests = [
   "crates/ripr/src/output/review_comments/tests.rs::spec0068_reject_seam_id_without_source_location",
   "crates/ripr/tests/check_guidance_parity.rs::check_json_review_guidance_and_agent_header_agree_on_the_withheld_boundary_input",
+  "crates/ripr/tests/check_guidance_parity.rs::gate_check_guidance_keeps_unsupported_scope_without_adding_comments",
   "crates/ripr/tests/check_guidance_parity.rs::a_parameter_operand_on_the_uncalled_owner_is_a_gap_on_every_surface",
   "crates/ripr/src/analysis/test_grip_evidence/tests/boundary_input_limit.rs::a_computed_operand_names_the_typed_limit_in_the_activate_stage",
   "crates/ripr/src/analysis/test_grip_evidence/tests/boundary_input_limit.rs::boundary_input_limit_agrees_with_the_seam_for_uncalled_owners",
@@ -11490,6 +11491,7 @@ tests = [
   "crates/ripr/src/analysis/probes/macro_definition/tests.rs::a_mixed_line_is_owned_by_no_definition",
   "fixtures/rust_mixed_direct_macro_reach/expected/check.json",
   "crates/ripr/src/analysis/facts/proptest/metadata_failure_tests.rs::repository_provider_failure_uses_the_same_source_bound_diagnosis",
+  "crates/ripr/tests/registered_proptest_profile/provider_diagnostics.rs::classified_key_and_evidence_share_the_first_provider_outcome",
   "crates/ripr/src/analysis/seam_cache/tests.rs::property_cache_identity_separates_operational_failure_recovery",
 ]
 fixtures = [

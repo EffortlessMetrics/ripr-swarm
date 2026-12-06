@@ -299,6 +299,8 @@ pub(super) struct Backend {
     last_requested_workspace_revision: AtomicU64,
     #[cfg(test)]
     last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -454,6 +456,8 @@ impl Backend {
             last_requested_workspace_revision: AtomicU64::new(0),
             #[cfg(test)]
             last_requested_config: Mutex::new(None),
+            #[cfg(test)]
+            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -545,7 +549,7 @@ impl Backend {
             return;
         }
         let authority = self.workspace_root_authority();
-        let Some(root) = authority.effective_root.clone() else {
+        let Some(mut root) = authority.effective_root.clone() else {
             return;
         };
         if !authority.allows_analysis() {
@@ -601,6 +605,17 @@ impl Backend {
                 if !post_authority.allows_analysis() {
                     return;
                 }
+                // #17025: the root sampled before the sleep can be stale. An
+                // A -> unavailable -> B change inside the window lands on a
+                // selected, analysable B, so the check above passes; the
+                // request must then name B, the root its late-sampled
+                // authority epoch belongs to, not A. A request pairing A with
+                // B's epoch never analyses (the execution guard drops it), but
+                // it is the newer submission and can displace B's own refresh.
+                let Some(post_root) = post_authority.effective_root else {
+                    return;
+                };
+                root = post_root;
             }
         }
         // Read the session configuration only now, after every await above
@@ -625,6 +640,10 @@ impl Backend {
             *last = Some(config.clone());
         }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_root.lock() {
+            *last = Some((root.clone(), authority_epoch));
+        }
         let decision = self.refresh_scheduler.request(
             root,
             config,
@@ -1924,6 +1943,19 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
+        self.last_requested_root
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
+        self.workspace_root_epoch.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
