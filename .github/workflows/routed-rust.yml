@@ -739,11 +739,11 @@ jobs:
   # required Result waits for every lane. Until it concludes, the queue keeps
   # this group and every speculative group behind it, which already contains
   # the failing entry, running toward the same failure (#14500). Stop the group
-  # when a lane has actually failed so Result reports it and the queue ejects
-  # the entry now. These jobs run no candidate code. `Summarize routed result`
-  # (if: always()) still runs and fails on the cancelled lane, so a cancellation
-  # can only end the group early, never pass it. PR admission and manual
-  # dispatch keep complete diagnostics.
+  # only after a hosted lane has actually failed. These jobs run no candidate
+  # code. The required Result must stay non-green; a run cancellation can
+  # reach it before or after it starts. Check the Result disposition, queue
+  # removal and remaining runner time on the next native failure. PR admission
+  # and manual dispatch keep complete diagnostics.
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
