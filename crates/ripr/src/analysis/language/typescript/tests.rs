@@ -21583,6 +21583,29 @@ fn owner_extraction_gap_discloses_member_assigned_function() -> Result<(), Strin
 }
 
 #[test]
+fn owner_extraction_gap_discloses_chained_member_assigned_function() -> Result<(), String> {
+    // express `lib/response.js` `res.set = res.header = function header()`
+    // shape (#17148): the chain's right side is an assignment, not the
+    // function, and no extractor owns the function at its end.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-chained-member-fn",
+        "lib/res.js",
+        "var res = Object.create(null);\nres.set =\nres.header = function header(field, val) {\n  if (val === undefined) { return field; }\n  return field + ':' + val;\n};\nmodule.exports = res;\n",
+        (4, "  if (val === undefined) { return field; }"),
+        "member-assigned function",
+    )?;
+    // A chain through CommonJS export targets yields no export owner either
+    // (`owners_from_commonjs_export` reads only the statement's right side).
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-chained-export-fn",
+        "lib/rate.js",
+        "exports.rate = exports.price = (amount) => {\n  return amount * 2;\n};\n",
+        (2, "  return amount * 2;"),
+        "member-assigned function",
+    )
+}
+
+#[test]
 fn owner_extraction_gap_discloses_function_inside_top_level_call() -> Result<(), String> {
     // lodash `;(function() { ... }.call(this))` shape (#4754).
     assert_owner_extraction_gap_disclosed(
@@ -21621,6 +21644,16 @@ fn no_owner_extraction_gap_for_commonjs_exports_or_plain_expression_statements()
             "owner-gap-neg-plain",
             "var config = {};\nconfig.rate = 3;\ninit(config);\n",
             (2, "config.rate = 3;"),
+        ),
+        (
+            "owner-gap-neg-chained-value",
+            "var res = {};\nres.limit = res.max = 3;\n",
+            (2, "res.limit = res.max = 3;"),
+        ),
+        (
+            "owner-gap-neg-chained-reference",
+            "var res = {};\nres.set = res.header = header;\n",
+            (2, "res.set = res.header = header;"),
         ),
     ] {
         let root = ts_unique_tempdir(label)?;

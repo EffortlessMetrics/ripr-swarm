@@ -1,0 +1,14 @@
+# Registers the chained member-assigned function disclosure (#17148) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::owner_extraction_gap_discloses_chained_member_assigned_function",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::no_owner_extraction_gap_for_commonjs_exports_or_plain_expression_statements",
+  "fixtures/javascript_chained_member_function_partial",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+]
+fixtures = [
+  "fixtures/javascript_chained_member_function_partial",
+]
