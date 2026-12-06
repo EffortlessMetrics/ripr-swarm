@@ -41,8 +41,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/input --diff <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/diff.patch --mode fast probe:src_lib.rs:return_value:cdc1d08d
   ripr context --root <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/input --diff <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:cdc1d08d
-  (spot id, for repair)
-  ripr repair 0541434876fb0d0d --root <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/input
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/guard_return_literal_parameter_tail_input_control/input --at src/lib.rs:3 --kind return_value
 
