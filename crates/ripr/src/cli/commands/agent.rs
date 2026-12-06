@@ -2793,7 +2793,11 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
-            if let Some(base) = base.as_deref() {
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
                 crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
                     .map_err(|error| {
                         format!(
