@@ -433,8 +433,30 @@ this limitation route.
 This prevents a valid unknown finding from disappearing into an empty ledger
 and an ineffective regeneration instruction. It does not establish whole-corpus
 currentness: first-pr retains `source_currentness_unavailable` where required,
-now with the actual limitation attached. JavaScript repair starts and no-action
-projection are outside this change.
+now with the actual limitation attached.
+
+## JavaScript producer identity (#16581)
+
+The TypeScript-family adapter analyzes TypeScript and JavaScript through one
+producer. Repair-packet projection (`GapRecord.language`), the rendered
+`typescript_repair_packet.language`, check-output ledger reconstruction
+(repair-packet and no-action), preview receipt routing, and gap-bound packet
+rendering, first-pr gap selection (including its language label and the evidence/why wording) and the PR-comment package-root confinement preserve the producer language (`typescript` or `javascript`) instead
+of collapsing JavaScript to TypeScript. A repair packet whose language disagrees
+with its finding's language is refused (fail closed) rather than normalized. The
+canonical gap namespace stays `gap:typescript:` for the whole family, including
+identities the ledger reader synthesizes when the input omits
+`canonical_gap_id`; readiness, authority boundary, support tier and schema
+versions are unchanged, and TypeScript output is byte-identical.
+
+Regression mapping:
+
+- `typescript_packet_projection::tests::gap_record_preserves_typescript_family_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_no_action_preserves_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_repair_packet_preserves_language`
+- `agent_seam_packets_tests::javascript_gap_repair_packet_renders_through_shared_builder`
+- `first_pr::tests::javascript_gap_record_is_selected_with_javascript_wording`
+- `review_comments::tests::typescript_review_verify_uses_the_confined_package_root` (runs for TypeScript and JavaScript records)
 
 Check JSON source-subject stamps also include the source anchors of these
 retained records. Their file digests bind the observed source bytes even when
