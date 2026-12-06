@@ -7859,7 +7859,15 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    assert_eq!(full.lines().count() - 10, pointer.lines().count());
+    // Full keeps the digest pointer line plus the `Evidence terms:` header
+    // and the ten legend lines after the finding; pointer keeps only the
+    // pointer line. (One further line is the legend block's trailing split.)
+    assert_eq!(full.lines().count() - 12, pointer.lines().count());
+    assert_eq!(
+        full.matches("    Terms: rerun with `--legend`").count(),
+        1,
+        "{full}"
+    );
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7894,7 +7902,11 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
 
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
-    assert!(rendered.contains("· assertion no\n    Stages (static evidence):"));
+    // The glossary no longer sits between the evidence line and the finding's
+    // next step: the pointer line follows the evidence, and the full legend
+    // prints once after the finding under its own header.
+    assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
+    assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",
@@ -8012,8 +8024,12 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
     ));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    // The definition lives in the once-per-report legend block, not the digest.
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
+    assert!(digest.contains("Terms: rerun with `--legend`"));
     Ok(())
 }
 
@@ -8049,8 +8065,10 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         Path::new("."),
     );
     assert!(digest.contains("observation yes"));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
     Ok(())
 }
 
@@ -8134,13 +8152,15 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         "the compact line must not contradict the missing-discriminator wording; got:\n{digest}"
     );
 
+    let legend = super::sections::evidence_legend_block(&crate::config::RiprConfig::default())
+        .expect("first-run legend block must render");
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
     assert!(
-        !digest.contains("missing = no matching assertion in tests"),
-        "{digest}"
+        !legend.contains("missing = no matching assertion in tests"),
+        "{legend}"
     );
 
     // Missing facts also come from assertion gaps, even when the test
@@ -8159,10 +8179,10 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
-    assert!(!digest.contains("missing = no matching assertion in tests"));
+    assert!(!legend.contains("missing = no matching assertion in tests"));
 
     let missing = finding.activation.missing_discriminators.clone();
     finding.activation.missing_discriminators = Vec::new();
