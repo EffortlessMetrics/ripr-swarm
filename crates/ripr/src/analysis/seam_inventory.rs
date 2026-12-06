@@ -3193,7 +3193,7 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     evaluation_probe::before_outer_guard(pass.tracked_path_count());
     if !pass.finalize_filesystem_currentness() {
         return Err(
-            "filesystem generation changed during evidence pass; no complete guidance is available"
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
                 .into(),
         );
     }
@@ -3317,7 +3317,7 @@ fn classify_evidence_windows(
     );
     if !pass.finalize_filesystem_currentness() {
         return Err(
-            "filesystem generation changed during evidence pass; no complete guidance is available"
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
                 .into(),
         );
     }
