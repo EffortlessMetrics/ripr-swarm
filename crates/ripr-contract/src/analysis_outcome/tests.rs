@@ -419,8 +419,49 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     ];
     for (recovery, expected) in recoveries {
         assert_eq!(recovery.as_str(), expected);
+        assert_eq!(exhaustive_recovery_wire_token(recovery), expected);
+    }
+
+    // Every recovery token the producer can emit must be accepted by the
+    // published review-comments schema. The pipeline emits the three preview
+    // skip recoveries; a schema that lacks them refuses the review-comments
+    // document in PR evidence.
+    let recovery_enum = schema["$defs"]["analysis_recovery"]["properties"]["kind"]["enum"]
+        .as_array()
+        .ok_or_else(|| "analysis_recovery.kind enum missing".to_string())?;
+    let mut schema_recoveries = BTreeSet::new();
+    for (index, value) in recovery_enum.iter().enumerate() {
+        let token = value
+            .as_str()
+            .ok_or_else(|| format!("analysis_recovery.kind enum entry {index} is not a string"))?;
+        if !schema_recoveries.insert(token) {
+            return Err(format!("analysis_recovery.kind enum repeats {token}"));
+        }
+    }
+    let producer_recoveries: BTreeSet<&str> = recoveries.iter().map(|(_, token)| *token).collect();
+    if producer_recoveries != schema_recoveries {
+        return Err(format!(
+            "analysis_recovery.kind enum mismatch: producer {producer_recoveries:?}; schema {schema_recoveries:?}"
+        ));
     }
     Ok(())
+}
+
+/// Exhaustive over `AnalysisRecoveryKind`: a new recovery stops this compiling.
+/// Add it here, to the list in the wire-token test above, and to the schema.
+fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
+    match kind {
+        AnalysisRecoveryKind::NarrowDiff => "narrow_diff",
+        AnalysisRecoveryKind::UseTwoWayDiff => "use_two_way_diff",
+        AnalysisRecoveryKind::ResolveConflicts => "resolve_conflicts",
+        AnalysisRecoveryKind::EnableLanguage => "enable_language",
+        AnalysisRecoveryKind::IncreaseConfiguredLimit => "increase_configured_limit",
+        AnalysisRecoveryKind::Retry => "retry",
+        AnalysisRecoveryKind::InspectFailure => "inspect_failure",
+        AnalysisRecoveryKind::DeclareHandwrittenFiles => "declare_handwritten_files",
+        AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
+        AnalysisRecoveryKind::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+    }
 }
 
 #[test]

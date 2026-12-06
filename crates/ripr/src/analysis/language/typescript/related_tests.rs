@@ -3025,7 +3025,7 @@ pub(crate) fn related_test_candidates<'a>(
     if candidates.is_empty() && !heuristic_tried {
         candidates = heuristic_candidates();
     }
-    sort_related_candidates(&mut candidates);
+    sort_related_candidates(&mut candidates, &owner.file);
     candidates
 }
 
@@ -3077,7 +3077,10 @@ fn build_entry_call(
     None
 }
 
-pub(crate) fn sort_related_candidates(candidates: &mut [TypeScriptRelatedCandidate<'_>]) {
+pub(crate) fn sort_related_candidates(
+    candidates: &mut [TypeScriptRelatedCandidate<'_>],
+    owner_file: &Path,
+) {
     candidates.sort_by(|left, right| {
         right
             .relation
@@ -3095,10 +3098,34 @@ pub(crate) fn sort_related_candidates(candidates: &mut [TypeScriptRelatedCandida
                     .unwrap_or(0);
                 right_rank.cmp(&left_rank)
             })
+            // #15626: among equally related, equally strong tests, the
+            // owner's own module directory comes before a sibling module's
+            // tests, so the first row and the `verify:` target name the
+            // owner's tests rather than the alphabetically first directory.
+            .then_with(|| {
+                shared_directory_depth(owner_file, &right.test.file)
+                    .cmp(&shared_directory_depth(owner_file, &left.test.file))
+            })
             .then_with(|| left.test.file.cmp(&right.test.file))
             .then_with(|| left.test.line.cmp(&right.test.line))
             .then_with(|| left.test.name.cmp(&right.test.name))
     });
+}
+
+/// Number of leading directory components the owner file and a test file
+/// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
+/// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
+/// a Windows-shaped path ranks the same as its POSIX form.
+fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+    let owner = normalized_path(owner_file);
+    let test = normalized_path(test_file);
+    let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let test_dirs = test.rsplit_once('/').map_or("", |(dir, _)| dir);
+    owner_dirs
+        .split('/')
+        .zip(test_dirs.split('/'))
+        .take_while(|(left, right)| !left.is_empty() && left == right)
+        .count()
 }
 
 pub(crate) fn owner_call_relation(

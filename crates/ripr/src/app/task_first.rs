@@ -3600,7 +3600,7 @@ fn repair_route_lookup(
     // otherwise ineligible finding keeps its own reason instead of being
     // rewritten as a root problem.
     let subdirectory_refusal = || {
-        crate::edit_cage::enclosing_git_top_level_above(root).map(|top| {
+        crate::edit_cage::exact_git_top_level_above(root).map(|top| {
             CheckRepairRoute::Refused(RepairRouteRefusal::SubdirectoryRoot {
                 top_level: crate::agent::loop_commands::root_path_display(&top),
             })

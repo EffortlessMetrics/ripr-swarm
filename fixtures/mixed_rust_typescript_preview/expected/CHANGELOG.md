@@ -956,3 +956,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — mixed_rust_typescript_preview (46)
+
+Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless mixed_rust_typescript_preview --reason "..."`
+
+Updated:
+- `expected/human.txt`
