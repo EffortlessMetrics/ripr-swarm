@@ -3252,6 +3252,30 @@ fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
         ),
         Some("CartError::BadLine { .. }".to_string())
     );
+    // Ambiguous occurrences disagree about the shape, so the concrete
+    // pattern is withheld rather than guessed from the first hit.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "if retry { return Err(CartError::BadLine { line: 1 }); } Err(CartError::BadLine(2))"
+        ),
+        None
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Empty",
+            "match e { CartError::Empty => 0, _ => handle(CartError::Empty(1)) }"
+        ),
+        None
+    );
+    // Repeated constructions of one shape still establish it.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "Err(CartError::TooManyItems(1)).or(Err(CartError::TooManyItems(2)))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
     // An identity that spells its own payload carries the shape itself.
     assert_eq!(
         error_variant_payload_pattern("CartError::TooManyItems(self.items.len())"),

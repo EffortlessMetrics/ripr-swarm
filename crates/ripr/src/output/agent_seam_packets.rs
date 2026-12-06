@@ -4221,6 +4221,12 @@ fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> 
         return Some(pattern);
     }
     let last_segment = pattern.rsplit("::").next().unwrap_or(&pattern);
+    // Collect the construction shape of every whole-word occurrence. When
+    // occurrences disagree (a tuple construction beside a unit mention, or
+    // two different payload shapes), the construction cannot be
+    // established from the expression, so withhold the concrete pattern
+    // instead of guessing from the first hit.
+    let mut shapes = std::collections::BTreeSet::new();
     for (at, _) in expression.match_indices(last_segment) {
         let end = at + last_segment.len();
         let before_ok = !expression[..at]
@@ -4235,13 +4241,24 @@ fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> 
         if !before_ok || !after_ok {
             continue;
         }
-        return Some(match after.chars().next() {
-            Some('(') => format!("{pattern}(..)"),
-            Some('{') => format!("{pattern} {{ .. }}"),
-            _ => pattern.clone(),
+        shapes.insert(match after.chars().next() {
+            Some('(') => '(',
+            Some('{') => '{',
+            _ => ' ',
         });
     }
-    Some(pattern)
+    match shapes.len() {
+        0 => Some(pattern),
+        1 => {
+            let shape = shapes.into_iter().next().unwrap_or(' ');
+            Some(match shape {
+                '(' => format!("{pattern}(..)"),
+                '{' => format!("{pattern} {{ .. }}"),
+                _ => pattern,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether the whole payload is a nameable variant path
