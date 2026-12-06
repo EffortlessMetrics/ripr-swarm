@@ -31430,11 +31430,6 @@ fn command_catalog_classifies_core_workflow_commands() -> Result<(), String> {
     assert_eq!(find("badges")?.mutability, "mutating");
     assert_eq!(find("badges --check")?.mutability, "non_mutating_check");
     assert!(find("goldens bless <name> --reason <reason>")?.judgment_required);
-    assert_eq!(
-        find("release-upload-assets --version <version>")?.mutability,
-        "external_state_mutating"
-    );
-    assert!(find("release-upload-assets --version <version>")?.judgment_required);
     Ok(())
 }
 
@@ -31488,7 +31483,9 @@ fn command_catalog_pins_ci_enforced_classification() -> Result<(), String> {
     assert!(ci_enforced("check-static-language")?);
     assert!(ci_enforced("goldens check")?);
     assert!(ci_enforced("check-doc-index")?);
-    assert!(!ci_enforced("release-upload-assets --version <version>")?);
+    assert!(!ci_enforced(
+        "release-github-transaction-observe --request <request.json>"
+    )?);
     assert!(ci_enforced("release-readiness --version <version>")?);
     // Issue #2258: the routed-rust lanes invoke `cargo xtask precommit` as the
     // shared required gate table, so precommit and every gate it runs are
