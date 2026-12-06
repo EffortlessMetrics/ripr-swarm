@@ -5965,6 +5965,24 @@ pub(crate) fn every_owner_reference_is_a_call(
     })
 }
 
+/// `true` when every word occurrence of `name` in masked `body` opens a
+/// call, whatever receiver precedes it (`c.inc(1)`, `this.inc()`, `inc(1)`).
+/// A method reference that is not called (`arr.map(c.inc)`, `c.inc.call(c)`,
+/// `c.inc?.()`) returns `false` (#16970).
+pub(crate) fn every_reference_is_a_call_on_any_receiver(body: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    body.match_indices(name).all(|(idx, _)| {
+        let before = &body[..idx];
+        let after = &body[idx + name.len()..];
+        before.chars().next_back().is_some_and(is_ident)
+            || after.chars().next().is_some_and(is_ident)
+            || after.trim_start().starts_with('(')
+    })
+}
+
 /// The changed predicate's boundary, parsed once per finding (#5527).
 pub(crate) enum TsPredicateBoundary {
     /// The changed line is not a predicate: the witness does not gate it.
@@ -12479,6 +12497,301 @@ fn ts_calls_at_code_references(text: &str, masked: &str, name: &str) -> Option<V
     Some(calls)
 }
 
+/// Method names the language or a host calls implicitly, with arguments
+/// no text scan of the workspace sees (#16970 review).
+const TS_IMPLICITLY_CALLED_METHODS: &[&str] = &[
+    "toString",
+    "valueOf",
+    "toJSON",
+    "then",
+    "toLocaleString",
+    "handleEvent",
+    "next",
+    "return",
+    "throw",
+    // Stream sources, sinks and transformers: a host calls these on an
+    // object passed to `new ReadableStream(c)` and the like.
+    "start",
+    "pull",
+    "cancel",
+    "write",
+    "close",
+    "abort",
+    "transform",
+    "flush",
+];
+
+/// `true` when `text` holds a string literal that is exactly `name`
+/// (`m['pick']()`, `this[ "inc" ]()`, `const { 'inc': f } = c`,
+/// `const k = 'inc'; c[k]()`): the owner can be reached under a key the
+/// masked text scan cannot see (#16970 review). A test or suite title
+/// (`describe('pick', ...)`, `it.only('pick', ...)`) names no key.
+fn ts_names_by_quoted_key(text: &str, name: &str) -> bool {
+    const REGISTRARS: &[&str] = &["describe", "it", "test", "suite", "bench", "context"];
+    let is_title = |prefix: &str, rest: &str| {
+        let Some(callee) = prefix.trim_end().strip_suffix('(') else {
+            return false;
+        };
+        let callee = callee.trim_end();
+        let start = callee
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$' || *ch == '.'))
+            .map_or(0, |(at, ch)| at + ch.len_utf8());
+        let head = callee[start..].split('.').next().unwrap_or_default();
+        REGISTRARS.contains(&head) && rest.trim_start().starts_with(',')
+    };
+    ['\'', '"', '`'].iter().any(|quote| {
+        let literal = format!("{quote}{name}{quote}");
+        text.match_indices(&literal)
+            .any(|(at, _)| !is_title(&text[..at], &text[at + literal.len()..]))
+    })
+}
+
+/// The byte offset just past `new ClassName(...)` when `text` starts with
+/// that construction (whitespace after `new` required, so a `newCounter()`
+/// factory does not match), or `None`.
+fn ts_construction_end(text: &str, class_name: &str) -> Option<usize> {
+    let rest = text.strip_prefix("new")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start().strip_prefix(class_name)?;
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+    {
+        return None;
+    }
+    let arguments = rest.trim_start().strip_prefix('(')?;
+    let mut depth = 0usize;
+    for (at, ch) in arguments.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                return Some(text.len() - arguments.len() + at + 1);
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The start of the trailing identifier of `text` (char-boundary safe).
+fn ts_trailing_identifier_start(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+        .map_or(0, |(at, ch)| at + ch.len_utf8())
+}
+
+/// `true` when every member call of method `name` in masked test `body` is
+/// made on the owner's class (`Counter.inc(1)`), on a fresh instance
+/// (`new Counter().inc(1)`), or on a local declared as `new Counter(...)`
+/// whose every other mention is a member access or `expect(c)`. Any other
+/// receiver (`[new Cursor()].at(0)` calls `Array.at`; a reassigned,
+/// destructured or shadowing `c`) may be another type's method, so its
+/// filled call is no witness for the owner (#16970 review).
+fn ts_method_receivers_are_owner_instances(
+    body: &str,
+    name: &str,
+    class_name: Option<&str>,
+) -> bool {
+    let Some(class_name) = class_name.filter(|class| !class.is_empty()) else {
+        return false;
+    };
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    // The class name must mean the owner's class everywhere in the body:
+    // each mention constructs it (`new Counter(`), reads a static member
+    // (`Counter.x`) or annotates a typed declaration (`c: Counter =`). Any
+    // other mention (`const Counter = other`, `Counter => ...`,
+    // `{ Other: Counter }`) may shadow it.
+    let class_unshadowed = body.match_indices(class_name).all(|(at, _)| {
+        let before = &body[..at];
+        let after = &body[at + class_name.len()..];
+        if before.chars().next_back().is_some_and(is_ident)
+            || after.chars().next().is_some_and(is_ident)
+        {
+            return true;
+        }
+        let lead = before.trim_end();
+        let trail = after.trim_start();
+        let constructed = lead
+            .strip_suffix("new")
+            .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
+            && before.ends_with(char::is_whitespace);
+        let member = (trail.starts_with('.') && !trail.starts_with("..")
+            || trail.starts_with("?."))
+            && !lead.ends_with('.');
+        let annotation = lead.ends_with(':')
+            && trail
+                .strip_prefix('=')
+                .is_some_and(|value| !value.starts_with('=') && !value.starts_with('>'));
+        constructed || member || annotation
+    });
+    if !class_unshadowed {
+        return false;
+    }
+    // Whether `ident` is declared once as `new ClassName(...)` and every
+    // other mention only reads a member or is passed to `expect`.
+    let bound_to_owner = |ident: &str| {
+        let mut declarations = 0usize;
+        for (at, _) in body.match_indices(ident) {
+            let before = &body[..at];
+            let after = &body[at + ident.len()..];
+            if before.chars().next_back().is_some_and(is_ident)
+                || after.chars().next().is_some_and(is_ident)
+            {
+                continue;
+            }
+            let lead = before.trim_end();
+            let trail = after.trim_start();
+            if lead.ends_with('.') && !lead.ends_with("..") {
+                // `x.c` names another object's member, not this local.
+                continue;
+            }
+            if trail.starts_with('.') && !trail.starts_with("..")
+                || trail.starts_with("?.")
+                || trail.starts_with("!.")
+            {
+                continue;
+            }
+            if trail.starts_with(')') && lead.ends_with("expect(") {
+                continue;
+            }
+            let declared = ["const", "let", "var"].iter().any(|keyword| {
+                lead.strip_suffix(keyword)
+                    .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
+            });
+            if !declared {
+                return false;
+            }
+            let mut value = trail;
+            if let Some(typed) = value.strip_prefix(':') {
+                let Some(rest) = typed.trim_start().strip_prefix(class_name) else {
+                    return false;
+                };
+                value = rest.trim_start();
+            }
+            let Some(value) = value.strip_prefix('=') else {
+                return false;
+            };
+            let value = value.trim_start();
+            let Some(end) = ts_construction_end(value, class_name) else {
+                return false;
+            };
+            // The statement must end at the construction: `;`, a block end,
+            // or a new line that starts a new statement (not `.clone()`).
+            let raw_tail = &value[end..];
+            let tail = raw_tail.trim_start();
+            let line_break = raw_tail[..raw_tail.len() - tail.len()].contains('\n');
+            let ends = tail.is_empty()
+                || tail.starts_with(';')
+                || tail.starts_with('}')
+                || line_break
+                    && tail.chars().next().is_some_and(is_ident)
+                    && !["as", "satisfies", "instanceof", "in"].iter().any(|word| {
+                        tail.strip_prefix(word)
+                            .is_some_and(|rest| !rest.chars().next().is_some_and(is_ident))
+                    });
+            if !ends {
+                return false;
+            }
+            declarations += 1;
+        }
+        declarations == 1
+    };
+    body.match_indices(name).all(|(idx, _)| {
+        let before = &body[..idx];
+        if before.chars().next_back().is_some_and(is_ident)
+            || body[idx + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+        {
+            return true;
+        }
+        let trimmed = before.trim_end();
+        let Some(receiver) = trimmed
+            .strip_suffix("?.")
+            .or_else(|| trimmed.strip_suffix('.'))
+        else {
+            return false;
+        };
+        let receiver = receiver.trim_end();
+        if receiver.ends_with(')') {
+            // `new Counter(...)` ending exactly at the member access, with
+            // nothing but an opening delimiter before it.
+            return receiver.match_indices("new").any(|(at, _)| {
+                let lead = receiver[..at].trim_end();
+                ts_construction_end(&receiver[at..], class_name) == Some(receiver.len() - at)
+                    && (lead.is_empty() || lead.ends_with(['(', ',', '[', '{', ';', '=']))
+                    && !lead.ends_with("?.(")
+            });
+        }
+        let start = ts_trailing_identifier_start(receiver);
+        let ident = &receiver[start..];
+        if ident.is_empty() || receiver[..start].trim_end().ends_with('.') {
+            return false;
+        }
+        ident == class_name || bound_to_owner(ident)
+    })
+}
+
+/// `true` when the declaration of class `class_name` in `source` has an
+/// `extends` clause, or the class cannot be found: a base class (often a
+/// library's) may call the method where no workspace file names it.
+fn ts_owner_class_extends(source: &str, class_name: Option<&str>) -> bool {
+    let Some(class_name) = class_name.filter(|name| !name.is_empty()) else {
+        return true;
+    };
+    let masked = ts_mask_literals_and_comments(source);
+    let needle = format!("class {class_name}");
+    let mut found = false;
+    for (idx, _) in masked.match_indices(&needle) {
+        let after = &masked[idx + needle.len()..];
+        if after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+        {
+            continue;
+        }
+        found = true;
+        // The heading ends at the first `{` outside type parameters, so a
+        // generic default (`class C<T = {}> extends B {`) is read through.
+        let mut depth = 0usize;
+        let mut previous = ' ';
+        let mut end = after.len();
+        for (at, ch) in after.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' if previous != '=' => depth = depth.saturating_sub(1),
+                '{' if depth == 0 => {
+                    end = at;
+                    break;
+                }
+                _ => {}
+            }
+            previous = ch;
+        }
+        let heading = &after[..end];
+        if word_occurrences(heading, "extends") > 0 {
+            return true;
+        }
+    }
+    !found
+}
+
+/// #16970: an ordinary class method is called on a receiver (`c.inc(1)`,
+/// `this.inc()`), not by its bare name.
+fn ts_default_method_owner(owner: &TypeScriptOwner) -> bool {
+    matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
+        && owner.method_kind == TypeScriptMethodKind::Ordinary
+}
+
 /// The calls every related candidate makes to the owner, with the changed
 /// default parameter they are read against and the test files they come
 /// from. `None` on any relation, shadowing, computed reference or call the
@@ -12618,6 +12931,7 @@ struct TsDefaultCalls<'a> {
 
 fn ts_related_default_calls<'a>(
     context: &'a TsPostLadderContext<'_>,
+    methods: bool,
 ) -> Option<TsDefaultCalls<'a>> {
     use super::unused_default_guard::changed_default_parameter;
     let owner = context.owner;
@@ -12633,18 +12947,44 @@ fn ts_related_default_calls<'a>(
         context.line_text,
         context.old_line_text?,
     )?;
+    // #16970: with `methods`, an ordinary class method's member calls on
+    // any receiver (`c.inc(1)`, `this.inc()`) are read; each must still
+    // pass the position, and a bare reference that is not a call
+    // (`arr.map(c.inc)`) refuses. Without it (#14817 `default_applied`)
+    // a method owner keeps the function-only relations.
+    let method_owner = methods && ts_default_method_owner(owner);
+    // A method the runtime calls with no argument the text scan sees
+    // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
+    if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
+        return None;
+    }
+    let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
+        if method_owner {
+            every_reference_is_a_call_on_any_receiver(masked, name)
+        } else {
+            every_owner_reference_is_a_call(masked, name, receivers)
+        }
+    };
     let mut all_calls: Vec<Vec<String>> = Vec::new();
     let mut test_files: Vec<&Path> = Vec::new();
     for candidate in context.candidates {
-        if !matches!(
-            candidate.relation,
-            TypeScriptRelationKind::DirectOwnerCall
-                | TypeScriptRelationKind::ImportAliasOwnerCall
-                | TypeScriptRelationKind::ImportedOwnerCall
-                // The owner's own name through a barrel; a renaming
-                // re-export refuses in the workspace scan below.
-                | TypeScriptRelationKind::ReExportChainFollowed
-        ) {
+        // A method's own relations: an instance or static receiver call.
+        let method_relation = method_owner
+            && matches!(
+                candidate.relation,
+                TypeScriptRelationKind::ReceiverOwnerCall | TypeScriptRelationKind::ClassMethodCall
+            );
+        if !method_relation
+            && !matches!(
+                candidate.relation,
+                TypeScriptRelationKind::DirectOwnerCall
+                    | TypeScriptRelationKind::ImportAliasOwnerCall
+                    | TypeScriptRelationKind::ImportedOwnerCall
+                    // The owner's own name through a barrel; a renaming
+                    // re-export refuses in the workspace scan below.
+                    | TypeScriptRelationKind::ReExportChainFollowed
+            )
+        {
             return None;
         }
         let test = candidate.test;
@@ -12673,9 +13013,9 @@ fn ts_related_default_calls<'a>(
             context.workspace_root,
         );
         let body = test.body_text.as_str();
-        if ['\'', '"', '`']
-            .iter()
-            .any(|quote| body.contains(&format!("[{quote}{}{quote}]", owner.name)))
+        // Any string literal spelling the owner's name (`m['f']`,
+        // `const k = 'f'; m[k]()`) may be a computed call (#16970, #17019).
+        if ts_names_by_quoted_key(body, &owner.name)
             || ts_bracket_string_mentions(body, &owner.name)
         {
             return None;
@@ -12763,7 +13103,13 @@ fn ts_related_default_calls<'a>(
         let mut calls = 0usize;
         for name in names {
             if local_identifier_declared_in_test_body(body, name)
-                || !every_owner_reference_is_a_call(&masked_body, name, &receivers)
+                || !references_are_calls(&masked_body, name, &receivers)
+                || (method_owner
+                    && !ts_method_receivers_are_owner_instances(
+                        &masked_body,
+                        name,
+                        owner.class_name.as_deref(),
+                    ))
             {
                 return None;
             }
@@ -12807,7 +13153,7 @@ fn ts_related_default_calls<'a>(
 /// holds a `/` is refused by `ts_related_default_calls`, since an undercount
 /// would read a passed argument as omitted.
 fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
-    let Some(found) = ts_related_default_calls(context) else {
+    let Some(found) = ts_related_default_calls(context, false) else {
         return false;
     };
     // Every supplied argument must evaluate without throwing or running
@@ -12834,12 +13180,27 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         change,
         calls: related_calls,
         test_files,
-    } = ts_related_default_calls(context)?;
+    } = ts_related_default_calls(context, true)?;
+    let method_owner = ts_default_method_owner(owner);
+    let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
+        if method_owner {
+            every_reference_is_a_call_on_any_receiver(masked, name)
+        } else {
+            every_owner_reference_is_a_call(masked, name, receivers)
+        }
+    };
     let fills = |arguments: &[String]| {
+        // The text argument reader splits type arguments at their comma
+        // (`new Map<string, number>()` reads as two arguments), shifting
+        // which argument sits at the changed position, so any `<` or `>`
+        // refuses (#16970 review).
         arguments
             .iter()
-            .take(change.index + 1)
-            .all(|argument| !argument.trim_start().starts_with("..."))
+            .all(|argument| !argument.contains('<') && !argument.contains('>'))
+            && arguments
+                .iter()
+                .take(change.index + 1)
+                .all(|argument| !argument.trim_start().starts_with("..."))
             && arguments
                 .get(change.index)
                 .is_some_and(|argument| argument_is_definitely_defined(argument))
@@ -12877,6 +13238,15 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         };
         texts.push((relative, text));
     }
+    // The owner-module checks below (declaration, default export, computed
+    // key, base class) run only on the scanned owner file: an owner the scan
+    // skipped (an excluded directory) refuses (#16970 review).
+    if !texts
+        .iter()
+        .any(|(relative, _)| *relative == owner.file.as_path())
+    {
+        return None;
+    }
     // The names a loader can use for the owner's module, or for a barrel
     // that re-exports it (`require('./index')` then a computed call): each
     // such file's stem, and its directory for an `index` file.
@@ -12904,7 +13274,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             .join("\n");
         let masked = ts_mask_literals_and_comments(&rest);
         word_occurrences(&masked, &owner.name) == 0
-            || (every_owner_reference_is_a_call(&masked, &owner.name, &[])
+            || (references_are_calls(&masked, &owner.name, &[])
                 && ts_calls_at_code_references(&rest, &masked, &owner.name)
                     .is_some_and(|calls| calls.iter().all(|arguments| fills(arguments))))
     };
@@ -12912,6 +13282,11 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         let relative = *relative;
         let text = text.as_str();
         if test_files.contains(&relative) {
+            // An owner declared in a related test file would skip the
+            // owner-module checks below (#16970 review).
+            if relative == owner.file.as_path() {
+                return None;
+            }
             // A sibling test, hook or helper in a related test file may call
             // the owner without being a related candidate: every call in the
             // file outside its import lines must fill the position.
@@ -12919,12 +13294,13 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
             // where this text scan cannot follow it.
             if text.contains("require(")
                 || text.contains("import(")
-                || ['\'', '"', '`']
-                    .iter()
-                    .any(|quote| text.contains(&format!("[{quote}{}{quote}]", owner.name)))
+                || ts_names_by_quoted_key(text, &owner.name)
             {
                 return None;
             }
+            // Any renaming import (`import { Other as Counter }`,
+            // `import * as Counter`) refuses here too, so `new Counter()` in
+            // a related test names the owner's class (#16970 review).
             let import_lines = static_import_lines(text)?;
             let import_line = |number: usize, _: &str| import_lines.contains(&number);
             if !calls_all_fill(text, &import_line) {
@@ -12940,6 +13316,16 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
                 line.starts_with("export default") && word_occurrences(line, &owner.name) > 0
                     || is_reexport(line) && line.contains(" as ")
             }) {
+                return None;
+            }
+            // A computed key (`this['inc']()`, `m['pick']()`) calls the owner
+            // where the masked text scan cannot see it (#16970 review).
+            if ts_names_by_quoted_key(text, &owner.name) {
+                return None;
+            }
+            // A base class, often a library's, may call the method as
+            // `this.run()` where no workspace file names it (#16970 review).
+            if method_owner && ts_owner_class_extends(text, owner.class_name.as_deref()) {
                 return None;
             }
             // Blank only the declaration line, which names the owner once;

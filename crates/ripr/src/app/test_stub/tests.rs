@@ -1368,11 +1368,15 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
 
     assert_eq!(evaluated, 1);
     assert_eq!(repeat_evaluated, 0);
-    assert_eq!(repeat, facts);
-    let (class, guidance) = facts.ok_or("selected seam must be found")?;
-    assert_eq!(class, target.class);
+    let entry = facts.ok_or("selected seam must be found")?;
+    let repeat_entry = repeat.ok_or("repeat lookup must find the selected seam")?;
+    // The lookup now returns the retained classified entry (#13383).
+    assert_eq!(repeat_entry.seam.id().as_str(), entry.seam.id().as_str());
+    assert_eq!(repeat_entry.class, entry.class);
+    assert_eq!(entry.seam.id().as_str(), target_id);
+    assert_eq!(entry.class, target.class);
     assert_eq!(
-        guidance,
+        super::super::task_first::weak_oracle_guidance(&entry),
         super::super::task_first::weak_oracle_guidance(target)
     );
     Ok(())
@@ -1526,9 +1530,14 @@ fn at_kind_stub_discloses_a_strongly_gripped_inventory_class() -> Result<(), Str
         resolve_test_stub(&root, &config, &selector).map_err(|error| format!("{error:?}"))?;
     let outcome_ok = resolution.outcome.is_ok();
     let grip = resolution.grip_class;
+    let next_repair = resolution.next_repair;
     let _ = std::fs::remove_dir_all(&root);
     assert!(outcome_ok, "stub as scaffold stays ready");
     assert_eq!(grip, Some(SeamGripClass::StronglyGripped));
+    assert!(
+        next_repair.is_none(),
+        "an optional scaffold admits no repair"
+    );
     Ok(())
 }
 
@@ -1690,9 +1699,8 @@ fn at_kind_stub_on_an_open_gap_is_not_strongly_gripped() -> Result<(), String> {
         resolve_test_stub(&root, &config, &selector).map_err(|error| format!("{error:?}"))?;
     let outcome_ok = resolution.outcome.is_ok();
     let grip = resolution.grip_class;
-    // #8727: a file-parse (`--at --kind`) selection carries no classified
-    // entry, so the repair packet's surface cannot be established and no
-    // route is invented.
+    // This fixture has neither a tests/ layout nor a governed inline
+    // module, so classification cannot admit a repair target (#8727).
     let next_repair = resolution.next_repair.is_none();
     let _ = std::fs::remove_dir_all(&root);
     assert!(outcome_ok, "an open gap still yields a stub: {grip:?}");

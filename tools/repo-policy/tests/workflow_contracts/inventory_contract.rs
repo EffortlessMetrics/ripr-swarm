@@ -72,6 +72,12 @@ const CURRENT_RUNNER: &[&str] = &[
     "hosted_jobs_require_admission_docs_and_cancellation_guards",
 ];
 
+// #5074 adds two checks without changing the frozen migration baseline.
+const CURRENT_GOLDEN_ORDERING: &[&str] = &[
+    "golden_gate_precedes_the_two_unweakened_lint_modes",
+    "swapped_or_unguarded_steps_do_not_satisfy_the_contract",
+];
+
 fn mapping() -> Result<Mapping, String> {
     serde_json::from_str(include_str!("fixtures/inventory-map.json")).map_err(|e| e.to_string())
 }
@@ -168,6 +174,12 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
     expected.extend(CURRENT_CACHE.iter().map(|name| {
         (
             format!("workflow_contracts::hosted_cache_continuity::{name}"),
+            false,
+        )
+    }));
+    expected.extend(CURRENT_GOLDEN_ORDERING.iter().map(|name| {
+        (
+            format!("workflow_contracts::golden_ordering::{name}"),
             false,
         )
     }));
