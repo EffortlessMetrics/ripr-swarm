@@ -288,6 +288,11 @@ Options:
                            first run). They are shown on the first run in a
                            build tree; later runs keep one pointer line. No
                            effect on other formats.
+  --color WHEN             When to style the human report: auto (only on a
+                           terminal), always, or never. The flag wins over
+                           the RIPR_COLOR environment variable; NO_COLOR
+                           turns styling off under every choice. Machine
+                           formats are never styled. See ADR 0029.
   --mode MODE              How much of the workspace is indexed: instant
                            (changed files only, cheapest), draft (packages the
                            diff touches; the default), fast (same as draft for

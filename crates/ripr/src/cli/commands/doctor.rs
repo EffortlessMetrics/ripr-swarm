@@ -177,7 +177,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     }
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
-    for line in render_doctor_human_screen(DoctorHumanScreen {
+    let screen = render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
         report: &report,
@@ -186,9 +186,22 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         binary: &binary,
         verbose: crate::is_verbose(),
         passed,
-    }) {
-        println!("{line}");
-    }
+    })
+    .join("\n");
+    // The shared styling policy (ADR 0029), env-driven on this surface:
+    // doctor's status glyphs are ripr-owned line starts.
+    let screen = {
+        use std::io::IsTerminal as _;
+        let choice = std::env::var("RIPR_COLOR")
+            .map(|value| crate::output::style::ColorChoice::parse(&value))
+            .unwrap_or_default();
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        crate::output::style::style_human_report(&screen, enabled)
+    };
+    println!("{screen}");
 
     if passed {
         Ok(())
