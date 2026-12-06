@@ -116,6 +116,13 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
+    /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
+    /// file and line span and checked against the owner's body text. The
+    /// value checks ask once per (seam, related test, assertion), and each
+    /// ask masked and searched the whole owner body.
+    pub(super) rebound_integer_use_by_owner: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>,
+    >,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
