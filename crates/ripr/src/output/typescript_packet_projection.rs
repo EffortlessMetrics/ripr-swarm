@@ -267,6 +267,19 @@ fn repair_callable(finding: &Finding) -> Option<&str> {
     alias.or_else(|| typescript_owner_name(finding))
 }
 
+/// The related-test row an oracle evidence ref points into: the last row of
+/// that file starting at or before the referenced line.
+fn proof_row<'a>(finding: &'a Finding, reference: &str) -> Option<&'a crate::domain::RelatedTest> {
+    let (file, line) = reference.rsplit_once(':')?;
+    let line = line.parse::<usize>().ok()?;
+    let file = file.replace('\\', "/");
+    finding
+        .related_tests
+        .iter()
+        .filter(|row| row.file.to_string_lossy().replace('\\', "/") == file && row.line <= line)
+        .max_by_key(|row| row.line)
+}
+
 /// The proof is retained in persisted findings. Its callable and original
 /// oracle are also the public owner (or alias) and oracle evidence fields.
 pub(super) fn selected_call_witness(finding: &Finding) -> Option<&str> {
@@ -1657,12 +1670,20 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .first()
         .map(|d| d.value.clone());
     let owner_name = typescript_owner_name(finding).map(str::to_owned);
-    // The declaration proof describes the oracle's own test. When the packet
-    // row comes from a different test file, that proof (and any alias it
-    // names) is not in scope where the agent would edit.
-    let proof_in_target = single_evidence_value(finding, "typescript_oracle_evidence_ref: ")
-        .and_then(|reference| reference.rsplit_once(':'))
-        .is_some_and(|(file, _)| file.replace('\\', "/") == test_file);
+    // The declaration proof describes the oracle's own test registration.
+    // Another file never shares it. Another row of the same file (an
+    // equal-strength test the shared selector kept first, #11228) shares the
+    // file's imports, so the owner's own name carries over; an alias may be a
+    // test-local binding there, so it needs the target row's own proof.
+    let proof_ref = single_evidence_value(finding, "typescript_oracle_evidence_ref: ");
+    let proof_in_target = proof_ref
+        .and_then(|reference| proof_row(finding, reference))
+        .is_some_and(|row| {
+            std::ptr::eq(row, related_test)
+                || (row.file == related_test.file
+                    && repair_callable(finding)
+                        .is_some_and(|name| Some(name) == typescript_owner_name(finding)))
+        });
     let callable = if proof_in_target {
         repair_callable(finding)
     } else {

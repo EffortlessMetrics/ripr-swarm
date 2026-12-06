@@ -763,3 +763,123 @@ fn assert_repair(
     }
     Ok(())
 }
+
+/// Two related tests in different files spell the owner differently. The
+/// producer proves the last strongest registration while the shared row
+/// selector keeps the first (#11228). A packet is emitted only when its proof
+/// is the packet's own target row and its edit uses the spelling in scope in
+/// that file; an equal-strength pair is withheld in both file orders, even
+/// with one shared spelling. A unique strongest file is the same-registration
+/// positive, in either position.
+#[test]
+fn equal_strength_files_keep_the_edit_spelling_in_its_target_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-two-file-spelling", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    let test_dir = root.join("test");
+    let file = |import: &str, name: &str, matcher: &str| {
+        format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\nit('checks price', () => {{ expect({name}(200)).{matcher}; }});\n"
+        )
+    };
+    let owner = file("discount", "discount", "toBe(180)");
+    let alias = file("discount as d", "d", "toBe(180)");
+    let weak_owner = file("discount", "discount", "toBeDefined()");
+    let weak_alias = file("discount as d", "d", "toBeDefined()");
+    let alias_edit = Some(("a.test.ts", "expect(d(100)).toBe(expected)"));
+    let alias_edit_b = Some(("b.test.ts", "expect(d(100)).toBe(expected)"));
+    let owner_edit_b = Some(("b.test.ts", "expect(discount(100)).toBe(expected)"));
+    for (first, second, expected) in [
+        (&owner, &alias, None),
+        (&alias, &owner, None),
+        (&alias, &alias, None),
+        (&owner, &owner, None),
+        (&alias, &weak_owner, alias_edit),
+        (&weak_owner, &alias, alias_edit_b),
+        (&weak_alias, &owner, owner_edit_b),
+    ] {
+        for entry in fs::read_dir(&test_dir)? {
+            fs::remove_file(entry?.path())?;
+        }
+        fs::write(test_dir.join("a.test.ts"), first)?;
+        fs::write(test_dir.join("b.test.ts"), second)?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                "json",
+            ],
+        )?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let finding = &report["findings"][0];
+        let packet = &finding["typescript_repair_packet"];
+        let context = format!("first={first:?} second={second:?}\n{finding:#}");
+        match expected {
+            None => assert!(packet.is_null(), "{context}"),
+            Some((target, shape)) => {
+                assert_eq!(packet["assertion_shape"], shape, "{context}");
+                assert_eq!(
+                    packet["target_test"],
+                    format!("test/{target}::checks price"),
+                    "{context}"
+                );
+            }
+        }
+    }
+    // One file, two registrations. A shadowed second test is no owner row, so
+    // the first test is its own proof. Two equal-strength owner rows put the
+    // proof (last) and the target (first) in one file but different rows; the
+    // file match alone must not license the edit.
+    let header = "import { it, expect } from 'vitest';\nimport { discount as d } from '../src/price';\nit('first', () => { expect(d(200)).toBe(180); });\n";
+    for (second, ready) in [
+        (
+            "it('second', () => { const d = (x: number) => x; expect(d(200)).toBe(180); });\n",
+            true,
+        ),
+        (
+            "it('second', () => { expect(d(200)).toBe(180); });\n",
+            false,
+        ),
+    ] {
+        for entry in fs::read_dir(&test_dir)? {
+            fs::remove_file(entry?.path())?;
+        }
+        fs::write(test_dir.join("a.test.ts"), format!("{header}{second}"))?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let packet = &report["findings"][0]["typescript_repair_packet"];
+        if ready {
+            assert_eq!(packet["target_test"], "test/a.test.ts::first", "{report:#}");
+            assert_eq!(packet["assertion_shape"], "expect(d(100)).toBe(expected)");
+        } else {
+            assert!(packet.is_null(), "{report:#}");
+        }
+    }
+    Ok(())
+}

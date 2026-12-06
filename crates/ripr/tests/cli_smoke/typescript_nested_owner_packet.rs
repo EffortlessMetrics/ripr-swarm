@@ -79,11 +79,13 @@ fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::err
             "",
             Err(Refusal::NestedCall),
         ),
+        // The alias proof comes from the nested test's row while the packet
+        // targets the boundary test; an alias needs its own row's proof.
         (
             "price(90)",
             "discount(total: number)",
             "",
-            Ok("expect(price(100)).toBe(expected)"),
+            Err(Refusal::NoDeclarationProof),
         ),
         (
             "Math.max(discount(90), 90)",
