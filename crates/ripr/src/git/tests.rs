@@ -1857,7 +1857,7 @@ fn cat_file_batch_stream_reads_across_chunk_boundaries() -> Result<(), String> {
     stream
         .read_exact(&mut newline, deadline)
         .map_err(|error| format!("framing newline read failed: {error:?}"))?;
-    if newline != [b'\n'] {
+    if newline != *b"\n" {
         return Err(format!("framing newline missing: {newline:?}"));
     }
     let second = stream

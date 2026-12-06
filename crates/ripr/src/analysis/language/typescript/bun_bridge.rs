@@ -1475,6 +1475,7 @@ fn bridge_confidence_basis(
         &verdict.exposure_class(),
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: true,
+            has_heuristic_related_test: false,
             strong_oracle_present: verdict == TypeScriptBunBridgeVerdict::TsDiscriminated,
             boundary_input_matched: true,
         },

@@ -342,3 +342,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_unittest_list_equal_effectful_argument (28)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_unittest_list_equal_effectful_argument --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

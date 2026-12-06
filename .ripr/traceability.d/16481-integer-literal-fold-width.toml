@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0233"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::an_integer_return_pin_checks_literals_against_the_declared_width",
+  "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_comparison_refuses_literals_outside_the_operand_width",
+]
