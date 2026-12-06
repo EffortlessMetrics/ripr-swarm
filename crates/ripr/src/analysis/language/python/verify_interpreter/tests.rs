@@ -152,13 +152,39 @@ fn nested_move_that_cannot_relativize_leaves_the_root_route() {
     let mut lines = original.clone();
     assert_eq!(relativize_to_project("py", &mut lines), None);
     assert_eq!(lines, original);
+    // #15500: a unittest module outside the project cannot move either.
     let mut unittest = evidence(&[
-        "suggested_verify_command: python -m unittest py.tests.test_a",
+        "suggested_verify_command: python -m unittest other.tests.test_a",
         "suggested_verify_command_confidence: high",
     ]);
     let before = unittest.clone();
     assert_eq!(relativize_to_project("py", &mut unittest), None);
     assert_eq!(unittest, before);
+}
+
+/// #15500: a unittest module under the project moves into it like the
+/// pytest route; a quoted directory leaves a plain module unquoted, so the
+/// card's canonical display still matches.
+#[test]
+fn nested_unittest_module_moves_into_the_project() {
+    for (dir, selector) in [
+        ("py", "py.tests.test_a.TestA.test_x"),
+        ("py work", "'py work.tests.test_a'.TestA.test_x"),
+    ] {
+        let mut lines = evidence(&[
+            &format!("suggested_verify_command: python -m unittest {selector}"),
+            "suggested_verify_command_confidence: high",
+        ]);
+        assert_eq!(relativize_to_project(dir, &mut lines), Some(Vec::new()));
+        assert_eq!(
+            lines,
+            evidence(&[
+                "suggested_verify_command: python -m unittest tests.test_a.TestA.test_x",
+                "suggested_verify_command_confidence: high",
+                &format!("suggested_verify_cwd: {dir}"),
+            ])
+        );
+    }
 }
 
 /// #15302: only a declared project owns the verify cwd; a trailing

@@ -43,7 +43,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dynamic_route_registration_limit/input --diff <cwd>/fixtures/python_dynamic_route_registration_limit/diff.patch --mode fast probe:app_checkout.py:python_preview:v1-35ebabec
   ripr context --root <cwd>/fixtures/python_dynamic_route_registration_limit/input --diff <cwd>/fixtures/python_dynamic_route_registration_limit/diff.patch --mode fast --at probe:app_checkout.py:python_preview:v1-35ebabec
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `decorator_indirection`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

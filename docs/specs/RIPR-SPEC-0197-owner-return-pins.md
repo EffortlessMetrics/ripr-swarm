@@ -2446,10 +2446,14 @@ idx + 1 });` got no pin and read as a gap although
    established, as for the call-free constructor of rule 3, when the sink
    is the error variant on the changed line itself, the changed text is one
    `Err(..)` constructor (optionally after `return`) of that exact variant,
-   and any payload is call-free: no call or tuple parentheses, macro,
-   closure, `?`, string or nested brace literal. A unit variant
-   (`Err(E::V)`) has no payload and qualifies; a tuple payload
-   (`Err(E::V(x))`) reads as a call and stays a candidate. The variant
+   and any payload is call-free: no call, macro, closure, `?`, string or
+   nested brace literal. A unit variant (`Err(E::V)`) has no payload and
+   qualifies. A tuple payload (`Err(E::V(idx + 1))`, `Err(E::V(2, col))`)
+   qualifies when its one argument list holds no parentheses, brackets,
+   braces, macro, closure, `?` or string: the declared-variant condition
+   below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
+   (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
+   (#15274). The variant
    path, `Type::Variant` bare or after `crate::` (no other prefix), must name, in the owner's file, a declared
    workspace enum that declares that variant, under a name no import or
    alias in that file rebinds (rule 2's owner-file condition). An import

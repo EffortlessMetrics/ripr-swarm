@@ -2,7 +2,7 @@
 //! is an integration-test crate, so its `my_pkg::owner(..)` call names the
 //! package's own library just as a `tests/` file's does.
 //!
-//! The changed owner is `clamp_score` (`x > 100` to `x >= 100`), pinned by
+//! The changed owner is `clamp_score` (`x > 101` to `x >= 100`), pinned by
 //! `assert_eq!(my_pkg::clamp_score(100), 100)` in `checks/score_check.rs`.
 //! Each case changes only the manifest, and asserts its generated fixture
 //! (the finding sits on the changed line of `src/lib.rs`) before any claim.
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const PACKAGE: &str = "[package]\nname = \"my-pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 const OWNER: &str = "pub fn clamp_score(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
 const TEST: &str = "#[test]\nfn clamps_at_limit() {\n    assert_eq!(my_pkg::clamp_score(100), 100);\n    assert_eq!(my_pkg::clamp_score(101), 100);\n}\n";
-const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn clamp_score(x: i32) -> i32 {\n-    if x > 100 { 100 } else { x }\n+    if x >= 100 { 100 } else { x }\n }\n";
+const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn clamp_score(x: i32) -> i32 {\n-    if x > 101 { 100 } else { x }\n+    if x >= 100 { 100 } else { x }\n }\n";
 
 struct TempRepo {
     root: PathBuf,

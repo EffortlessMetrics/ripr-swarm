@@ -5778,6 +5778,26 @@ impl OwnerReturnPin {
         }
     }
 
+    /// #16968: whether this is a guard-return / tail-branch pin
+    /// ([`ReturnPathGate::ClosedGuardReturn`]) on a bare-callable owner whose
+    /// two versions provably return different values for the literal
+    /// arguments of `call` (a bare `owner(..)`), with `expected` one of them.
+    /// It reads only the closed subset's answer; the caller establishes the
+    /// call's identity and the assertion's admission. Every other gate
+    /// answers `false`.
+    pub(in crate::analysis) fn closed_guard_pin_discriminates(
+        &self,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        matches!(self.call, PinCall::Bare)
+            && matches!(
+                &self.path,
+                ReturnPathGate::ClosedGuardReturn { change, .. }
+                    if change.pin_discriminates(&self.name, call, expected)
+            )
+    }
+
     /// The owner-side gates: `None` when the probe is not a return value
     /// (or a changed `return Err(..)`, filed as `error_path`),
     /// the owner's declaration or return paths are not established, or
@@ -15472,10 +15492,27 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
         memo.borrow_mut().insert(owner.file.clone(), names.clone());
         names
     };
-    !bound.is_empty() && {
-        let body = mask_comments_and_strings(&owner.body);
-        bound.iter().any(|name| contains_as_whole_word(&body, name))
+    if bound.is_empty() {
+        return false;
     }
+    let key = (owner.file.clone(), owner.start_line, owner.end_line);
+    let memo = &index.call_identity_memos.rebound_integer_use_by_owner;
+    // The span names the owner; the body comparison keeps two owners that
+    // share a span (or a re-read file) from answering for each other.
+    if let Some(&(_, uses)) = memo
+        .borrow()
+        .get(&key)
+        .and_then(|seen| seen.iter().find(|(body, _)| *body == owner.body))
+    {
+        return uses;
+    }
+    let body = mask_comments_and_strings(&owner.body);
+    let uses = bound.iter().any(|name| contains_as_whole_word(&body, name));
+    memo.borrow_mut()
+        .entry(key)
+        .or_default()
+        .push((owner.body.clone(), uses));
+    uses
 }
 
 /// #14387 (#14786 review): the closed subset checks arithmetic in the

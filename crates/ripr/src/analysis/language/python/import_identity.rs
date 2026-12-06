@@ -7,6 +7,7 @@
 use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
+use crate::analysis::disk_spelling::symlink_metadata_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -235,13 +236,17 @@ fn module_route_unshadowed(
         }
         directory.push(part);
         let source = directory.with_extension("py");
-        match std::fs::symlink_metadata(root.join(&source)) {
+        // Python matches module names against the listing exactly on every
+        // platform, so a `Foo.py` a case-insensitive host finds for `foo` is
+        // no shadow (#16385). The owner's own path is spelled exactly
+        // already and needs no listing.
+        match own_or_exact_metadata(root, &source, own) {
             Ok(metadata)
                 if source == own && index + 1 == parts.len() && metadata.file_type().is_file() => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return false,
         }
-        match std::fs::symlink_metadata(root.join(&directory)) {
+        match own_or_exact_metadata(root, &directory, own) {
             Ok(metadata) if metadata.file_type().is_dir() => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
             _ => return false,
@@ -259,6 +264,21 @@ fn module_route_unshadowed(
         }
     }
     true
+}
+
+/// Metadata of the root-relative `path`, read in Python's letter-case rules
+/// unless `path` is `own` or one of its directories, whose spelling came
+/// from the listing that found the file.
+fn own_or_exact_metadata(
+    root: &Path,
+    path: &Path,
+    own: &Path,
+) -> std::io::Result<std::fs::Metadata> {
+    if own.starts_with(path) {
+        std::fs::symlink_metadata(root.join(path))
+    } else {
+        symlink_metadata_exactly(&root.join(path))
+    }
 }
 
 /// Absence is known only after enumerating the bounded physical directory.
