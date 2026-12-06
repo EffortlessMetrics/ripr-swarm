@@ -635,6 +635,12 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Every name the test's file spells outside its test functions and
+    /// import statements: module scope, class bodies, `setUp`, helpers
+    /// (#16973 review). `None` when not read, which reads as unknown. Shared
+    /// by every test of the module.
+    #[serde(default)]
+    pub(super) outside_test_names: Option<Arc<Vec<String>>>,
 }
 
 impl PythonTestRebinding {
@@ -698,6 +704,7 @@ pub(super) fn python_test_rebinding(
         fixture_substitution: false,
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
+        outside_test_names: None,
     }
 }
 
