@@ -5331,21 +5331,14 @@ fn ledger_with_python_repairable_gap() -> Value {
     })
 }
 
-/// Commit id for `rev` in the fixture repo, read with plain `git` so the
-/// fixture does not borrow the production resolver it is checked against.
+/// Commit id for `rev` in the fixture repo, read with the plain repository
+/// git runner so the fixture does not borrow the production resolver it is
+/// checked against.
 fn fixture_commit(root: &Path, rev: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{rev}^{{commit}}"),
-        ])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    let commit = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    (output.status.success() && !commit.is_empty()).then_some(commit)
+    let spec = format!("{rev}^{{commit}}");
+    crate::git::run_git(root, &["rev-parse", "--verify", "--quiet", &spec])
+        .ok()
+        .filter(|commit| !commit.is_empty())
 }
 
 /// The base/head identity a live `ripr check --json` run records
