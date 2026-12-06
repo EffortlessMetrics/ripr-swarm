@@ -3130,7 +3130,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let lib = root.join("src/lib.rs");
     let source = |op: &str| {
         format!(
-            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n }}\n}}\n"
+            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n + 1 }}\n}}\n"
         )
     };
     std::fs::write(&lib, source(">")).map_err(|error| error.to_string())?;
