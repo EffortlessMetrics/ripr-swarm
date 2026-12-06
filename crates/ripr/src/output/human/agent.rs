@@ -536,7 +536,10 @@ pub(super) fn render_finding(
         (Cow::Borrowed(terminal), noticing_test(finding))
     } else if let Some(action) = unresolved_static_trace_action(finding) {
         (
-            Cow::Owned(format!("stop={action} Static advisory, not runtime proof")),
+            Cow::Owned(format!(
+                "stop={}; static advisory, not runtime proof",
+                action.trim_end_matches('.')
+            )),
             strongest_test(finding),
         )
     } else {
@@ -1063,7 +1066,10 @@ fn terminal_line(
                 .selected
                 .and_then(unresolved_static_trace_action)
             {
-                format!("stop={action} Static advisory, not runtime proof\n")
+                format!(
+                    "stop={}; static advisory, not runtime proof\n",
+                    action.trim_end_matches('.')
+                )
             } else {
                 "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
                     .to_string()

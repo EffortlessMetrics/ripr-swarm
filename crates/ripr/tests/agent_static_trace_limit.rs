@@ -122,6 +122,10 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     let agent = render_check(&output, &OutputFormat::Agent)?;
     assert!(agent.contains(action), "{agent}");
     assert!(
+        agent.contains("missing test; static advisory, not runtime proof"),
+        "{agent}"
+    );
+    assert!(
         !agent.contains("the documented route is a co-located test"),
         "{agent}"
     );
@@ -155,6 +159,10 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
         "{agent_explain}"
     );
     assert!(agent_explain.contains(action), "{agent_explain}");
+    assert!(
+        agent_explain.contains("missing test; static advisory, not runtime proof"),
+        "{agent_explain}"
+    );
     assert!(
         !agent_explain.contains("the documented route is a co-located test"),
         "{agent_explain}"
