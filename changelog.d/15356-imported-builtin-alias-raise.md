@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python preview: a `raise ValueError(...)` changed to `raise InvalidVersion(...)` no longer reads `exposed` from `pytest.raises(InvalidVersion, match=...)` when `InvalidVersion` is imported from a module that binds it as an alias of a builtin (`InvalidVersion = ValueError`). That context passes against both raises. The exact context now credits the swap only when the defining module binds the class by a class statement of its own over builtin exceptions; otherwise the finding is `weakly_exposed` and says why (#15356).
