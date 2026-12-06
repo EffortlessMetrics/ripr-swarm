@@ -47,6 +47,8 @@ fn contexts_without_a_run_scan_share_the_index_scan() {
     let test_file = PathBuf::from("tests/score.rs");
     let source = "use mycrate::score;\n#[test]\nfn scores() {\n    assert_eq!(score(2), 4);\n}\n";
     let mut index = RustIndex::default();
+    // The owner's own crate, so `use mycrate::score;` is a local import.
+    index.package_names.insert("mycrate".to_string());
     index.insert_file_only(
         test_file.clone(),
         crate::analysis::rust_index::summarize_file(test_file.clone(), source.to_string()),
