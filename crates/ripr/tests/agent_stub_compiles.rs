@@ -18,6 +18,40 @@ pub fn price(amount: u32, threshold: u32) -> u32 {
     if amount >= threshold { amount - 10 } else { amount }
 }
 
+mod sealed {
+    pub trait Sealed { type Buffer; }
+    impl Sealed for u128 { type Buffer = u32; }
+}
+
+trait Number: sealed::Sealed {
+    type Output;
+    const N: usize = 3;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32;
+    fn declared(self, buf: &mut Self::Output) -> u32;
+    // A trait signature cannot use `Self::N` as a length; the impl can.
+    fn defaulted(self, buf: [u8; 3]) -> u32;
+    const BITS: u32 = 3;
+    fn shadowed(self, buf: [u8; 128]) -> u32;
+}
+
+impl Number for u128 {
+    type Output = u32;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32 {
+        if self != 71 { *buf + 4 } else { *buf }
+    }
+    fn declared(self, buf: &mut Self::Output) -> u32 {
+        if self != 72 { *buf + 4 } else { *buf }
+    }
+    // `N` is the trait's own default, not restated here.
+    fn defaulted(self, buf: [u8; Self::N]) -> u32 {
+        if self != 73 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+    // `Self::BITS` here is the inherent `u128::BITS` (128), not the trait's 3.
+    fn shadowed(self, buf: [u8; Self::BITS as usize]) -> u32 {
+        if self != 74 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+}
+
 pub struct Opaque(u32);
 
 pub fn wrap(n: u32) -> Opaque {
@@ -473,6 +507,10 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // A `Display::fmt` owner is observed by formatting the value
         // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        ("self != 71", Expect::Refused("parameter_unsupported")),
+        ("self != 72", Expect::StopsAtRiprTodo),
+        ("self != 73", Expect::StopsAtRiprTodo),
+        ("self != 74", Expect::Refused("parameter_unsupported")),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
     let cases_5471 = [
@@ -3092,7 +3130,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let lib = root.join("src/lib.rs");
     let source = |op: &str| {
         format!(
-            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n }}\n}}\n"
+            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n + 1 }}\n}}\n"
         )
     };
     std::fs::write(&lib, source(">")).map_err(|error| error.to_string())?;
@@ -3168,7 +3206,10 @@ pub mod extra {
         .position(|text| text.contains("amount >= LIMIT"))
         .map(|index| index + 1)
         .ok_or_else(|| "fixture has `amount >= LIMIT`".to_string())?;
-    let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    // #13383: the selector emitted by check must share classified placement,
+    // while the generated placeholder still fails as an unfinished test.
+    stub.args(["--kind", "predicate"]);
     let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();

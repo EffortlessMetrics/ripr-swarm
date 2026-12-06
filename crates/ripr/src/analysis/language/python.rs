@@ -1749,7 +1749,7 @@ impl PythonAdapter {
             unreadable_conftest,
         );
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
-            options.root.join(path).exists()
+            crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
         module_constants::apply_foreign_module_attribute_writes(
             &mut all_tests,

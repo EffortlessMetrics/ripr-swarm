@@ -468,6 +468,47 @@ pub(crate) fn evidence_probe_paths(entry: &ClassifiedSeam) -> Vec<std::path::Pat
     paths
 }
 
+/// The seam producer's assertion shape for a card: the classified seam's
+/// suggestion, else (#12711) the pushed collection's contents check the stub
+/// writes.
+fn seam_suggested_assertion(
+    entry: &ClassifiedSeam,
+    readiness: &RepairRouteReadiness,
+) -> Option<String> {
+    suggested_assertion_for_classified_seam(entry)
+        .or_else(|| collection_contents_check_suggestion(entry, readiness))
+}
+
+/// The witness's first missing discriminator in the card's `exact_blocker`
+/// spelling (`value: reason`).
+fn witness_exact_blocker(witness: Option<&DiagnosticWitness>) -> Option<String> {
+    witness
+        .and_then(|witness| witness.missing_discriminators.first())
+        .map(|fact| format!("{}: {}", fact.value, fact.reason))
+}
+
+/// The test goal a repair card states for one seam: its witness-derived
+/// `exact_blocker` and `assertion_goal_detail`, before any edit-cage refusal
+/// replaces the blocker. `ripr_prepare_repair` reads this same pair so a ready
+/// packet and the card never name two different goals for one item.
+pub(crate) struct CardTestGoal {
+    pub(crate) missing_discriminator: Option<String>,
+    pub(crate) suggested_assertion: Option<String>,
+}
+
+pub(crate) fn card_test_goal(
+    entry: &ClassifiedSeam,
+    witness: Option<&DiagnosticWitness>,
+) -> CardTestGoal {
+    let readiness = repair_packet_eligibility(entry).readiness;
+    CardTestGoal {
+        missing_discriminator: witness_exact_blocker(witness),
+        suggested_assertion: witness
+            .and_then(|witness| witness.suggested_assertion.clone())
+            .or_else(|| seam_suggested_assertion(entry, &readiness)),
+    }
+}
+
 /// Assemble one [`RepairCardV1`] from producer-owned facts. Pure projection:
 /// every field names the authority it was copied from, the route gate stays
 /// fail-closed, and the complete packet rides behind its detail reference.
@@ -484,11 +525,7 @@ pub(crate) fn assemble_repair_card(
     // packet (and `ripr pilot`, hover and the editor actions) name one through
     // the shared seam producer. The card reads that same producer so a repair
     // that prints an assertion shape never also says there is none.
-    let seam_assertion = suggested_assertion_for_classified_seam(entry);
-    // #12711: a route that proposes a pushed collection's contents check
-    // names that check, the one the stub writes, instead of "none".
-    let seam_assertion =
-        seam_assertion.or_else(|| collection_contents_check_suggestion(entry, readiness));
+    let seam_assertion = seam_suggested_assertion(entry, readiness);
     // #15926: a new function no workspace code calls has no related test, so
     // its check witness names no fix site and reads as limited. Its fix site
     // is the new test file the seam packet proposes; when the seam passes
@@ -590,10 +627,7 @@ pub(crate) fn assemble_repair_card(
         .map(|witness| witness.changed_expression.trim())
         .filter(|expression| !expression.is_empty())
         .unwrap_or_else(|| entry.seam.expression());
-    let exact_blocker = facts
-        .witness
-        .and_then(|witness| witness.missing_discriminators.first())
-        .map(|fact| format!("{}: {}", fact.value, fact.reason));
+    let exact_blocker = witness_exact_blocker(facts.witness);
     let has_observer_setup = facts
         .witness
         .is_some_and(|witness| witness.expected_sink.is_some());

@@ -413,6 +413,8 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
         "  no repair start offered: ripr found no repairable spot in this finding's file to bind it to,",
         "  no repair start offered: ripr found no spot in this finding's file to bind it to,",
     ];
+    const SUBDIRECTORY_WITHHELD_START: &str =
+        "  no repair start offered: this root is not the exact Git top-level (";
     const EXPOSED_ADVISORY: &str = "  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)";
     const COUNTED_START: &str = "  no repair start offered: ripr found ";
     const COUNTED_REST: &str =
@@ -489,8 +491,14 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
     // rather than claiming detection. Start-to-gap binding is established
     // producer-side (`repair_route_for` answers only for its own finding
     // id); multi-finding captures stay exact per the equal-count control.
-    let is_start_line =
-        |line: &str| line.starts_with("  ripr repair ") && line.contains(" --root ");
+    // The subjects run from a copy below the checkout's Git top-level, where
+    // the repair attempt refuses, so the live producer withholds that start
+    // and names the top-level instead (#16428). In the same 1/1 shape the
+    // withheld start takes the start's slot; any other shape stays exact.
+    let is_start_line = |line: &str| {
+        (line.starts_with("  ripr repair ") && line.contains(" --root "))
+            || line.starts_with(SUBDIRECTORY_WITHHELD_START)
+    };
     let value_gaps_only = !gaps.is_empty()
         && value_gaps == 1
         && gaps.len() == 1
@@ -520,6 +528,13 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
             }
         })
         .collect::<String>()
+        // A withheld start prints no spot-id header (#16428); the slot's
+        // header goes on both sides so the line after it is the only
+        // difference the slot absorbs.
+        .replace(
+            &format!("  (spot id, for repair)\n{MOVED_GAP_SLOT}"),
+            MOVED_GAP_SLOT,
+        )
         .into_bytes();
     (projected, normalized)
 }
@@ -551,6 +566,25 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
         assert_eq!(slots, 0, "{other}");
         assert!(String::from_utf8_lossy(&kept).contains(start), "{other}");
     }
+    // #16428: a start withheld below the Git top-level takes the same slot
+    // in the same shape, and the spot-id header before the slot drops on
+    // both sides; beside a boundary gap it stays exact.
+    let withheld = "  no repair start offered: this root is not the exact Git top-level (/x), and a repair attempt starts only there; rerun `ripr check` from /x, then use the start it prints there\n";
+    let (headed, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n  (spot id, for repair)\n{start}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    let (bare, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n{withheld}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    assert_eq!(headed, bare);
+    let (kept, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:predicate_boundary:p:x > 1\n{withheld}")
+            .as_bytes(),
+    );
+    assert_eq!(slots, 0);
+    assert!(String::from_utf8_lossy(&kept).contains(withheld));
     let (mixed, slots) = normalize_moved_repair_advisories(
         format!(
             "  <gap-id-label>: gap:rust:a.rs:f:return_value:r:x\n  Canonical gap: gap:rust:a.rs:g:predicate_boundary:p:y\n{start}"

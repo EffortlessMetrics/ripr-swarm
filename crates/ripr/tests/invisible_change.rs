@@ -608,9 +608,12 @@ fn a_tuple_the_versions_build_differently_keeps_the_credit() -> Result<(), Strin
 fn an_equivalent_boundary_rewrite_is_not_sent_after_a_missing_input() -> Result<(), String> {
     // `if x > 50 { 50 } else { x }` and `if x >= 50 { 50 } else { x }` agree
     // at every input, so no test could separate them. Saying "no test input
-    // reaches a difference" would ask for a test that cannot exist.
-    let findings = findings(
-        "pub fn clamp_max(x: u32) -> u32 {\n    if x >= 50 { 50 } else { x }\n}\n\npub fn tail() {}\n",
+    // reaches a difference" would ask for a test that cannot exist. The
+    // attribute keeps this owner outside the #11550 omission (which refuses
+    // attributes it does not interpret), so the analyzed wording stays pinned.
+    let findings = findings_at(
+        "#[inline]\npub fn clamp_max(x: u32) -> u32 {\n    if x >= 50 { 50 } else { x }\n}\n\npub fn tail() {}\n",
+        3,
         "    if x > 50 { 50 } else { x }",
         "use invisible::clamp_max;\n\n#[test]\nfn at() {\n    assert_eq!(clamp_max(50), 50);\n}\n",
     )?;
@@ -885,6 +888,67 @@ fn a_wrapped_bool_pin_at_the_separating_input_keeps_the_credit() -> Result<(), S
 }
 
 #[test]
+fn a_wrapped_bool_comparison_refuses_literals_outside_the_operand_width() -> Result<(), String> {
+    for (ty, literal) in [("i32", "4_294_967_296"), ("u8", "256")] {
+        // At 1 the old result is true and the new result is false: rustc
+        // converts the out-of-range comparison operand to zero.
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn check(x: {ty}) -> Option<bool> {{\n    Some(x < {literal})\n}}\n"
+        );
+        let findings = findings_at(
+            &lib,
+            3,
+            "    Some(x < 2)",
+            "use invisible::check;\n\n#[test]\nfn one() {\n    assert_eq!(check(1), Some(false));\n}\n",
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(
+            !same_value(finding),
+            "{ty}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_integer_return_pin_checks_literals_against_the_declared_width() -> Result<(), String> {
+    for (ty, literal, expected, contradicted) in [
+        ("i8", "128", "-128", false),
+        ("u8", "256", "0", false),
+        ("u8", "256", "1", false),
+        ("i8", "-129", "127", false),
+        ("i8", "-128i8.max(1)", "-1", false),
+        ("i8", "-2i8.max(3)", "-3", false),
+        ("i8", "-2i8.max(3)", "-2", true),
+        ("i8", "-128", "0", true),
+        ("i8", "-(128)", "0", true),
+        ("i8", "127", "0", true),
+        ("u8", "255", "0", true),
+    ] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn check(x: {ty}) -> {ty} {{\n    if x == 1 {{ {literal} }} else {{ x }}\n}}\n"
+        );
+        let test = format!(
+            "use invisible::check;\n\n#[test]\nfn one() {{\n    assert_eq!(check(1), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, "    if x == 1 { 2 } else { x }", &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("statically contradicts"),
+            contradicted,
+            "{ty} {literal}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_wrapped_bool_payload_that_overflows_its_operand_width_is_not_read_as_the_same_value()
 -> Result<(), String> {
     // `x + 1` overflows `i32` at `i32::MAX`, so the current version panics in
@@ -1094,6 +1158,218 @@ fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(),
     )?;
     let finding = return_value(&findings)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn reversing_a_builtin_integer_condition_has_no_behavior_to_expose() -> Result<(), String> {
+    let test = "#[test]\nfn at_six() {\n    assert_eq!(invisible::bucket(6), 2);\n}\n";
+    let rows = findings(
+        "pub fn bucket(n: u32) -> u32 {\n    if 6 < n { 1 } else { 2 }\n}\n",
+        "    if n > 6 { 1 } else { 2 }",
+        test,
+    )?;
+    assert!(rows.is_empty(), "{rows:?}");
+    Ok(())
+}
+
+#[test]
+fn integer_guard_reversal_requires_the_same_typed_operands_and_the_whole_line() -> Result<(), String>
+{
+    let test = "#[test]\nfn at_six() {\n    assert_eq!(invisible::bucket(6), 2);\n}\n";
+    for (signature, old, new) in [
+        ("pub fn bucket(n: u32) -> u32", "n > 5", "6 < n"),
+        ("pub fn bucket(n: u32) -> u32", "n >= 6", "6 < n"),
+        ("pub fn bucket(n: u32) -> u32", "n + 1 > 6", "6 < n + 1"),
+        ("pub fn bucket(n: u32) -> u32", "5 > 6", "6 < 5"),
+        (
+            "pub fn bucket<T: PartialOrd<i32>>(n: T) -> u32 where i32: PartialOrd<T>",
+            "n > 6",
+            "6 < n",
+        ),
+    ] {
+        let lib = format!("{signature} {{\n    if {new} {{ 1 }} else {{ 2 }}\n}}\n");
+        let old = format!("    if {old} {{ 1 }} else {{ 2 }}");
+        let rows = findings(&lib, &old, test)?;
+        of_family(&rows, "predicate").map_err(|e| format!("{signature}, {old}: {e}"))?;
+    }
+    let rows = findings(
+        "pub fn bucket(n: u32) -> u32 {\n    if 6 < n { 1 } else { 2 }\n}\n",
+        "    if n > 6 { 1 } else { 3 }",
+        test,
+    )?;
+    of_family(&rows, "predicate")?;
+    Ok(())
+}
+
+#[test]
+fn reversed_same_type_parameters_in_a_nonstrict_integer_guard_are_neutral() -> Result<(), String> {
+    let rows = findings(
+        "pub fn bucket(n: i16, m: i16) -> u32 {\n    if m >= n { 1 } else { 2 }\n}\n",
+        "    if n <= m { 1 } else { 2 }",
+        "#[test]\nfn equal() {\n    assert_eq!(invisible::bucket(-3, -3), 1);\n}\n",
+    )?;
+    assert!(rows.is_empty(), "{rows:?}");
+    Ok(())
+}
+
+/// #11550 clamp: when both arms are the guard's own operands, they yield the
+/// same value at the only input a strictness flip moves (the operands equal),
+/// so no test can tell `n > max` from `n >= max`.
+#[test]
+fn a_strictness_flip_whose_arms_meet_at_the_boundary_has_no_behavior_to_expose()
+-> Result<(), String> {
+    let test = "#[test]\nfn clamps() {\n    assert_eq!(invisible::clamp(10, 5), 5);\n    assert_eq!(invisible::clamp(3, 5), 3);\n}\n";
+    for (signature, old, new) in [
+        (
+            "pub fn clamp(n: usize, max: usize) -> usize",
+            "n > max { max } else { n }",
+            "n >= max { max } else { n }",
+        ),
+        (
+            "pub fn clamp(n: usize, max: usize) -> usize",
+            "n >= max { max } else { n }",
+            "n > max { max } else { n }",
+        ),
+        (
+            "pub fn clamp(n: usize, max: usize) -> usize",
+            "n > max { max } else { n }",
+            "max <= n { max } else { n }",
+        ),
+        (
+            "pub fn clamp(n: usize, max: usize) -> usize",
+            "n > max { n } else { max }",
+            "n >= max { n } else { max }",
+        ),
+        (
+            "pub fn clamp(n: i64, min: i64) -> i64",
+            "n < min { min } else { n }",
+            "n <= min { min } else { n }",
+        ),
+        (
+            "pub fn clamp(n: u8, max: u8) -> u8",
+            "n > 6 { 6 } else { n }",
+            "n >= 6 { 6 } else { n }",
+        ),
+    ] {
+        let lib = format!("{signature} {{\n    if {new}\n}}\n");
+        let rows = findings(&lib, &format!("    if {old}"), test)?;
+        assert!(rows.is_empty(), "{signature}, {old} -> {new}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// The flip stays a predicate when an arm is not one of the guard's operands,
+/// when the operand type is not a built-in integer, or when the edit also
+/// changes anything besides the operator and operand order.
+#[test]
+fn a_strictness_flip_keeps_the_predicate_unless_both_arms_are_guard_operands() -> Result<(), String>
+{
+    let test = "#[test]\nfn clamps() {\n    assert_eq!(invisible::clamp(10, 5), 5);\n}\n";
+    for (signature, old, new) in [
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > max { max } else { n }",
+            "n >= max { max } else { n + 1 }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > max { max + 1 } else { n }",
+            "n >= max { max + 1 } else { n }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > 6 { 5 } else { n }",
+            "n >= 6 { 5 } else { n }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > max { max } else { n }",
+            "n >= max { max } else { max }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > max { max } else { n }",
+            "n >= max { max } else { 0 }",
+        ),
+        (
+            "pub fn clamp(n: f64, max: f64) -> f64",
+            "n > max { max } else { n }",
+            "n >= max { max } else { n }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n == max { max } else { n }",
+            "n != max { max } else { n }",
+        ),
+        (
+            "pub fn clamp(n: u32, max: u32) -> u32",
+            "n > max { max } else { n }",
+            "n >= max { max } else { { n } }",
+        ),
+    ] {
+        let lib = format!("{signature} {{\n    if {new}\n}}\n");
+        let rows = findings(&lib, &format!("    if {old}"), test)?;
+        of_family(&rows, "predicate").map_err(|e| format!("{signature}, {old} -> {new}: {e}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn integer_spelling_bound_to_a_custom_type_keeps_the_predicate() -> Result<(), String> {
+    let lib = "pub struct u32(pub i32);
+impl PartialEq for u32 { fn eq(&self, rhs: &Self) -> bool { self.0 == rhs.0 } }
+impl PartialOrd for u32 { fn partial_cmp(&self, rhs: &Self) -> Option<std::cmp::Ordering> { self.0.partial_cmp(&rhs.0) } }
+pub fn bucket(n: u32, m: u32) -> i32 {
+    if m < n { 1 } else { 2 }
+}
+";
+    let rows = findings_at(
+        lib,
+        5,
+        "    if n > m { 1 } else { 2 }",
+        "#[test]\nfn equal() {\n    assert_eq!(invisible::bucket(invisible::u32(6), invisible::u32(6)), 2);\n}\n",
+    )?;
+    of_family(&rows, "predicate")?;
+    Ok(())
+}
+
+#[test]
+fn a_second_target_can_rebind_the_integer_and_observe_the_comparison_receiver() -> Result<(), String>
+{
+    let lib =
+        "pub fn pick(left: u32, right: u32) -> i32 {\n    if right < left { 1 } else { 2 }\n}\n";
+    let old = "    if left > right { 1 } else { 2 }";
+    let test = r#"
+mod wrapped {
+    use std::cmp::Ordering;
+    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+    static RECEIVER: AtomicI32 = AtomicI32::new(0);
+    #[allow(non_camel_case_types)]
+    #[derive(PartialEq)]
+    struct u32(i32);
+    impl PartialOrd for u32 {
+        fn partial_cmp(&self, rhs: &Self) -> Option<Ordering> {
+            RECEIVER.store(self.0, SeqCst);
+            self.0.partial_cmp(&rhs.0)
+        }
+    }
+    INCLUDE_SHARED_FILE
+    #[test]
+    fn original_receiver() {
+        assert_eq!(pick(u32(12), u32(9)), 1);
+        assert_eq!(RECEIVER.load(SeqCst), 12);
+    }
+}
+"#;
+    for mount in [
+        r#"include!("../src/lib.rs");"#,
+        r#"macro_rules! load { () => { include!("../src/lib.rs"); } } load!();"#,
+        r#"use std::include as load; load!("../src/lib.rs");"#,
+    ] {
+        let rows = findings(lib, old, &test.replace("INCLUDE_SHARED_FILE", mount))?;
+        of_family(&rows, "predicate").map_err(|err| format!("{mount}: {err}"))?;
+    }
     Ok(())
 }
 

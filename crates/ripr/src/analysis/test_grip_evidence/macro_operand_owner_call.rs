@@ -28,7 +28,10 @@
 //! assertion, a clone, a helper argument) may observe the result, so the
 //! assertion keeps its parsed reading.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::BuildHasherDefault;
+use std::rc::Rc;
 
 use ra_ap_syntax::{
     AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken,
@@ -185,7 +188,7 @@ fn owner_result_locals(
         return Vec::new();
     };
     let foreign: BTreeSet<String> = if owner.is_method() {
-        typed_receiver_bindings(body, owner, &file_type_aliases(file_source))
+        typed_receiver_bindings(body, owner, &file_shadow_names(file_source).type_aliases)
             .into_iter()
             .filter(|(_, is_owner)| !is_owner)
             .map(|(name, _)| name)
@@ -379,31 +382,99 @@ fn test_rebinds_name(function: &ast::Fn, name: &str) -> bool {
     })
 }
 
-/// Names declared as `type` aliases or `use .. as` renames in the test's file.
-/// A binding annotated with one may still be the owner's type, so it is not
-/// settled as another.
-fn file_type_aliases(file_source: Option<&str>) -> BTreeSet<String> {
-    file_source
-        .and_then(crate::analysis::syntax::parse_clean_source_file_memoized)
-        .map(|parse| {
-            parse
-                .tree()
-                .syntax()
-                .descendants()
-                .filter_map(ast::TypeAlias::cast)
-                .filter_map(|alias| alias.name())
-                .chain(
-                    parse
-                        .tree()
-                        .syntax()
-                        .descendants()
-                        .filter_map(ast::Rename::cast)
-                        .filter_map(|rename| rename.name()),
-                )
-                .map(|name| name.text().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
+/// The names a test's file declares that can change how an assertion reads.
+///
+/// `type_aliases` holds `type` aliases and `use .. as` renames: a binding
+/// annotated with one may still be the owner's type, so it is not settled as
+/// another. `macro_rules` holds `macro_rules!` items plus the same renames,
+/// which shadow a standard macro name. Comments and strings that mention
+/// `macro_rules!` declare nothing, and trivia inside a declaration
+/// (`macro_rules /* .. */ ! vec`) does not hide it. A file that does not parse
+/// cleanly (or exceeds the nesting budget) declares none, which keeps the
+/// parsed reading and the standard names trusted.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FileShadowNames {
+    type_aliases: BTreeSet<String>,
+    macro_rules: BTreeSet<String>,
+}
+
+/// [`FileShadowNames`] of `file_source`, read once per file text per thread.
+///
+/// The shadow checks ask once per (seam, related test, assertion), and every
+/// ask parsed and walked the whole test file. Files over the parse memo's
+/// 16 KiB cap were re-parsed every time: a 34-line change to `lsp/backend.rs`
+/// spent about 89% of its 800 s scoped check here, over 2,294 seams (#13577).
+/// The memo keys on the full text, so an edited file (an LSP session) is read
+/// again; it holds at most 64 files and 32 MiB of keys per worker thread and
+/// is cleared when either is full.
+fn file_shadow_names(file_source: Option<&str>) -> Rc<FileShadowNames> {
+    const MAX_ENTRIES: usize = 64;
+    const MAX_KEY_BYTES: usize = 32 * 1024 * 1024;
+    let Some(source) = file_source else {
+        return Rc::default();
+    };
+    FILE_SHADOW_NAMES.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(hit) = memo.names.get(source) {
+            return Rc::clone(hit);
+        }
+        #[cfg(test)]
+        FILE_SHADOW_NAME_READS.with(|reads| reads.set(reads.get() + 1));
+        let names = Rc::new(read_file_shadow_names(source));
+        if memo.names.len() >= MAX_ENTRIES || memo.key_bytes + source.len() > MAX_KEY_BYTES {
+            memo.names.clear();
+            memo.key_bytes = 0;
+        }
+        memo.key_bytes += source.len();
+        memo.names.insert(source.into(), Rc::clone(&names));
+        names
+    })
+}
+
+#[derive(Default)]
+struct FileShadowNameMemo {
+    names: HashMap<
+        Box<str>,
+        Rc<FileShadowNames>,
+        BuildHasherDefault<crate::analysis::syntax::WordHasher>,
+    >,
+    key_bytes: usize,
+}
+
+thread_local! {
+    static FILE_SHADOW_NAMES: RefCell<FileShadowNameMemo> = RefCell::default();
+}
+
+#[cfg(test)]
+thread_local! {
+    static FILE_SHADOW_NAME_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Uncached [`FileShadowNames`] of `source`, from one walk of its clean parse.
+fn read_file_shadow_names(source: &str) -> FileShadowNames {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
+        return FileShadowNames::default();
+    };
+    let mut names = FileShadowNames::default();
+    for node in parse.tree().syntax().descendants() {
+        if let Some(alias) = ast::TypeAlias::cast(node.clone()) {
+            names
+                .type_aliases
+                .extend(alias.name().map(|name| name.text().to_string()));
+        } else if let Some(rename) = ast::Rename::cast(node.clone()) {
+            // #16220: a `use .. as name` rename both annotates like an alias
+            // and shadows a standard macro name (`use std::stringify as assert_eq;`).
+            if let Some(name) = rename.name() {
+                names.type_aliases.insert(name.text().to_string());
+                names.macro_rules.insert(name.text().to_string());
+            }
+        } else if let Some(rules) = ast::MacroRules::cast(node) {
+            names
+                .macro_rules
+                .extend(rules.name().map(|name| name.text().to_string()));
+        }
+    }
+    names
 }
 
 /// The evidence local `statement` declares, when it binds a plain or `mut`
@@ -744,7 +815,8 @@ fn owner_use_only_inside_untrusted_macro(
     let trusted = |name: &str| {
         EVALUATING_STD_MACROS.contains(&name)
             && !shadowed
-                .get_or_init(|| file_source.map(local_macro_rules_names).unwrap_or_default())
+                .get_or_init(|| file_shadow_names(file_source))
+                .macro_rules
                 .contains(name)
     };
     let mut counts = UseCounts {
@@ -757,7 +829,11 @@ fn owner_use_only_inside_untrusted_macro(
     // held call uses); `false` is a binding of a definitely different type.
     let mut owner_receivers = BTreeMap::new();
     if owner.is_method() {
-        let typed = typed_receiver_bindings(test_body, owner, &file_type_aliases(file_source));
+        let typed = typed_receiver_bindings(
+            test_body,
+            owner,
+            &file_shadow_names(file_source).type_aliases,
+        );
         let mut held = BTreeSet::new();
         collect_held_receivers(tree.syntax(), owner, false, &trusted, &mut held);
         owner_receivers.extend(held.into_iter().map(|name| (name, true)));
@@ -1290,33 +1366,6 @@ fn qualifier(children: &[NodeOrToken<SyntaxNode, SyntaxToken>], position: usize)
         }
         _ => None,
     }
-}
-
-/// Names of the `macro_rules!` items the parsed `source` declares. Comments
-/// and strings that mention `macro_rules!` declare nothing, and trivia inside
-/// a declaration (`macro_rules /* .. */ ! vec`) does not hide it. A file
-/// that does not parse cleanly (or exceeds the nesting budget) declares
-/// nothing here, which keeps the standard names trusted, as before the pass.
-fn local_macro_rules_names(source: &str) -> BTreeSet<String> {
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
-        return BTreeSet::new();
-    };
-    let tree = parse.tree();
-    // #16220: a `use .. as name` rename (`use std::stringify as assert_eq;`)
-    // shadows a standard macro name just as a local `macro_rules!` does.
-    let renamed = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Rename::cast)
-        .filter_map(|rename| rename.name())
-        .map(|name| name.text().to_string());
-    tree.syntax()
-        .descendants()
-        .filter_map(ast::MacroRules::cast)
-        .filter_map(|rules| rules.name())
-        .map(|name| name.text().to_string())
-        .chain(renamed)
-        .collect()
 }
 
 /// Whether any assertion of `test` holds an owner call only inside an

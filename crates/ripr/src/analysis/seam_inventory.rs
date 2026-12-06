@@ -46,11 +46,13 @@ use super::seams::{
 };
 use super::test_grip_evidence;
 use super::workspace;
+use super::workspace::ProviderPass;
 use crate::analysis::cancellation;
 use crate::analysis_outcome::AnalysisLimitation;
 use crate::config::RiprConfig;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -705,7 +707,7 @@ fn inventory_classified_seams_report_collect(
     // there: hash collect -> cache load below -> build only on miss.
     let fingerprint_miss_gated = fingerprint_miss_key.is_some();
     let (state, prebuilt_index) = if fingerprint_miss_gated {
-        let mut state = workspace_state_from_paths(root, config, rust_files);
+        let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
         let cached_index = match state.build_index_single_pass(config) {
             Ok(cached) => {
@@ -724,7 +726,7 @@ fn inventory_classified_seams_report_collect(
         };
         (state, Some(cached_index))
     } else {
-        let state = match collect_workspace_state_from_files(root, config, rust_files) {
+        let state = match collect_workspace_state_from_files(root, inputs, rust_files) {
             Ok(state) => {
                 trace_latency_phase("collect_workspace_state", "ok", collect_started.elapsed());
                 state
@@ -1002,7 +1004,7 @@ fn workspace_cache_key_for_corpus(
         key.require_reusable()?;
         return Ok(key);
     }
-    let state = collect_workspace_state_from_files(root, config, corpus.analyzable)?;
+    let state = collect_workspace_state_from_files(root, inputs, corpus.analyzable)?;
     let key = state.cache_key();
     key.require_reusable()?;
     // This key-only entry point has no receipt channel; the failure still
@@ -1394,12 +1396,12 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
     // the legacy order: hash collect -> cache load -> build on miss,
     // so a warm compact hit pays only the hashing read.
     let (state, prebuilt_index) = if fingerprint_miss_key.is_some() {
-        let mut state = workspace_state_from_paths(root, config, rust_files);
+        let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
         let cached_index = state.build_index_single_pass(config)?;
         (state, Some((cached_index, build_started.elapsed())))
     } else {
-        let state = collect_workspace_state_from_files(root, config, rust_files)?;
+        let state = collect_workspace_state_from_files(root, inputs, rust_files)?;
         (state, None)
     };
     let key = state.cache_key();
@@ -1957,7 +1959,8 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
     let rust_files = discover_analyzable_rust_corpus(root, config)
         .map_err(TargetedTestInventoryError::from)?
         .analyzable;
-    let mut state = workspace_state_from_paths(root, config, rust_files);
+    let mut state =
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files);
     let mut cached = state
         .build_index_single_pass(config)
         .map_err(TargetedTestInventoryError::from)?;
@@ -2314,8 +2317,7 @@ fn try_no_impact_fast_path(
                 ));
             }
         };
-    let workspace_cache_key =
-        workspace_key_inputs(root, config).cache_key(root, files_content_hash);
+    let workspace_cache_key = workspace_key_inputs(root, config).cache_key(files_content_hash);
     let total_rust_files = rust_files.len();
     let total_production_files = rust_files
         .iter()
@@ -3189,6 +3191,12 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
             window_size,
         )?)
         .ok_or("review evidence evaluation count overflow")?;
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
+    }
     cancellation::checkpoint()?;
     Ok((evaluated, 0, pass.limitations()?))
 }
@@ -3247,6 +3255,12 @@ fn classify_evidence_windows(
     window_size: usize,
 ) -> Result<usize, String> {
     let mut evaluated = 0usize;
+    struct PendingWindow {
+        ordinals: Vec<usize>,
+        seams: Vec<RepoSeam>,
+        evidence: Vec<test_grip_evidence::TestGripEvidence>,
+    }
+    let mut pending = Vec::new();
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3255,27 +3269,47 @@ fn classify_evidence_windows(
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         cancellation::checkpoint()?;
-        let classified = seam_classification::classify_seams_owned(window_seams, evidence);
-        if classified.len() != window.len() {
+        pending.push(PendingWindow {
+            ordinals: window.to_vec(),
+            seams: window_seams,
+            evidence,
+        });
+        pass.clear_window_memos();
+        // Its own phase: `review_evidence_window` lines report evaluated and
+        // retained counts, and readers of that phase parse every line for them.
+        trace_latency_phase(
+            "review_evidence_build",
+            &format!("built_window_{}_pending_{}", window.len(), pending.len()),
+            Duration::ZERO,
+        );
+    }
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
+    }
+    for batch in pending {
+        let classified = seam_classification::classify_seams_owned(batch.seams, batch.evidence);
+        if classified.len() != batch.ordinals.len() {
             return Err(
                 "review evidence window is incomplete; no complete guidance is available".into(),
             );
         }
-        for (ordinal, entry) in window.iter().copied().zip(classified) {
+        for (ordinal, entry) in batch.ordinals.iter().copied().zip(classified) {
             if entry.seam.id() != seams[ordinal].id() {
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
         }
         evaluated = evaluated
-            .checked_add(window.len())
+            .checked_add(batch.ordinals.len())
             .ok_or("review evidence evaluation count overflow")?;
-        pass.clear_window_memos();
         trace_latency_phase(
             "review_evidence_window",
             &format!(
                 "evaluated_{evaluated}_window_{}_retained_{}",
-                window.len(),
+                batch.ordinals.len(),
                 consumer.retained_payloads()
             ),
             Duration::ZERO,
@@ -3329,10 +3363,10 @@ pub(crate) fn prepare_diff_scoped_classified_workspace(
     // before building.
     let state = if let Some(paths) = generated_context {
         let (corpus, _) = discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-        workspace_state_from_paths(root, config, corpus.analyzable)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), corpus.analyzable)
     } else {
         let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-        workspace_state_from_paths(root, config, rust_files)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files)
     };
     prepare_diff_scoped_classified_workspace_from_state(state, config, true)
 }
@@ -3564,16 +3598,20 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
         if let Some(paths) = generated_context {
             let (corpus, _) =
                 discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-            collect_workspace_state_from_files(root, config, corpus.analyzable)?
+            collect_workspace_state_from_files(
+                root,
+                workspace_key_inputs(root, config),
+                corpus.analyzable,
+            )?
         } else {
             collect_workspace_state(root, config)?
         }
     } else if let Some(paths) = generated_context {
         let (corpus, _) = discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-        workspace_state_from_paths(root, config, corpus.analyzable)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), corpus.analyzable)
     } else {
         let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-        workspace_state_from_paths(root, config, rust_files)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files)
     };
     cancellation::checkpoint()?;
     let (reuse_identity, workspace_cache_key) = if reuse_requested {
@@ -3751,6 +3789,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
         evaluation_probe::record(first.len());
         evidence = pass.evidence_for(&first);
         cancellation::checkpoint()?;
+        if !pass.finalize_filesystem_currentness() {
+            test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+        }
         let classified_first =
             classify_seams_retaining(&first, &evidence, super::witness::repo_adapter_input(true));
         if (stages.sufficient)(&classified_first) {
@@ -3783,6 +3824,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
     // joins the rest without changing any seam's classification or the
     // original seam order.
     evidence.extend(pass.evidence_for(&rest));
+    if !pass.finalize_filesystem_currentness() {
+        test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+    }
     trace_latency_phase(
         "evidence_for_seams",
         "review_scope_ok",
@@ -4223,7 +4267,7 @@ fn collect_workspace_state(
     config: &RiprConfig,
 ) -> Result<OwnedWorkspaceState, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-    collect_workspace_state_from_files(root, config, rust_files)
+    collect_workspace_state_from_files(root, workspace_key_inputs(root, config), rust_files)
 }
 
 /// Collect the workspace state for a pre-discovered corpus file list.
@@ -4239,7 +4283,7 @@ fn collect_workspace_state(
 /// byte-identical to [`super::seam_cache::files_content_hash`].
 fn collect_workspace_state_from_files(
     root: &Path,
-    config: &RiprConfig,
+    inputs: WorkspaceKeyInputs,
     rust_files: Vec<PathBuf>,
 ) -> Result<OwnedWorkspaceState, String> {
     let mut sorted_files = rust_files;
@@ -4265,10 +4309,7 @@ fn collect_workspace_state_from_files(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: builder.finish(),
-        rust_config: config.languages().rust.clone(),
-        config_text: Some(classified_config_identity(config)),
-        test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
-        suppressions_text: read_optional(root, config.suppressions().path()),
+        inputs,
     })
 }
 
@@ -4277,7 +4318,7 @@ fn collect_workspace_state_from_files(
 /// [`OwnedWorkspaceState::build_index_single_pass`].
 fn workspace_state_from_paths(
     root: &Path,
-    config: &RiprConfig,
+    inputs: WorkspaceKeyInputs,
     rust_files: Vec<PathBuf>,
 ) -> OwnedWorkspaceState {
     let mut sorted_files = rust_files;
@@ -4287,10 +4328,7 @@ fn workspace_state_from_paths(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: String::new(),
-        rust_config: config.languages().rust.clone(),
-        config_text: Some(classified_config_identity(config)),
-        test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
-        suppressions_text: read_optional(root, config.suppressions().path()),
+        inputs,
     }
 }
 
@@ -4329,6 +4367,7 @@ fn classified_config_identity(config: &RiprConfig) -> String {
 /// Cache-key inputs other than the corpus content hash, in owned form so
 /// the fingerprint fast path can build a key without holding file bytes.
 struct WorkspaceKeyInputs {
+    providers: Arc<ProviderPass>,
     rust_config: crate::config::RustLanguageConfig,
     cfg_features: Option<String>,
     config_text: Option<String>,
@@ -4338,6 +4377,7 @@ struct WorkspaceKeyInputs {
 
 fn workspace_key_inputs(root: &Path, config: &RiprConfig) -> WorkspaceKeyInputs {
     WorkspaceKeyInputs {
+        providers: Arc::new(ProviderPass::new(root)),
         cfg_features: std::env::var("RIPR_CFG_FEATURES").ok(),
         rust_config: config.languages().rust.clone(),
         config_text: Some(classified_config_identity(config)),
@@ -4372,22 +4412,22 @@ pub(crate) fn current_cache_keys_at(
         builder.push_digest(&path, key.content_hash());
         keys.push(key);
     }
-    let key = inputs.cache_key(root, builder.finish());
+    let key = inputs.cache_key(builder.finish());
     key.require_reusable()?;
     Ok((key, keys))
 }
 
 impl WorkspaceKeyInputs {
-    fn cache_key(&self, root: &Path, files_content_hash: String) -> RepoSeamCacheKey {
+    fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
             rust_config: &self.rust_config,
-            workspace_root: root,
+            workspace_root: self.providers.root(),
             cfg_features: self.cfg_features.as_deref(),
             config_text: self.config_text.as_deref(),
             test_intent_text: self.test_intent_text.as_deref(),
             suppressions_text: self.suppressions_text.as_deref(),
         }
-        .cache_key(files_content_hash)
+        .cache_key_for_pass(files_content_hash, &self.providers)
     }
 }
 
@@ -4402,7 +4442,7 @@ fn fingerprint_cached_workspace_key(
     fingerprint: Option<&str>,
 ) -> Option<RepoSeamCacheKey> {
     let stored_hash = RepoCorpusFingerprintCache::at(root).lookup(root, fingerprint?)?;
-    Some(inputs.cache_key(root, stored_hash))
+    Some(inputs.cache_key(stored_hash))
 }
 
 /// Persist `fingerprint -> files_content_hash` after a full content read
@@ -4473,15 +4513,12 @@ fn paths_fold_losslessly_in_key(text: &str, separator: char) -> bool {
 /// compile-time bound: reintroducing a retained corpus breaks the
 /// `workspace_state_holds_no_source_bytes` test build.
 struct OwnedWorkspaceState {
-    rust_config: crate::config::RustLanguageConfig,
     /// Per-path digests of the raw bytes the hashing pass read (#7357).
     consumed: super::consumed_source::ConsumedRustSources,
     workspace_root: PathBuf,
     files: Vec<PathBuf>,
     files_content_hash: String,
-    config_text: Option<String>,
-    test_intent_text: Option<String>,
-    suppressions_text: Option<String>,
+    inputs: WorkspaceKeyInputs,
 }
 
 /// Test-only hook between the hashing read in
@@ -4508,10 +4545,12 @@ impl OwnedWorkspaceState {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses(
+        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
             &self.workspace_root,
             &self.files,
             harness_registrations(config),
+            None,
+            Arc::clone(&self.inputs.providers),
         )?;
         if cached.files_content_hash != self.files_content_hash {
             return Err(format!(
@@ -4536,6 +4575,7 @@ impl OwnedWorkspaceState {
             &self.files,
             harness_registrations(config),
             Some(&mut self.consumed),
+            Arc::clone(&self.inputs.providers),
         )?;
         self.files_content_hash = cached.files_content_hash.clone();
         Ok(cached)
@@ -4582,16 +4622,7 @@ impl OwnedWorkspaceState {
     }
 
     fn cache_key(&self) -> super::seam_cache::RepoSeamCacheKey {
-        let cfg_features = std::env::var("RIPR_CFG_FEATURES").ok();
-        WorkspaceKeyContext {
-            rust_config: &self.rust_config,
-            workspace_root: &self.workspace_root,
-            cfg_features: cfg_features.as_deref(),
-            config_text: self.config_text.as_deref(),
-            test_intent_text: self.test_intent_text.as_deref(),
-            suppressions_text: self.suppressions_text.as_deref(),
-        }
-        .cache_key(self.files_content_hash.clone())
+        self.inputs.cache_key(self.files_content_hash.clone())
     }
 }
 

@@ -1326,3 +1326,56 @@ fn doc_roles_frontdoor_rejects_changed_implementation_and_wrong_source() -> Resu
     assert!(fixture.run("check-doc-roles")?.status.success());
     Ok(())
 }
+
+#[test]
+fn positioning_language_frontdoor_reports_the_offending_line() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let allowlist = ".ripr/positioning-language-allowlist.txt";
+    copy(
+        &test_support::workspace_root()?.join(allowlist),
+        &fixture.0.join(allowlist),
+    )?;
+    let clean = fixture.run("check-positioning-language")?;
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    assert_eq!(
+        clean.stdout,
+        b"check-positioning-language: pass (target/ripr/reports/positioning-language.md)\n"
+    );
+    let phrase = ["runtime proof", "from ripr"].join(" ");
+    std::fs::write(fixture.0.join("guide.md"), format!("# Guide\n{phrase}\n"))
+        .map_err(|e| e.to_string())?;
+    let refused = fixture.run("check-positioning-language")?;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let finding = format!("guide.md:2 contains misleading positioning phrase `{phrase}`");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(&finding));
+    let report = std::fs::read_to_string(
+        fixture
+            .0
+            .join("target/ripr/reports/positioning-language.md"),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(report.contains("Status: fail") && report.contains(&finding));
+
+    // The legacy checker considers only paths below its invocation directory.
+    let nested = fixture.0.join("copy");
+    std::fs::create_dir(&nested).map_err(|e| e.to_string())?;
+    let scoped = fixture
+        .command("check-positioning-language")?
+        .current_dir(&nested)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(scoped.status.code(), Some(0));
+    assert_eq!(scoped.stdout, clean.stdout);
+    assert!(
+        nested
+            .join("target/ripr/reports/positioning-language.md")
+            .is_file()
+    );
+    Ok(())
+}
