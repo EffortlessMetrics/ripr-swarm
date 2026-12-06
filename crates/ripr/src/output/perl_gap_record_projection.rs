@@ -138,10 +138,8 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
     // provider, no curl/http; the shared validator only checks non-empty).
     let receipt_command = perl_receipt_command(&canonical_gap_id, verify_command);
 
-    // route_kind: map the Perl repair kind onto the shared Rust taxonomy.
-    // (Mirrors `perl_route_kind` at gap_decision_ledger.rs:1142-1154 — kept
-    // private here to avoid cross-module visibility churn; the two must stay
-    // in lockstep. If they drift, the validator-parity test catches it.)
+    // route_kind: map the Perl repair kind onto the shared Rust taxonomy in
+    // the same construction authority that emits the public advisory record.
     let route_kind = perl_route_kind_for(repair_kind);
 
     let repair_route = GapRepairRoute {
@@ -255,12 +253,8 @@ pub(crate) fn perl_receipt_command(canonical_gap_id: &str, verify_command: &str)
 }
 
 /// Map the Perl repair kind (from `perl_repair_kind:` evidence) onto the
-/// shared Rust `route_kind` taxonomy.
-///
-/// Kept in lockstep with `perl_route_kind` at
-/// `gap_decision_ledger.rs:1142-1154`. The two must agree — if they drift,
-/// the validator-parity test (`validator_parity_complete_finding_passes_*`)
-/// catches it because a wrong route_kind can fail the shared validator.
+/// shared Rust `route_kind` taxonomy in the same construction authority used
+/// by the advisory ledger record.
 pub(crate) fn perl_route_kind_for(repair_kind: &str) -> &'static str {
     match repair_kind {
         "add_exact_return_assertion" | "exact_return_assertion" | "return_value" => {
