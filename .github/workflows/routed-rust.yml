@@ -1358,7 +1358,51 @@ jobs:
           VSCODE_SELECT_RESULT: ${{ needs.vscode-select.result }}
           VSCODE_E2E_RESULT: ${{ needs.vscode-e2e.result }}
           VSCODE_CHECK_RESULT: ${{ steps.vscode.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
+          queue_supersession=not_applicable
+          if [ "$EVENT_NAME" = merge_group ]; then
+            queue_supersession=unknown
+            queue_frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-run-jobs.XXXXXX" 2>/dev/null) || queue_frame=
+            if [ -n "$queue_frame" ]; then
+              if timeout --kill-after=1s 10s gh api --hostname github.com \
+                "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$queue_frame" 2>/dev/null; then
+                bytes=$(wc -c < "$queue_frame" 2>/dev/null) || bytes=999999999
+                [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                  def invalid_job:
+                    type != "object" or
+                    (.name | type) != "string" or
+                    (.steps | type) != "array" or
+                    any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                  def guard_rows:
+                    [.steps[] | select(.name | startswith("Check native queue group"))];
+                  def epoch:
+                    if type == "string" then (fromdateiso8601? // null) else null end;
+                  def guard_window:
+                    (guard_rows | map(select(.conclusion == "success") | (.completed_at | epoch)) | max) as $last_success |
+                    (guard_rows | map(select(.conclusion == "failure") | (.completed_at | epoch)) | min) as $first_failure |
+                    if $last_success != null and $first_failure != null and $first_failure >= $last_success
+                    then $first_failure - $last_success else null end;
+                  if (.total_count | type) != "number" or
+                    (.jobs | type) != "array" or
+                    .total_count > (.jobs | length) or
+                    any(.jobs[]; invalid_job)
+                  then "unknown"
+                  else
+                    [.jobs[] | select(any(guard_rows[]; .conclusion == "failure")) | {window: guard_window}] as $stopped |
+                    if ($stopped | length) == 0 then "none"
+                    else
+                      "superseded:" + ($stopped | length | tostring) + ":" +
+                      (if all($stopped[]; .window != null) then ([$stopped[].window] | add | tostring) else "unknown" end)
+                    end
+                  end
+                ' "$queue_frame" 2>/dev/null) || observed=
+                [ -z "$observed" ] || queue_supersession=$observed
+              fi
+              rm -f -- "$queue_frame" 2>/dev/null || true
+            fi
+          fi
           status=pass message="selected implementation job succeeded"
           if [ "$EVENT_NAME" = "pull_request" ] && [ "${LABEL_NAME,,}" != "merge-ready" ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$WORKFLOW_REF" != "refs/heads/main" ] && [ "$WORKFLOW_REF" != "refs/heads/master" ]; then
@@ -1393,6 +1437,13 @@ jobs:
               status=fail
               message="docs-gate result was $DOCS_GATE_RESULT on a docs-only PR"
             fi
+          elif [ "$EVENT_NAME" = merge_group ] && [[ "$queue_supersession" == superseded:* ]]; then
+            status=fail
+            superseded_lanes=${queue_supersession#superseded:}
+            superseded_lanes=${superseded_lanes%%:*}
+            superseded_window=${queue_supersession##*:}
+            [[ "$superseded_window" =~ ^[0-9]+$ ]] && superseded_window="$superseded_window runner-second(s)" || superseded_window=unknown
+            message="merge-group composition superseded; $superseded_lanes lane(s) stopped at the native queue guard before completing hosted proof; last-current-to-withheld window: $superseded_window"
           elif [ "$GITHUB_RESULT" != "success" ]; then status=fail; message="GitHub-hosted job result was $GITHUB_RESULT"
           elif [ "$GITHUB_TESTS_RESULT" != "success" ]; then status=fail; message="GitHub-hosted sharded tests result was $GITHUB_TESTS_RESULT"
           fi
@@ -1435,7 +1486,7 @@ jobs:
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
           printf -- '- formatting receipt: `%s`\n' "${FORMATTING_RECEIPT:-not_applicable}" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "queue supersession:$queue_supersession" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]

@@ -128,18 +128,33 @@ history refuses. Admission is per constituent PR in `merge_group.base_sha..merge
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
-Hosted gate and shard jobs recheck their own exact native queue ref before
-their next expensive phase (#16731). The shared `queue-group-current` action
+Hosted gate and shard jobs recheck their native queue composition before their
+next expensive phase (#16731, #17183). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
-SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
-matching-ref response proving that this exact ref is absent or names a different
-SHA withholds the next phase. Matching prefixes are not exact matches. Another
-live queue group never revokes this one. HTTP errors, unavailable credentials or
-checkout, partial or ambiguous responses, duplicate JSON keys, pagination
-headers and malformed metadata are reported as `unknown` and retain the existing
-proof. The action has no qualification or cancellation authority: a withheld
-phase fails its job, preserving the required Result's refusal of incomplete
-proof. Work already running and diagnostic artifact retention are unchanged.
+SHA, native SHA and actual checkout. Its one authenticated matching-ref read
+covers the queue namespace and is accepted only as a complete HTTP 200 collection
+of valid unique queue refs. The composition remains current when either the exact
+ref names the checkout SHA or another current queue ref names that same immutable
+composition SHA; the latter distinguishes a ref renamed by ordinary queue movement
+from a genuinely replaced composition. Only a complete read in which neither form
+is present withholds the next phase. HTTP errors, unavailable credentials or
+checkout, partial or ambiguous responses, duplicate JSON keys, pagination headers
+and malformed metadata are reported as `unknown` and retain the existing proof.
+The action has no qualification or cancellation authority: a withheld phase fails
+its job, preserving the required Result's refusal of incomplete proof. Work
+already running and diagnostic artifact retention are unchanged.
+
+When the guard does withhold a lane, the required Result performs one bounded
+read-only jobs API observation of its own run. If completed guard steps prove a
+last `current` observation followed by withholding failures, the Result summary
+names merge-group supersession and reports the summed per-lane
+last-current-to-withheld runner-second window instead of attributing the outcome
+to hosted product or sharded-test failure. The shard verifier makes the same
+bounded observation before downloading artifacts; only when both shard producers
+were withheld before their required test step does it skip the impossible shard
+cover check and combined upload. Missing, malformed, truncated or unproven jobs
+metadata is `unknown` and keeps the ordinary artifact verification and failure
+classification fail closed.
 
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only

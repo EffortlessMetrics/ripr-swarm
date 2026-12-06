@@ -1579,6 +1579,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "            --sha \"$(git rev-parse HEAD)\" \\\n",
         "            --run-id \"$GITHUB_RUN_ID\" \\\n",
         "name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}\n          path: |\n            target/nextest/ci/junit.xml\n            target/nextest/ci/run-context.txt\n",
+        "name: Classify shards never started after queue supersession\n        id: shards-never-started\n",
+        "if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}\n",
+        "missing shard artifacts are not a shard-cover failure",
     ] {
         if !shards.contains(required) {
             findings.push(format!("shards: verify lost `{required}`"));
@@ -1604,6 +1607,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+        "actions/runs/$GITHUB_RUN_ID/jobs?per_page=100",
+        "merge-group composition superseded",
+        "queue supersession:$queue_supersession",
     ] {
         if !routed.contains(required) {
             findings.push(format!("routed: lost `{required}`"));

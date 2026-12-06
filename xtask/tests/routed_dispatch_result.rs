@@ -17,6 +17,7 @@ const PR_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// single-entry group is the production shape (`min_entries_to_merge=1`), and
 /// its tip must be the PR under test.
 const CONSTITUENTS: &str = r#"[{"pr":10,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","queue_entry":"entry-10","docs_only":false}]"#;
+const NO_QUEUE_GUARD_JOBS: &str = r#"{"total_count":1,"jobs":[{"name":"Ripr Rust Small Result","conclusion":"failure","steps":[{"name":"Summarize routed result","conclusion":"failure"}]}]}"#;
 const REPOSITORY: &str = "EffortlessMetrics/ripr-swarm";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -129,6 +130,46 @@ fn runs_page(total: u64, runs: &[serde_json::Value]) -> String {
     serde_json::json!({"total_count": total, "workflow_runs": runs}).to_string()
 }
 
+fn queue_guard_jobs(failed_lanes: &[&str]) -> String {
+    let lanes = [
+        "Ripr Rust Small on GitHub Hosted / Rust gates",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
+    ];
+    let jobs: Vec<_> = lanes
+        .iter()
+        .map(|name| {
+            let failed = failed_lanes.contains(name);
+            let steps = if failed {
+                vec![
+                    serde_json::json!({
+                        "name": "Check native queue group before test build",
+                        "conclusion": "success",
+                        "completed_at": "2026-12-06T00:00:00Z",
+                    }),
+                    serde_json::json!({
+                        "name": "Check native queue group before required tests",
+                        "conclusion": "failure",
+                        "completed_at": "2026-12-06T00:17:00Z",
+                    }),
+                ]
+            } else {
+                vec![serde_json::json!({
+                    "name": "Check native queue group before required tests",
+                    "conclusion": "success",
+                    "completed_at": "2026-12-06T00:00:00Z",
+                })]
+            };
+            serde_json::json!({
+                "name": name,
+                "conclusion": if failed { "failure" } else { "success" },
+                "steps": steps,
+            })
+        })
+        .collect();
+    serde_json::json!({"total_count": jobs.len(), "jobs": jobs}).to_string()
+}
+
 /// This invocation (run 100, number 7, attempt 1) and a page listing only it.
 fn current_runs(event: &str) -> (String, String) {
     let own = run_entry(event, 100, 7, 1);
@@ -188,6 +229,7 @@ fn run_result(
         ("GROUP_HEAD_SHA", GROUP_HEAD),
         ("MOCK_RUN", own_run.as_str()),
         ("MOCK_RUNS_1", first_page.as_str()),
+        ("MOCK_JOBS", NO_QUEUE_GUARD_JOBS),
     ]
     .into_iter()
     .chain(overrides.iter().copied())
@@ -245,7 +287,9 @@ respond() {
   printf '%s' "$response" | jq -r '.error // empty' >&2
   exit "$(printf '%s' "$response" | jq -r '.exit // 0' | tr -d '\r')"
 }
-case "$2" in
+endpoint=$2
+[ "$endpoint" != --hostname ] || endpoint=$4
+case "$endpoint" in
   graphql)
     [ -z "${MOCK_GRAPHQL_RESPONSES:-}" ] || respond graphql "$MOCK_GRAPHQL_RESPONSES"
     case "$*" in
@@ -255,8 +299,11 @@ case "$2" in
   repos/*/actions/runs/100)
     [ "$MOCK_RUN" != fail ] || exit 99
     printf '%s\n' "$MOCK_RUN" ;;
+  repos/*/actions/runs/100/jobs?*)
+    [ "${MOCK_JOBS-fail}" != fail ] || exit 99
+    printf '%s\n' "$MOCK_JOBS" ;;
   repos/*/actions/workflows/*/runs?*)
-    case "${2##*page=}" in
+    case "${endpoint##*page=}" in
       1) page="${MOCK_RUNS_1-fail}" ;;
       2) page="${MOCK_RUNS_2-fail}" ;;
       *) page=fail ;;
@@ -693,6 +740,105 @@ fn hosted_result_requires_both_gates_and_complete_sharded_tests() -> Result<(), 
         let (success, report) = result(&[("GITHUB_RESULT", gates)])?;
         assert!(!success, "hosted gates `{gates}` must fail: {report}");
         assert!(report.contains("GitHub-hosted job result was"));
+    }
+    Ok(())
+}
+
+#[test]
+fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<(), String> {
+    let lanes = [
+        "Ripr Rust Small on GitHub Hosted / Rust gates",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
+    ];
+    let superseded = queue_guard_jobs(&lanes);
+    let mut superseded_value: serde_json::Value =
+        serde_json::from_str(&superseded).map_err(|error| error.to_string())?;
+    let jobs = superseded_value
+        .get_mut("jobs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("superseded fixture jobs must be an array")?;
+    jobs.push(serde_json::json!({
+        "name": "Ripr Rust Small / Stop obsolete group after test failure",
+        "conclusion": null,
+        "steps": [{"name": "Stop the obsolete group", "conclusion": null}],
+    }));
+    let total_count = jobs.len();
+    superseded_value["total_count"] = serde_json::json!(total_count);
+    let superseded = superseded_value.to_string();
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "success",
+        "admitted",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("GITHUB_TESTS_RESULT", "failure"),
+            ("MOCK_JOBS", superseded.as_str()),
+        ],
+    )?;
+    assert!(!success, "a superseded group cannot qualify: {report}");
+    assert!(
+        report.contains("merge-group composition superseded"),
+        "{report}"
+    );
+    assert!(
+        report.contains("- queue supersession: `superseded:3:3060`"),
+        "{report}"
+    );
+    assert!(report.contains("3 lane(s) stopped"), "{report}");
+    assert!(
+        report.contains("last-current-to-withheld window: 3060 runner-second(s)"),
+        "{report}"
+    );
+    assert!(!report.contains("GitHub-hosted job result was"), "{report}");
+    assert!(
+        !report.contains("GitHub-hosted sharded tests result was"),
+        "{report}"
+    );
+
+    let current = queue_guard_jobs(&[]);
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "success",
+        "admitted",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("MOCK_JOBS", current.as_str()),
+        ],
+    )?;
+    assert!(!success, "{report}");
+    assert!(
+        report.contains("GitHub-hosted job result was failure"),
+        "{report}"
+    );
+
+    for malformed in [
+        "{}",
+        r#"{"total_count":2,"jobs":[]}"#,
+        r#"{"total_count":1,"jobs":[{"name":"lane","steps":[{"name":"Check native queue group","conclusion":7}]}]}"#,
+        "not json",
+    ] {
+        let (success, report) = run_result(
+            &workflow()?,
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+            "success",
+            "admitted",
+            &[("GITHUB_RESULT", "failure"), ("MOCK_JOBS", malformed)],
+        )?;
+        assert!(!success, "{report}");
+        assert!(
+            report.contains("- queue supersession: `unknown`"),
+            "{report}"
+        );
+        assert!(
+            report.contains("GitHub-hosted job result was failure"),
+            "{report}"
+        );
     }
     Ok(())
 }

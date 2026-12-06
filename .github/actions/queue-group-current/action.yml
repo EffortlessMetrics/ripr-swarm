@@ -3,7 +3,7 @@ description: Stop the next proof phase only when a complete native ref read prov
 runs:
   using: composite
   steps:
-    - name: Read exact native queue ref
+    - name: Read native queue composition refs
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -46,7 +46,7 @@ runs:
         started=$SECONDS
         api_reads=1
         timeout --kill-after=1s 5s gh api --hostname github.com --method GET --include \
-          "repos/$QUEUE_REPOSITORY/git/matching-refs/${QUEUE_HEAD_REF#refs/}" > "$frame" 2>/dev/null
+          "repos/$QUEUE_REPOSITORY/git/matching-refs/heads/gh-readonly-queue/main/" > "$frame" 2>/dev/null
         native=$?
         api_seconds=$((SECONDS - started))
         [ "$native" -eq 0 ] || unknown api_read_failed
@@ -85,27 +85,43 @@ runs:
               then .valid = false else .closed[($path | tojson)] = true end
             else .closed[($path[:-1] | tojson)] = true end) | .valid
         ' >/dev/null 2>&1 || unknown ambiguous_ref_json
-        # Validate every row of the prefix response before relying on an exact match.
-        observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg repo "$QUEUE_REPOSITORY" '
+        # Validate every row of the queue-ref collection before relying on any
+        # exact or composition identity it reports.
+        observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg sha "$QUEUE_HEAD_SHA" --arg repo "$QUEUE_REPOSITORY" '
           if length != 1 then error("multiple JSON values") else .[0] end |
           if type != "array" then error("not a ref collection") else . end |
           if (all(.[];
-            type == "object" and (.ref | type == "string" and startswith($ref) and all(explode[]; . >= 32)) and
+            type == "object" and
+            (.ref | type == "string" and test("\\Arefs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}\\z") and all(explode[]; . >= 32)) and
             (.object | type == "object" and .type == "commit" and (.sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))) and
             .url == ("https://api.github.com/repos/" + $repo + "/git/refs/" + (.ref | ltrimstr("refs/"))) and
             .object.url == ("https://api.github.com/repos/" + $repo + "/git/commits/" + .object.sha)) and
             ([.[].ref] | length == (unique | length)))
-          then map(select(.ref == $ref)) else error("invalid ref collection") end |
-          if length == 0 then "absent" elif length == 1 then .[0].object.sha else error("ambiguous exact ref") end
+          then . else error("invalid ref collection") end |
+          (map(select(.ref == $ref)) as $exact |
+            map(select(.object.sha == $sha)) as $same_composition |
+            if ($exact | length) == 1 and $exact[0].object.sha == $sha then "exact_current"
+            elif ($same_composition | length) > 0 then "composition_current"
+            elif ($exact | length) == 1 then "replaced"
+            elif ($exact | length) == 0 then "absent"
+            else error("ambiguous exact ref") end)
         ' 2>/dev/null) || unknown invalid_ref_collection
         printf '%s' "$body" | jq -r --arg ref "$QUEUE_HEAD_REF" '.[] | .ref | select(. != $ref)' |
           while IFS= read -r neighbor; do git check-ref-format "$neighbor" || exit 1; done ||
           unknown invalid_ref_collection
-        if [ "$observed" = "$QUEUE_HEAD_SHA" ]; then
-          report current exact_ref_and_sha
-          exit 0
-        fi
-        [ "$observed" = absent ] && reason=exact_ref_absent || reason=exact_ref_changed
+        case "$observed" in
+          exact_current)
+            report current exact_ref_and_sha
+            exit 0
+            ;;
+          composition_current)
+            report current composition_sha
+            exit 0
+            ;;
+          absent) reason=composition_absent ;;
+          replaced) reason=composition_replaced ;;
+          *) unknown invalid_ref_collection ;;
+        esac
         report superseded "$reason"
-        echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
+        echo '::error::The native queue composition is no longer current; the next proof phase is withheld.' || true
         exit 1

@@ -80,6 +80,24 @@ def actual_guard():
     return "\n".join(line[8:] if line else "" for line in lines)
 
 
+def workflow_run_shell(workflow, name):
+    step = named_step(workflow, name)
+    marker = "        run: |\n"
+    if step.count(marker) != 1:
+        raise AssertionError("expected one run block in retained step: " + name)
+    lines = step.split(marker, 1)[1].splitlines()
+    shell = []
+    for line in lines:
+        if line and not line.startswith("          "):
+            break
+        shell.append(line)
+    while shell and not shell[-1]:
+        shell.pop()
+    if not shell or any(line and not line.startswith("          ") for line in shell):
+        raise AssertionError("unexpected retained run block boundary: " + name)
+    return "\n".join(line[10:] if line else "" for line in shell)
+
+
 def phase_guard(workflow, phase):
     """Replay only the actual immediately preceding composite invocation."""
     steps = workflow_steps(workflow)
@@ -188,6 +206,16 @@ class Fixture:
         (self.root / "stderr").write_text(result.stderr)
         return result
 
+    def execute(self, source, updates=None):
+        env = self.env | (updates or {})
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", source], cwd=self.repo,
+            env=env, capture_output=True, text=True, timeout=12,
+        )
+        (self.root / "stdout").write_text(result.stdout)
+        (self.root / "stderr").write_text(result.stderr)
+        return result
+
 
 class QueueGroupCurrent(unittest.TestCase):
     def assert_continues(self, fixture, result, status="unknown"):
@@ -206,23 +234,40 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assert_continues(f, f.run(), "current")
         self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
             b"api", b"--hostname", b"github.com", b"--method", b"GET", b"--include",
-            ("repos/" + REPOSITORY + "/git/matching-refs/" + f.ref.removeprefix("refs/")).encode(),
+            b"repos/" + REPOSITORY.encode() + b"/git/matching-refs/heads/gh-readonly-queue/main/",
         ])
+
+    def test_renamed_ref_with_the_same_composition_sha_runs_the_next_phase(self):
+        f = Fixture()
+        renamed = f.ref[:-40] + "b" * 40
+        f.respond([f.row(ref=renamed)])
+        result = f.run()
+        self.assert_continues(f, result, "current")
+        self.assertIn("reason=composition_sha", result.stdout)
+
+    def test_replaced_exact_ref_does_not_hide_a_current_composition_sha(self):
+        f = Fixture()
+        renamed = f.ref[:-40] + "b" * 40
+        f.respond([f.row(sha="c" * 40), f.row(ref=renamed)])
+        result = f.run()
+        self.assert_continues(f, result, "current")
+        self.assertIn("reason=composition_sha", result.stdout)
 
     def test_absent_exact_ref_withholds_the_next_phase(self):
         f = Fixture()
         f.respond([])
-        self.assert_withheld(f, f.run(), "exact_ref_absent")
+        self.assert_withheld(f, f.run(), "composition_absent")
 
     def test_replaced_exact_ref_withholds_the_next_phase(self):
         f = Fixture()
         f.respond([f.row(sha="b" * 40)])
-        self.assert_withheld(f, f.run(), "exact_ref_changed")
+        self.assert_withheld(f, f.run(), "composition_replaced")
 
-    def test_prefix_collision_is_not_the_exact_ref(self):
+    def test_unrelated_valid_queue_ref_is_not_the_composition(self):
         f = Fixture()
-        f.respond([f.row(ref=f.ref + "-other")])
-        self.assert_withheld(f, f.run(), "exact_ref_absent")
+        renamed = f.ref[:-40] + "b" * 40
+        f.respond([f.row(ref=renamed, sha="c" * 40)])
+        self.assert_withheld(f, f.run(), "composition_absent")
 
     def test_malformed_ref_or_sha_cannot_withhold_proof(self):
         f = Fixture()
@@ -368,6 +413,76 @@ class QueueGroupCurrent(unittest.TestCase):
             self.assertIn("\n        id: " + identifier + "\n", step)
             self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", step)
 
+    def shard_row(self, shard, guard="failure", test="skipped"):
+        name = f"Ripr Rust Small tests on GitHub Hosted / Rust tests shard {shard} of 2"
+        return {
+            "name": name,
+            "conclusion": "failure" if guard == "failure" else "success",
+            "steps": [
+                {"name": "Check native queue group before required tests", "conclusion": guard},
+                {"name": f"Required Rust tests (shard {shard} of 2)", "conclusion": test},
+            ],
+        }
+
+    def shard_classification(self, jobs):
+        f = Fixture()
+        output = f.root / "output"
+        f.frame.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+        result = f.execute(
+            workflow_run_shell(SHARDS, "Classify shards never started after queue supersession"),
+            {"GITHUB_OUTPUT": str(output), "GITHUB_RUN_ID": "100", "REPOSITORY": REPOSITORY},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(output.exists(), result.stderr)
+        return f, output.read_text().strip()
+
+    def test_queue_superseded_never_started_shards_are_not_missing_artifacts(self):
+        pending_stop_job = {
+            "name": "Ripr Rust Small / Stop obsolete group after test failure",
+            "conclusion": None,
+            "steps": [{"name": "Stop the obsolete group", "conclusion": None}],
+        }
+        f, output = self.shard_classification([self.shard_row(1), self.shard_row(2), pending_stop_job])
+        self.assertEqual(output, "state=never_started")
+        self.assertIn("missing shard artifacts are not a shard-cover failure", f.summary.read_text())
+        self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
+            b"api", b"--hostname", b"github.com",
+            b"repos/" + REPOSITORY.encode() + b"/actions/runs/100/jobs?per_page=100",
+        ])
+
+    def test_shard_classifier_keeps_started_or_unproven_work_on_the_verifier(self):
+        cases = (
+            [self.shard_row(1, test="success"), self.shard_row(2)],
+            [self.shard_row(1, test="failure"), self.shard_row(2)],
+            [self.shard_row(1, guard="success", test="skipped"), self.shard_row(2)],
+            [self.shard_row(1)],
+        )
+        for jobs in cases:
+            with self.subTest(jobs=jobs):
+                _, output = self.shard_classification(jobs)
+                self.assertNotEqual(output, "state=never_started")
+
+    def test_shard_classifier_treats_malformed_step_conclusions_as_unknown(self):
+        malformed = self.shard_row(1)
+        malformed["steps"][0]["conclusion"] = 7
+        _, output = self.shard_classification([malformed, self.shard_row(2)])
+        self.assertEqual(output, "state=unknown")
+
+    def test_never_started_classification_disables_download_verify_and_combined_upload(self):
+        text = (ROOT / SHARDS).read_text()
+        condition = "${{ steps.shards-never-started.outputs.state != 'never_started' }}"
+        for fragment in (
+            "uses: actions/download-artifact@",
+            "name: Check the shards are a complete, disjoint, green cover",
+        ):
+            index = text.index(fragment)
+            self.assertIn(condition, text[index:index + 240])
+        upload = text.index("name: Upload combined test results")
+        self.assertIn(
+            "${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}",
+            text[upload:upload + 300],
+        )
+
     def test_lf_and_headerless_complete_frames_are_supported(self):
         for ending in ("\n", "\r\n"):
             with self.subTest(ending=ending):
@@ -395,7 +510,7 @@ class QueueGroupCurrent(unittest.TestCase):
     def test_diagnostic_failure_does_not_clear_proven_supersession(self):
         f = Fixture()
         f.respond([])
-        self.assert_withheld(f, f.run(updates={"GITHUB_STEP_SUMMARY": str(f.root)}), "exact_ref_absent")
+        self.assert_withheld(f, f.run(updates={"GITHUB_STEP_SUMMARY": str(f.root)}), "composition_absent")
 
     def test_every_retained_phase_runs_for_current_and_unknown(self):
         for workflow, phases in BOUNDARIES.items():
@@ -412,7 +527,7 @@ class QueueGroupCurrent(unittest.TestCase):
                 with self.subTest(workflow=workflow, phase=phase):
                     f = Fixture()
                     f.respond([])
-                    self.assert_withheld(f, f.run(phase_guard(workflow, phase)), "exact_ref_absent")
+                    self.assert_withheld(f, f.run(phase_guard(workflow, phase)), "composition_absent")
 
     def test_group_can_change_between_shard_build_and_execution(self):
         workflow = ".github/workflows/rust-test-shards.yml"
@@ -421,7 +536,7 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_continues(f, f.run(phase_guard(workflow, build)), "current")
         f.respond([])
-        self.assert_withheld(f, f.run(phase_guard(workflow, execute)), "exact_ref_absent")
+        self.assert_withheld(f, f.run(phase_guard(workflow, execute)), "composition_absent")
 
     def run_post_test_clippy(self, fixture, outcomes, shard=2, cancelled=False, prior_failure=True):
         guard = named_step(SHARDS, "Check native queue group before Rust-only Clippy")

@@ -405,6 +405,49 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Classify shards never started after queue supersession
+        id: shards-never-started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          state=unknown
+          frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-shard-jobs.XXXXXX" 2>/dev/null) || frame=
+          if [ -n "$frame" ]; then
+            if timeout --kill-after=1s 10s gh api --hostname github.com \
+              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$frame" 2>/dev/null; then
+              bytes=$(wc -c < "$frame" 2>/dev/null) || bytes=999999999
+              [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                def invalid_job:
+                  type != "object" or
+                  (.name | type) != "string" or
+                  (.steps | type) != "array" or
+                  any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                def guard_failed:
+                  any(.steps[]; ((.name | startswith("Check native queue group")) and .conclusion == "failure"));
+                def test_steps:
+                  [.steps[] | select(.name | startswith("Required Rust tests (shard"))];
+                if (.total_count | type) != "number" or
+                  (.jobs | type) != "array" or
+                  .total_count > (.jobs | length) or
+                  any(.jobs[]; invalid_job)
+                then "unknown"
+                else
+                  [.jobs[] | select(.name | test("Rust tests shard [12] of 2$"))] as $shards |
+                  if ($shards | length) != 2 then "unknown"
+                  elif all($shards[]; guard_failed and ((test_steps | length) == 0 or all(test_steps[]; .conclusion == "skipped"))) then "never_started"
+                  else "started_or_unproven" end
+                end
+              ' "$frame" 2>/dev/null) || observed=
+              [ -z "$observed" ] || state=$observed
+            fi
+            rm -f -- "$frame" 2>/dev/null || true
+          fi
+          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = never_started ]; then
+            echo 'Both shard producers were withheld by the native queue supersession guard before the required test step; missing shard artifacts are not a shard-cover failure.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.
       # A partial "re-run failed jobs" uploads fresh artifacts only for the
@@ -414,6 +457,7 @@ jobs:
       # verifying one (its run-context check binds the choice to this run,
       # checkout, and partition).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         with:
           pattern: ${{ inputs.artifact-name }}-nextest-shard-*
           path: shards
@@ -434,6 +478,7 @@ jobs:
       # files; a partial re-run is disclosed as `verified_attempts` in the
       # combined context.
       - name: Check the shards are a complete, disjoint, green cover
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_PREFIX: ${{ inputs.artifact-name }}
@@ -456,7 +501,7 @@ jobs:
           cat target/nextest/ci/shards-summary.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload combined test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}
