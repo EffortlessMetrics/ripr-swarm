@@ -1838,6 +1838,32 @@ fn token_preserving_whitespace_formatting_seeds_no_probe() {
     );
 }
 
+/// #16960 review: a continuation line inside a custom macro invocation
+/// carries no `!` itself, but the macro receives its input as a token tree
+/// whose punctuation jointness spacing can change, so a spacing-only edit
+/// there must keep its probe. Known spacing-neutral macros keep the
+/// formatting-only filter.
+#[test]
+fn custom_macro_continuation_spacing_change_keeps_its_probe() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a + +b\n    );\n}\n";
+    let probes = block_probes(source, &[(4, "        a ++b")], &[(4, 4, "        a + +b")]);
+    assert!(
+        !probes.is_empty(),
+        "custom macro continuation spacing change keeps its probe: {probes:?}"
+    );
+
+    let vec_source = "fn f() -> Vec<u32> {\n    vec![\n        1 + 2,\n    ]\n}\n";
+    let vec_probes = block_probes(
+        vec_source,
+        &[(3, "        1+2,")],
+        &[(3, 3, "        1 + 2,")],
+    );
+    assert!(
+        vec_probes.is_empty(),
+        "vec! formatting stays formatting-only: {vec_probes:?}"
+    );
+}
+
 /// #14175: a trailing line comment added, removed or reworded beside
 /// unchanged code seeds no probe; a changed token beside it, and a `//`
 /// that is string or block-comment content, keep theirs.

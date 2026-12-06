@@ -121,6 +121,10 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| token_macro_lines(&facts.source))
         .unwrap_or_default();
     let removed_token_macros = old_source.map(token_macro_lines).unwrap_or_default();
+    let added_custom_macros = find_file_facts(index, &changed.path)
+        .map(|facts| custom_macro_lines(&facts.source))
+        .unwrap_or_default();
+    let removed_custom_macros = old_source.map(custom_macro_lines).unwrap_or_default();
     let added_string_continuations = find_file_facts(index, &changed.path)
         .map(|facts| crate::analysis::syntax::string_literal_continuation_lines(&facts.source))
         .unwrap_or_default();
@@ -193,7 +197,9 @@ pub(crate) fn probes_for_file_with_relations(
         };
         let added_text = &changed.added_lines[added_index].text;
         let removed_text = &removed.text;
-        let respelling = !added_prose.contains(&new_side_line)
+        let respelling = !added_custom_macros.contains(&new_side_line)
+            && !removed_custom_macros.contains(&removed.line)
+            && !added_prose.contains(&new_side_line)
             && !removed_prose.contains(&removed.line)
             && is_behavior_neutral_respelling(added_text, removed_text);
         // #9166: trailing `//` and char literals sit in `prose_lines`, but
@@ -205,6 +211,8 @@ pub(crate) fn probes_for_file_with_relations(
                 && !removed_position.contains(&removed.line)
                 && !added_token_macros.contains(&new_side_line)
                 && !removed_token_macros.contains(&removed.line)
+                && !added_custom_macros.contains(&new_side_line)
+                && !removed_custom_macros.contains(&removed.line)
                 && !added_string_continuations.contains(&new_side_line)
                 && !removed_string_continuations.contains(&removed.line);
         // #14175: the same code with a trailing line comment added, removed
@@ -2393,6 +2401,74 @@ fn has_whitespace_char_literal(line: &str) -> bool {
 /// closes runs to the end of the file, which keeps its probes.
 fn token_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
     macro_invocation_lines(source, &TOKEN_MACROS)
+}
+
+/// Macros whose expansion does not observe the spacing or jointness of the
+/// tokens inside the invocation (collection/format/output/assertion
+/// plumbing). Spacing inside any other macro invocation can be observed by
+/// the macro's own token-tree matching, so it fails closed (#16960).
+const SPACING_NEUTRAL_MACROS: [&str; 16] = [
+    "vec",
+    "format",
+    "println",
+    "eprintln",
+    "print",
+    "eprint",
+    "write",
+    "writeln",
+    "panic",
+    "todo",
+    "unimplemented",
+    "matches",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// 1-based lines of `source` inside an invocation of a macro that is neither
+/// token-observing, position-observing, nor known spacing-neutral — in
+/// practice a custom or procedural macro. Such a macro receives its input
+/// as a token tree whose punctuation jointness spacing can change (for
+/// example `a + +b` versus `a ++b` on a continuation line that carries no
+/// `!` itself), so a whitespace-only reading there would silently drop a
+/// real behavior change (#16960).
+fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
+    let masked = mask_comments_and_strings(source);
+    let mut names: Vec<String> = Vec::new();
+    let bytes = masked.as_bytes();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if !(byte.is_ascii_alphabetic() || byte == b'_') {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            at += 1;
+        }
+        let name = &masked[start..at];
+        let bang = skip_rust_whitespace(&masked, at);
+        if bytes.get(bang) == Some(&b'!')
+            && bytes.get(bang + 1) != Some(&b'=')
+            && matches!(
+                bytes.get(skip_rust_whitespace(&masked, bang + 1)),
+                Some(b'(' | b'[' | b'{')
+            )
+            && !TOKEN_MACROS.contains(&name)
+            && !POSITION_MACROS.contains(&name)
+            && !SPACING_NEUTRAL_MACROS.contains(&name)
+            && !names.iter().any(|seen| seen == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    if names.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    macro_invocation_lines(source, &name_refs)
 }
 
 /// 1-based lines of `source` inside a position-observing macro invocation
