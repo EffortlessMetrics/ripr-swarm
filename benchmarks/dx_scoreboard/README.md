@@ -488,6 +488,14 @@ commit a newer report after reviewing why the numbers changed. A baseline
 recorded on one runner class leaves speed metrics uncompared on another; the
 report says so instead of passing them.
 
+The four original Rust workload identities in the scoreboard baseline come from
+the [hosted analyzer's pinned config](https://github.com/EffortlessMetrics/ripr-swarm/blob/10e56371911a4e6ef8020fbcd7e5f2692fc9b7f1/benchmarks/dx_scoreboard/scoreboards.toml#L24-L53).
+Its warm check used `HEAD~1` for each pin. Here `expected_partial: null` records
+the absence of a declared partial policy. That producer accepted exit-zero,
+parseable check JSON. Its retained measurements predate today's typed outcome
+checks. The committed-inventory test verifies measured identities against the
+configured workloads before a baseline change can land.
+
 The scoreboard and fast-corpus baselines are reports from hosted runs on
 `github-hosted-linux-x86_64-4cpu-amd-epyc-7763-64-core-processor`, the model
 most hosted runs drew. Two EPYC 7763 runs of the same ripr code stayed within
