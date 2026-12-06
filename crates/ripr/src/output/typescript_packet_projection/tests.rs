@@ -75,6 +75,7 @@ pub(crate) fn complete_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 90".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:5".to_string(),
@@ -129,6 +130,67 @@ pub(crate) fn complete_finding() -> Finding {
 /// #5531: the capability table has no repo-mode `repair_routing` cell for
 /// TypeScript or JavaScript, so a repo-scoped finding projects no gap
 /// record even though the identical diff-scoped finding does.
+#[test]
+fn packet_call_requires_a_unique_witness_for_the_selected_expression_and_callable() {
+    let mut finding = complete_finding();
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("typescript_repair_witness: "));
+    for proof in [
+        None,
+        Some("another = applyDiscount(100, 100)"),
+        Some("applyDiscount = applyDiscount(50, 100)"),
+    ] {
+        let mut input = finding.clone();
+        if let Some(proof) = proof {
+            input
+                .evidence
+                .push(format!("typescript_repair_witness: {proof}"));
+        }
+        assert!(typescript_gap_record_for(&input).is_none(), "{proof:?}");
+    }
+    let mut duplicate = complete_finding();
+    duplicate
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".into());
+    assert!(typescript_gap_record_for(&duplicate).is_none());
+}
+
+/// A declaration proof belongs to the oracle's own test. When the packet
+/// row is a different test file, the proof (and any alias it names) is not in
+/// scope where the agent edits, so the call-based packet is withheld.
+#[test]
+fn packet_call_requires_the_proof_from_the_packet_target_file() {
+    let finding = complete_finding();
+    assert!(typescript_gap_record_for(&finding).is_some());
+    for (reference, alias) in [
+        ("tests/other.test.ts:5", None),
+        ("tests/other.test.ts:5", Some("d")),
+    ] {
+        let mut input = finding.clone();
+        for line in &mut input.evidence {
+            if line.starts_with("typescript_oracle_evidence_ref: ") {
+                *line = format!("typescript_oracle_evidence_ref: {reference}");
+            }
+        }
+        if let Some(alias) = alias {
+            input.evidence.retain(|line| {
+                !line.starts_with("typescript_repair_witness: ")
+                    && !line.starts_with("typescript_oracle_observed: ")
+            });
+            input.evidence.extend([
+                format!("typescript_oracle_observed: {alias}(100, 100)"),
+                format!("typescript_repair_witness: {alias} = {alias}(100, 100)"),
+                format!("typescript_repair_callable: {alias}"),
+            ]);
+        }
+        assert!(
+            typescript_gap_record_for(&input).is_none(),
+            "{reference} {alias:?}"
+        );
+    }
+}
+
 #[test]
 fn repo_scoped_finding_projects_no_gap_record() {
     for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
@@ -391,6 +453,7 @@ fn validator_parity_missing_oracle_expected_returns_none() {
 fn bare_throw_finding(discriminator: &str) -> Finding {
     let mut finding = complete_finding();
     finding.probe.family = ProbeFamily::ErrorPath;
+    finding.probe.owner = Some(SymbolId("typescript:src/parse.ts::parse".to_string()));
     finding.evidence.retain(|line| {
         !line.starts_with("typescript_oracle_expected:")
             && !line.starts_with("typescript_boundary_parameters: ")
@@ -398,6 +461,9 @@ fn bare_throw_finding(discriminator: &str) -> Finding {
     for line in finding.evidence.iter_mut() {
         if line.starts_with("typescript_oracle_observed: ") {
             *line = "typescript_oracle_observed: () => parse('abcdefghijklmnop')".to_string();
+        } else if line.starts_with("typescript_repair_witness: ") {
+            *line =
+                "typescript_repair_witness: parse = () => parse('abcdefghijklmnop')".to_string();
         } else if line.starts_with("missing_discriminator: ") {
             *line = format!("missing_discriminator: {discriminator}");
         }
@@ -821,9 +887,16 @@ fn must_not_change_includes_preview_clause_via_shared_function() {
 fn boundary_finding(observed: &str, expected: &str, discriminator: &str) -> Finding {
     let mut finding = complete_finding();
     finding.id = "probe:src_auth.ts:typescript_preview:23e9836b".to_string();
-    finding
-        .evidence
-        .retain(|line| !line.starts_with("typescript_boundary_parameters: "));
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_boundary_parameters: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    if let Some(subject) = parse_static_call_expression(observed) {
+        finding.evidence.push(format!(
+            "typescript_repair_witness: {} = {observed}",
+            subject.callee
+        ));
+    }
     finding.probe.owner = Some(SymbolId("typescript:src/auth.ts::login".to_string()));
     for line in finding.evidence.iter_mut() {
         if line.starts_with("typescript_oracle_observed: ") {
@@ -939,26 +1012,10 @@ fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Res
     Ok(())
 }
 
-/// A callee that does not resolve to the owner is never judged.
 #[test]
-fn non_owner_callee_is_not_judged_for_reachability() -> Result<(), String> {
+fn a_different_selected_callee_cannot_supply_the_packet() {
     let finding = boundary_finding("helper('alice')", "'session-for-alice'", "user.length == 3");
-    let record =
-        typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-    let route = record
-        .repair_route
-        .as_ref()
-        .ok_or_else(|| "repair route must be present".to_string())?;
-    assert_eq!(
-        route.assertion_shape.as_deref(),
-        Some("expect(helper('alice')).toBe(expected)")
-    );
-    if let Err(error) = validate_agent_gap_record_packet(&record) {
-        return Err(format!(
-            "a non-owner callee must not be judged for reachability; got: {error}"
-        ));
-    }
-    Ok(())
+    assert!(typescript_gap_record_for(&finding).is_none());
 }
 
 #[test]

@@ -9808,6 +9808,7 @@ pub(crate) fn classify_change_with_alias_state(
         owners,
         &context,
         all_tests,
+        None,
         workspace_root,
         reexport_index,
         alias_map,
@@ -10121,6 +10122,7 @@ pub(crate) fn classify_resolved_owner(
     owners: &[TypeScriptOwner],
     context: &OwnerLineContext<'_>,
     all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
     workspace_root: Option<&Path>,
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
@@ -10396,6 +10398,7 @@ pub(crate) fn classify_resolved_owner(
         related_candidates,
         owner,
         reexport_index,
+        sources,
         alias_map,
         workspace_root,
     );

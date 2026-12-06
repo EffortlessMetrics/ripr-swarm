@@ -246,6 +246,107 @@ fn single_evidence_line<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f st
     Some(first)
 }
 
+fn typescript_owner_name(finding: &Finding) -> Option<&str> {
+    finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|sym| sym.0.rsplit("::").next())
+        .or_else(|| evidence_value(finding, "owner: "))
+}
+
+fn repair_callable(finding: &Finding) -> Option<&str> {
+    let mut aliases = finding
+        .evidence
+        .iter()
+        .filter_map(|line| line.strip_prefix("typescript_repair_callable: "));
+    let alias = aliases.next();
+    if aliases.next().is_some() {
+        return None;
+    }
+    alias.or_else(|| typescript_owner_name(finding))
+}
+
+/// The related-test row an oracle evidence ref points into: the last row of
+/// that file starting at or before the referenced line.
+fn proof_row<'a>(finding: &'a Finding, reference: &str) -> Option<&'a crate::domain::RelatedTest> {
+    let (file, line) = reference.rsplit_once(':')?;
+    let line = line.parse::<usize>().ok()?;
+    let file = file.replace('\\', "/");
+    finding
+        .related_tests
+        .iter()
+        .filter(|row| row.file.to_string_lossy().replace('\\', "/") == file && row.line <= line)
+        .max_by_key(|row| row.line)
+}
+
+/// True when `expression` names no identifier other than `callable` (and
+/// the reserved literals `true`, `false`, `null`). Arguments copied from a sibling test's call are only
+/// carried into another test when nothing in them could be a binding local
+/// to the sibling.
+fn names_only(expression: &str, callable: &str) -> bool {
+    let mut chars = expression.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '\'' | '"' | '`') {
+            // Skip the literal; a template's `${...}` is refused below.
+            let mut escaped = false;
+            for inner in chars.by_ref() {
+                if ch == '`' && inner == '$' && !escaped {
+                    return false;
+                }
+                if escaped {
+                    escaped = false;
+                } else if inner == '\\' {
+                    escaped = true;
+                } else if inner == ch {
+                    break;
+                }
+            }
+        } else if ch.is_ascii_digit() {
+            // A numeric literal with its suffix or exponent (`1e5`, `10n`).
+            while chars
+                .peek()
+                .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '.'))
+            {
+                chars.next();
+            }
+        } else if ch.is_alphabetic() || matches!(ch, '_' | '$') {
+            let mut word = String::from(ch);
+            while let Some(next) = chars.peek().copied() {
+                if !(next.is_alphanumeric() || matches!(next, '_' | '$')) {
+                    break;
+                }
+                word.push(next);
+                chars.next();
+            }
+            if word != callable
+                // Only reserved literals: `undefined`, `NaN` and `Infinity`
+                // are identifiers a test can rebind.
+                && !matches!(word.as_str(), "true" | "false" | "null")
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The proof is retained in persisted findings. Its callable and original
+/// oracle are also the public owner (or alias) and oracle evidence fields.
+pub(super) fn selected_call_witness(finding: &Finding) -> Option<&str> {
+    let line = single_evidence_line(finding, "typescript_repair_witness: ")?;
+    let (target, expression) = line
+        .strip_prefix("typescript_repair_witness: ")?
+        .split_once(" = ")?;
+    (Some(target) == repair_callable(finding)
+        && Some(expression) == single_evidence_value(finding, "typescript_oracle_observed: "))
+    .then_some(line)
+}
+
+fn single_evidence_value<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f str> {
+    single_evidence_line(finding, prefix)?.strip_prefix(prefix)
+}
+
 impl TargetAssertionShape {
     fn shape(&self) -> &str {
         match self {
@@ -871,10 +972,11 @@ fn call_callee_is_owner(callee: &str, owner_name: Option<&str>) -> bool {
     let Some(owner) = owner_name.map(str::trim).filter(|o| !o.is_empty()) else {
         return false;
     };
-    callee
-        .rsplit('.')
-        .next()
-        .is_some_and(|short| short == owner)
+    callee == owner
+        || callee
+            .rsplit('.')
+            .next()
+            .is_some_and(|short| short == owner)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1517,7 +1619,16 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
-    if has_named_typescript_limitation(finding) {
+    // An unresolved repair owner withholds the packet. When the analysis
+    // also confirmed a nested owner call, continue only so that refusal can
+    // name the reason; its shape is never eligible. A nested call found by
+    // spelling alone could be a shadowing local, so it does not speak here.
+    let unresolved_owner =
+        evidence_value(finding, "typescript_repair_owner_identity: ") == Some("unresolved");
+    if (unresolved_owner
+        && evidence_value(finding, "typescript_oracle_nested_owner_call: ").is_none())
+        || has_named_typescript_limitation(finding)
+    {
         return None;
     }
 
@@ -1609,13 +1720,48 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .missing_discriminators
         .first()
         .map(|d| d.value.clone());
-    let owner_name = finding
-        .probe
-        .owner
-        .as_ref()
-        .and_then(|sym| sym.0.rsplit("::").next())
-        .or_else(|| evidence_value(finding, "owner: "))
-        .map(ToString::to_string);
+    let owner_name = typescript_owner_name(finding).map(str::to_owned);
+    // The declaration proof describes the oracle's own test registration.
+    // Another file never shares it. Another row of the same file (an
+    // equal-strength test the shared selector kept first, #11228) shares it
+    // only for the owner's own name, and only when the producer proved that
+    // name's import is the file's sole binding; any other spelling may be
+    // rebound in the target test, so it needs the target row's own proof.
+    let proof_ref = single_evidence_value(finding, "typescript_oracle_evidence_ref: ");
+    let proof_in_target = proof_ref
+        .and_then(|reference| proof_row(finding, reference))
+        .is_some_and(|row| {
+            std::ptr::eq(row, related_test)
+                || (row.file == related_test.file
+                    && repair_callable(finding).is_some_and(|name| {
+                        Some(name) == typescript_owner_name(finding)
+                            && single_evidence_value(finding, "typescript_repair_file_binding: ")
+                                == Some(name)
+                            && single_evidence_value(finding, "typescript_oracle_observed: ")
+                                .is_some_and(|observed| names_only(observed, name))
+                    }))
+        });
+    let callable = if proof_in_target {
+        repair_callable(finding)
+    } else {
+        typescript_owner_name(finding)
+    };
+    let original = single_evidence_value(finding, "typescript_oracle_observed: ")?;
+    let witnessed = proof_in_target && selected_call_witness(finding).is_some();
+    // A call without the witnessed callable is not projected. It withholds
+    // the packet like an unresolved owner, keeping the original observation
+    // only so a nested-call refusal can still name the reason.
+    let projected = match single_evidence_value(finding, "typescript_repair_observed_call: ") {
+        Some(projected) => parse_static_call_expression(projected)
+            .is_some_and(|call| witnessed && Some(call.callee.as_str()) == callable)
+            .then_some(projected),
+        None => (!witnessed
+            || parse_static_call_expression(original)
+                .is_none_or(|call| Some(call.callee.as_str()) == callable))
+        .then_some(original),
+    };
+    let unresolved_owner = unresolved_owner || projected.is_none();
+    let observed = projected.unwrap_or(original);
     let route_kind = typescript_route_kind_for(&finding.probe.family);
     // Target shape + static reachability of the observed call input against
     // the named discriminator boundary (#4105): a packet must not present a
@@ -1624,17 +1770,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // assertion.
     let boundary_input = typescript_boundary_input_fact(finding);
     let boundary_parameters = typescript_boundary_parameters_fact(finding);
-    let target_shape = evidence_value(finding, "typescript_oracle_observed: ").map(|observed| {
-        typescript_target_assertion_shape_with_boundary_facts(
-            &finding.probe.family,
-            observed,
-            missing_discriminator.as_deref(),
-            owner_name.as_deref(),
-            boundary_input.as_ref(),
-            boundary_parameters.as_ref(),
-            evidence_value(finding, "typescript_oracle_nested_owner_call: "),
+    let target_shape = typescript_target_assertion_shape_with_boundary_facts(
+        &finding.probe.family,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+        boundary_input.as_ref(),
+        boundary_parameters.as_ref(),
+        evidence_value(finding, "typescript_oracle_nested_owner_call: "),
+    );
+    if unresolved_owner
+        && !matches!(
+            target_shape,
+            TargetAssertionShape::UnverifiedNestedOwner { .. }
         )
-    });
+    {
+        return None;
+    }
     // #7514: a strong assertion rejected by the effect observation guard has
     // no confirmed static link to the effect. Do not offer its borrowed shape
     // as a ready repair. Keep weaker-oracle strengthening and
@@ -1649,7 +1801,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // instead of the generic `toThrow(expected)` placeholder.
     let bare_variant_shape = bare_variant.as_ref().and_then(|variant| {
         evidence_value(finding, "typescript_oracle_observed: ").and_then(|observed| {
-            match observed_owner_value(observed, owner_name.as_deref()) {
+            match observed_owner_value(observed, callable) {
                 ObservedOwnerValue::Text(observed) => {
                     Some(format!("expect({observed}).toThrow({variant})"))
                 }
@@ -1660,20 +1812,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let assertion_shape = if bare_variant_shape.is_some() {
         bare_variant_shape.filter(|_| !unconfirmed_effect)
     } else {
-        target_shape
-            .as_ref()
-            .filter(|_| !unconfirmed_effect)
-            .map(|shape| shape.shape().to_string())
+        (!unconfirmed_effect).then(|| target_shape.shape().to_string())
     };
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
         "Stop if the verification command cannot run from this workspace.".to_string(),
     ];
-    if let Some(boundary_stop) = target_shape
-        .as_ref()
-        .and_then(TargetAssertionShape::boundary_stop_condition)
-    {
+    if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
     }
     if bare_variant.is_some() {
@@ -1729,10 +1875,19 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape
-            .as_ref()
-            .and_then(TargetAssertionShape::packet_ineligibility_reason)
+        target_shape.packet_ineligibility_reason()
     };
+    // A value-only assertion such as expect(result) introduces no callable.
+    // Any eligible route that does introduce or borrow a call must carry the
+    // declaration proof for this precise oracle and callable.
+    if target_ineligibility.is_none()
+        && !witnessed
+        && !(is_plain_identifier(original)
+            && finding.probe.family != ProbeFamily::ErrorPath
+            && matches!(target_shape, TargetAssertionShape::Observed { .. }))
+    {
+        return None;
+    }
     let mut projection_eligibility = BTreeMap::new();
     projection_eligibility.insert(
         "agent_packet".to_string(),

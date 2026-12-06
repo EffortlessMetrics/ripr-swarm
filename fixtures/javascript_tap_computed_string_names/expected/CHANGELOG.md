@@ -59,3 +59,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_tap_computed_string_names (6)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The computed-name TAP tests use stringify from a destructured CommonJS require. The existing output oracle remains exposed. This binding provides no proved ES import declaration for a call-based repair.
+
+Command:
+`cargo xtask goldens bless javascript_tap_computed_string_names --reason "..."`
+
+Updated:
+- `expected/check.json`
