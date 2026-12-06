@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Added `cargo xtask release-authority publish-github`, the live GitHub release writer. It runs only inside an admitted publication job after the execution start is recorded, re-reads the admission before every write, uploads only the captured retained bytes, and never creates a tag, replaces an asset or retries a write ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).

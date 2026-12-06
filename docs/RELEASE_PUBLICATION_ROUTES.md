@@ -137,3 +137,22 @@ use the release-identity concurrency group above before running the command.
 A subsequent channel writer must check that exclusion and obtain fresh
 authority, current transaction state and channel-specific intent before it
 writes. The start receipt alone cannot grant publication.
+
+## GitHub publication
+
+For a `github_prerelease` or `github_release` route, run
+`release-authority publish-github` in the same environment job after
+`record-publication-start`, with the same arguments. The job must:
+
+- keep `RIPR_RELEASE_ENVIRONMENT` set to the route's environment;
+- keep the control token as `GH_TOKEN`, for revalidating the admission;
+- supply the publication credential as `RIPR_GITHUB_RELEASE_TOKEN`. That token
+  needs write access to the repository's contents. The command passes it to
+  `gh` only, as that child's `GH_TOKEN`, for every transaction read and
+  write.
+
+The command refuses unless this run's durable execution start is visible. It
+re-reads the admission before every write. It never creates or moves a tag,
+replaces an asset or retries a write. See
+[the live transport](RELEASE_GITHUB_TRANSACTION.md#live-transport) for the
+writes and the receipt. The crates.io leg is a separate command.
