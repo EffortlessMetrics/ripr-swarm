@@ -16,11 +16,19 @@
 //! Probes of names a tool creates itself (`.git`, `Cargo.toml`,
 //! `CACHEDIR.TAG`) and of paths read from git or discovery, which already
 //! carry their on-disk spelling, do not need this.
+//!
+//! The listing-cache types serve the TypeScript adapter and the leaf probes
+//! serve the Python adapter, so each half compiles only with its language.
 
+#[cfg(feature = "lang-typescript")]
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
+#[cfg(feature = "lang-typescript")]
+use std::path::Component;
+use std::path::Path;
+#[cfg(feature = "lang-typescript")]
 use std::sync::Arc;
 
+#[cfg(feature = "lang-typescript")]
 /// How a root-relative path is spelled on disk.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DiskSpelling {
@@ -35,6 +43,7 @@ pub(crate) enum DiskSpelling {
     Unknown,
 }
 
+#[cfg(feature = "lang-typescript")]
 /// One directory's entry names.
 #[derive(Debug, Default)]
 pub(crate) struct DirNames {
@@ -43,6 +52,7 @@ pub(crate) struct DirNames {
     lowered: HashMap<String, usize>,
 }
 
+#[cfg(feature = "lang-typescript")]
 impl DirNames {
     /// Every entry name in the absolute directory `dir`, or `None` when any
     /// part of the listing fails.
@@ -79,6 +89,7 @@ impl DirNames {
     }
 }
 
+#[cfg(feature = "lang-typescript")]
 /// The spelling of `relative` under `root`, listing each directory on the
 /// way through `names_in` (absolute directory → its names), so a caller can
 /// supply a cached listing.
@@ -110,6 +121,7 @@ pub(crate) fn spelling_with(
     DiskSpelling::Exact
 }
 
+#[cfg(feature = "lang-python")]
 /// Whether the last component of `path` is listed in its parent directory
 /// under exactly its own spelling. Call it only after the host reported
 /// `path` present: it answers `false` only when the listing proves no entry
@@ -142,22 +154,26 @@ pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
     !readable
 }
 
+#[cfg(feature = "lang-python")]
 /// [`Path::exists`] in the modeled tools' letter-case rules: a path present
 /// only under another letter case does not exist.
 pub(crate) fn exists_exactly(path: &Path) -> bool {
     path.exists() && leaf_listed_exactly(path)
 }
 
+#[cfg(feature = "lang-python")]
 /// [`Path::is_file`] in the modeled tools' letter-case rules.
 pub(crate) fn is_file_exactly(path: &Path) -> bool {
     path.is_file() && leaf_listed_exactly(path)
 }
 
+#[cfg(feature = "lang-python")]
 /// [`Path::is_dir`] in the modeled tools' letter-case rules.
 pub(crate) fn is_dir_exactly(path: &Path) -> bool {
     path.is_dir() && leaf_listed_exactly(path)
 }
 
+#[cfg(feature = "lang-python")]
 /// [`std::fs::symlink_metadata`] in the modeled tools' letter-case rules: a
 /// path present only under another letter case reads as
 /// [`std::io::ErrorKind::NotFound`].

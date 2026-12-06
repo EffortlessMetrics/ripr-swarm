@@ -9,6 +9,7 @@ pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;

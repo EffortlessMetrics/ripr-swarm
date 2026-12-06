@@ -22,6 +22,7 @@ fn tree(label: &str, files: &[&str]) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+#[cfg(feature = "lang-python")]
 /// These rows hold on a case-insensitive host too, where the host itself
 /// would open `tests/helper.py` for `tests/Helper.py`: the answer comes from
 /// the listing, so every platform reads the same.
@@ -48,6 +49,7 @@ fn a_name_listed_only_in_another_letter_case_is_not_present() -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 /// A parent that cannot be listed keeps the host's answer instead of
 /// inventing an absence: the callers treat presence as the conservative
 /// side.
@@ -59,6 +61,7 @@ fn an_unlistable_parent_keeps_the_hosts_answer() {
     assert!(leaf_listed_exactly(Path::new("/")));
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn spelling_tells_a_case_variant_from_an_absent_path() -> Result<(), String> {
     let root = tree("walk", &["generated/Owner.ts"])?;
@@ -77,6 +80,7 @@ fn spelling_tells_a_case_variant_from_an_absent_path() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn dir_names_refuse_a_name_listed_in_two_letter_cases() {
     let mut names = DirNames::default();
