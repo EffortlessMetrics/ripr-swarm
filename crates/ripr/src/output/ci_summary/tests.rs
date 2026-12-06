@@ -900,6 +900,12 @@ fn preview_languages_group_only_when_configured() -> TestResult {
     assert!(grouping.contains("- `javascript`: configured preview/advisory; no language findings were emitted in this run; gate_impact=`none`."));
     assert!(grouping.contains("- `typescript`: artifact_entries=`1`, preview_entries=`1`, missing_preview_status=`0`, static_limit_entries=`0`, classifications=`weakly_exposed=1`, static_limit_kinds=`none`, actionability_states=`actionable=1`, actionability_categories=`none`, repair_packet_ready=`1`, gate_impact=`none`"), "{grouping}");
 
+    let javascript_only = fixture.render(&["javascript"])?;
+    let grouping = block(&javascript_only, "### Language preview grouping");
+    assert!(grouping.contains("- Configured languages: `javascript`"));
+    assert!(grouping.contains("- Grouped preview evidence languages: `javascript`"));
+    assert!(grouping.contains("- `javascript`: configured preview/advisory"));
+
     // A malformed input fails every count, as `jq -s` did.
     fixture.write("target/ripr/reports/gate-decision.json", "{bad")?;
     let summary = fixture.render(&["python"])?;

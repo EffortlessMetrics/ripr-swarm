@@ -901,7 +901,7 @@ impl Summary {
         let mut preview = configured
             .iter()
             .map(|language| language.trim())
-            .filter(|language| matches!(*language, "typescript" | "python"))
+            .filter(|language| matches!(*language, "typescript" | "javascript" | "python"))
             .map(str::to_string)
             .collect::<Vec<_>>();
         preview.sort();
