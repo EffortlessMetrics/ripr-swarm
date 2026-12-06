@@ -1657,9 +1657,19 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .first()
         .map(|d| d.value.clone());
     let owner_name = typescript_owner_name(finding).map(str::to_owned);
-    let callable = repair_callable(finding);
+    // The declaration proof describes the oracle's own test. When the packet
+    // row comes from a different test file, that proof (and any alias it
+    // names) is not in scope where the agent would edit.
+    let proof_in_target = single_evidence_value(finding, "typescript_oracle_evidence_ref: ")
+        .and_then(|reference| reference.rsplit_once(':'))
+        .is_some_and(|(file, _)| file.replace('\\', "/") == test_file);
+    let callable = if proof_in_target {
+        repair_callable(finding)
+    } else {
+        typescript_owner_name(finding)
+    };
     let original = single_evidence_value(finding, "typescript_oracle_observed: ")?;
-    let witnessed = selected_call_witness(finding).is_some();
+    let witnessed = proof_in_target && selected_call_witness(finding).is_some();
     // A call without the witnessed callable is not projected. It withholds
     // the packet like an unresolved owner, keeping the original observation
     // only so a nested-call refusal can still name the reason.

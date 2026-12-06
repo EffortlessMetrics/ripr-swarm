@@ -156,6 +156,41 @@ fn packet_call_requires_a_unique_witness_for_the_selected_expression_and_callabl
     assert!(typescript_gap_record_for(&duplicate).is_none());
 }
 
+/// A declaration proof belongs to the oracle's own test. When the packet
+/// row is a different test file, the proof (and any alias it names) is not in
+/// scope where the agent edits, so the call-based packet is withheld.
+#[test]
+fn packet_call_requires_the_proof_from_the_packet_target_file() {
+    let finding = complete_finding();
+    assert!(typescript_gap_record_for(&finding).is_some());
+    for (reference, alias) in [
+        ("tests/other.test.ts:5", None),
+        ("tests/other.test.ts:5", Some("d")),
+    ] {
+        let mut input = finding.clone();
+        for line in &mut input.evidence {
+            if line.starts_with("typescript_oracle_evidence_ref: ") {
+                *line = format!("typescript_oracle_evidence_ref: {reference}");
+            }
+        }
+        if let Some(alias) = alias {
+            input.evidence.retain(|line| {
+                !line.starts_with("typescript_repair_witness: ")
+                    && !line.starts_with("typescript_oracle_observed: ")
+            });
+            input.evidence.extend([
+                format!("typescript_oracle_observed: {alias}(100, 100)"),
+                format!("typescript_repair_witness: {alias} = {alias}(100, 100)"),
+                format!("typescript_repair_callable: {alias}"),
+            ]);
+        }
+        assert!(
+            typescript_gap_record_for(&input).is_none(),
+            "{reference} {alias:?}"
+        );
+    }
+}
+
 #[test]
 fn repo_scoped_finding_projects_no_gap_record() {
     for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
