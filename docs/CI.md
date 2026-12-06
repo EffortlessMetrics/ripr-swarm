@@ -1634,12 +1634,14 @@ The coverage workflow currently runs:
 ```bash
 cargo llvm-cov clean --workspace
 cargo build -p ripr
-cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STRIP=debuginfo target/debug/repo-policy run-coverage
 ```
 
-The plain `cargo build -p ripr` comes first because tests that spawn the
-binary resolve a pre-built `target/debug/ripr` and never start a nested build,
-while `cargo llvm-cov` builds into its own target directory.
+The workflow prepares the diagnostic adapter and locked fixtures before these
+steps. The ordinary build serves fixtures that request `target/debug/ripr`.
+The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The four analyzer-spawning xtask harnesses select its instrumented normal
+binary through `RIPR_TEST_BINARY`.
 
 It uploads `lcov.info` as the `rust-lcov` GitHub Actions artifact and uploads
 the same file to Codecov with the `rust` flag and `rust-workspace` upload name.
