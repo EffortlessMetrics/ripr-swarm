@@ -25,7 +25,7 @@ Start here:
     this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither
     the old message "too few items (expected 1)" nor the new message "too few items (expected 2)",
     so it observes a different raise. Add a `match=` pattern that the old message does not satisfy
-  Related test (1 of 3 matched rows): tests/test_picks.py:7 test_basic
+  Related test (1 of 3 matched rows): tests/test_picks.py:13 test_too_long_message (no assertion pins `message "too few items (expected 2)"`)
   Suggested test file: tests/test_picks.py
   Suggested test: test_basic
   Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_picks.OneTests.test_basic

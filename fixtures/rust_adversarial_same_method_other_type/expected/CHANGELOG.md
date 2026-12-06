@@ -538,3 +538,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_adversarial_same_method_other_type (43)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless rust_adversarial_same_method_other_type --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

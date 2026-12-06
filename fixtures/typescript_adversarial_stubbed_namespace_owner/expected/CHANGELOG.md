@@ -67,3 +67,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_stubbed_namespace_owner (7)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_stubbed_namespace_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -765,3 +765,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_same_stem_test (39)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_same_stem_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -171,3 +171,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_table_bool_key_get_fallback (15)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_table_bool_key_get_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

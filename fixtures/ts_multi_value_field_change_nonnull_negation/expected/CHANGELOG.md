@@ -23,3 +23,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — ts_multi_value_field_change_nonnull_negation (3)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless ts_multi_value_field_change_nonnull_negation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

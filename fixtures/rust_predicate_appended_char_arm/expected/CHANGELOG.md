@@ -70,3 +70,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_predicate_appended_char_arm (7)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_char_arm --reason "..."`
+
+Updated:
+- `expected/human.txt`

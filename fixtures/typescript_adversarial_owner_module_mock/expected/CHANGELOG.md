@@ -688,3 +688,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (43)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -185,3 +185,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_parametrize_collection_error (16)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_parametrize_collection_error --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

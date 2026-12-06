@@ -909,3 +909,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_return_value_shape (44)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_return_value_shape --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

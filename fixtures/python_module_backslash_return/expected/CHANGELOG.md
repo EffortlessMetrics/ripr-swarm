@@ -261,3 +261,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_module_backslash_return (22)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_module_backslash_return --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

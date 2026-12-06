@@ -21,7 +21,7 @@ Start here:
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: if amount >= 100:
   Analyzer limit: The test does not establish that its arguments can be evaluated before entering the owner. Bind the argument values in the test and rerun its exact assertion
-  Related test: tests/test_shop.py:3 test_price
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

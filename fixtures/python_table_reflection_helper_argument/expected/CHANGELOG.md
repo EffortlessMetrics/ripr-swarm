@@ -159,3 +159,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_table_reflection_helper_argument (14)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_table_reflection_helper_argument --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

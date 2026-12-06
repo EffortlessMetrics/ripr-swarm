@@ -884,3 +884,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (40)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
