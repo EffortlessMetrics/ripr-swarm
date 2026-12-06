@@ -742,8 +742,9 @@ comparison, what it returns with the other bound (`>` and `>=` swap, as do
 `<` and `<=`), so you keep the intended one; ripr never writes the expected
 value itself.
 `--at --kind` still selects from that one file's seams without using
-classification to pick the seam; after selection it looks up the inventory
-grip so the stub can disclose it. A strongly_gripped seam is still a
+classification to pick the seam; after successful selection it reuses the
+matching classified entry for placement, repair-route guards and disclosure
+when available. A strongly_gripped seam is still a
 scaffold (`state: ready`, exit 0): nothing is "configured off" — the seam is
 exposed because existing tests already discriminate it, so the disclosure
 says the stub is an optional scaffold, not evidence of a missing discriminator (only a class a user severity actually
@@ -4014,7 +4015,7 @@ Gap ledger options:
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
 Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
+  --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
   --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
@@ -4069,6 +4070,12 @@ summarizes projection eligibility, preserves gate-decision as the configured
 pass/fail authority, and does not rerun hidden analysis, publish comments,
 edit source, generate tests, call providers, run mutation testing, or change
 default CI blocking.
+
+The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
+run_id, artifact_sha256, source_files, context and selected_harnesses.
+See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
+field shapes, digest rules and replay command. Its one-file binding example
+is docs/verification/kani-binding-v1.example.json.
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4260,11 +4267,17 @@ Usage:
   ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
+  --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
   --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
   --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani-import.md under --root.
+
+The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
+run_id, artifact_sha256, source_files, context and selected_harnesses.
+See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
+field shapes, digest rules and replay command. Its one-file binding example
+is docs/verification/kani-binding-v1.example.json.
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
