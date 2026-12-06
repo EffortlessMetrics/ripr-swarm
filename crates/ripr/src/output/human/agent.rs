@@ -38,6 +38,7 @@ use crate::domain::{
 };
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -391,6 +392,16 @@ fn render_unanalyzed_changes(out: &mut String, output: &CheckOutput) -> bool {
     blocks
 }
 
+/// The shared human-surface action for a named unresolved-edge limitation,
+/// collapsed to the agent format's single-line field shape. Other static
+/// limits keep the generic bounded-test-route fallback.
+fn unresolved_static_trace_action(finding: &Finding) -> Option<String> {
+    let action = crate::output::next_step::reconcile_next_step(finding);
+    action
+        .starts_with("Tests cannot close this static-analysis limitation:")
+        .then(|| field(&action))
+}
+
 /// A weakly exposed preview finding whose producer recorded both a missing
 /// discriminator and a contributing weak related test. Preview status does
 /// not decide repair availability. Requires the established discriminator,
@@ -467,11 +478,13 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
-    let (terminal, test) = if suppressed {
+    let (terminal, test): (Cow<'static, str>, _) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
         (
-            "stop=this finding is suppressed by policy; no test-side action is offered",
+            Cow::Borrowed(
+                "stop=this finding is suppressed by policy; no test-side action is offered",
+            ),
             None,
         )
     } else if let Some(reason) = currentness.as_deref() {
@@ -488,12 +501,16 @@ pub(super) fn render_finding(
         );
     } else if is_test_side_gap(finding) {
         (
-            "open=a test-side gap remains: no related test is shown to notice this change; static advisory, not runtime proof",
+            Cow::Borrowed(
+                "open=a test-side gap remains: no related test is shown to notice this change; static advisory, not runtime proof",
+            ),
             strongest_test(finding),
         )
     } else if triage::limit_leaves_weak_assertion_open(finding) {
         (
-            "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help",
+            Cow::Borrowed(
+                "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help",
+            ),
             weak_row,
         )
     } else if preview_leaves_test_side_open(finding) {
@@ -501,7 +518,9 @@ pub(super) fn render_finding(
         // discriminator and related test are shown; this projection does
         // not decide repair availability or infer stronger evidence.
         (
-            "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
+            Cow::Borrowed(
+                "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
+            ),
             weak_row,
         )
     } else if finding.class == ExposureClass::Exposed && !triage::is_static_limited(finding) {
@@ -514,13 +533,20 @@ pub(super) fn render_finding(
         } else {
             "done=a related test appears to notice this change; static advisory, not runtime proof"
         };
-        (terminal, noticing_test(finding))
+        (Cow::Borrowed(terminal), noticing_test(finding))
+    } else if let Some(action) = unresolved_static_trace_action(finding) {
+        (
+            Cow::Owned(format!("stop={action} Static advisory, not runtime proof")),
+            strongest_test(finding),
+        )
     } else {
         (
             // #13238: same vocabulary as the check surface's terminal line —
-            // a static limit is not "nothing more is fixable"; the human
-            // surface names the co-located-test route for this finding.
-            "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            // a static limit is not "nothing more is fixable"; the generic
+            // human route names a co-located test when no named edge exists.
+            Cow::Borrowed(
+                "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            ),
             strongest_test(finding),
         )
     };
@@ -551,12 +577,12 @@ pub(super) fn render_finding(
         out.push_str(&line);
         out.push('\n');
     }
-    let keep_context = context_adds_detail(finding, terminal);
+    let keep_context = context_adds_detail(finding, terminal.as_ref());
     if !keep_context && let Some(line) = seen_line(finding) {
         out.push_str(&line);
         out.push('\n');
     }
-    out.push_str(terminal);
+    out.push_str(terminal.as_ref());
     out.push('\n');
     if keep_context {
         out.push_str(&format!("next={context_command}\n"));
@@ -1028,12 +1054,20 @@ fn terminal_line(
             }
         }
         NextActionCheckCase::StaticLimited => {
-            // #13238: the human surface's own Next step for this finding
-            // recommends adding a co-located test, so the terminal line must
-            // not claim nothing more is fixable; it names the documented
-            // route. The bounded records above carry the locations.
-            "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
-                .to_string()
+            // #13238: the terminal names the shared human-surface action for
+            // a named unresolved edge. Without that edge evidence, keep the
+            // generic documented co-located-test route; either way it must
+            // not claim nothing more is fixable. The bounded records above
+            // carry the locations.
+            if let Some(action) = triage
+                .selected
+                .and_then(unresolved_static_trace_action)
+            {
+                format!("stop={action} Static advisory, not runtime proof\n")
+            } else {
+                "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
+                    .to_string()
+            }
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #13277/#13599: whether a guided repair can start is the shared
