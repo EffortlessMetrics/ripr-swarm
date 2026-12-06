@@ -1,0 +1,19 @@
+[[behavior]]
+id = "RIPR-SPEC-0456"
+name = "Mutation spot check independent mutant population"
+spec = "docs/specs/RIPR-SPEC-0456-spot-check-independent-mutant-population.md"
+tests = [
+  "xtask/src/reports/mutation_spot_check.rs::tests::spot_check_repo_rejects_an_incomplete_mutants_json_population",
+  "xtask/src/reports/mutation_spot_check.rs::tests::production_record_admission_rejects_an_incomplete_mutants_json_population",
+  "xtask/src/reports/mutation_spot_check.rs::tests::mutant_population_completeness_compares_the_independent_mutants_json",
+]
+fixtures = []
+code = [
+  "xtask/src/reports/mutation_spot_check.rs",
+]
+outputs = [
+  "docs/specs/RIPR-SPEC-0456-spot-check-independent-mutant-population.md",
+]
+metrics = [
+  "unit_test_pass_rate",
+]

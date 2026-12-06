@@ -538,6 +538,13 @@ impl RepairRouteRefusal {
                  no gap to start a repair from; follow the Next step above"
                     .to_string()
             }
+            Self::PreviewPacketNotComplete { language, reason } if language == "Python" => {
+                format!(
+                    "no repair start offered: ripr has no complete repair packet for this \
+                     {language} finding ({reason}); follow the Safe next action above, then rerun \
+                     `ripr check`"
+                )
+            }
             Self::PreviewPacketNotComplete { language, reason } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); add or strengthen the test by hand as the Next step above \

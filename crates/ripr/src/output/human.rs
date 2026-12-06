@@ -2068,6 +2068,7 @@ mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
+pub(crate) use triage::python_no_repair_packet_reason;
 
 /// The agent-format refusal record for a refused check run (#14452).
 /// `retry` is a timed run's bounded replay command, when one exists.

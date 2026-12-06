@@ -46,3 +46,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_mock_count_arguments (5)
+
+Reason:
+RIPR-SPEC-0085: #15624 a node:test JavaScript suite with no framework in package.json now verifies with node --test <file>
+
+Command:
+`cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
