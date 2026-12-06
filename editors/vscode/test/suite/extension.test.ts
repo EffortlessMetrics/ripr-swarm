@@ -4961,6 +4961,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+    analysisFiltered: true,
       analysisLimited: true,
       languageNotEnabled: true,
       gapActionable: true,

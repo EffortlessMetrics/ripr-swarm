@@ -23,6 +23,7 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisFiltered'
   | 'analysisLimited'
   | 'languageNotEnabled'
   | 'gapActionable'
@@ -186,6 +187,8 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisFiltered':
+      return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
     case 'languageNotEnabled':
@@ -294,6 +297,7 @@ export function statusBarColors(kind: RiprStatusKind): StatusBarColors | undefin
         background: new vscode.ThemeColor('statusBarItem.errorBackground'),
         foreground: new vscode.ThemeColor('statusBarItem.errorForeground'),
       };
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'workspaceAmbiguous':
