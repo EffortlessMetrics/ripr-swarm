@@ -376,7 +376,15 @@ impl ClassifiedProbeEvidence {
                     )
                 })
             },
-            &|| crate::analysis::classify::workspace_keeps_builtin_add_sub(context.index),
+            &|core| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::offset_core_is_primitive_integer(
+                        core,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
         )
         .or_else(|| {
             fallible_checks

@@ -161,18 +161,19 @@ pub(in crate::analysis) fn current_path_witness_with(
     flow_sinks: &[FlowSinkFact],
     declared_error_variant: &dyn Fn(&str) -> bool,
 ) -> Option<PropagationWitnessV1> {
-    current_path_witness_with_operators(probe, flow_sinks, declared_error_variant, &|| false)
+    current_path_witness_with_operators(probe, flow_sinks, declared_error_variant, &|_| false)
 }
 
-/// [`current_path_witness_with`] with `builtin_offset_operators`: whether no
-/// workspace type may overload `+` or `-`, so a payload offset
-/// ([`offset_payload_change`]) is built-in integer arithmetic. Unknown reads
-/// as `false`, which keeps such an offset a candidate (#15274 review).
+/// [`current_path_witness_with`] with `offset_core_is_integer`: for the
+/// unchanged core of a payload offset ([`offset_payload_change`]), whether
+/// the owner gives positive evidence that it is a primitive integer, so the
+/// `+`/`-` around it is built-in arithmetic no overload can absorb. Unknown
+/// reads as `false`, which keeps such an offset a candidate (#15274 review).
 pub(in crate::analysis) fn current_path_witness_with_operators(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
     declared_error_variant: &dyn Fn(&str) -> bool,
-    builtin_offset_operators: &dyn Fn() -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> Option<PropagationWitnessV1> {
     let owner = probe.owner.clone()?;
     // #6695: a statement-level `.ok_or(Type::Variant)?` returns exactly
@@ -217,7 +218,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
                         && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
-                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant, builtin_offset_operators)))
+                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
@@ -230,7 +231,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
             probe,
             sink,
             declared_error_variant,
-            builtin_offset_operators,
+            offset_core_is_integer,
         ) {
         EdgeStatus::Established
     } else {
@@ -1145,7 +1146,7 @@ fn constructs_its_error_on_its_line(
     probe: &Probe,
     sink: &FlowSinkFact,
     declared_error_variant: &dyn Fn(&str) -> bool,
-    builtin_offset_operators: &dyn Fn() -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> bool {
     if sink.kind != FlowSinkKind::ErrorVariant || sink.line != probe.location.line {
         return false;
@@ -1167,7 +1168,8 @@ fn constructs_its_error_on_its_line(
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
             || call_free_tuple_variant(inner))
-        || (offset_payload_change(inner, probe.before.as_deref()) && builtin_offset_operators());
+        || offset_payload_change(inner, probe.before.as_deref())
+            .is_some_and(|core| offset_core_is_integer(&core));
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
@@ -1207,26 +1209,16 @@ fn call_free_tuple_variant(inner: &str) -> bool {
 /// unlike a change inside a call's argument (`Full(code(n + 1))`). `before`
 /// is the diff's old line; anything else, including an offset whose core has
 /// an operator that binds looser than `+`/`-`, is refused.
-fn offset_payload_change(inner: &str, before: Option<&str>) -> bool {
-    let Some(before) = before else {
-        return false;
-    };
-    let before = normalize_semantic_text(before);
+fn offset_payload_change(inner: &str, before: Option<&str>) -> Option<String> {
+    let before = normalize_semantic_text(before?);
     let before = before.trim().trim_end_matches(';').trim_end();
     let before = before.strip_prefix("return ").unwrap_or(before).trim();
-    let Some(before) = before
-        .strip_prefix("Err(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    else {
-        return false;
-    };
+    let before = before.strip_prefix("Err(")?.strip_suffix(')')?;
     let before = super::text::unboxed_error_expression(before);
-    let (Some((path, after_core, after_offset)), Some((before_path, before_core, before_offset))) =
-        (offset_tuple_payload(inner), offset_tuple_payload(before))
-    else {
-        return false;
-    };
-    path == before_path && after_core == before_core && after_offset != before_offset
+    let (path, after_core, after_offset) = offset_tuple_payload(inner)?;
+    let (before_path, before_core, before_offset) = offset_tuple_payload(before)?;
+    (path == before_path && after_core == before_core && after_offset != before_offset)
+        .then_some(after_core)
 }
 
 /// `Path(core ± lit)` read as `(path, core, signed offset)`; a payload with no

@@ -25074,6 +25074,80 @@
           "class": "weakly_exposed"
         }
       ]
+    },
+    {
+      "id": "rust_err_offset_payload_dependency_type_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_offset_payload_dependency_type_control",
+      "vector": "error_payload_offset_on_a_dependency_type_constructor",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_offset_payload_operator_macro_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_offset_payload_operator_macro_control",
+      "vector": "error_payload_offset_through_an_operator_macro_overload",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_offset_payload_add_variant_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_offset_payload_add_variant_exact_pin",
+      "vector": "error_payload_offset_on_a_declared_integer_core_beside_an_add_variant",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
     }
   ]
 }

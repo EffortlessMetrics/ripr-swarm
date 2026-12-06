@@ -2335,7 +2335,7 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         ),
     ] {
         assert!(
-            offset_payload_change(after, Some(before)),
+            offset_payload_change(after, Some(before)).is_some(),
             "{after} <- {before}"
         );
     }
@@ -2385,18 +2385,22 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         ),
     ] {
         assert!(
-            !offset_payload_change(after, Some(before)),
+            offset_payload_change(after, Some(before)).is_none(),
             "{after} <- {before}"
         );
     }
-    assert!(!offset_payload_change("CartError::Full(n)", None));
+    assert!(offset_payload_change("CartError::Full(n)", None).is_none());
     // A hex literal ending in `e` is a whole literal; its `-` is subtraction.
-    assert!(offset_payload_change(
-        "CartError::Full(0x1e - 2)",
-        Some("return Err(CartError::Full(0x1e - 1));")
-    ));
-    // The witness completes an offset only when the caller establishes that
-    // `+`/`-` are built-in: the default reading keeps it a candidate.
+    assert_eq!(
+        offset_payload_change(
+            "CartError::Full(0x1e - 2)",
+            Some("return Err(CartError::Full(0x1e - 1));")
+        )
+        .as_deref(),
+        Some("0x1e")
+    );
+    // The witness completes an offset only when the caller establishes the
+    // core is a primitive integer: the default reading keeps it a candidate.
     let mut changed = probe(
         ProbeFamily::ErrorPath,
         "return Err(CartError::Full(self.items.len()));",
@@ -2407,9 +2411,11 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         "Result::Err(CartError::Full)",
         10,
     )];
-    let completes = |builtin: bool| {
-        current_path_witness_with_operators(&changed, &sinks, &|_| true, &|| builtin)
-            .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    let completes = |integer: bool| {
+        current_path_witness_with_operators(&changed, &sinks, &|_| true, &|core| {
+            core == "self.items.len()" && integer
+        })
+        .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
     };
     assert!(completes(true));
     assert!(!completes(false));

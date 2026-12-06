@@ -25,9 +25,10 @@ cargo xtask fixtures err_offset_payload_overloaded_add_control
 
 ## Then
 
-The workspace implements `Add`, so the `+` in the payload may not be built-in
-integer arithmetic. The offset witness stays a candidate and both findings
-stay `weakly_exposed`.
+The core `Score(self.items.len())` is a constructor, not a term whose
+primitive integer type the owner declares, so the `+` in the payload may not
+be built-in integer arithmetic. The offset witness stays a candidate and both
+findings stay `weakly_exposed`.
 
 ```expected-classes
 probe:src_lib.rs:error_path:3eb53ad7 -> weakly_exposed
@@ -37,5 +38,6 @@ probe:src_lib.rs:return_value:3d8c1a7b -> weakly_exposed
 ## Must Not
 
 - Complete the offset witness through an operator the workspace may overload
-  (this fixture read `exposed` with the gate removed).
+  (this fixture read `exposed` at ad57c030, before the core had to be a
+  primitive integer).
 - Use mutation-runtime outcome vocabulary.

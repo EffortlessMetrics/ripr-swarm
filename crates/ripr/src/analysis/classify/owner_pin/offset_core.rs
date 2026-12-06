@@ -1,0 +1,317 @@
+//! #15274 review: positive evidence that the unchanged core of a payload
+//! offset (`Full(self.items.len() + 1)` to `Full(self.items.len())`) is a
+//! primitive integer.
+//!
+//! The offset witness reads `core + <lit>` as built-in arithmetic, so a core
+//! whose `+` an overload may define (a workspace `impl Add`, a dependency
+//! type, an `impl_op_ex!` macro) must not complete it: a capping overload can
+//! return one value for both literals. Rather than look for overloads, the
+//! core must be built only from terms whose type the owner's own text
+//! establishes: integer literals, parameters declared with a primitive
+//! integer type, and `.len()` on a parameter or `self` field declared as a
+//! standard collection, a `str` or a slice, joined by `+ - * / %` and
+//! parentheses. Anything else, including a constructor such as
+//! `Score(..)`, a call, a local or a rebound name, refuses.
+
+use super::{
+    INTEGER_TYPES, mask_comments_and_strings, owner_file_keeps_integer_names, whole_word_offsets,
+};
+use crate::analysis::facts::{FunctionContainer, FunctionSummary};
+use crate::analysis::rust_index::RustIndex;
+use std::collections::BTreeMap;
+
+/// Standard collections whose inherent `len()` returns `usize`.
+const COLLECTIONS: &[&str] = &[
+    "String",
+    "Vec",
+    "VecDeque",
+    "HashMap",
+    "BTreeMap",
+    "HashSet",
+    "BTreeSet",
+    "BinaryHeap",
+];
+
+/// Whether `core` is a primitive integer by the owner's own declarations.
+pub(in crate::analysis) fn offset_core_is_primitive_integer(
+    core: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if !owner_file_keeps_integer_names(owner, index) {
+        return false;
+    }
+    let Some(signature) = Signature::read(&owner.body, &owner.name) else {
+        return false;
+    };
+    let fields = match &owner.item.container {
+        FunctionContainer::Inherent { self_ty } if signature.has_self => {
+            crate::analysis::classify::effect_carrier::base_type_name(self_ty).and_then(|base| {
+                crate::analysis::classify::effect_carrier::self_type_field_types(base, index)
+            })
+        }
+        _ => None,
+    };
+    let collection_unbound = |name: &str| collection_name_unbound(name, owner, index);
+    core_is_integer(
+        core,
+        &signature.params,
+        fields.as_ref(),
+        &signature.body,
+        &collection_unbound,
+    )
+}
+
+/// The owner's parameters by name and the masked body after the signature.
+struct Signature {
+    params: BTreeMap<String, String>,
+    has_self: bool,
+    body: String,
+}
+
+impl Signature {
+    fn read(definition: &str, name: &str) -> Option<Self> {
+        let masked = mask_comments_and_strings(definition);
+        let item = whole_word_offsets(&masked, name)
+            .into_iter()
+            .find(|offset| masked[..*offset].trim_end().ends_with("fn"))?;
+        let open = item + masked[item..].find('(')?;
+        let close = matching(&masked, open)?;
+        let body_open = close + masked[close..].find('{')?;
+        let mut params = BTreeMap::new();
+        let mut has_self = false;
+        for param in split_top_level(&definition[open + 1..close], ',') {
+            let param = param.trim();
+            if param.is_empty() {
+                continue;
+            }
+            let Some((pattern, ty)) = param.split_once(':') else {
+                // `self`, `&self`, `&mut self`, `mut self`.
+                has_self |= param.trim_start_matches('&').split_whitespace().last() == Some("self");
+                continue;
+            };
+            let pattern = pattern.trim();
+            let pattern = pattern.strip_prefix("mut ").unwrap_or(pattern).trim();
+            if pattern == "self" {
+                has_self = true;
+                continue;
+            }
+            if is_identifier(pattern) {
+                params.insert(pattern.to_string(), ty.trim().to_string());
+            }
+        }
+        Some(Self {
+            params,
+            has_self,
+            body: masked[body_open..].to_string(),
+        })
+    }
+}
+
+/// The pure reading behind [`offset_core_is_primitive_integer`].
+fn core_is_integer(
+    core: &str,
+    params: &BTreeMap<String, String>,
+    fields: Option<&BTreeMap<String, String>>,
+    body: &str,
+    collection_unbound: &dyn Fn(&str) -> bool,
+) -> bool {
+    let terms = split_arithmetic(core);
+    !terms.is_empty()
+        && terms.iter().all(|term| {
+            let term = term.trim();
+            let term = term.strip_prefix('-').map_or(term, str::trim_start);
+            if let Some(inner) = term.strip_prefix('(')
+                && matching(term, 0) == Some(term.len() - 1)
+            {
+                return core_is_integer(
+                    &inner[..inner.len() - 1],
+                    params,
+                    fields,
+                    body,
+                    collection_unbound,
+                );
+            }
+            term_is_integer(term, params, fields, body, collection_unbound)
+        })
+}
+
+fn term_is_integer(
+    term: &str,
+    params: &BTreeMap<String, String>,
+    fields: Option<&BTreeMap<String, String>>,
+    body: &str,
+    collection_unbound: &dyn Fn(&str) -> bool,
+) -> bool {
+    if crate::analysis::classify::boundary_pairing::is_whole_decimal_literal(term) {
+        return true;
+    }
+    if is_identifier(term) {
+        return params
+            .get(term)
+            .is_some_and(|ty| INTEGER_TYPES.contains(&ty.as_str()))
+            && !may_rebind(term, body);
+    }
+    let Some(receiver) = term.strip_suffix(".len()").map(str::trim) else {
+        return false;
+    };
+    if let Some(field) = receiver.strip_prefix("self.") {
+        return is_identifier(field)
+            && fields
+                .and_then(|fields| fields.get(field))
+                .is_some_and(|ty| collection_type(ty, collection_unbound));
+    }
+    is_identifier(receiver)
+        && params
+            .get(receiver)
+            .is_some_and(|ty| collection_type(ty, collection_unbound))
+        && !may_rebind(receiver, body)
+}
+
+/// Whether `ty` is `str`, a slice or array, or one of [`COLLECTIONS`] under a
+/// name the workspace does not rebind, behind any references.
+fn collection_type(ty: &str, collection_unbound: &dyn Fn(&str) -> bool) -> bool {
+    let mut ty = ty.trim();
+    while let Some(rest) = ty.strip_prefix('&') {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('\'') {
+            Some(lifetime) => lifetime
+                .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                .trim_start(),
+            None => rest,
+        };
+        ty = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+    }
+    if ty == "str" || ty.starts_with('[') {
+        return true;
+    }
+    let base = ty.split('<').next().unwrap_or(ty).trim();
+    let name = ["std::collections::", "std::string::", "std::vec::"]
+        .iter()
+        .find_map(|prefix| base.strip_prefix(prefix))
+        .unwrap_or(base);
+    COLLECTIONS.contains(&name) && collection_unbound(name)
+}
+
+/// Whether `name` may name a binding other than the parameter somewhere in
+/// `body` (masked): a closure or or-pattern (`|`), a match arm, or a `let` /
+/// `for` pattern that spells it. Conservative: any such site counts.
+fn may_rebind(name: &str, body: &str) -> bool {
+    let named = |text: &str| !whole_word_offsets(text, name).is_empty();
+    if body.replace("||", "").contains('|') || (body.contains("=>") && named(body)) {
+        return true;
+    }
+    ["let", "for"].iter().any(|keyword| {
+        whole_word_offsets(body, keyword).into_iter().any(|offset| {
+            let rest = &body[offset + keyword.len()..];
+            let end = [rest.find('='), rest.find(';'), rest.find(" in ")]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(rest.len());
+            named(&rest[..end])
+        })
+    })
+}
+
+/// Whether no indexed file declares a type `name` and the owner's file
+/// imports `name` only from `std`, `alloc` or `core`.
+fn collection_name_unbound(name: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let declares = |masked: &str| {
+        whole_word_offsets(masked, name).into_iter().any(|offset| {
+            let before = masked[..offset].trim_end();
+            ["struct", "enum", "union", "type", "trait"]
+                .iter()
+                .any(|keyword| before.ends_with(keyword))
+        })
+    };
+    let foreign_import = |masked: &str| {
+        whole_word_offsets(masked, "use").into_iter().any(|offset| {
+            let rest = &masked[offset + "use".len()..];
+            let item = &rest[..rest.find(';').unwrap_or(rest.len())];
+            let path = item.trim().trim_start_matches("::");
+            !whole_word_offsets(item, name).is_empty()
+                && !["std::", "alloc::", "core::"]
+                    .iter()
+                    .any(|root| path.starts_with(root))
+        })
+    };
+    index.files().iter().all(|(path, facts)| {
+        let masked = mask_comments_and_strings(&facts.source);
+        !declares(&masked) && (path != &owner.file || !foreign_import(&masked))
+    })
+}
+
+/// The terms of `core` between its top-level binary `+ - * / %`.
+fn split_arithmetic(core: &str) -> Vec<&str> {
+    let mut terms = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (offset, byte) in core.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'+' | b'-' | b'*' | b'/' | b'%' if depth == 0 => {
+                let left = core[start..offset].trim();
+                // A unary `-` has no operand before it in its term.
+                if !left.is_empty() {
+                    terms.push(&core[start..offset]);
+                    start = offset + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    terms.push(&core[start..]);
+    if terms.iter().any(|term| term.trim().is_empty()) {
+        return Vec::new();
+    }
+    terms
+}
+
+fn split_top_level(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '<' | '{' => depth += 1,
+            ')' | ']' | '>' | '}' => depth = depth.saturating_sub(1),
+            _ if ch == separator && depth == 0 => {
+                parts.push(&text[start..offset]);
+                start = offset + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// The offset of the `)` closing the `(` at `open`.
+fn matching(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_identifier(text: &str) -> bool {
+    text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+#[cfg(test)]
+mod tests;

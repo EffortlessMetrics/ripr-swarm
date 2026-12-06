@@ -2467,11 +2467,19 @@ idx + 1 });` got no pin and read as a gap although
    offset is the payload's outermost operation, so every value of the core
    moves by a nonzero constant. An offset inside a call or a method
    receiver (`(len + 1).min(9)`) stays a candidate
-   (`fixtures/err_offset_payload_method_control`), as does any offset in a
-   workspace where a whole word `Add` or `Sub` appears in code or a file
-   fell back to lexical reading, since a workspace `impl Add<usize>` may
-   clamp both versions to one value
-   (`fixtures/err_offset_payload_overloaded_add_control`). The sign of a
+   (`fixtures/err_offset_payload_method_control`). The core must also be a
+   primitive integer by the owner's own declarations, since an overloaded
+   `+` may clamp both versions to one value: every term is an integer
+   literal, a parameter declared with a primitive integer type that the body
+   does not rebind, or `.len()` on such a parameter or a `self` field
+   declared as a standard collection, `str` or slice, joined by
+   `+ - * / %` and parentheses. A constructor or call such as
+   `Score(self.items.len())` refuses whether its `Add` lives in the
+   workspace (`fixtures/err_offset_payload_overloaded_add_control`), in a
+   dependency (`fixtures/err_offset_payload_dependency_type_control`) or in
+   an operator macro (`fixtures/err_offset_payload_operator_macro_control`),
+   and an unrelated `enum Op { Add, Sub }` no longer refuses a plain core
+   (`fixtures/err_offset_payload_add_variant_exact_pin`). The sign of a
    float exponent (`1e-20`) is part of its literal, and an offset whose
    negation does not fit in `i128` is refused. The variant
    path, `Type::Variant` bare or after `crate::` (no other prefix), must name, in the owner's file, a declared
