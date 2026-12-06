@@ -585,6 +585,33 @@ impl MemberCrates {
         answer
     }
 
+    /// Whether `crate_root` is a crate no other crate can depend on, so a
+    /// macro it defines or exports stays in it: a binary root
+    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// example root that automatic discovery alone makes a root
+    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
+    /// too; nothing can name it as a dependency.
+    pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
+        self.is_binary_target_root(crate_root)
+            || (self.auto_discovers_target_root(crate_root)
+                && !self.may_be_selected_library_root(crate_root))
+    }
+
+    /// Whether some package in the selected source epoch may name
+    /// `crate_root` as its `[lib] path`, or the library inventory is unknown.
+    /// Cargo lets a sibling package mount an integration test file as its
+    /// library, and that library can export macros (#17106 review).
+    fn may_be_selected_library_root(&self, crate_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return true;
+        };
+        let file = lexical(&lexical(read_root).join(crate_root));
+        self.library_roots
+            .get_or_init(|| selected_library_roots(read_root))
+            .as_ref()
+            .is_none_or(|roots| roots.contains(&file))
+    }
+
     /// An established binary root cannot export macros to another crate,
     /// even when an opaque invocation emits `#[macro_export]`. Read the
     /// selected source epoch, and refuse unknown or overlapping library
@@ -610,12 +637,7 @@ impl MemberCrates {
         // Cargo permits a sibling package's [lib] path to name this physical
         // source too. Nearest/ancestor manifests alone cannot certify that
         // every interpretation is a non-importable binary.
-        if self
-            .library_roots
-            .get_or_init(|| selected_library_roots(read_root))
-            .as_ref()
-            .is_none_or(|roots| roots.contains(&file))
-        {
+        if self.may_be_selected_library_root(crate_root) {
             return false;
         }
         // Cargo accepts `./parse.rs`; a `..` or absolute path stays refused.
