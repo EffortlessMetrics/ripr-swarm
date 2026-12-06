@@ -281,7 +281,7 @@ fn proof_row<'a>(finding: &'a Finding, reference: &str) -> Option<&'a crate::dom
 }
 
 /// True when `expression` names no identifier other than `callable` (and
-/// literal keywords). Arguments copied from a sibling test's call are only
+/// the reserved literals `true`, `false`, `null`). Arguments copied from a sibling test's call are only
 /// carried into another test when nothing in them could be a binding local
 /// to the sibling.
 fn names_only(expression: &str, callable: &str) -> bool {
@@ -320,10 +320,9 @@ fn names_only(expression: &str, callable: &str) -> bool {
                 chars.next();
             }
             if word != callable
-                && !matches!(
-                    word.as_str(),
-                    "true" | "false" | "null" | "undefined" | "NaN" | "Infinity"
-                )
+                // Only reserved literals: `undefined`, `NaN` and `Infinity`
+                // are identifiers a test can rebind.
+                && !matches!(word.as_str(), "true" | "false" | "null")
             {
                 return false;
             }

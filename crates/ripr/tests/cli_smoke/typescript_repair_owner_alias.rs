@@ -749,6 +749,10 @@ fn owner_name_proof_reaches_a_sibling_row_only_with_a_sole_file_binding()
             None,
         ),
         (
+            "const undefined = 0;\n  expect(discount(300, undefined)).toBe(270);",
+            None,
+        ),
+        (
             "expect(discount(300, 0)).toBe(270);",
             Some("expect(discount(100, 0)).toBe(expected)"),
         ),
