@@ -3168,6 +3168,8 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     let mut evaluated = classify_evidence_windows(seams, &first, &pass, consumer, window_size)?;
     if consumer.first_stage_sufficient() {
+        #[cfg(test)]
+        evaluation_probe::record_sufficient_return();
         trace_latency_phase(
             "evidence_for_seams",
             "review_scope_first_stage_sufficient",
@@ -3315,6 +3317,8 @@ fn classify_evidence_windows(
         &format!("peak_live_payloads_{peak_live}_width_{window_size}"),
         Duration::ZERO,
     );
+    #[cfg(test)]
+    evaluation_probe::before_stage_recapture(pass.tracked_path_count());
     if !pass.finalize_filesystem_currentness() {
         return Err(
             "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"

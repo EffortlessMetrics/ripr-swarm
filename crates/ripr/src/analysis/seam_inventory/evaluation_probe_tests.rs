@@ -45,3 +45,28 @@ pub(crate) fn before_outer_guard(captured_paths: usize) {
         action(captured_paths);
     }
 }
+
+thread_local! {
+    static STAGE_RECAPTURES: Cell<usize> = const { Cell::new(0) };
+    static SUFFICIENT_RETURNS: Cell<usize> = const { Cell::new(0) };
+    static BEFORE_STAGE_RECAPTURE: Cell<Option<Box<dyn FnOnce(usize)>>> = const { Cell::new(None) };
+}
+
+pub(crate) fn record_sufficient_return() {
+    SUFFICIENT_RETURNS.set(SUFFICIENT_RETURNS.get() + 1);
+}
+
+pub(crate) fn stage_counts() -> (usize, usize) {
+    (STAGE_RECAPTURES.get(), SUFFICIENT_RETURNS.get())
+}
+
+pub(crate) fn on_next_stage_recapture(action: impl FnOnce(usize) + 'static) {
+    BEFORE_STAGE_RECAPTURE.set(Some(Box::new(action)));
+}
+
+pub(crate) fn before_stage_recapture(captured: usize) {
+    STAGE_RECAPTURES.set(STAGE_RECAPTURES.get() + 1);
+    if let Some(action) = BEFORE_STAGE_RECAPTURE.take() {
+        action(captured);
+    }
+}
