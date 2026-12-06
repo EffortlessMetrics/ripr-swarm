@@ -97,6 +97,11 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
 /// Per-index memos for the call-identity family (#7716 residual).
 ///
+/// Owner span (file, start line, end line) to each body text seen on that
+/// span and whether it uses a rebound integer type name.
+pub(super) type ReboundIntegerUseByOwner =
+    BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -120,9 +125,8 @@ pub(crate) struct CallIdentityMemos {
     /// file and line span and checked against the owner's body text. The
     /// value checks ask once per (seam, related test, assertion), and each
     /// ask masked and searched the whole owner body.
-    pub(super) rebound_integer_use_by_owner: crate::analysis::sync_memo::SyncMemo<
-        BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>,
-    >,
+    pub(super) rebound_integer_use_by_owner:
+        crate::analysis::sync_memo::SyncMemo<ReboundIntegerUseByOwner>,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
