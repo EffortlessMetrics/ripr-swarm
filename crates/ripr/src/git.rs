@@ -1019,7 +1019,96 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 ///
 /// Answers for the repository containing `dir` itself, not an inherited
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
+///
+/// A definite answer is kept per directory together with the index's own
+/// checksum (see [`IndexStamp`]), and reused while that checksum is unchanged:
+/// the answer is a function of the index, and one `check` used to ask it once
+/// per seam-cache build, five times on a one-line diff. Any change to the
+/// index (staging, a commit, a checkout) changes the checksum and asks Git
+/// again; an answer Git could not give is never kept.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
+    let Some(stamp) = IndexStamp::read(dir) else {
+        return probe_tracked_files_under(dir);
+    };
+    static ANSWERS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (IndexStamp, bool)>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let kept = ANSWERS
+        .lock()
+        .ok()
+        .and_then(|answers| answers.get(&stamp.dir).cloned());
+    if let Some((kept_stamp, answer)) = kept
+        && kept_stamp == stamp
+    {
+        return Ok(answer);
+    }
+    let answer = probe_tracked_files_under(dir)?;
+    if let Ok(mut answers) = ANSWERS.lock() {
+        // One entry per directory, so a long-lived editor session that keeps
+        // staging files does not grow the map.
+        answers.insert(stamp.dir.clone(), (stamp, answer));
+    }
+    Ok(answer)
+}
+
+/// Identity of the index Git reads for `dir`: the canonical directory, the
+/// `.git` directory found above it, and the index's length and trailing
+/// checksum. Git writes the index whole (lock file plus rename) and ends it
+/// with a SHA-1 or SHA-256 of everything before, so any change to its
+/// entries changes the trailer; with a split index the shared file's hash is
+/// recorded inside the main index, so it is covered too.
+///
+/// `None`, and so no reuse, when the answer may not be a function of that
+/// file: an inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_COMMON_DIR`/
+/// `GIT_INDEX_FILE` (the probe removes them, but another caller in the
+/// process may not), a gitfile (linked worktree or submodule) instead of a
+/// `.git` directory, no index yet, or `index.skipHash` (an all-zero trailer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IndexStamp {
+    dir: PathBuf,
+    git_dir: PathBuf,
+    len: u64,
+    trailer: [u8; 32],
+}
+
+impl IndexStamp {
+    fn read(dir: &Path) -> Option<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        if [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+        {
+            return None;
+        }
+        let dir = std::fs::canonicalize(dir).ok()?;
+        let git_dir = git_marker_above(&dir).filter(|marker| marker.is_dir())?;
+        let mut index = std::fs::File::open(git_dir.join("index")).ok()?;
+        let len = index.metadata().ok()?.len();
+        if len < 32 {
+            return None;
+        }
+        let mut trailer = [0u8; 32];
+        index.seek(SeekFrom::End(-32)).ok()?;
+        index.read_exact(&mut trailer).ok()?;
+        // SHA-1 repositories end in 20 checksum bytes; `index.skipHash`
+        // writes them as zeros, which identify nothing.
+        if trailer[12..].iter().all(|byte| *byte == 0) {
+            return None;
+        }
+        Some(Self {
+            dir,
+            git_dir,
+            len,
+            trailer,
+        })
+    }
+}
+
+fn probe_tracked_files_under(dir: &Path) -> Result<bool, String> {
     let args = ["ls-files", "-z", "--", "."];
     let mut command = git_command(dir, &args);
     command
