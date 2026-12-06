@@ -1090,7 +1090,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "external_state_mutating",
             "<out>/publication-start-receipt.json and, on first start, one execution_started comment on the authorized issue",
             true,
-            true,
+            false,
             "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
         ),
         command_entry(
