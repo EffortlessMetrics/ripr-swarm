@@ -11,7 +11,9 @@
 //! integer type, and `.len()` on a parameter or `self` field declared as a
 //! standard collection, a `str` or a slice, joined by `+ - * / %` and
 //! parentheses. Anything else, including a constructor such as
-//! `Score(..)`, a call, a local or a rebound name, refuses.
+//! `Score(..)`, a call, a local or a rebound name, refuses, and so does a type
+//! name that a declaration, import, glob or generic parameter in the owner's
+//! scope rebinds (`fn add<Vec: Lenny>(n: &Vec)`).
 
 use super::{
     INTEGER_TYPES, mask_comments_and_strings, owner_file_keeps_integer_names, whole_word_offsets,
@@ -52,13 +54,26 @@ pub(in crate::analysis) fn offset_core_is_primitive_integer(
         }
         _ => None,
     };
-    let collection_unbound = |name: &str| collection_name_unbound(name, owner, index);
+    let Some(facts) = index.files().get(&owner.file) else {
+        return false;
+    };
+    // #17209 review: a generic parameter of the owner or its `impl` named
+    // `Vec` or `u32` is not the std type, so the owner-scoped bindings
+    // (declarations, imports, globs and enclosing generics) must leave the
+    // name free as well as every indexed file's declarations.
+    let bindings = crate::analysis::syntax::fn_signature::TypeNameBindings::for_owner(
+        &facts.source,
+        &owner.name,
+        owner.start_line,
+    );
+    let type_unbound =
+        |name: &str| !bindings.shadows(name) && type_name_unbound(name, owner, index);
     core_is_integer(
         core,
         &signature.params,
         fields.as_ref(),
         &signature.body,
-        &collection_unbound,
+        &type_unbound,
     )
 }
 
@@ -114,7 +129,7 @@ fn core_is_integer(
     params: &BTreeMap<String, String>,
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
-    collection_unbound: &dyn Fn(&str) -> bool,
+    type_unbound: &dyn Fn(&str) -> bool,
 ) -> bool {
     let terms = split_arithmetic(core);
     !terms.is_empty()
@@ -129,10 +144,10 @@ fn core_is_integer(
                     params,
                     fields,
                     body,
-                    collection_unbound,
+                    type_unbound,
                 );
             }
-            term_is_integer(term, params, fields, body, collection_unbound)
+            term_is_integer(term, params, fields, body, type_unbound)
         })
 }
 
@@ -141,7 +156,7 @@ fn term_is_integer(
     params: &BTreeMap<String, String>,
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
-    collection_unbound: &dyn Fn(&str) -> bool,
+    type_unbound: &dyn Fn(&str) -> bool,
 ) -> bool {
     if crate::analysis::classify::boundary_pairing::is_whole_decimal_literal(term) {
         return true;
@@ -149,7 +164,7 @@ fn term_is_integer(
     if is_identifier(term) {
         return params
             .get(term)
-            .is_some_and(|ty| INTEGER_TYPES.contains(&ty.as_str()))
+            .is_some_and(|ty| INTEGER_TYPES.contains(&ty.as_str()) && type_unbound(ty))
             && !may_rebind(term, body);
     }
     let Some(receiver) = term.strip_suffix(".len()").map(str::trim) else {
@@ -159,18 +174,18 @@ fn term_is_integer(
         return is_identifier(field)
             && fields
                 .and_then(|fields| fields.get(field))
-                .is_some_and(|ty| collection_type(ty, collection_unbound));
+                .is_some_and(|ty| collection_type(ty, type_unbound));
     }
     is_identifier(receiver)
         && params
             .get(receiver)
-            .is_some_and(|ty| collection_type(ty, collection_unbound))
+            .is_some_and(|ty| collection_type(ty, type_unbound))
         && !may_rebind(receiver, body)
 }
 
 /// Whether `ty` is `str`, a slice or array, or one of [`COLLECTIONS`] under a
 /// name the workspace does not rebind, behind any references.
-fn collection_type(ty: &str, collection_unbound: &dyn Fn(&str) -> bool) -> bool {
+fn collection_type(ty: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
     let mut ty = ty.trim();
     while let Some(rest) = ty.strip_prefix('&') {
         let rest = rest.trim_start();
@@ -190,7 +205,7 @@ fn collection_type(ty: &str, collection_unbound: &dyn Fn(&str) -> bool) -> bool 
         .iter()
         .find_map(|prefix| base.strip_prefix(prefix))
         .unwrap_or(base);
-    COLLECTIONS.contains(&name) && collection_unbound(name)
+    COLLECTIONS.contains(&name) && type_unbound(name)
 }
 
 /// Whether `name` may name a binding other than the parameter somewhere in
@@ -216,7 +231,7 @@ fn may_rebind(name: &str, body: &str) -> bool {
 
 /// Whether no indexed file declares a type `name` and the owner's file
 /// imports `name` only from `std`, `alloc` or `core`.
-fn collection_name_unbound(name: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
+fn type_name_unbound(name: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
     let declares = |masked: &str| {
         whole_word_offsets(masked, name).into_iter().any(|offset| {
             let before = masked[..offset].trim_end();

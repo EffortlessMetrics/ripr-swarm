@@ -2477,8 +2477,14 @@ idx + 1 });` got no pin and read as a gap although
    `Score(self.items.len())` refuses whether its `Add` lives in the
    workspace (`fixtures/err_offset_payload_overloaded_add_control`), in a
    dependency (`fixtures/err_offset_payload_dependency_type_control`) or in
-   an operator macro (`fixtures/err_offset_payload_operator_macro_control`),
-   and an unrelated `enum Op { Add, Sub }` no longer refuses a plain core
+   an operator macro (`fixtures/err_offset_payload_operator_macro_control`).
+   An integer or collection name counts only when no declaration, import,
+   glob or generic parameter of the owner or its enclosing `impl`, `trait`
+   or `fn` rebinds it in the owner's scope, so `fn add<Vec: Lenny>(n: &Vec)`
+   refuses `n.len()`
+   (`fixtures/err_offset_payload_generic_collection_control`) and
+   `fn add<u32: ..>(n: u32)` refuses `n`
+   (`fixtures/err_offset_payload_generic_integer_control`). An unrelated `enum Op { Add, Sub }` no longer refuses a plain core
    (`fixtures/err_offset_payload_add_variant_exact_pin`). The sign of a
    float exponent (`1e-20`) is part of its literal, and an offset whose
    negation does not fit in `i128` is refused. The variant

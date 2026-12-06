@@ -107,3 +107,24 @@ fn the_signature_reads_parameters_and_the_receiver() {
     assert!(!signature.params.contains_key("a"));
     assert!(signature.body.starts_with('{'));
 }
+
+/// #17209 review: a primitive integer or collection name that the owner's
+/// scope rebinds, such as a generic parameter named `u32` or `Vec`, refuses
+/// the term it types.
+#[test]
+fn a_rebound_integer_or_collection_name_refuses_its_term() {
+    let params = params(&[("n", "u32"), ("rows", "&Vec")]);
+    let body = "{\n    Ok(())\n}";
+    let generic = |name: &str| name != "u32" && name != "Vec";
+    assert!(!core_is_integer("n", &params, None, body, &generic));
+    assert!(!core_is_integer(
+        "rows.len()",
+        &params,
+        None,
+        body,
+        &generic
+    ));
+    let free = |_: &str| true;
+    assert!(core_is_integer("n", &params, None, body, &free));
+    assert!(core_is_integer("rows.len()", &params, None, body, &free));
+}

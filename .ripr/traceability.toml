@@ -16444,6 +16444,8 @@ fixtures = [
   "fixtures/err_offset_payload_dependency_type_control",
   "fixtures/err_offset_payload_operator_macro_control",
   "fixtures/err_offset_payload_add_variant_exact_pin",
+  "fixtures/err_offset_payload_generic_collection_control",
+  "fixtures/err_offset_payload_generic_integer_control",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
   "fixtures/rust_polling_helper_primitive_shadow",
