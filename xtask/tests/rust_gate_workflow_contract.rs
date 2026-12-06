@@ -35,16 +35,16 @@ const REQUIRED_GATES: &[(&str, &str)] = &[
         "cargo xtask check-evidence-promotion-honesty",
     ),
     (
+        "goldens_fixtures",
+        "cargo xtask goldens check-with-fixtures",
+    ),
+    (
         "all_features_check",
         "cargo clippy -p ripr --all-targets --all-features -- -D warnings",
     ),
     (
         "clippy",
         "cargo clippy --workspace --all-targets -- -D warnings",
-    ),
-    (
-        "goldens_fixtures",
-        "cargo xtask goldens check-with-fixtures",
     ),
     (
         "capability_producers",

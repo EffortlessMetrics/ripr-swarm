@@ -3953,14 +3953,28 @@ fn names_other_crate(
         {
             return false;
         }
-        let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
-        if !imports.is_empty() {
+        let mut imports = scope
+            .imports
+            .iter()
+            .filter(|import| import.bound == name)
+            .peekable();
+        if imports.peek().is_some() {
+            // A `cfg`-gated import may be compiled out and leave the name to
+            // an enclosing scope, so it settles nothing.
             return follow_use
-                && imports.iter().all(|import| match import {
-                    UseBinding::Path(path) => path.first().is_some_and(|first| {
+                && imports.all(|import| match (&import.absolute_path, &import.binding) {
+                    _ if import.conditional => false,
+                    // `use ::pricing::discount;` starts in the extern
+                    // prelude, which no scope here rebinds.
+                    (Some(path), _) => {
+                        path.len() > 1
+                            && path.last().is_some_and(|last| last == name)
+                            && extern_path_names_other_crate(&path[0], scopes, dependencies)
+                    }
+                    (None, UseBinding::Path(path)) => path.first().is_some_and(|first| {
                         path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
                     }),
-                    UseBinding::Renamed(_) | UseBinding::Opaque => false,
+                    (None, UseBinding::Renamed(_) | UseBinding::Opaque) => false,
                 });
         }
         // `use super::*;` brings in what the enclosing module binds, which
@@ -3976,16 +3990,76 @@ fn names_other_crate(
             return false;
         }
     }
+    crate_holds_no_indexed_function(name, dependencies)
+}
+
+/// Whether the crate the extern prelude names `name` holds no indexed
+/// function: `std`, `core` or `alloc` while the manifest binds no crate of
+/// that name, or a registry or git dependency nothing redirects (#16078).
+fn crate_holds_no_indexed_function(
+    name: &str,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+) -> bool {
     (matches!(name, "std" | "core" | "alloc") && !dependencies.declared.contains(name))
         || dependencies.foreign.contains(name)
 }
 
+/// Whether `name`, the first segment after a leading `::`
+/// (`::pricing::discount(..)`, `use ::pricing::discount;`), is a crate that
+/// holds no indexed function (#16078). From edition 2018 such a path starts
+/// in the extern prelude, which no local item, module, `use` or binding
+/// enters, so a module of the test file named like the dependency does not
+/// redirect it. An `extern crate .. as name;` can add `name` to that prelude,
+/// so any import of `name` in scope fails open, as does edition 2015, where
+/// `::` starts at the crate root.
+fn extern_path_names_other_crate(
+    name: &str,
+    scopes: &NameScopes,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+) -> bool {
+    dependencies.extern_prelude_paths
+        && !scopes
+            .scopes
+            .iter()
+            .any(|scope| scope.imports_of(name).next().is_some())
+        && crate_holds_no_indexed_function(name, dependencies)
+}
+
+/// The first segment of an extern-prelude path (`::pricing::discount`) that
+/// ends `head`, the text before a call's name: `pricing`. A head that does
+/// not end in such a path answers `None`, and so does a qualified-type head
+/// (`<T as ::pricing::Price>::`) or a raw identifier segment.
+fn extern_path_first_segment(head: &str) -> Option<&str> {
+    let mut rest = head.trim_end();
+    let mut first = None;
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        let word = head_word(before);
+        if word.is_empty() {
+            let opens_path = before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !matches!(c, '>' | '#' | ':'));
+            return first.filter(|_| opens_path);
+        }
+        let ahead = &before[..before.len() - word.len()];
+        if ahead.ends_with('#') {
+            return None;
+        }
+        first = Some(word);
+        rest = ahead.trim_end();
+    }
+    None
+}
+
 /// The first path segment of the `use` item that holds offset `at` of
 /// `masked` (a body with comments and strings blanked), when `at` sits in
-/// one: `pricing` for either name in `use pricing::{discount, tax};`. A
-/// `use` that opens with `::` or a brace group has no single first segment
-/// and answers `None`, as does an offset outside any `use` item.
-fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
+/// one: `pricing` for either name in `use pricing::{discount, tax};`, and
+/// whether a leading `::` puts it in the extern prelude
+/// (`use ::pricing::discount;`). A `use` that opens with a brace group has
+/// no single first segment and answers `None`, as does an offset outside any
+/// `use` item.
+fn use_item_first_segment(masked: &str, at: usize) -> Option<(&str, bool)> {
     let before = &masked[..at];
     let keyword = before
         .rmatch_indices("use")
@@ -4019,10 +4093,14 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
     if !opens_statement || !path_text_only {
         return None;
     }
+    let (path, extern_prelude) = match path.strip_prefix("::") {
+        Some(rest) => (rest.trim_start(), true),
+        None => (path, false),
+    };
     let end = path
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(path.len());
-    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| &path[..end])
+    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| (&path[..end], extern_prelude))
 }
 
 /// #16078: whether every call site of the free owner's name in `test` names
@@ -4083,16 +4161,21 @@ pub(super) fn test_calls_only_name_other_crates(
             && !ident_char_at(&masked, at + owner.name.len())
             && !quoted.iter().any(|range| range.contains(&at))
             && !read.iter().any(|(_, site)| *site == at)
-            && !use_item_first_segment(&masked, at)
-                .is_some_and(|first| names_other_crate(first, &scopes, &dependencies, false))
+            && !use_item_first_segment(&masked, at).is_some_and(|(first, extern_prelude)| {
+                if extern_prelude {
+                    extern_path_names_other_crate(first, &scopes, &dependencies)
+                } else {
+                    names_other_crate(first, &scopes, &dependencies, false)
+                }
+            })
     });
     if unread_mention {
         return false;
     }
-    let sites: Vec<Option<Vec<String>>> =
-        read.into_iter().map(|(qualifier, _)| qualifier).collect();
-    sites.iter().all(|site| match site.as_deref() {
-        None => false,
+    read.iter().all(|(site, at)| match site.as_deref() {
+        // An unread qualifier; a leading `::` path still names its crate.
+        None => extern_path_first_segment(&masked[..*at])
+            .is_some_and(|first| extern_path_names_other_crate(first, &scopes, &dependencies)),
         Some([]) => {
             // A bare call is what a `use` of the name binds; with no such
             // import the call keeps the name-only reading.

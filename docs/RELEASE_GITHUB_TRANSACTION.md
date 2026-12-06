@@ -51,13 +51,16 @@ live authority. Captured bytes do not establish artifact creation-attempt
 origin, qualification or signed provenance. A later writer must consume this
 custody together with actual execution admission and fresh revalidation.
 
-Not built yet: the transport that performs a step on GitHub, and the
-retirement of `release-upload-assets`, which still creates a release on any
-failed view and uploads with `--clobber`. Do not use that command for a
-release. The real transport waits for the release authorization verifier
-([ripr#1651](https://github.com/EffortlessMetrics/ripr/issues/1651)): until an
-authorization is a verified receipt rather than a supplied file, nothing here
-is allowed to write.
+The legacy `release-upload-assets` command has been retired. Its version
+argument and the contents of a local `dist/` directory could previously
+trigger release creation and replacement of existing assets. The live
+transport still requires verified workflow authority, durable attempt
+reservation and exact retained subjects under
+[ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
+The public `release-server-binaries.yml` must switch its upload job to the
+verified transaction in the same public cutover that retires its legacy
+caller. The source workflow cutover is owned by
+[ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
 
 ## Observation
 
