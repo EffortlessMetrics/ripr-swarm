@@ -1042,7 +1042,7 @@ fn review_comments_with_admission(
     if let Some(pending) = budget_stopped_seams {
         // #12940: the related-test and same-file stage ran out of its share of
         // the budget. The selection holds only changed-line and changed-owner
-        // seams, the exact head of a complete selection.
+        // seams (the first-stage selection).
         receipt.guidance_budget_partial(pending);
         selection.warnings.push(format!(
             "review_guidance_budget_partial: the review budget ran out before {pending} \

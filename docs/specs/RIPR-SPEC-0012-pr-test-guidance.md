@@ -155,11 +155,15 @@ sub-budget that ends 60 seconds, or a fifth of the time left when that is
 shorter, before the caller's deadline (#12940). Workers notice the expiry
 between seams, so the seams in flight finish first; the reserve covers them. When only that sub-budget runs
 out, the stage stops and the run still completes: the guidance lists only the
-seams on changed lines and in changed owner functions, which rank ahead of
-every second-stage match and are therefore the exact head of the selection a
-complete run would make. Second-stage picks made before the stop are dropped,
-because unevaluated seams could outrank them; when no first-stage seam
-matched, nothing is listed. `analysis_scope.budget_stopped_seams` counts the
+seams on changed lines and in changed owner functions, ranked as usual. This
+is the first-stage selection, not a claim about the complete one: a
+changed-owner seam whose why-now reason is a related test can rank level with
+second-stage matches. First-stage candidates are therefore never evicted by
+second-stage seams while that stage runs. Second-stage picks made before the
+stop are dropped, because unevaluated seams could outrank them; when no
+first-stage seam matched, nothing is listed. The gate treats a nonzero or
+malformed `budget_stopped_seams` as a warning, so a stopped review never reads
+`pass`. `analysis_scope.budget_stopped_seams` counts the
 seams the stage did not evaluate, a `review_guidance_budget_partial` warning
 names the `ripr check` and narrower-diff routes, the Markdown scope line says
 the result is not an all-clear for the rest, and the run receipt stays

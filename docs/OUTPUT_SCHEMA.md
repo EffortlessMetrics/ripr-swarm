@@ -12555,7 +12555,11 @@ Field contract:
   are itemized in `suppressed[]` and evaluated as `suppressed`, #13892), so a
   nonzero or malformed value adds a gate warning and the
   status is never `pass`; seams omitted because they are configured off or are
-  not gaps do not count. A gate decision without `analysis_scope` (a build before #9301),
+  not gaps do not count. The same warning-only rule holds for the optional
+  `budget_stopped_seams` from a review-comments document whose second stage
+  stopped on its budget (#12940): related-test and same-file seams were not
+  evaluated, so a nonzero or malformed value adds a gate warning and the status
+  is never `pass`. A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`

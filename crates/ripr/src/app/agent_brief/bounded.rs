@@ -141,13 +141,14 @@ impl<'a> BoundedAgentBrief<'a> {
         });
     }
 
-    /// Restores the first-stage selection (#12940). Every first-stage seam is
-    /// on a changed line or in a changed owner, and those two why-now reasons
-    /// rank ahead of every second-stage match, so the restored selection is
-    /// the exact head of the selection a complete run would make; the second
-    /// stage's partial picks are dropped, since unevaluated seams could
-    /// outrank them. A first-stage candidate that the retention bound
-    /// already dropped cannot come back; that is disclosed as overflow.
+    /// Restores the first-stage selection (#12940): the seams on changed
+    /// lines and in changed owners, which `retain_top` keeps through the
+    /// second stage. The second stage's partial picks are dropped, since
+    /// unevaluated seams could outrank them. This is the first-stage
+    /// selection, not the head of a complete one: a changed-owner seam whose
+    /// why-now reason is a related test can rank level with second-stage
+    /// matches. A first-stage candidate that a second-stage twin folded away
+    /// cannot come back; that is disclosed as overflow.
     fn stop_second_stage(&mut self, pending: usize) {
         self.second_stage_stopped = Some(pending);
         let Some(first) = self.first_stage.take() else {
@@ -266,11 +267,17 @@ impl<'a> BoundedAgentBrief<'a> {
         let mut overflow = false;
         let limit = self.limit;
         let bound = limit.saturating_mul(2);
+        // #12940: while the second stage runs, its seams never evict a
+        // first-stage candidate, so a budget stop can restore every one. The
+        // first stage's own retention bounds them, so payloads stay within
+        // four times the cap.
+        let protect = self.first_stage.is_some();
         self.candidates.retain(|candidate| {
-            if definite >= limit {
+            let protected = protect && !candidate.second_stage;
+            if definite >= limit && !protected {
                 return false;
             }
-            if kept >= bound {
+            if kept >= bound && !protected {
                 overflow = true;
                 return false;
             }

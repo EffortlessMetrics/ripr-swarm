@@ -621,3 +621,41 @@ fn a_stopped_second_stage_after_an_unmatched_first_stage_selects_nothing() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn a_second_stage_seam_never_evicts_a_first_stage_candidate_a_stop_restores() -> Result<(), String>
+{
+    // #12940 (Devin review on #17108): a first-stage seam can rank below a
+    // second-stage one, for example a changed owner reached through a related
+    // test. With one slot, the outranking second-stage seam must not evict it,
+    // or a budget stop would restore nothing although the first stage had a
+    // pick. Here the first stage holds the same-file seam and the second stage
+    // the changed-line seam, which ranks ahead of it.
+    let config = crate::config::tests_only_parse("")?;
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/changed.rs", 10)]);
+    let run = |stop: bool| -> Result<Vec<AgentBriefWhyNowReason>, String> {
+        let mut sink =
+            BoundedAgentBrief::new(&working_set, 1, AgentBriefPolicy::from_config(&config))?;
+        let (edited, neighbour) = stage_seams();
+        sink.observe(0, neighbour)?;
+        crate::analysis::ScopedEvidenceConsumer::begin_second_stage(&mut sink);
+        sink.observe(1, edited)?;
+        if stop {
+            crate::analysis::ScopedEvidenceConsumer::second_stage_stopped(&mut sink, 4);
+        }
+        let selection = sink.selection()?;
+        Ok(selection
+            .top_seams
+            .iter()
+            .map(|item| item.why_now.reason)
+            .collect())
+    };
+    assert_eq!(
+        run(false)?,
+        vec![AgentBriefWhyNowReason::ChangedLineIntersectsSeam],
+        "control: a finished stage shows the higher-ranked seam in the one slot"
+    );
+    assert_eq!(run(true)?, vec![AgentBriefWhyNowReason::SameFileSeam]);
+    Ok(())
+}

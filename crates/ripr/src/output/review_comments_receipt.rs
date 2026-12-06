@@ -27,8 +27,8 @@ pub(crate) const REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM: &str = "compatible a
 
 /// Named limitation when the review-guidance second stage (related-test and
 /// same-file seams) stopped at its share of the budget (#12940). The guidance
-/// lists only seams on changed lines and in changed owner functions, which is
-/// the exact head of a complete selection, and says how many seams it skipped.
+/// lists only seams on changed lines and in changed owner functions (the
+/// first-stage selection) and says how many seams it skipped.
 pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY: &str =
     "review_guidance_budget_partial";
 
