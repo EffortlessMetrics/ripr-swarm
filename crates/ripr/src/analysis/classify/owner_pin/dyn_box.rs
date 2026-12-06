@@ -178,7 +178,10 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
     // the test boxes as `dyn trait_name`, so its type is unknown. A method
     // chain (`make().area()`) and a path stay with the caller's readings.
     let indexed = receiver.is_empty() && masked_body[..dot].trim_end().ends_with(']');
-    let field = is_plain_identifier(receiver) && masked_body[..start].ends_with('.');
+    // `0..s.area()` is a range over a plain local, not a field access.
+    let field = is_plain_identifier(receiver)
+        && masked_body[..start].ends_with('.')
+        && !masked_body[..start].ends_with("..");
     if indexed || field {
         return spells_trait_object(&test.body, trait_name).then(|| vec![None]);
     }

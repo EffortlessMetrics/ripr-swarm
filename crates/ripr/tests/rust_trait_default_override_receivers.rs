@@ -158,3 +158,24 @@ fn a_call_on_a_type_that_keeps_the_default_keeps_direct_credit() -> Result<(), S
     }
     Ok(())
 }
+
+/// Control: `0..c.area()` is a range over a plain local, not a field access.
+/// A `Box<dyn Shape>` holding the non-overriding `Circle` keeps direct credit.
+#[test]
+fn a_range_over_a_boxed_local_is_not_a_field_receiver() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "use shapes::{Circle, Shape};\n#[test]\nfn circle_area_range() {\n    let c: Box<dyn Shape> = Box::new(Circle(3));\n    let span = 0..c.area();\n    assert_eq!(span.end, 7);\n}\n",
+    )?;
+    let rows = relations(&root)?;
+    if rows
+        != [(
+            "circle_area_range".to_string(),
+            "direct_owner_call".to_string(),
+        )]
+    {
+        return Err(format!(
+            "a boxed non-overriding local must keep direct credit: {rows:?}"
+        ));
+    }
+    Ok(())
+}
