@@ -117,7 +117,8 @@ fn qualified_and_unqualified_err_turbofish_complete_the_error_witness() -> Resul
 /// #7063: `return Err(E::V { line: n });` on the changed line reaches its
 /// own error-variant sink, which the flow producer names by the variant
 /// alone. A sink on another line, a sibling variant, or a payload that
-/// calls, closes over or `?`s something stays a candidate.
+/// calls, closes over or `?`s something stays a candidate. A call-free tuple
+/// payload (`E::V(idx + 1)`) completes like a struct payload.
 #[test]
 fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
     let complete_if = |expression: &str, sink_text: &str, sink_line: usize, declared: bool| {
@@ -149,6 +150,12 @@ fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
         "return Err(ConfigError::MissingEquals { line: idx + 1 });",
         "return Err(ConfigError::MissingEquals { line: line_no });",
         "Err(ConfigError::MissingEquals { line: idx + 1 })",
+        // A tuple variant's argument list is not a call when the path is a
+        // declared variant (the `declared` gate) and the arguments are
+        // call-free.
+        "return Err(ConfigError::MissingEquals(idx + 1));",
+        "return Err(ConfigError::MissingEquals(2));",
+        "Err(ConfigError::MissingEquals(line_no, col))",
     ] {
         assert!(
             complete(expression, "Result::Err(ConfigError::MissingEquals)", 10),
@@ -170,8 +177,16 @@ fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
         "return Err(ConfigError::MissingEquals { line: f()? });",
         "return Err(ConfigError::MissingEquals { line: (|| idx)() });",
         "return Err(ConfigError::Bad { inner: Inner { line: idx } });",
-        // A tuple payload's parentheses read as a call: not established.
-        "return Err(ConfigError::MissingEquals(idx + 1));",
+        // A tuple payload that calls, invokes a macro, closes over, `?`s,
+        // nests a block or spells a string stays a candidate.
+        "return Err(ConfigError::MissingEquals(next(idx)));",
+        "return Err(ConfigError::MissingEquals(m!(idx)));",
+        "return Err(ConfigError::MissingEquals(f()?));",
+        "return Err(ConfigError::MissingEquals(|| idx));",
+        "return Err(ConfigError::MissingEquals({ idx }));",
+        "return Err(ConfigError::MissingEquals(\"x\"));",
+        "return Err(ConfigError::MissingEquals());",
+        "return Err(ConfigError::MissingEquals(idx).into());",
         "return Err(error);",
     ] {
         assert!(

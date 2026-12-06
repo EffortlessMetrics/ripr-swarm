@@ -198,6 +198,11 @@ struct OwnerIndex<'o, 'a> {
     lines_by_file: Mutex<BTreeMap<&'o Path, Arc<Vec<&'a str>>>>,
     /// Owner name to the owner names its bodies call (memoized).
     callees: Mutex<BTreeMap<&'o str, Arc<BTreeSet<String>>>>,
+    /// Owner name to every owner its bodies reach within
+    /// `MAX_FORWARD_DEPTH` calls, itself included (memoized). Every
+    /// comparison that names an owner reads this set; rebuilding it per
+    /// comparison was most of the pass on a large repository.
+    reach: Mutex<BTreeMap<&'o str, Arc<BTreeSet<String>>>>,
 }
 
 impl<'o, 'a> OwnerIndex<'o, 'a> {
@@ -218,6 +223,7 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             read_source,
             lines_by_file: Mutex::new(BTreeMap::new()),
             callees: Mutex::new(BTreeMap::new()),
+            reach: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -282,16 +288,40 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         Some(Arc::clone(split.entry(file).or_insert(lines)))
     }
 
-    /// `names` and every owner they call, transitively.
-    fn closure(&self, names: &BTreeSet<String>) -> BTreeSet<String> {
-        let mut reached = names.clone();
-        let mut frontier = names.clone();
+    /// Whether some owner in `from` reaches some owner in `to` through at
+    /// most `MAX_FORWARD_DEPTH` calls (zero calls when they share a name).
+    ///
+    /// The breadth-first walk from a set reaches exactly the names within
+    /// that distance of one of its members, so it is the union of the walks
+    /// from each member, and each member's walk is computed once.
+    fn reaches(&self, from: &BTreeSet<String>, to: &BTreeSet<String>) -> bool {
+        from.iter()
+            .any(|name| !to.is_disjoint(&self.reach_of(name)))
+    }
+
+    /// `name` and every owner it calls, transitively, up to
+    /// `MAX_FORWARD_DEPTH` calls away.
+    fn reach_of(&self, name: &str) -> Arc<BTreeSet<String>> {
+        let Some(key) = self.sites.get_key_value(name).map(|(key, _)| *key) else {
+            // Not an owner: it calls nothing the index knows.
+            return Arc::new(BTreeSet::from([name.to_string()]));
+        };
+        if let Some(found) = self
+            .reach
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
+            return Arc::clone(found);
+        }
+        let mut reached = BTreeSet::from([name.to_string()]);
+        let mut frontier = vec![name.to_string()];
         for _ in 0..MAX_FORWARD_DEPTH {
-            let mut next = BTreeSet::new();
+            let mut next = Vec::new();
             for name in &frontier {
                 for callee in self.callees_of(name).iter() {
                     if reached.insert(callee.clone()) {
-                        next.insert(callee.clone());
+                        next.push(callee.clone());
                     }
                 }
             }
@@ -300,7 +330,8 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             }
             frontier = next;
         }
-        reached
+        let mut memo = self.reach.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(memo.entry(key).or_insert_with(|| Arc::new(reached)))
     }
 }
 
@@ -726,9 +757,7 @@ impl<'a> TestScope<'a> {
         if right_calls.is_empty() {
             return false;
         }
-        let left_reach = index.closure(&left_calls);
-        let right_reach = index.closure(&right_calls);
-        !left_calls.is_disjoint(&right_reach) || !right_calls.is_disjoint(&left_reach)
+        index.reaches(&right_calls, &left_calls) || index.reaches(&left_calls, &right_calls)
     }
 
     /// The owner calls that are the root of the operand's value, directly or

@@ -988,7 +988,7 @@ fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Sele
         ));
     }
     if !root.join("Cargo.toml").is_file() {
-        if detect_python_project(root) || detect_typescript_project(root) {
+        if preview_project(root).is_some() {
             return None;
         }
         // `doctor` detects TypeScript or JavaScript from a `package.json` or
@@ -1045,6 +1045,25 @@ fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Sele
                     options.root
                 ),
                 0,
+            ));
+        }
+        // #15573: Python packages below a root whose `ripr.toml` does not
+        // enable Python are named, instead of reporting that no markers
+        // exist. The hint names the two routes `ripr check` itself accepts.
+        let nested = crate::config::language_detection::nested_python_packages_unclaimed(root);
+        if !nested.is_empty() {
+            let names = nested
+                .iter()
+                .map(|package| format!("`{}`", package.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some(Selection::blocked(
+                "wrong_root",
+                format!(
+                    "The first-pr root `{}` has no Cargo.toml and no Python or TypeScript project markers at the root, but Python packages were found below it: {names}. Pass the package with the changes as `--root`, or enable Python for this root with `[languages] enabled = [\"python\"]` in its ripr.toml, then rerun `ripr check` and `ripr first-pr`.",
+                    options.root
+                ),
+                Some(doctor_command(&options.command_root())),
             ));
         }
         return Some(Selection::blocked(
@@ -3311,8 +3330,75 @@ fn regenerate_blocked_gap_ledger_command(root: &Path, options: &FirstPrOptions) 
 }
 
 fn uses_check_output_gap_ledger(root: &Path) -> bool {
-    !root.join("Cargo.toml").is_file()
-        && (detect_python_project(root) || detect_typescript_project(root))
+    preview_project(root).is_some()
+}
+
+/// The preview-language project a first-pr root without `Cargo.toml` holds.
+/// Root admission, the packet's project row and the check-output ledger
+/// route all read this one decision, so they cannot disagree (#15573).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewProject {
+    /// Python project markers or source at the root.
+    Python,
+    /// TypeScript or JavaScript project markers at the root.
+    TypeScript,
+    /// The `ripr.toml` resolved for the root enables Python and Python source sits
+    /// below the root (a nested `py/pyproject.toml` monorepo layout).
+    ConfiguredPython,
+    /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
+    /// JavaScript source sits below the root.
+    ConfiguredTypeScript,
+}
+
+pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
+    if root.join("Cargo.toml").is_file() {
+        return None;
+    }
+    if detect_python_project(root) {
+        return Some(PreviewProject::Python);
+    }
+    if detect_typescript_project(root) {
+        return Some(PreviewProject::TypeScript);
+    }
+    configured_nested_preview_project(root)
+}
+
+/// A nested project counts only when the configuration `ripr check` resolves
+/// for this root explicitly enables its language: the root's own `ripr.toml`
+/// or one inherited from an ancestor inside the repository. `ripr check`
+/// analyzes the nested project on exactly that evidence, so first-pr admits
+/// the root on the same evidence. Marker presence below the root is not
+/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
+/// `ripr check` reads, and source of that language must sit below the root.
+fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
+    let config = crate::config::load_for_root(root).ok()?;
+    if !crate::config::languages_enabled_is_explicit(&config) {
+        return None;
+    }
+    let enabled = |language: LanguageId| {
+        language.is_available() && config.languages.enabled.contains(&language)
+    };
+    let python = enabled(LanguageId::Python);
+    let typescript = enabled(LanguageId::TypeScript) || enabled(LanguageId::JavaScript);
+    if !python && !typescript {
+        return None;
+    }
+    let files = crate::analysis::workspace_preview_language_files(root);
+    if python
+        && files
+            .iter()
+            .any(|(language, _)| *language == LanguageId::Python)
+    {
+        return Some(PreviewProject::ConfiguredPython);
+    }
+    if typescript
+        && files.iter().any(|(language, _)| {
+            matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
+        })
+    {
+        return Some(PreviewProject::ConfiguredTypeScript);
+    }
+    None
 }
 
 /// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and

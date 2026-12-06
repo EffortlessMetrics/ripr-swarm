@@ -209,7 +209,7 @@ impl TestStubRefusal {
                 "the owner's impl has type or const generics (its own parameters or its self type's arguments) the stub cannot choose; lifetime-only generics are supported"
             }
             Self::ParameterUnsupported => {
-                "a parameter or the return type uses `impl Trait`, an unnamed pattern, or a module-relative path the test cannot reach"
+                "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -238,6 +238,17 @@ pub(crate) fn rust_test_stub_for_classified_seam(
     if !entry.class.is_headline_eligible() {
         return Err(TestStubRefusal::NotAGap);
     }
+    rust_test_stub_for_selected_classified_seam(root, entry, source)
+}
+
+/// Placement for a successfully selected explicit scaffold, including a seam
+/// already discriminated by tests. This does not establish a gap or admit a
+/// repair transaction; those callers retain their separate eligibility checks.
+pub(crate) fn rust_test_stub_for_selected_classified_seam(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    source: &str,
+) -> Result<RustTestStub, TestStubRefusal> {
     if cross_language_test_target_unresolved(entry) {
         return Err(TestStubRefusal::CrossLanguage);
     }
@@ -634,10 +645,11 @@ fn check_signature(signature: &OwnerSignature) -> Result<(), TestStubRefusal> {
     if signature.has_type_generics {
         return Err(TestStubRefusal::OwnerGeneric);
     }
-    if signature
-        .params
-        .iter()
-        .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
+    if signature.has_unnameable_parameter_projection
+        || signature
+            .params
+            .iter()
+            .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
     {
         return Err(TestStubRefusal::ParameterUnsupported);
     }
@@ -1070,7 +1082,7 @@ fn stub_body(
         lines.insert(0, "extern crate std;".to_string());
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            discriminator_hint(seam, &[subject.to_string()])
+            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1270,6 +1282,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
+            let hint = before_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1339,6 +1352,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
+        let hint = before_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -2182,6 +2196,17 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// A predicate change alters which branch the written inputs reach, so the
+/// value the developer writes is the one the code returned before the change.
+/// The label says so instead of letting it read as the changed code's result.
+fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+    if seam.kind() == SeamKind::PredicateBoundary {
+        format!("{hint} before the predicate change")
+    } else {
+        hint
     }
 }
 

@@ -104,8 +104,8 @@ route.
 
 Use the copied continuation commands to finish the attempt. The before/after
 receipt records static evidence movement; retain actual test results separately.
-Do not substitute a probe ID from `ripr check` for the repository-scoped seam ID
-required by the repair command.
+`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs
+from `ripr check` (refusing stale or ambiguous IDs rather than guessing).
 
 Follow the [editor repair walkthrough](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md)
 and [repair recovery](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/REPAIR_ATTEMPT.md)
@@ -181,13 +181,13 @@ The development extension also exposes the following commands:
 
 </details>
 
-Some repair commands appear in the editor context menu for Rust and preview
-languages. `Copy Repair Packet at Cursor` stays at the top level; the remaining
-top-packet copy and inspection commands live behind the **ripr** submenu so the
-context menu stays glanceable. Actions that need a diagnostic payload remain
-code-action-only. Default shortcuts are `Ctrl+Alt+R` for Show Status,
-`Ctrl+Alt+P` for Copy Top Repair Packet, and `Ctrl+Alt+Shift+P` for Copy Repair
-Packet at Cursor; use `Cmd` instead of `Ctrl` on macOS. All are configurable.
+The editor context menu for Rust and preview languages contributes a single
+**ripr** submenu (`Copy Repair Packet at Cursor`, `Show Status`, and
+`Show Main Analysis Limit`) so the top-level context menu stays uncluttered.
+Actions that need a diagnostic payload remain code-action-only. Default
+shortcuts are `Ctrl+Alt+R` for Show Status, `Ctrl+Alt+P` for Copy Top Repair
+Packet, and `Ctrl+Alt+Shift+P` for Copy Repair Packet at Cursor; use `Cmd`
+instead of `Ctrl` on macOS. All are configurable.
 
 ## Preview Limitations
 

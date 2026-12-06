@@ -3431,6 +3431,11 @@ fn repair_route_from_evidence(
             .map(ToString::to_string),
         missing_discriminator: string_at(canonical_item, &["missing_discriminator"])
             .or_else(|| string_at(evidence, &["recommendation", "missing_discriminator"]))
+            .or_else(|| {
+                (seam_kind == "predicate_boundary")
+                    .then(|| unique_drafted_boundary_discriminator(evidence))
+                    .flatten()
+            })
             .map(ToString::to_string),
         changed_behavior: first_raw_finding_expression(evidence).map(ToString::to_string),
         inspection_command: string_at(canonical_item, &["inspection_command"])
@@ -3443,6 +3448,35 @@ fn repair_route_from_evidence(
                 .to_string(),
         ],
     })
+}
+
+// Repo exposure renders Rust discriminator facts as a typed array, not
+// the legacy singular fields. Only carry an unambiguous, fully drafted
+// predicate boundary here; do not use assertion prose or choose a first row.
+fn unique_drafted_boundary_discriminator(evidence: &Value) -> Option<&str> {
+    let [entry] = evidence
+        .get("missing_discriminators")?
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    if entry.get("reason")?.as_str()?.trim().is_empty() {
+        return None;
+    }
+    let drafted = entry.get("drafted_boundary")?;
+    let expected = drafted.get("expected")?.as_str()?.trim();
+    let arguments = drafted.get("arguments")?.as_array()?;
+    if expected.is_empty()
+        || arguments.is_empty()
+        || arguments
+            .iter()
+            .any(|value| value.as_str().is_none_or(|text| text.trim().is_empty()))
+    {
+        return None;
+    }
+    let value = entry.get("value")?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 fn first_raw_finding_expression(evidence: &Value) -> Option<&str> {
