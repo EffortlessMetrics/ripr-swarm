@@ -41,7 +41,9 @@ use crate::analysis::repair_route::{
 use crate::analysis::seams::{
     ExpectedSink, OwnerCallShape, RequiredDiscriminator, SeamGripClass, SeamKind,
 };
-use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence};
+use crate::analysis::test_grip_evidence::{
+    MATCH_ARM_START_REASON, RelatedTestGrip, TestGripEvidence,
+};
 use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome};
 pub(crate) use crate::app::AGENT_SEAM_PACKET_SCHEMA_VERSION;
 use crate::app::analysis_outcome_artifact::analysis_outcome_projection;
@@ -3769,11 +3771,15 @@ fn assertion_template_uses_required_discriminator(
 }
 
 /// The changed arm's pattern, for a match-arm template that names which arm
-/// the drafted call must select, when the producer named that arm as the
-/// missing discriminator (a repair start, or an arm no related test runs).
-/// Without such a fact the template stays a generic placeholder. A guard,
-/// a wildcard, or text that would end the template's comment early names no
-/// selectable input, so it yields `None`.
+/// the drafted call must select, only when the producer started a repair for
+/// this arm (its missing-discriminator fact carries the match-arm start
+/// reason). An arm no related test runs is not a started repair: its route
+/// withholds, so the packet must not present a concrete template, nor the
+/// verification signal that rides on one. The arm text is the seam's
+/// normalized head (`pattern =>`); only its final `=>` is the separator, so
+/// a string pattern holding `=>` (`"a=>b" =>`) stays whole. A head without
+/// the trailing separator, a guard, a wildcard, or text that would end the
+/// template's comment early names no selectable input, so it yields `None`.
 fn match_arm_input_hint(
     required: Option<&RequiredDiscriminator>,
     evidence: &TestGripEvidence,
@@ -3781,10 +3787,14 @@ fn match_arm_input_hint(
     let Some(RequiredDiscriminator::MatchArmTaken { arm }) = required else {
         return None;
     };
-    if evidence.missing_discriminators.is_empty() {
+    if !evidence
+        .missing_discriminators
+        .iter()
+        .any(|fact| fact.reason == MATCH_ARM_START_REASON)
+    {
         return None;
     }
-    let pattern = arm.split("=>").next().unwrap_or(arm).trim();
+    let pattern = arm.trim().strip_suffix("=>")?.trim();
     let unreadable = pattern.is_empty()
         || pattern == "_"
         || pattern.contains(['\n', '`'])

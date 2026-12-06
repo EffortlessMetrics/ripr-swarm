@@ -3427,13 +3427,14 @@ fn generic_assertion_templates_without_consumed_discriminator_stay_unresolved() 
     }
 }
 
-/// A match-arm seam whose arm the producer names as missing (a repair start
-/// or an arm no related test runs) gets a template that names the arm the
-/// drafted call must select; a guard or wildcard arm names no input, and
-/// without the producer fact the template stays unresolved (above).
+/// A match-arm seam whose repair the producer started gets a template that
+/// names the arm the drafted call must select; a guard or wildcard arm names
+/// no input, an arm no related test runs (its route withholds) keeps the
+/// template unresolved, and without the producer fact the template stays
+/// unresolved too (above).
 #[test]
 fn match_arm_template_names_the_arm_its_input_must_select() {
-    let entry_for = |arm: &str| {
+    let entry_with_reason = |arm: &str, reason: &str| {
         let mut entry = classified_with(
             seam_with(
                 "pricing::price_cents",
@@ -3448,17 +3449,19 @@ fn match_arm_template_names_the_arm_its_input_must_select() {
         );
         entry.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
             value: arm.to_string(),
-            reason: "no related test asserts the exact result of the changed match arm".to_string(),
+            reason: reason.to_string(),
             flow_sink: None,
             shape: DiscriminatorShape::Other,
             drafted_boundary: None,
         }];
         entry
     };
+    let entry_for = |arm: &str| entry_with_reason(arm, MATCH_ARM_START_REASON);
     for (arm, pattern) in [
         ("Size::Medium =>", "Size::Medium"),
         ("2 =>", "2"),
-        ("\"silver\" => 5,", "\"silver\""),
+        ("\"silver\" =>", "\"silver\""),
+        ("\"a=>b\" =>", "\"a=>b\""),
     ] {
         let shape = assertion_shape_for_entry(&entry_for(arm));
         assert_eq!(shape.state(), AssertionState::Concrete, "{arm}");
@@ -3473,11 +3476,27 @@ fn match_arm_template_names_the_arm_its_input_must_select() {
             "{arm}"
         );
     }
-    for arm in ["_ =>", "n if n > 3 =>", "x /* */ =>", "=>"] {
+    for arm in [
+        "_ =>",
+        "n if n > 3 =>",
+        "x /* */ =>",
+        "=>",
+        "\"silver\" => 5,",
+    ] {
         let shape = assertion_shape_for_entry(&entry_for(arm));
         assert_eq!(shape.state(), AssertionState::Unresolved, "{arm}");
         assert!(shape.example().is_none(), "{arm}");
     }
+    // An arm no related test runs names its pattern as missing, but no
+    // repair starts there, so the packet offers no concrete template.
+    let unselected = entry_with_reason(
+        "Size::Medium =>",
+        "No related test call selects arm `Size::Medium =>`; observed `size` values: `Size::Small`",
+    );
+    assert_eq!(
+        assertion_shape_for_entry(&unselected).state(),
+        AssertionState::Unresolved
+    );
 }
 
 #[test]

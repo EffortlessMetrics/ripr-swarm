@@ -1449,7 +1449,9 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// A changed match arm under the same gates, and only when a related test
 /// passes the arm's own literal pattern, so the test is known to select the
 /// changed arm rather than a sibling one.
-const MATCH_ARM_START_REASON: &str =
+/// The packet's match-arm assertion template reads this reason to name the
+/// arm only for a started repair (`agent_seam_packets`).
+pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
 
 /// The related tests of one seam, aligned by position: each test's grip, its
