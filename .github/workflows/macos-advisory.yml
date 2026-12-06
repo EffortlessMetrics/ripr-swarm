@@ -67,9 +67,10 @@ jobs:
     name: macos-advisory-${{ matrix.check }}
     if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: macos-15
-    # lib-build gets 60 minutes: since 30 Nov the cold library test build has
-    # run past 37 minutes on three of four nightlies (#8391).
-    timeout-minutes: ${{ matrix.check == 'lib-build' && 60 || 40 }}
+    # 60 minutes for both checks: since 30 Nov the cold library test build has
+    # run past 37 minutes on three of four nightlies, and clippy ran past its
+    # 37-minute step on 4 Dec and took 36 minutes on 5 Dec (#8391).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -101,12 +102,12 @@ jobs:
           rustc --version
           cargo --version
 
-      # 37 minutes, under the 40-minute job limit: a step that hits its own
+      # 57 minutes, under the 60-minute job limit: a step that hits its own
       # deadline fails the job as missing evidence and still uploads its log.
-      # Observed clippy times range from 18 to over 34 minutes.
+      # Observed clippy times range from 18 to over 37 minutes (4 Dec).
       - name: Clippy (advisory outcome)
         if: matrix.check == 'clippy'
-        timeout-minutes: 37
+        timeout-minutes: 57
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/macos-advisory"
