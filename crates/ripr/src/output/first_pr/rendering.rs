@@ -424,7 +424,10 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         .unwrap_or("gap");
     out.push_str(&format!("- Top actionable gap: {}\n", sentence_case(kind)));
     if let Some(changed) = selected.get("changed_behavior").and_then(Value::as_str) {
-        out.push_str(&format!("- Changed behavior: `{}`\n", changed.trim()));
+        out.push_str(&format!(
+            "- Changed behavior: {}\n",
+            code_span(changed.trim())
+        ));
     }
     if let Some(why) = selected.get("why").and_then(Value::as_str) {
         out.push_str(&format!("- Why this matters: {why}\n"));
@@ -497,9 +500,9 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
     out.push_str(&format!("- Boundary: {STATIC_EVIDENCE_BOUNDARY}\n\n"));
     out.push_str("Evidence boundary:\n");
     if let Some(gap_id) = selected.get("canonical_gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Canonical gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Canonical gap: {}\n", code_span(gap_id)));
     } else if let Some(gap_id) = selected.get("gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Gap: {}\n", code_span(gap_id)));
     }
     let language = selected
         .get("language")

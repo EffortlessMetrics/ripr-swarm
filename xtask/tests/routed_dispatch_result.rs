@@ -195,7 +195,7 @@ fn run_result(
         env.insert(name.to_string(), value.to_string());
     }
     let expected_formatting = format!(
-        "rustfmt-v1:{REPOSITORY}:{GROUP_HEAD}:{}:{}:1.95.0",
+        "rustfmt-v1:{REPOSITORY}:{GROUP_HEAD}:{}:{}:1.100.0",
         env.get("GITHUB_RUN_ID").ok_or("missing run ID")?,
         env.get("GITHUB_RUN_ATTEMPT").ok_or("missing attempt")?
     );
