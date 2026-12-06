@@ -4594,11 +4594,16 @@ impl Backend {
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates),
             ) = kind
             {
+                let requested_base = self
+                    .analysis_config()
+                    .and_then(|config| config.base_ref.clone());
+                let deletion_only = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
+                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
-                    requested_base: self
-                        .analysis_config()
-                        .and_then(|config| config.base_ref.clone()),
+                    requested_base,
+                    deletion_only,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -6211,9 +6216,13 @@ pub(super) fn empty_scope_disclosure(
     requested_base: Option<&str>,
     has_items: bool,
 ) -> Option<String> {
-    let kind = outcome?.kind;
+    let outcome = outcome?;
+    let kind = outcome.kind;
     if !kind.is_empty_scope() || has_items {
         return None;
+    }
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some(deletion);
     }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
@@ -6223,6 +6232,43 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
 }
+
+/// #16992: the saved diff only deleted files, so a base retry cannot help:
+/// deleted code has no new side to analyze. The deleted paths and the
+/// no-other-section fact are the producer's own record on the run-local
+/// changed-line index, under the same gate as MCP's `empty_scope_hint`
+/// deletion arm (`no_scope`, zero changed files, deletion-only index).
+pub(super) fn deletion_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let index = outcome.changed_lines.as_ref()?;
+    if !index.is_deletion_only() {
+        return None;
+    }
+    let deleted = index
+        .deleted_files()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut sentence = crate::analysis::deletion_only_scope_sentence_for(
+        crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
+        requested_base,
+        &deleted,
+    )?;
+    sentence.push_str(". ");
+    sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
+    Some(sentence)
+}
+
+/// The recovery for a deletion-only saved diff (#16992): nothing to retry,
+/// the next saved edit to a file ripr reads is analyzed on refresh.
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
+    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(

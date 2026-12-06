@@ -20693,8 +20693,8 @@ fn analyze_diff_emits_test_extraction_partial_for_template_literal_title() -> Re
     Ok(())
 }
 
-/// #11132: a panic on the parse worker (an oxc or AST-consumer failure) is a
-/// join error, so the caller sees the typed `parse_worker_failed` refusal
+/// #11132: a panic on the parse worker (an oxc or AST-consumer failure) is
+/// caught on the worker, which then retires, so the caller sees the typed `parse_worker_failed` refusal
 /// instead of the thread's death, and the process keeps running.
 #[test]
 fn parse_worker_panic_is_a_typed_refusal_not_a_process_failure() -> Result<(), String> {
@@ -20713,7 +20713,7 @@ fn parse_worker_panic_is_a_typed_refusal_not_a_process_failure() -> Result<(), S
         "typed worker-failure reason, got {reason:?}"
     );
     assert!(super::parse::is_worker_failure(&reason));
-    // The next parse on a fresh worker is unaffected.
+    // The next parse, on a fresh worker, is unaffected.
     let next = super::parse::parse_on_worker(
         Path::new("src/ok.ts"),
         "export const a = 1;\n",

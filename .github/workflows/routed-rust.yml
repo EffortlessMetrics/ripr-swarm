@@ -716,8 +716,8 @@ jobs:
   # gates-then-shards (about 44 + 32 minutes) outlived it on every code entry
   # (#4838). The condition is the hosted gates job's own, so the shards run
   # exactly when that job does; `result` still fails the required context unless
-  # both pass. A gate failure now costs the shard minutes already spent (#10346
-  # traded for latency). Neither hosted job depends on runner inventory.
+  # both pass. A confirmed failure of either lane stops the merge group below
+  # (#14500). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
     needs: [admission, detect-docs-only]
@@ -734,6 +734,47 @@ jobs:
       checks: read
     with:
       artifact-name: ripr-rust-small-github
+
+  # A merge group fails as a whole once either hosted lane has failed, but the
+  # required Result waits for every lane. Until it concludes, the queue keeps
+  # this group and every speculative group behind it, which already contains
+  # the failing entry, running toward the same failure (#14500). Stop the group
+  # when a lane has actually failed so Result reports it and the queue ejects
+  # the entry now. These jobs run no candidate code. `Summarize routed result`
+  # (if: always()) still runs and fails on the cancelled lane, so a cancellation
+  # can only end the group early, never pass it. PR admission and manual
+  # dispatch keep complete diagnostics.
+  stop-group-after-gate-failure:
+    name: Stop the merge group after a hosted gate failure
+    needs: [rust-github]
+    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
+
+  stop-group-after-test-failure:
+    name: Stop the merge group after a hosted test failure
+    needs: [rust-github-tests]
+    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
 
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
