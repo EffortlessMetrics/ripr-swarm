@@ -3711,20 +3711,7 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     test: &TestSummary,
     constant: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> bool {
-    // `qualified_owner_path` is the one path the caller established as the
-    // owner's own-crate spelling (`pkg::owner`). The assertion and the test
-    // body are read with that path spelled bare, together, so a `let` the
-    // assertion names is still found by the assertion's own position.
-    let spelled = qualified_owner_path.and_then(|path| {
-        let oracle = spell_path_bare(oracle_text, path, &owner.name);
-        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
-        (oracle.is_some() || body.is_some()).then(|| {
-            (
-                oracle.unwrap_or_else(|| oracle_text.to_string()),
-                body.unwrap_or_else(|| test.body.as_str().to_string()),
-            )
-        })
-    });
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
     let (oracle_text, test_body) = match &spelled {
         Some((oracle, body)) => (oracle.as_str(), body.as_str()),
         None => (oracle_text, test.body.as_str()),
@@ -3738,6 +3725,114 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
+}
+
+/// `qualified_owner_path` is the one path the caller established as the
+/// owner's own-crate spelling (`pkg::owner`). The assertion and the test
+/// body are read with that path spelled bare, together, so a `let` the
+/// assertion names is still found by the assertion's own position. `None`
+/// when there is no such path or neither text spells it.
+fn spell_owner_bare(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    qualified_owner_path.and_then(|path| {
+        let oracle = spell_path_bare(oracle_text, path, &owner.name);
+        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
+        (oracle.is_some() || body.is_some()).then(|| {
+            (
+                oracle.unwrap_or_else(|| oracle_text.to_string()),
+                body.unwrap_or_else(|| test.body.as_str().to_string()),
+            )
+        })
+    })
+}
+
+/// #16968: the bare owner call and the expected operand of the equality
+/// [`return_seam_tail_reached_by_call`] reads. The owner call must itself be
+/// spelled with the own-crate `qualified_owner_path` (directly, or in the
+/// initializer of the `let` the assertion names): a qualified call
+/// elsewhere in the test does not lend its identity to a bare call, which
+/// may name a same-named item of the test file. A compared binding that may
+/// be rebound (declared `mut`, or bound again by a `for` pattern) is
+/// refused, since a later write (`(got,) = ..`, `got.clone_from(..)`) or
+/// the loop item may replace the owner's value. `None` unless the
+/// assertion compares exactly one such owner call with one other operand.
+/// This only reports the operands; it decides nothing, so a caller pairs it
+/// with the reached-tail pin and asks the owner pin's closed reader whether
+/// the pin names one of the two versions' values.
+pub(in crate::analysis) fn reached_tail_pin_operands(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    let path = qualified_owner_path?;
+    let body = test.body.as_str();
+    let operands = assertion_operands(oracle_text, body);
+    let [first, second] = <[ResolvedOperand; 2]>::try_from(operands).ok()?;
+    if [&first, &second].into_iter().any(|operand| {
+        operand
+            .binding
+            .as_deref()
+            .is_some_and(|name| binding_may_be_rebound(body, name))
+    }) {
+        return None;
+    }
+    let qualified_call = |text: &str| {
+        spell_path_bare(text.trim(), path, &owner.name)
+            .filter(|bare| owner_call_arguments(bare, &owner.name).is_some())
+    };
+    let names_owner = |text: &str| {
+        owner_call_arguments(text.trim(), &owner.name).is_some()
+            || spell_path_bare(text.trim(), path, &owner.name).is_some()
+    };
+    match (qualified_call(&first.text), qualified_call(&second.text)) {
+        (Some(call), None) if !names_owner(&second.text) => {
+            Some((call, second.text.trim().to_string()))
+        }
+        (None, Some(call)) if !names_owner(&first.text) => {
+            Some((call, first.text.trim().to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `body` may give `name` another value than its plain `let`
+/// initializer: a `mut name` binder anywhere (`let mut name`,
+/// `let (mut name, _)`, `for mut name`), or a `for` pattern that binds
+/// `name` (`for name in ..` shadows the `let` inside the loop). Comments and
+/// strings are masked. Conservative: any such binder counts.
+fn binding_may_be_rebound(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::mask_comments_and_strings(body);
+    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let keyword_at = |word: &'static str| -> Vec<&str> {
+        masked
+            .match_indices(word)
+            .filter_map(|(at, _)| {
+                let after = &masked[at + word.len()..];
+                (!masked[..at].chars().next_back().is_some_and(ident) && !after.starts_with(ident))
+                    .then_some(after)
+            })
+            .collect()
+    };
+    let names = |text: &str| {
+        text.match_indices(name).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + name.len()..].starts_with(ident)
+        })
+    };
+    keyword_at("mut").into_iter().any(|after| {
+        after
+            .trim_start()
+            .strip_prefix(name)
+            .is_some_and(|rest| !rest.starts_with(ident))
+    }) || keyword_at("for").into_iter().any(|after| {
+        let pattern = after.find(" in ").map_or(after, |end| &after[..end]);
+        names(pattern)
+    })
 }
 
 /// `text` with every occurrence of `path` that is a whole path (not the tail
