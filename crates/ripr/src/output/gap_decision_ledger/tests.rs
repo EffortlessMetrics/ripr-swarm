@@ -2116,6 +2116,8 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // the strong result assertion on `tick`, one more direct-aligned card.
     // The private-container assert-message fixture also pins the owner
     // return on a bound receiver and needs a recorded-value discriminator.
+    // #16300: the row on the retained sequence misses the scalar in
+    // python_match_or_mixed_sequence, adding one direct-aligned card.
     // #15292: `python_related_test_changed_parameter_keyword` places no
     // input at `age >= max_age`; its weak card names the boundary, one
     // more direct-aligned card.
@@ -2124,7 +2126,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 4) {
+    if (direct, no_strong, orthogonal, family_selection) != (44, 37, 51, 4) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

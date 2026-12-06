@@ -1702,7 +1702,12 @@ impl TypeScriptAdapter {
                         &finding,
                     )
                     .and_then(|best_test| {
-                        verify_command_for_discovery(&pkg_discovery, &best_test.file)
+                        verify_command_for_test_file(
+                            &pkg_discovery,
+                            &best_test.file,
+                            best_test.line,
+                            &options.root,
+                        )
                     });
                     if let Some(cmd) = inferred_cmd {
                         finding

@@ -25,6 +25,7 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        id: generate-coverage\n",
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
+        "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -46,6 +47,10 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
             && workflow.find(controls) < workflow.find(generate)
     };
     assert!(retained(&text));
+    assert!(!retained(&text.replace(
+        "target/llvm-cov-target/debug/ripr",
+        "target/debug/ripr"
+    )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
             "CARGO_PROFILE_TEST_STRIP: debuginfo",

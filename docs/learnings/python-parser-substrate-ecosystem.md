@@ -106,8 +106,10 @@ Status as of 2026-09-22 (#3811): Astral now publishes `ruff_python_parser`
 to crates.io (0.0.x, crate owners `charliermarsh` and `astral-crates-bot`,
 weekly releases since 2026-06), with no `unic` dependency. It is not yet the "stable versioning"
 bar above, and 0.0.14 declares `rust-version = 1.96` against our MSRV 1.95.
-The six suppressions were extended to 2026-12-31 for the 0.11 cut; the
-migration decision stays with
+The six suppressions were extended to 2026-12-31 for the 0.11 cut. On
+2026-12-05 the graph was unchanged, `ruff_python_parser` 0.0.23 declared
+`rust-version = 1.98`, and the rows were extended to 2027-03-31 so the 0.11
+publication window does not cross the expiry. The migration decision stays with
 [ripr#1430](https://github.com/EffortlessMetrics/ripr/issues/1430).
 
 ## Structural observation

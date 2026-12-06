@@ -3653,6 +3653,14 @@ fn repair_route_lookup(
                 reason: crate::output::human::plain_internal_wording(&reason),
             });
         }
+        if finding.language == Some(crate::domain::LanguageId::Python)
+            && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
+        {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                language: crate::domain::LanguageId::Python.display_name().to_string(),
+                reason: crate::output::human::plain_internal_wording(&reason),
+            });
+        }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
     };
     // #9102: the seam inventory `ripr repair` binds from is built from the
