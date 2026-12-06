@@ -1,0 +1,1 @@
+tools/repo-policy/examples/cargo_edit_report/record.rs|Command::new|2|local-cargo-edit-measurement|#16837: one bounded local Git/toolchain/filesystem observation helper and one locked, offline native Cargo invocation on the experiment owner's worktree and target.

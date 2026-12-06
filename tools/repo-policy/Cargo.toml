@@ -27,3 +27,7 @@ yaml-rust2 = { version = "0.10.4", default-features = false }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "cargo_edit_report"
+test = true
