@@ -735,8 +735,48 @@ fn agent_repair_gap_id_parses_a_gap_bound_before_start() -> Result<(), String> {
 }
 
 #[test]
+fn agent_repair_rust_gap_id_parses_as_the_seam_repair_route() -> Result<(), String> {
+    const RUST_GAP: &str = "gap:rust:src/lib.rs:shipping:predicate_boundary:predicate:weight==20";
+    for extra in [Vec::new(), vec!["--base", "HEAD~1"]] {
+        let mut argv = vec![
+            "repair", "--gap-id", RUST_GAP, "--root", "repo", "--phase", "before",
+        ];
+        argv.extend(extra);
+        let command = parse_agent_args(&args(&argv))?;
+        let AgentCommand::Repair(options) = command else {
+            return Err("expected a repair command".to_string());
+        };
+        if options.gap_id.is_some()
+            || options.seam_id.as_deref() != Some(RUST_GAP)
+            || options.phase != AgentRepairPhase::Before
+            || options.base.is_some() != argv.iter().any(|arg| *arg == "--base")
+        {
+            return Err(format!("rust gap options not parsed: {options:?}"));
+        }
+    }
+    let err = parse_agent_args(&args(&[
+        "repair",
+        "--gap-id",
+        RUST_GAP,
+        "--python-repair-trust-manifest",
+        "m.json",
+        "--python-repair-trust-attempt",
+        "repair-attempt-0123456789abcdef01234567",
+        "--edit-authorized",
+        "--edit-authority",
+        "agent",
+    ]))
+    .err()
+    .ok_or_else(|| "rust --gap-id with Python trust flags must be refused".to_string())?;
+    if !err.contains("does not take the Python repair-trust flags") {
+        return Err(format!("rust trust-flag refusal changed: {err}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn agent_repair_gap_id_is_exclusive_and_typescript_or_python_only() -> Result<(), String> {
-    let cases: [(Vec<&str>, &str); 9] = [
+    let cases: [(Vec<&str>, &str); 8] = [
         (
             vec![
                 "repair",
@@ -748,10 +788,6 @@ fn agent_repair_gap_id_is_exclusive_and_typescript_or_python_only() -> Result<()
                 "b",
             ],
             "agent repair takes either --seam-id or --gap-id",
-        ),
-        (
-            vec!["repair", "--gap-id", "gap:rust:src/lib.rs:1", "--base", "b"],
-            "accepts only a canonical TypeScript preview gap",
         ),
         (
             vec![
@@ -770,7 +806,7 @@ fn agent_repair_gap_id_is_exclusive_and_typescript_or_python_only() -> Result<()
         ),
         (
             vec!["repair", "--gap-id", "gap:python:", "--base", "b"],
-            "accepts only a canonical TypeScript preview gap",
+            "accepts a canonical Rust gap",
         ),
         (
             vec!["repair", "--seam-id", "seam:x", "--base", "b"],
