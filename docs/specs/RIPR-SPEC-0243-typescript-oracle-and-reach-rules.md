@@ -1429,11 +1429,18 @@ namespace import, `import { default as u2 }`, a `require()`, or a dynamic `impor
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
+A second binding that names a barrel counts too (#14083 A4): a named import
+whose name the barrel's re-exports resolve to the owner's module
+(`import { extend } from '../src/index'` where the index has
+`export * from './utils'`, an `export { extend } from`, or an import-then-export
+of it), and a namespace import, `require()` binding or dynamic load of a barrel
+whose re-export graph reaches the owner's module by any edge. A named import
+the barrel resolves to another module is not a binding of the owner's module;
+one whose chain is ambiguous, cyclic or over-deep counts as reaching every
+module the graph does, and mocks are ignored, so the barrel reading can only
+over-withhold.
 Known limits: a second binding whose source the import resolver cannot match
-to the owner module (for example a named import through a barrel,
-`import { extend } from '../src/index'` where the index has
-`export * from './utils'`, which resolves to the barrel and not to the owner's
-module), an inline loader call such as
+to any workspace module, an inline loader call such as
 `createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
 `require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly

@@ -20,6 +20,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
