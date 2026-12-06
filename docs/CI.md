@@ -141,6 +141,10 @@ proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
+The docs-only job uses the same check between the Markdown contract tests
+and the full precommit table. This costs at most one ref read per docs-only
+merge group.
+
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
