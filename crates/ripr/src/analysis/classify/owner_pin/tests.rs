@@ -16104,8 +16104,8 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         body,
         "capped",
         2,
-        "return 11;",
-        Some("return 10;")
+        "return 11",
+        Some("return 10")
     ));
     // No old line, a tail-branch value, or a body outside the subset (a
     // closure) refuses.
@@ -16113,7 +16113,7 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         body,
         "capped",
         2,
-        "return 11;",
+        "return 11",
         None
     ));
     assert!(!closed_guard_return_reads(
@@ -16127,7 +16127,7 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         "fn capped(n: u32) -> u32 {\n    let f = |x: u32| x;\n    if n > 3 {\n        return 11;\n    }\n    f(n)\n}",
         "capped",
         3,
-        "return 11;",
-        Some("return 10;")
+        "return 11",
+        Some("return 10")
     ));
 }
