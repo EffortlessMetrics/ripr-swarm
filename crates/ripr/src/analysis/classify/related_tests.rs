@@ -80,6 +80,13 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
     pub(in crate::analysis) unindexed_manifests: &'a BTreeSet<String>,
     /// Packages hosting indexed tests, populated on the first unresolved finding.
     pub(in crate::analysis) test_host_manifests: std::sync::OnceLock<BTreeSet<String>>,
+    /// Indexed functions grouped by name, built on the first
+    /// [`declared_dependent_package_calls_owner`] call. That admit asks
+    /// which functions share one name, once per (finding, test file, entry),
+    /// and scanning every indexed function for each question dominated
+    /// ripr's own self-check.
+    pub(in crate::analysis) functions_by_name:
+        std::sync::OnceLock<std::collections::HashMap<&'a str, Vec<&'a FunctionSummary>>>,
     /// The scan root, for reading a manifest's package and library name.
     pub(in crate::analysis) root: &'a std::path::Path,
 }
@@ -4110,6 +4117,28 @@ pub(super) fn nearest_manifest_identity(
 /// transitive dependent and a dependent that defines its own function of the
 /// owner's name (so a bare call there need not reach the owner) all answer
 /// `false`, which keeps the finding's actionable gap.
+impl<'a> DependencyEdgeContext<'a> {
+    /// The indexed functions named `name`, in index order.
+    fn functions_named(&self, name: &str) -> &[&'a FunctionSummary] {
+        // Read the universe on every call so a probe read trace still
+        // records this admit's dependence on the whole function inventory.
+        let functions = self.index.functions();
+        self.functions_by_name
+            .get_or_init(|| {
+                let mut by_name = std::collections::HashMap::<_, Vec<_>>::new();
+                for function in functions {
+                    by_name
+                        .entry(function.name.as_str())
+                        .or_default()
+                        .push(function);
+                }
+                by_name
+            })
+            .get(name)
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
 pub(in crate::analysis) fn declared_dependent_package_calls_owner(
     context: &DependencyEdgeContext<'_>,
     owner: &FunctionSummary,
@@ -4136,12 +4165,11 @@ pub(in crate::analysis) fn declared_dependent_package_calls_owner(
     let package_of = |function: &FunctionSummary| {
         nearest_manifest_identity(context.manifest_dir_prefixes, &function.file)
     };
-    let functions = context.index.functions();
+    let named = |name: &str| context.functions_named(name).iter().copied();
     // A function of the owner's name in the test's package, or in another
     // package it can call, is a bare-call target as plausible as the owner.
-    let shadowed = functions.iter().any(|function| {
-        function.name == owner.name
-            && function.id != owner.id
+    let shadowed = named(&owner.name).any(|function| {
+        function.id != owner.id
             && package_of(function).is_some_and(|manifest| {
                 manifest == test_manifest
                     || (manifest != owner_manifest
@@ -4156,9 +4184,8 @@ pub(in crate::analysis) fn declared_dependent_package_calls_owner(
     // the entry identity ambiguous (the name-only witness graph cannot say
     // which definition the test calls), and the owner-package one would be a
     // same-package chain entered from outside, so the gap stays.
-    let wrapper_in_owner_package = functions.iter().any(|function| {
-        function.name == entry_symbol && package_of(function).as_ref() == Some(&owner_manifest)
-    });
+    let wrapper_in_owner_package =
+        named(entry_symbol).any(|function| package_of(function).as_ref() == Some(&owner_manifest));
     !shadowed && !wrapper_in_owner_package
 }
 
