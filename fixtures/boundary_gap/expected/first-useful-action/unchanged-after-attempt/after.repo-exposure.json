@@ -20,7 +20,7 @@
       "worktree": "dirty"
     },
     "canonicalization": "raw_json_placeholder_v1",
-    "content_sha256": "sha256:1c20c768d21d4a1d5678548ff88f2a335d15e61ed5d714705770ef564b292fda",
+    "content_sha256": "sha256:cb55ea9911219fd99a3d89926abcbab6c0bf1c7299193dfaf6bfa5995bfb2df5",
     "kind": "repo_exposure",
     "producer": {
       "tool": "ripr",
