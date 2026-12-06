@@ -1741,6 +1741,158 @@ fn whitespace_only_line_edits_seed_no_probe() {
     );
 }
 
+/// #16960: token-preserving Rust whitespace formatting (`&mut*self.value` ->
+/// `&mut *self.value`, operator/delimiter spacing, rewrap) seeds no probes;
+/// token joins, literal whitespace, token/position macros, and real edits keep theirs.
+#[test]
+fn token_preserving_whitespace_formatting_seeds_no_probe() {
+    for (added, removed) in [
+        ("    &mut *self.value", "    &mut*self.value"),
+        ("    & *self.value", "    &*self.value"),
+        ("    let y = a + b;", "    let y = a+b;"),
+        ("    f(x, y);", "    f( x,y );"),
+    ] {
+        assert!(
+            is_whitespace_or_comment_spacing_only_change(added, removed),
+            "{added} vs {removed}"
+        );
+    }
+    for (added, removed) in [
+        ("    let x = a && b;", "    let x = a & & b;"),
+        ("    let x = 1..=5;", "    let x = 1.. =5;"),
+        (r#"    let x = "a b";"#, r#"    let x = "a  b";"#),
+        (
+            r##"    let x = r#"foo"#;"##,
+            r##"    let x = r # "foo" #;"##,
+        ),
+        (
+            "    let s = stringify!(&mut *self.value);",
+            "    let s = stringify!(&mut*self.value);",
+        ),
+        ("    &*self.value", "    &mut*self.value"),
+    ] {
+        assert!(
+            !is_whitespace_or_comment_spacing_only_change(added, removed),
+            "must fail closed: {added} vs {removed}"
+        );
+    }
+
+    let deref_source = "impl<T> Guard<T> {\n    fn deref_mut(&mut self) -> &mut T {\n        &mut *self.value\n    }\n}\n";
+    let deref_probes = block_probes(
+        deref_source,
+        &[(3, "        &mut *self.value")],
+        &[(3, 3, "        &mut*self.value")],
+    );
+    assert!(
+        deref_probes.is_empty(),
+        "formatting-only `&mut*self.value` -> `&mut *self.value` must seed no probe: {deref_probes:?}"
+    );
+
+    let reindented_deref = block_probes(
+        deref_source,
+        &[(3, "        &mut *self.value")],
+        &[(3, 3, "    &mut*self.value")],
+    );
+    assert!(
+        reindented_deref.is_empty(),
+        "reindented token-preserving formatting must seed no probe: {reindented_deref:?}"
+    );
+
+    let rewrapped_source = "fn deref_mut(&mut self) -> &mut T {\n    &mut *self.value\n}\n";
+    let rewrapped_probes = block_probes(
+        rewrapped_source,
+        &[
+            (1, "fn deref_mut(&mut self) -> &mut T {"),
+            (2, "    &mut *self.value"),
+            (3, "}"),
+        ],
+        &[(
+            1,
+            1,
+            "fn deref_mut(&mut self) -> &mut T { &mut*self.value }",
+        )],
+    );
+    assert!(
+        rewrapped_probes.is_empty(),
+        "rewrapped token-preserving formatting must seed no probe: {rewrapped_probes:?}"
+    );
+
+    let stringify_probes = block_probes(
+        "fn f() -> &'static str {\n    stringify!(&mut *self.value)\n}\n",
+        &[(2, "    stringify!(&mut *self.value)")],
+        &[(2, 2, "    stringify!(&mut*self.value)")],
+    );
+    assert!(
+        !stringify_probes.is_empty(),
+        "stringify! observes spacing and must keep its probe: {stringify_probes:?}"
+    );
+
+    let real_edit_probes = block_probes(
+        "fn f(x: u32) -> u32 {\n    x + 2\n}\n",
+        &[(2, "    x + 2")],
+        &[(2, 2, "    x+1")],
+    );
+    assert!(
+        !real_edit_probes.is_empty(),
+        "token change beside spacing change must keep its probe: {real_edit_probes:?}"
+    );
+}
+
+/// #16960 review: a continuation line inside a custom macro invocation
+/// carries no `!` itself, but the macro receives its input as a token tree
+/// whose punctuation jointness spacing can change, so a spacing-only edit
+/// there must keep its probe. Known spacing-neutral macros keep the
+/// formatting-only filter.
+#[test]
+fn custom_macro_continuation_spacing_change_keeps_its_probe() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a + +b\n    );\n}\n";
+    let probes = block_probes(source, &[(4, "        a ++b")], &[(4, 4, "        a + +b")]);
+    assert!(
+        !probes.is_empty(),
+        "custom macro continuation spacing change keeps its probe: {probes:?}"
+    );
+
+    let vec_source = "fn f() -> Vec<u32> {\n    vec![\n        1 + 2,\n    ]\n}\n";
+    let vec_probes = block_probes(
+        vec_source,
+        &[(3, "        1+2,")],
+        &[(3, 3, "        1 + 2,")],
+    );
+    assert!(
+        vec_probes.is_empty(),
+        "vec! formatting stays formatting-only: {vec_probes:?}"
+    );
+}
+
+#[test]
+fn uneven_rewrap_inside_custom_macro_keeps_its_probes() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a ++b, c);\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        a ++b, c);")],
+        &[(4, 4, "        a + +b,"), (5, 4, "        c);")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "uneven rewrap inside a custom macro keeps its probes: {probes:?}"
+    );
+}
+
+#[test]
+fn locally_defined_macro_shadowing_a_neutral_name_keeps_its_probes() {
+    let source =
+        "macro_rules! vec { () => {}; }\nfn f() {\n    vec![\n        1 + +2,\n    ];\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        1 ++2,")],
+        &[(4, 4, "        1 + +2,")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "a locally defined vec! is a custom macro and keeps its probes: {probes:?}"
+    );
+}
+
 /// #14175: a trailing line comment added, removed or reworded beside
 /// unchanged code seeds no probe; a changed token beside it, and a `//`
 /// that is string or block-comment content, keep theirs.
