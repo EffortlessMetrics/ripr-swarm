@@ -42,6 +42,7 @@ use crate::output::ci_summary::annotations::render_workflow_annotations;
 use crate::output::ci_summary::effective_comment_mode;
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::first_pr::base_fetch_refspec;
+use crate::output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT as GAP_LEDGER;
 use crate::process_owner::OwnedProcess;
 use serde::Serialize;
 use serde_json::Value;
@@ -58,6 +59,7 @@ const COMMAND: &str = "reports ci-packet";
 
 const REPORTS: &str = "target/ripr/reports";
 const COMMENTS_JSON: &str = "target/ripr/review/comments.json";
+const FIRST_RUN_GAP_LEDGER: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
 const REPO_EXPOSURE: &str = "target/ripr/reports/repo-exposure.json";
 const GATE_DECISION: &str = "target/ripr/reports/gate-decision.json";
 const BASELINE_DELTA: &str = "target/ripr/reports/baseline-debt-delta.json";
@@ -380,6 +382,21 @@ struct PacketRun {
     recorded: Option<std::cell::RefCell<Vec<String>>>,
 }
 
+fn repo_scoped_only(ledger: &Value) -> bool {
+    ledger
+        .pointer("/inputs/source_kind")
+        .and_then(Value::as_str)
+        == Some("repo_exposure")
+        && matches!(
+            ledger["status"].as_str(),
+            Some("no_records" | "advisory" | "advisory_with_warnings")
+        )
+        && !crate::output::gate::discloses_non_consumable_record(ledger)
+        && ledger["records"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["scope"] == "repo_scoped"))
+}
+
 type StageResult = Result<(), String>;
 
 /// The log-group name of the gate evaluation stage.
@@ -642,6 +659,7 @@ impl PacketRun {
             |run| run.agent_loop(top_seam.as_deref().unwrap_or_default()),
         );
 
+        let mut first_run_ledger = None;
         self.stage(
             "Render RIPR gap decision ledger",
             When::Always,
@@ -649,6 +667,11 @@ impl PacketRun {
             self.exists(REPO_EXPOSURE),
             |run| {
                 run.mkdir(REPORTS)?;
+                // The standard repo-exposure ledger is also used outside the first-run panel.
+                // Keep a current check-output ledger for the two human consumers when the
+                // replacement has no PR-local records. Do not change the standard ledger.
+                first_run_ledger = Some(GAP_LEDGER);
+                let preview = run.previous_python_ledger();
                 run.ripr(&args(&[
                     "reports",
                     "gap-ledger",
@@ -657,10 +680,20 @@ impl PacketRun {
                     "--repo-exposure",
                     REPO_EXPOSURE,
                     "--out",
-                    "target/ripr/reports/gap-decision-ledger.json",
+                    GAP_LEDGER,
                     "--out-md",
                     "target/ripr/reports/gap-decision-ledger.md",
-                ]))
+                ]))?;
+                if let Some((_, bytes)) = preview
+                    && run
+                        .read_ledger(GAP_LEDGER)
+                        .is_some_and(|doc| repo_scoped_only(&doc))
+                {
+                    crate::output::file_write::write(&run.path(FIRST_RUN_GAP_LEDGER), &bytes)
+                        .map_err(|error| format!("write first-run gap ledger: {error}"))?;
+                    first_run_ledger = Some(FIRST_RUN_GAP_LEDGER);
+                }
+                Ok(())
             },
         );
 
@@ -1125,12 +1158,21 @@ impl PacketRun {
             },
         );
 
+        // A single-step retry can start after the repo-exposure replacement.
+        let first_run_ledger = first_run_ledger.unwrap_or_else(|| {
+            if self.exists(FIRST_RUN_GAP_LEDGER) {
+                self.previous_python_ledger()
+                    .map_or(GAP_LEDGER, |(path, _)| path)
+            } else {
+                GAP_LEDGER
+            }
+        });
         self.stage(
             "Render RIPR first useful action",
             When::Always,
             Role::Advisory,
             true,
-            Self::first_useful_action,
+            |run| run.first_useful_action(first_run_ledger),
         );
 
         self.stage(
@@ -1152,11 +1194,6 @@ impl PacketRun {
             true,
             |run| {
                 run.mkdir(REPORTS)?;
-                let base = if run.settings.base_ref.is_empty() {
-                    run.settings.default_branch.clone()
-                } else {
-                    run.settings.base_ref.clone()
-                };
                 // Fail closed before composing (#7368): when neither
                 // base_ref nor default_branch is present in the event
                 // payload, `origin/{base}` would be the literal `origin/`,
@@ -1164,7 +1201,7 @@ impl PacketRun {
                 // refspec (`+refs/heads/:refs/remotes/origin/`) that git
                 // rejects outright. Skip with an explicit note instead of
                 // writing a start-here whose next action cannot succeed.
-                if base.is_empty() {
+                let Some(base) = run.first_run_base() else {
                     // A reused target/ripr/reports can still hold a
                     // start-here packet from an earlier run whose base was
                     // derivable; leaving it in place would let the index and
@@ -1177,17 +1214,17 @@ impl PacketRun {
                         "RIPR step \"Render RIPR first-pr start-here\" skipped: no base derivable from the event payload (base_ref and default_branch are both empty); re-run with an event JSON that names the repository's default branch."
                     );
                     return Ok(());
-                }
+                };
                 run.ripr(&args(&[
                     "first-pr",
                     "--root",
                     ".",
                     "--base",
-                    &format!("origin/{base}"),
+                    &base,
                     "--head",
                     "HEAD",
                     "--gap-ledger",
-                    "target/ripr/reports/gap-decision-ledger.json",
+                    first_run_ledger,
                     "--first-action",
                     "target/ripr/reports/first-useful-action.json",
                     "--review-comments",
@@ -1667,7 +1704,43 @@ impl PacketRun {
         Ok(())
     }
 
-    fn first_useful_action(&mut self) -> StageResult {
+    fn read_ledger(&self, path: &str) -> Option<Value> {
+        serde_json::from_reader(fs::File::open(self.path(path)).ok()?).ok()
+    }
+
+    fn previous_python_ledger(&self) -> Option<(&'static str, Vec<u8>)> {
+        let mut path = GAP_LEDGER;
+        let mut bytes = fs::read(self.path(path)).ok()?;
+        let mut ledger: Value = serde_json::from_slice(&bytes).ok()?;
+        if repo_scoped_only(&ledger) {
+            // A repeated full packet starts with the repo-exposure replacement.
+            // Reuse only the ledger the last action actually consumed, and
+            // subject it to the same live checks as the initial input.
+            let prior = self.read_ledger("target/ripr/reports/first-useful-action.json")?;
+            if prior.pointer("/inputs/gap_ledger")?.as_str()? != FIRST_RUN_GAP_LEDGER {
+                return None;
+            }
+            path = FIRST_RUN_GAP_LEDGER;
+            bytes = fs::read(self.path(path)).ok()?;
+            ledger = serde_json::from_slice(&bytes).ok()?;
+        }
+        let base = self.first_run_base();
+        crate::output::first_useful_action::current_python_gap(
+            &ledger,
+            &self.root,
+            base.as_deref().map(|base| (base, "HEAD")),
+        )?;
+        Some((path, bytes))
+    }
+
+    fn first_run_base(&self) -> Option<String> {
+        [&self.settings.base_ref, &self.settings.default_branch]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .map(|name| format!("origin/{name}"))
+    }
+
+    fn first_useful_action(&mut self, gap_ledger: &str) -> StageResult {
         self.mkdir(REPORTS)?;
         let mut argv = args(&[
             "first-action",
@@ -1683,6 +1756,7 @@ impl PacketRun {
             &[
                 ("--pr-guidance", COMMENTS_JSON),
                 ("--assistant-proof", ASSISTANT_PROOF),
+                ("--gap-ledger", gap_ledger),
                 ("--ledger", PR_LEDGER),
                 ("--baseline-delta", BASELINE_DELTA),
                 ("--receipt", WORKFLOW_AGENT_RECEIPT_ARTIFACT),
@@ -1694,6 +1768,11 @@ impl PacketRun {
                 ),
             ],
         );
+        if self.exists(gap_ledger)
+            && let Some(base) = self.first_run_base()
+        {
+            argv.extend(["--gap-base".to_string(), base]);
+        }
         if has_input {
             self.ripr(&argv)
         } else {
@@ -2073,6 +2152,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
 /// every optional flag.
 #[cfg(test)]
 pub(super) const EVERY_OPTIONAL_INPUT: &[&str] = &[
+    GAP_LEDGER,
     PILOT_BEFORE_SNAPSHOT_ARTIFACT,
     "target/ripr/pilot/agent-seam-packets.json",
     WORKFLOW_AGENT_BRIEF_ARTIFACT,

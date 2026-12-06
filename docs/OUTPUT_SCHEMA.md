@@ -16393,6 +16393,11 @@ Field contract:
   packets include `inputs.gap_ledger_sha256`, a SHA-256 of the exact ledger
   bytes selection consumed. `--check` refuses a missing digest or a replaced
   ledger; this binds the packet to its input, not the input to current source.
+  For an actionable Python ledger repair, the packet also records
+  `inputs.gap_ledger_sha256`. Direct `first-pr --check-output` additionally
+  records `inputs.check_output_text_sha256` over the decoded check text used
+  for ledger projection. CI summary and `first-pr --check` validate the saved
+  selection against its source before offering it as current.
   A currently revalidated unsupported-language preflight no-action never
   consumed a ledger and does not need that digest.
 - When a Rust first-pr run lacks later inputs of the repo-exposure report,

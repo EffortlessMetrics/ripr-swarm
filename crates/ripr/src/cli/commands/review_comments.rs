@@ -660,9 +660,33 @@ fn review_comments_with_admission(
         )?;
         receipt.phase("configuration", "static_rendering");
         receipt.write_atomic(&receipt_path)?;
-        let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(gap_ledger);
+        // CLI input paths resolve from the invocation directory. Persist a
+        // checkout-relative locator only after binding both paths there.
+        let bind = std::path::absolute(&input.root)
+            .and_then(|root| std::path::absolute(gap_ledger).map(|ledger| (root, ledger)));
+        let (workspace, ledger) = bind.map_err(|error| {
+            record_review_comments_error(
+                &mut receipt,
+                &receipt_path,
+                "static_rendering",
+                error.to_string(),
+            )
+        })?;
+        let render_root = if input.root == Path::new(".") {
+            input.root.as_path()
+        } else {
+            &workspace
+        };
+        // Keep an existing locator spelling when replay from the checkout
+        // already names the producer input (including absolute locators).
+        let ledger_path = if workspace.join(gap_ledger) == ledger {
+            gap_ledger.as_path()
+        } else {
+            ledger.as_path()
+        };
+        let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(ledger_path);
         let rendered_json = output::review_comments::render_gap_record_review_comments_json(
-            &input.root,
+            render_root,
             &options.base,
             &options.head,
             &input.mode,
@@ -673,7 +697,7 @@ fn review_comments_with_admission(
             record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
         })?;
         let rendered_md = output::review_comments::render_gap_record_review_comments_markdown(
-            &input.root,
+            render_root,
             &options.base,
             &options.head,
             &input.mode,
