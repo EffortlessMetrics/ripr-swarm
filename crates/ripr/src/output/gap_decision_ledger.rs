@@ -6,7 +6,7 @@ pub(crate) const PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND: &str =
 
 use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
 use crate::agent::loop_commands::shell_arg_for;
-use crate::domain::{CommandRole, CommandSpec};
+use crate::domain::{CommandRole, CommandSpec, EvidenceState};
 use crate::output::gap_source_subject::{self, GapSourceSubject};
 use crate::output::receipt_write::receipt_write_command;
 use serde::{Deserialize, Serialize};
@@ -2507,7 +2507,7 @@ fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRec
     if record.language != "perl"
         || record.language_status != "preview"
         || record.authority_boundary != "preview_advisory_only"
-        || record.gap_state != "actionable"
+        || record.gap_state != EvidenceState::Actionable.as_str()
         || record.policy_state != "not_policy_targeted"
         || record.static_limit_kind.as_deref() != Some("perl_preview")
         || record.receipt_command.is_some()
