@@ -358,6 +358,14 @@ fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
             "    return round(days / 30.4)",
             "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
         ),
+        // An assignment that raises at `x == 1` before the changed return,
+        // the first input where `x * 2` and `x * 3` differ (#17251 review).
+        (
+            "def scale(x):\n    unused = 1 / (x - 1)\n    return x * 2\n",
+            3,
+            "    return x * 3",
+            "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0) == 0\n",
+        ),
     ] {
         let finding = classify_edit(source, line, new_line, test_source)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
@@ -369,6 +377,80 @@ fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
                 .any(|fact| fact.value.contains("evaluate differently")
                     && !fact.value.contains("such as")),
             "{source}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_return_after_only_constant_bindings_names_an_input() -> Result<(), String> {
+    // Control for the raising-assignment case above: a docstring and a
+    // constant bound to a name cannot leave first, so an input is named.
+    for source in [
+        "def scale(x):\n    return x * 2\n",
+        "def scale(x):\n    \"\"\"Doc.\"\"\"\n    unused = 1\n    return x * 2\n",
+    ] {
+        let line = source.lines().count();
+        let finding = classify_edit(
+            source,
+            line,
+            "    return x * 3",
+            "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0) == 0\n",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+        assert!(
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value.contains("such as")),
+            "{source}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_calls_the_scans_cannot_read_keep_the_exposed_verdict() -> Result<(), String> {
+    // Each reaches `months` with `137` where no row reads it (#17251
+    // review), so the gate keeps the other rules' verdict and names no
+    // missing input.
+    for (source, test_source) in [
+        // A default the owner module evaluates at import.
+        (
+            "def months(days):\n    return round(days / 30.5)\n\n\ndef captured(value=months(137)):\n    return value\n",
+            "from src.lib import months, captured\n\n\ndef test_months():\n    assert months(31) == 1\n    assert captured.__defaults__[0] == 5\n",
+        ),
+        // A quoted f-string replacement field in the owner module.
+        (
+            "def months(days):\n    return round(days / 30.5)\n\n\nBIG = f'\"{months(137)}\"'\n",
+            "from src.lib import months, BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == '\"5\"'\n",
+        ),
+        (
+            "def months(days):\n    return round(days / 30.5)\n\n\nBIG = f\"'{months(137)}'\"\n",
+            "from src.lib import months, BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == \"'5'\"\n",
+        ),
+        // The owner module bound to another name in the test body.
+        (
+            MONTHS,
+            "import src.lib\n\n\ndef test_months():\n    assert src.lib.months(31) == 1\n    m = src.lib\n    assert m.months(137) == 5\n",
+        ),
+    ] {
+        let finding = classify_edit(source, 2, "    return round(days / 30.4)", test_source)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{source}\n{test_source}"
+        );
+        assert!(
+            !finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value.contains("evaluate differently")),
+            "{source}\n{test_source}: {:?}",
             finding.activation.missing_discriminators
         );
     }

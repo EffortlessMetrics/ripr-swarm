@@ -16,9 +16,11 @@ The test file imports the owner a second time as `m` and binds `EXPECTED = m(137
 
 The finding stays `exposed`: the suite reaches `months` with `137` through an import alias,
 where `/30.5` gives `4` and `/30.4` gives `5`, so it fails on the old code.
-The #16973 gate fails closed on imports: it demotes only when a related test
-file imports nothing but the owner's module under its own names, the standard
-library and pytest (#17164 review).
+The import alone does not keep it: the #16973 gate accepts the owner under a
+spelling the row reader resolves, such as `from src.lib import months as m`.
+It keeps the verdict because the file calls the owner at module scope
+(`EXPECTED = m(137)`), outside any test function, where no row reads the
+input (#17164 review).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

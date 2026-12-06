@@ -130,9 +130,10 @@ pub(super) fn python_constant_arithmetic_evidence(
 }
 
 /// Whether `line` starts a statement of the owner's own body that every
-/// call reaches: each statement before it is an assignment, `pass` or a
-/// bare constant (a docstring), so no earlier branch, loop, `return` or
-/// `raise` can leave first, and the line is not nested in a block.
+/// call reaches: each statement before it is `pass`, a bare constant (a
+/// docstring) or a constant bound to plain names, so no earlier branch,
+/// loop, `return`, `raise` or raising expression (`1 / (x - 1)`, a call, an
+/// attribute store) can leave first, and the line is not nested in a block.
 fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
         return false;
@@ -163,9 +164,17 @@ fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
             if line_of(statement) == Some(line) {
                 return true;
             }
+            let constant = |value: &Expr| matches!(value, Expr::Constant(_));
+            let plain_name = |target: &Expr| matches!(target, Expr::Name(_));
             let straight = match statement {
-                Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) | Stmt::Pass(_) => true,
-                Stmt::Expr(expr) => matches!(*expr.value, Expr::Constant(_)),
+                Stmt::Assign(assign) => {
+                    constant(&assign.value) && assign.targets.iter().all(plain_name)
+                }
+                Stmt::AnnAssign(assign) => {
+                    plain_name(&assign.target) && assign.value.as_deref().is_none_or(constant)
+                }
+                Stmt::Pass(_) => true,
+                Stmt::Expr(expr) => constant(&expr.value),
                 _ => false,
             };
             if !straight {
@@ -312,18 +321,19 @@ pub(super) fn owner_paths_enumerated(
                     || (import.alias == import.imported && (trusted_module || owner_module))
             })
     };
+    // A method owner's rows read `obj.<owner>(...)` on any receiver; a
+    // function's rows read only the spellings `owner_module_callees` gives.
+    let method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
-        let aliases: Vec<&str> = callees
-            .iter()
-            .map(String::as_str)
-            .filter(|callee| !callee.contains('.') && *callee != owner.name)
-            .collect();
         imports_closed(test, &callees)
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
-            && body_calls_enumerated(&test.body_text, &owner.name, &aliases)
+            && body_calls_enumerated(&test.body_text, &owner.name, &callees, method)
     };
     let related_plain = related_candidates.iter().all(|candidate| {
         matches!(
@@ -353,44 +363,62 @@ pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<S
     names_outside(source, module, |name| name.starts_with("test"))
 }
 
-/// Every name a file spells outside the functions `skipped_def` selects
-/// (top level or one class deep) and its import statements, sorted and
-/// unique; an f-string's replacement fields count as code. None when the
-/// file or an f-string does not lex.
+/// Every name a file spells outside the bodies of the functions
+/// `skipped_def` selects (top level or one class deep) and its import
+/// statements, sorted and unique; an f-string's replacement fields count as
+/// code. A selected function's decorators, defaults and annotations run at
+/// import, so they are read; only its `def` name and body are skipped. None
+/// when the file or an f-string does not lex, or an f-string quotes text
+/// around a replacement field the token scan cannot read.
 fn names_outside(
     source: &str,
     module: &[Stmt],
     skipped_def: impl Fn(&str) -> bool,
 ) -> Option<Vec<String>> {
     let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut defs: Vec<std::ops::Range<usize>> = Vec::new();
     let span =
         |range: ast::text_size::TextRange| usize::from(range.start())..usize::from(range.end());
-    let function = |statement: &Stmt| match statement {
-        Stmt::FunctionDef(function) => {
-            skipped_def(function.name.as_str()).then(|| span(function.range))
+    let mut function = |statement: &Stmt| {
+        let (name, range, body) = match statement {
+            Stmt::FunctionDef(function) => (&function.name, function.range, &function.body),
+            Stmt::AsyncFunctionDef(function) => (&function.name, function.range, &function.body),
+            _ => return,
+        };
+        if !skipped_def(name.as_str()) {
+            return;
         }
-        Stmt::AsyncFunctionDef(function) => {
-            skipped_def(function.name.as_str()).then(|| span(function.range))
-        }
-        _ => None,
+        let whole = span(range);
+        let body_start = body.first().map_or(whole.end, |first| {
+            usize::from(ast::Ranged::range(first).start())
+        });
+        skipped.push(body_start..whole.end);
+        defs.push(whole);
     };
     for statement in module {
         match statement {
-            Stmt::Import(_) | Stmt::ImportFrom(_) => {
-                skipped.push(span(ast::Ranged::range(statement)))
-            }
-            Stmt::ClassDef(class) => skipped.extend(class.body.iter().filter_map(function)),
-            _ => skipped.extend(function(statement)),
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {}
+            Stmt::ClassDef(class) => class.body.iter().for_each(&mut function),
+            _ => function(statement),
+        }
+    }
+    for statement in module {
+        if matches!(statement, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            skipped.push(span(ast::Ranged::range(statement)));
         }
     }
     let mut names = std::collections::BTreeSet::new();
+    let mut after_def = false;
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         let at = usize::from(range.start());
+        let follows_def = std::mem::replace(&mut after_def, matches!(tok, Tok::Def));
         if skipped.iter().any(|span| span.contains(&at)) {
             continue;
         }
         match tok {
+            // A selected function's own name binds it; it calls nothing.
+            Tok::Name { .. } if follows_def && defs.iter().any(|def| def.contains(&at)) => {}
             Tok::Name { name } => {
                 names.insert(name);
             }
@@ -405,8 +433,13 @@ fn names_outside(
 }
 
 /// The names an f-string's text spells, read by lexing the whole text as
-/// code; None when it does not lex.
+/// code; None when it does not lex, or when it holds a quote: in
+/// `f'"{months(137)}"'` the quotes would lex the field as one string and
+/// hide the call.
 fn fstring_names(text: &str) -> Option<Vec<String>> {
+    if text.contains(['"', '\'']) {
+        return None;
+    }
     let code: String = text
         .chars()
         .map(|ch| {
@@ -429,8 +462,15 @@ fn fstring_names(text: &str) -> Option<Vec<String>> {
 /// Whether a test's text names the owner, under its own name or a bare
 /// import alias, only in direct calls and calls nothing else that could
 /// reach it; false when the text does not lex or holds an f-string with a
-/// replacement field, whose code the token scan cannot read.
-fn body_calls_enumerated(body: &str, owner: &str, aliases: &[&str]) -> bool {
+/// replacement field, whose code the token scan cannot read. For a function
+/// owner an attribute call counts only under a spelling the row reader
+/// enumerates (`callees`): `m = src.lib; m.months(137)` is read by no row.
+fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bool) -> bool {
+    let aliases: Vec<&str> = callees
+        .iter()
+        .map(String::as_str)
+        .filter(|callee| !callee.contains('.') && *callee != owner)
+        .collect();
     let mut tokens = Vec::new();
     for result in lex(body, Mode::Module) {
         let Ok((tok, _)) = result else {
@@ -471,6 +511,23 @@ fn body_calls_enumerated(body: &str, owner: &str, aliases: &[&str]) -> bool {
             // path no row reads.
             if !called {
                 return false;
+            }
+            if attribute && !method {
+                // The whole dotted receiver chain, `src.lib.months`.
+                let mut parts = vec![spelled.as_str()];
+                let mut at = i;
+                while is(at.checked_sub(1), &Tok::Dot) {
+                    let Some(part) = name(at.checked_sub(2)) else {
+                        return false;
+                    };
+                    parts.push(part);
+                    at -= 2;
+                }
+                parts.reverse();
+                let dotted = parts.join(".");
+                if !callees.iter().any(|callee| callee == &dotted) {
+                    return false;
+                }
             }
             continue;
         }
