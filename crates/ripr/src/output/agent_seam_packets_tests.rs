@@ -5184,6 +5184,68 @@ fn field_write_assertion_guidance_example_follows_receiver_mode() {
     );
 }
 
+/// #16331: an assertion shape that quotes code in its own backticks keeps one
+/// code span in the copyable packet's repair lines. The old single-backtick
+/// wrapper closed at the first inner backtick and left the rest as stray
+/// inline code in every Markdown renderer.
+#[test]
+fn gap_packet_repair_lines_fence_assertion_text_that_has_backticks() -> Result<(), String> {
+    // Rust takes the new-test insertion route and other languages keep the
+    // strengthen route; both render the assertion through `code_span`.
+    for language in ["rust", "python"] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "expected typed repair route".to_string())?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.assertion_shape = Some("Assert the owner result at `years == 5` first".to_string());
+        route.changed_behavior = Some("label(`a`)".to_string());
+
+        let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let packet_value = serde_json::from_str::<serde_json::Value>(&packet_json)
+            .map_err(|error| format!("packet JSON should parse: {error}"))?;
+        let packet = packet_value["packets"]
+            .as_array()
+            .and_then(|packets| packets.first())
+            .ok_or_else(|| format!("missing packet: {packet_json}"))?;
+        let lines = packet["llm_guidance"]["copyable_packet"]["repair"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                packet["llm_guidance"]["copyable_packet"]["context"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("``Assert the owner result at `years == 5` first``")),
+            "{language}: no fenced assertion line in {lines:#?}"
+        );
+        // A single-backtick opener would close at the first inner backtick.
+        for line in &lines {
+            assert!(
+                !line.contains(" `Assert the owner") && !line.contains(" `label("),
+                "{language}: unfenced backtick text in {line:?}"
+            );
+        }
+        let markdown = packet["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        assert!(
+            !markdown.contains(" `Assert the owner") && !markdown.contains(" `label("),
+            "{language}: unfenced backtick text in {markdown}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn structured_strengthen_route_keeps_its_kind_but_obeys_rust_insertion() -> Result<(), String> {
     for (language, file, expected_task) in [
