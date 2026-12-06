@@ -209,7 +209,7 @@ impl TestStubRefusal {
                 "the owner's impl has type or const generics (its own parameters or its self type's arguments) the stub cannot choose; lifetime-only generics are supported"
             }
             Self::ParameterUnsupported => {
-                "a parameter or the return type uses `impl Trait`, an unnamed pattern, or a module-relative path the test cannot reach"
+                "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -537,7 +537,16 @@ fn rust_test_stub_for_target(
             let separator = if source.ends_with('\n') { "\n" } else { "\n\n" };
             format!("{separator}#[cfg(test)]\nmod ripr_tests {{\n{test_fn}}}\n")
         }
-        TestStubPlacement::NewIntegrationFile { .. } => test_fn,
+        // #16061: a 2015-edition integration test names the library only
+        // after `extern crate`; the new file is its crate root.
+        TestStubPlacement::NewIntegrationFile { file } => match integration_crate {
+            Some(krate)
+                if package_root.is_some_and(|root| placed_file_is_edition_2015(root, file)) =>
+            {
+                format!("extern crate {krate};\n\n{test_fn}")
+            }
+            _ => test_fn,
+        },
         TestStubPlacement::ExistingIntegrationFile { .. } => format!("\n{test_fn}"),
     };
     Ok(RustTestStub {
@@ -550,6 +559,61 @@ fn rust_test_stub_for_target(
         receiver_setup: body.receiver_setup,
         input_setup: body.input_setup,
     })
+}
+
+/// Whether the package that owns the new integration file `file` (relative
+/// to `root`) is positively on edition 2015. The owner is the nearest
+/// `Cargo.toml` with a `[package]` table at or above the file's directory,
+/// not stopping above `root`, so a workspace member decides for itself. Its
+/// edition is the written one, the `[workspace.package]` edition it inherits
+/// (`edition.workspace = true`, from the nearest manifest above with a
+/// `[workspace]` table), or Cargo's default 2015 when none is written. An
+/// unreadable or unresolved edition is not 2015.
+fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
+    let read = |dir: &Path| {
+        std::fs::read_to_string(dir.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+    };
+    let start = root.join(file);
+    let mut dirs = start
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root));
+    let Some((package_dir, package)) = dirs.find_map(|dir| {
+        let manifest = read(dir)?;
+        manifest.get("package")?.as_table()?;
+        Some((dir.to_path_buf(), manifest))
+    }) else {
+        return false;
+    };
+    let Some(package_table) = package.get("package").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let edition = match package_table.get("edition") {
+        None => return true,
+        Some(toml::Value::String(edition)) => Some(edition.clone()),
+        Some(toml::Value::Table(inherit))
+            if inherit.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            package_dir
+                .ancestors()
+                .find_map(|dir| {
+                    let manifest = read(dir)?;
+                    manifest.get("workspace")?.as_table().cloned()
+                })
+                .and_then(|workspace| {
+                    workspace
+                        .get("package")?
+                        .as_table()?
+                        .get("edition")?
+                        .as_str()
+                        .map(ToString::to_string)
+                })
+        }
+        Some(_) => None,
+    };
+    edition.as_deref() == Some("2015")
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function
@@ -645,10 +709,11 @@ fn check_signature(signature: &OwnerSignature) -> Result<(), TestStubRefusal> {
     if signature.has_type_generics {
         return Err(TestStubRefusal::OwnerGeneric);
     }
-    if signature
-        .params
-        .iter()
-        .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
+    if signature.has_unnameable_parameter_projection
+        || signature
+            .params
+            .iter()
+            .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
     {
         return Err(TestStubRefusal::ParameterUnsupported);
     }
@@ -1081,7 +1146,7 @@ fn stub_body(
         lines.insert(0, "extern crate std;".to_string());
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            discriminator_hint(seam, &[subject.to_string()])
+            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1281,6 +1346,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
+            let hint = before_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1350,6 +1416,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
+        let hint = before_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -1787,10 +1854,9 @@ fn impl_stand_in(ty: &str) -> Option<String> {
     let ty = ty.trim();
     let (head, rest) = if let Some(rest) = ty.strip_prefix("impl Into<") {
         ("", rest)
-    } else if let Some(rest) = ty.strip_prefix("impl AsRef<") {
-        ("&", rest)
     } else {
-        return None;
+        let rest = ty.strip_prefix("impl AsRef<")?;
+        ("&", rest)
     };
     let inner = rest.strip_suffix('>')?.trim();
     let plain = !inner.is_empty()
@@ -2193,6 +2259,17 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// A predicate change alters which branch the written inputs reach, so the
+/// value the developer writes is the one the code returned before the change.
+/// The label says so instead of letting it read as the changed code's result.
+fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+    if seam.kind() == SeamKind::PredicateBoundary {
+        format!("{hint} before the predicate change")
+    } else {
+        hint
     }
 }
 

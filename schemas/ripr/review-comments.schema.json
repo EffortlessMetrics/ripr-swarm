@@ -563,7 +563,10 @@
             "enable_language",
             "increase_configured_limit",
             "retry",
-            "inspect_failure"
+            "inspect_failure",
+            "declare_handwritten_files",
+            "declare_preview_excluded_patterns",
+            "rename_generated_marked_source"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }

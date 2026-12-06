@@ -2192,6 +2192,50 @@ pub(crate) fn discloses_incomplete_analysis_outcome(value: &Value) -> bool {
         || discloses_bounded_analysis_document(value)
 }
 
+/// Languages whose changed source the producer excluded from the analysis
+/// denominator, as disclosed in `analysis_scope.excluded_languages[]` (#6589).
+/// The review-guidance producer copies these rows from the same unsupported
+/// outcome `check` reports; the gate decision and baseline delta carry the
+/// scope verbatim. A consumer that certifies a clean denominator (RIPR Zero,
+/// #6591) must treat any row as an incomplete changed scope, never as zero
+/// debt. Rows without a usable `language` are reported by
+/// [`discloses_malformed_excluded_languages`] instead.
+pub(crate) fn disclosed_excluded_languages(value: &Value) -> Vec<String> {
+    value
+        .pointer("/analysis_scope/excluded_languages")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("language").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|language| !language.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a present `analysis_scope.excluded_languages` member has a shape
+/// [`disclosed_excluded_languages`] cannot read: not an array, or an entry
+/// that is not an object naming a non-blank `language`. A corrupt exclusion
+/// list must never read as "nothing excluded".
+pub(crate) fn discloses_malformed_excluded_languages(value: &Value) -> bool {
+    let Some(member) = value.pointer("/analysis_scope/excluded_languages") else {
+        return false;
+    };
+    if member.is_null() {
+        return false;
+    }
+    let Some(rows) = member.as_array() else {
+        return true;
+    };
+    rows.iter().any(|row| {
+        row.get("language")
+            .and_then(Value::as_str)
+            .is_none_or(|language| language.trim().is_empty())
+    })
+}
+
 /// Whether the check document discloses `analysis_outcome.document_complete:
 /// false` (#9010): the rendered findings are a budget-bounded subset.
 pub(crate) fn discloses_bounded_analysis_document(value: &Value) -> bool {

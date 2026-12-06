@@ -3220,8 +3220,7 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
         evaluated = evaluated
             .checked_add(second)
             .ok_or("review evidence evaluation count overflow")?;
-        cancellation::checkpoint()?;
-        return Ok((evaluated, 0, pass.limitations()?));
+        return finish_evidence_pass(&pass, evaluated);
     };
     consumer.begin_second_stage();
     let progress = StageProgress {
@@ -3262,6 +3261,22 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
                 consumer.second_stage_stopped(pending);
             }
         }
+    }
+    finish_evidence_pass(&pass, evaluated)
+}
+
+/// The terminal filesystem recapture (#4292) and caller checkpoint shared by
+/// every second-stage exit, including a budget stop (#12940): evidence
+/// observed before the stop is still checked against a changing workspace.
+fn finish_evidence_pass(
+    pass: &test_grip_evidence::EvidencePass<'_>,
+    evaluated: usize,
+) -> Result<(usize, usize, Vec<AnalysisLimitation>), String> {
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
     }
     cancellation::checkpoint()?;
     Ok((evaluated, 0, pass.limitations()?))
@@ -3348,6 +3363,12 @@ fn classify_evidence_windows(
     progress: &StageProgress,
 ) -> Result<usize, String> {
     let mut evaluated = 0usize;
+    struct PendingWindow {
+        ordinals: Vec<usize>,
+        seams: Vec<RepoSeam>,
+        evidence: Vec<test_grip_evidence::TestGripEvidence>,
+    }
+    let mut pending = Vec::new();
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3356,31 +3377,51 @@ fn classify_evidence_windows(
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         cancellation::checkpoint()?;
-        let classified = seam_classification::classify_seams_owned(window_seams, evidence);
-        if classified.len() != window.len() {
+        pending.push(PendingWindow {
+            ordinals: window.to_vec(),
+            seams: window_seams,
+            evidence,
+        });
+        pass.clear_window_memos();
+        // Its own phase: `review_evidence_window` lines report evaluated and
+        // retained counts, and readers of that phase parse every line for them.
+        trace_latency_phase(
+            "review_evidence_build",
+            &format!("built_window_{}_pending_{}", window.len(), pending.len()),
+            Duration::ZERO,
+        );
+    }
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
+    }
+    for batch in pending {
+        let classified = seam_classification::classify_seams_owned(batch.seams, batch.evidence);
+        if classified.len() != batch.ordinals.len() {
             return Err(
                 "review evidence window is incomplete; no complete guidance is available".into(),
             );
         }
-        for (ordinal, entry) in window.iter().copied().zip(classified) {
+        for (ordinal, entry) in batch.ordinals.iter().copied().zip(classified) {
             if entry.seam.id() != seams[ordinal].id() {
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
         }
         evaluated = evaluated
-            .checked_add(window.len())
+            .checked_add(batch.ordinals.len())
             .ok_or("review evidence evaluation count overflow")?;
         progress
             .pending
-            .set(progress.pending.get().saturating_sub(window.len()));
+            .set(progress.pending.get().saturating_sub(batch.ordinals.len()));
         progress.evaluated.set(evaluated);
-        pass.clear_window_memos();
         trace_latency_phase(
             "review_evidence_window",
             &format!(
                 "evaluated_{evaluated}_window_{}_retained_{}",
-                window.len(),
+                batch.ordinals.len(),
                 consumer.retained_payloads()
             ),
             Duration::ZERO,
@@ -3860,6 +3901,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
         evaluation_probe::record(first.len());
         evidence = pass.evidence_for(&first);
         cancellation::checkpoint()?;
+        if !pass.finalize_filesystem_currentness() {
+            test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+        }
         let classified_first =
             classify_seams_retaining(&first, &evidence, super::witness::repo_adapter_input(true));
         if (stages.sufficient)(&classified_first) {
@@ -3892,6 +3936,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
     // joins the rest without changing any seam's classification or the
     // original seam order.
     evidence.extend(pass.evidence_for(&rest));
+    if !pass.finalize_filesystem_currentness() {
+        test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+    }
     trace_latency_phase(
         "evidence_for_seams",
         "review_scope_ok",
