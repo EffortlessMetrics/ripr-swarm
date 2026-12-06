@@ -435,8 +435,15 @@ impl UnseenReachNames {
             .contains(name)
     }
 
-    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
-        (is_trait_impl_method(owner)
+    /// The trait-impl language-dispatch clause of [`Self::may_reach_unseen`],
+    /// answered from the same workspace scan. Callers that ask this question
+    /// per owner must not fall back to the per-owner file scan when the
+    /// shared tables exist.
+    pub(in crate::analysis) fn runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        is_trait_impl_method(owner)
             && !implements_trait_in(
                 owner,
                 &self.workspace_traits,
@@ -452,7 +459,11 @@ impl UnseenReachNames {
                         .get(&owner.file)
                         .is_some_and(|imported| imported.contains(name))
                 },
-            ))
+            )
+    }
+
+    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
+        self.runs_through_language_dispatch(owner)
             || self.external_docs
             || named_outside_own_body(
                 owner,

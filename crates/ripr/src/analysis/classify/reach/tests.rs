@@ -738,11 +738,21 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         );
         assert!(!names.may_reach_unseen(owner), "{}", owner.id.0);
     }
+    for owner in [&nested, &parent, &local_bare, &imported_std, &lookalike] {
+        assert_eq!(
+            names.runs_through_language_dispatch(owner),
+            owner_runs_through_language_dispatch(owner, &index),
+            "{}",
+            owner.id.0
+        );
+    }
     // The operator `+` runs `add` without spelling it.
     assert!(owner_may_be_reached_unseen(&imported_std, &index));
     assert!(names.may_reach_unseen(&imported_std));
+    assert!(names.runs_through_language_dispatch(&imported_std));
     assert!(owner_may_be_reached_unseen(&lookalike, &index));
     assert!(names.may_reach_unseen(&lookalike));
+    assert!(names.runs_through_language_dispatch(&lookalike));
 }
 
 /// #10061: a trait declared in a sibling workspace crate is the workspace's
