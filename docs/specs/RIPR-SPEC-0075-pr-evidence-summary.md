@@ -204,7 +204,7 @@ none. The Markdown panel keeps the two apart under `## Limitations` and
 | `limitations` | array or `"not_available"` | repo-exposure `limitations[]` | Empty array when repo-exposure was read and named no limitation. `"not_available"` when the artifact is missing, unreadable, or carries a non-array `limitations` value (honest-absent rule): nothing was read, so no limitation was established either way. |
 | `missing_receipts` | u64 or `"not_available"` | gap-ledger `summary.repairable_total - receipt_improved_total` | Proxy; exact field preferred when present. |
 | `receipt_status` | object | gap-decision-ledger summary | Six-count receipt status breakdown. See below. |
-| `receipt_status.receipts_present` | u64 or `"not_available"` | `receipt_improved_total + receipt_unchanged_after_attempt_total` | Records carrying any receipt evidence. |
+| `receipt_status.receipts_present` | u64 or `"not_available"` | `receipt_improved_total + receipt_unchanged_after_attempt_total` | Counts improved and unchanged receipt movements. Both counters must be unsigned integers. Missing or malformed counters yield `"not_available"`. |
 | `receipt_status.missing_receipts` | u64 or `"not_available"` | mirrors top-level `missing_receipts` | Convenience mirror. |
 | `receipt_status.orphan_receipts` | `"not_available"` | not yet derivable | Unlock: add receipts/ dir sweep to ledger. |
 | `receipt_status.stale_receipts` | `"not_available"` | not yet derivable | Unlock: wire the real staleness signal (`swarm_ingest.staleness_status`) into the gap-ledger build. Emitting 0 today would be a fake zero — no producer exists (#1130). |

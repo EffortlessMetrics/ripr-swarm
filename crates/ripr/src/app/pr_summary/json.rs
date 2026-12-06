@@ -366,21 +366,21 @@ fn derive_receipt_status(
     attempt_ledger_value: Option<&Value>,
 ) -> ReceiptStatusCounts {
     // receipts_present = receipt_improved_total + receipt_unchanged_after_attempt_total.
-    // Both are advisory counts; if the summary block is absent we emit NotAvailable.
+    // Both are advisory counts; absent or malformed counter evidence is NotAvailable,
+    // not a fabricated zero.
     let receipts_present = if let Some(summary) = value_path(gap_ledger_value, &["summary"]) {
         let improved = summary
             .get("receipt_improved_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+            .and_then(Value::as_u64);
         let unchanged = summary
             .get("receipt_unchanged_after_attempt_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        // If neither field is present at all, we have no evidence — NotAvailable.
-        // Both default to 0 when the key is absent but the summary block exists,
-        // so we check whether the block itself was present (which it was if we
-        // reached this branch).
-        U64OrNotAvailable::Value(improved.saturating_add(unchanged))
+            .and_then(Value::as_u64);
+        match (improved, unchanged) {
+            (Some(improved), Some(unchanged)) => {
+                U64OrNotAvailable::Value(improved.saturating_add(unchanged))
+            }
+            _ => U64OrNotAvailable::NotAvailable,
+        }
     } else {
         U64OrNotAvailable::NotAvailable
     };

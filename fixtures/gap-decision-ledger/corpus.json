@@ -1531,7 +1531,7 @@
         },
         "receipt": {
           "state": "complete",
-          "movement": "unchanged_after_attempt"
+          "movement": "unchanged"
         },
         "authority_boundary": "gate_decision_artifact_only"
       }
