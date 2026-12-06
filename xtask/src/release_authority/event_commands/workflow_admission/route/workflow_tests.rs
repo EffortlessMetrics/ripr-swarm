@@ -89,7 +89,7 @@ fn mentions_secrets(text: &str) -> bool {
 /// of that text appearing here, so nothing else is admitted.
 const PINNED_ACTIONS: [&str; 2] = [
     "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
-    "dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4",
+    "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8",
 ];
 
 /// Keys that let a step or wrapper outlive a refusal or see later steps'
