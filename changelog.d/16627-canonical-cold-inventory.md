@@ -1,2 +1,2 @@
 <!-- section: Internal / CI -->
-- PR evidence qualification retains each exact canonical cache hit and reports the selected Rust file count when a cold snapshot exceeds its work budget (#16627).
+- Add an opt-in cold inventory file limit for advisory canonical snapshot experiments. Required PR evidence retains the existing per-revision capture window (#16627).
