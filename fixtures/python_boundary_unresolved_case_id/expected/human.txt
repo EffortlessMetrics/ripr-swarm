@@ -24,6 +24,17 @@ Start here:
     defined string ID or None and run pytest --collect-only to check that the module collects
   Related test (1 of 2 matched rows): tests/test_shop.py:9 test_direct_boundary
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach weak: 2 heuristic Python test link(s) found for owner `price`; relation is uncertain
+    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_unresolved_case_id/input --diff <cwd>/fixtures/python_boundary_unresolved_case_id/diff.patch --mode fast probe:src_shop.py:python_preview:f465ccd3
+  ripr context --root <cwd>/fixtures/python_boundary_unresolved_case_id/input --diff <cwd>/fixtures/python_boundary_unresolved_case_id/diff.patch --mode fast --at probe:src_shop.py:python_preview:f465ccd3
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -35,15 +46,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach weak: 2 heuristic Python test link(s) found for owner `price`; relation is uncertain
-    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_boundary_unresolved_case_id/input --diff <cwd>/fixtures/python_boundary_unresolved_case_id/diff.patch --mode fast probe:src_shop.py:python_preview:f465ccd3
-  ripr context --root <cwd>/fixtures/python_boundary_unresolved_case_id/input --diff <cwd>/fixtures/python_boundary_unresolved_case_id/diff.patch --mode fast --at probe:src_shop.py:python_preview:f465ccd3
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full
