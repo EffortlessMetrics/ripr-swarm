@@ -3684,6 +3684,53 @@ keys); do not take the next number.
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
   promotion independently.
+  #16970: an ordinary class method reads the same way. Its calls go through
+  a receiver (`c.inc(1)`, `this.inc()`), so every member call of the method's
+  name, on any receiver, in the related tests, the related test files and
+  the owner's module counts as a call whose arguments must fill the
+  position; a reference that is not a call (`arr.map(c.inc)`,
+  `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
+  workspace file naming the method. A string literal that is exactly the
+  owner's name (`this['inc']()`, `this[ 'inc' ]()`, `const { 'inc': f } = c`,
+  `const k = 'inc'; c[k]()`) in a related test body, a related test file or
+  the owner's module keeps the verdict, for functions and methods alike
+  (#17019); a test or suite title (`describe('pick', ...)`) is not a key.
+  The related-test part of this refusal sits in the call intake both default
+  rules share, so it keeps #14817's `default_applied` reading off as well;
+  method calls are read only by this rule, not by `default_applied`.
+  In a related test, each method call's receiver must be the class
+  (`Counter.inc(1)`), a fresh `new Counter(...)`,
+  or a local declared once as exactly `new Counter(...)` whose every other
+  mention reads a member or is `expect(c)`; any other receiver
+  (`[new Cursor()].at(0)` calls `Array.at`; a reassigned, destructured,
+  chained or factory-built local; a shadowing callback parameter) keeps the
+  verdict, since its filled call is no witness for the owner. Every mention
+  of the class name in the test body must construct it, read a static
+  member (`Counter.x`, `Counter?.x`) or annotate a typed declaration;
+  otherwise the class may be shadowed and the verdict stays (a renaming
+  import in a related test file already refuses the rule). Block scope and monkey-patching
+  (`c.inc = vi.fn()`) are not modeled. A call whose argument text holds `<` or `>` keeps the verdict,
+  since the text argument reader splits type arguments at their comma
+  (`new Map<string, number>()`) and would misplace the changed position. A method whose
+  class has an `extends` clause (or whose class declaration is not found)
+  keeps the verdict, since a base class, often a library's, may call it
+  where no workspace file names it, and so does a method the runtime calls
+  implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
+  `handleEvent`, the iterator protocol's `next`, `return`, `throw`, and the
+  stream source, sink and transformer hooks `start`, `pull`, `cancel`,
+  `write`, `close`, `abort`, `transform`, `flush`).
+  An owner module the workspace scan skipped, or one that is also a related
+  test file, keeps the verdict. Getters, setters, constructors and
+  replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
+  pins the production path with its omitted and `undefined` controls;
+  `a_method_caller_the_scan_cannot_resolve_keeps_the_verdict` pins a bare
+  reference, an omitting or computed `this` call, an `extends` clause, an
+  implicitly called name, an omitting optional-chain
+  call, another file naming the method and an omitting static call, and
+  `a_filled_optional_or_static_method_call_is_not_exposed` the filled
+  optional-chain and static calls; the
+  honesty corpus case `typescript_vitest_unused_method_default` rejects
+  promotion independently.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
