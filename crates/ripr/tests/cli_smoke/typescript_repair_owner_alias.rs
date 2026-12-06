@@ -605,6 +605,69 @@ fn repair_uses_the_selected_call_and_keeps_class_names_private()
     Ok(())
 }
 
+/// An assertion-helper call rewrites the test before extraction and shifts
+/// every later byte. With the helper literal padded so the shift lands the
+/// shadowed `d(90)` on the later unshadowed one, a rewritten-text offset would
+/// read as the import's call site. Offsets past the first rewritten byte are
+/// dropped; a helper call after the assertion leaves its offset intact.
+#[test]
+fn helper_rewrite_offsets_do_not_witness_a_shadowed_call() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-helper-offset", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    let header = "import { it, expect } from 'vitest';\nimport { discount, discount as d } from '../src/price';\nfunction p(z: number) { expect(z).toBe(100000); }\nfunction weak(z: number) { expect(z).toBeDefined(); }\n";
+    for (body, expected) in [
+        (
+            "const z = 0;\n  p(z);\n  discount(90);\n  { const d = Math.round; expect(d(90)).toBe(90); }d(90);",
+            None,
+        ),
+        (
+            "const z = 0;\n  discount(90);\n  { expect(d(90)).toBe(90); }\n  weak(z);",
+            Some("expect(d(100)).toBe(expected)"),
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!("{header}it('checks price', () => {{\n  {body}\n}});\n"),
+        )?;
+        assert_repair(&root, body, expected)?;
+    }
+    Ok(())
+}
+
+/// A single-call wrapper (`String(price(200))`, `Math.max(price(200), 0)`)
+/// projects to a direct assertion on the owner's own result with an
+/// `expected` placeholder, the rule main already applies to the owner's own
+/// spelling. The wrapper's expected literal never enters the packet.
+#[test]
+fn wrapped_alias_call_projects_the_owner_result_not_the_wrapper_literal()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-wrapped-alias", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    for (import, expression, expected) in [
+        ("discount as price", "String(price(200))", "'180'"),
+        ("discount as price", "Math.max(price(200), 0)", "180"),
+        ("discount", "String(discount(200))", "'180'"),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\nit('checks price', () => {{ expect({expression}).toBe({expected}); }});\n"
+            ),
+        )?;
+        let name = import.rsplit(' ').next().ok_or("empty import")?;
+        let shape = format!("expect({name}(100)).toBe(expected)");
+        assert_repair(&root, expression, Some(shape.as_str()))?;
+    }
+    Ok(())
+}
+
 fn check_declaration_case(
     root: &std::path::Path,
     name: &str,

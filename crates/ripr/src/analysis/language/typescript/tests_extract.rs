@@ -172,8 +172,11 @@ pub(crate) fn try_extract_tests_with_expansion(
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {
-            let extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
+            let mut extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
             if !extraction.0.is_empty() {
+                // Offsets come from the rewritten text; only those inside the
+                // prefix it shares with the file are original call sites.
+                keep_offsets_within_original_prefix(&mut extraction.0, source, &expanded);
                 return Ok(extraction);
             }
         }
@@ -410,11 +413,7 @@ fn extract_tests_expanding_suite_factories(
     }
     // Factory expansion may append source and helper inlining may shift it.
     // Only offsets within the identical original prefix are call-site evidence.
-    let original_prefix = source
-        .bytes()
-        .zip(expansion.source.bytes())
-        .take_while(|(original, expanded)| original == expanded)
-        .count();
+    keep_offsets_within_original_prefix(&mut tests, source, &expansion.source);
     for test in &mut tests {
         // Assertion lines stay offsets from the test line: the classifier
         // indexes `body_text` by `assertion.line - test.line`. A rendered
@@ -425,11 +424,6 @@ fn extract_tests_expanding_suite_factories(
         test.line = reported_start;
         for assertion in &mut test.assertions {
             assertion.line = reported_start + assertion.line.saturating_sub(expanded_start);
-            assertion.observed_start = assertion.observed_start.filter(|start| {
-                (*start as usize)
-                    .saturating_add(assertion.observed_expression.as_deref().map_or(0, str::len))
-                    <= original_prefix
-            });
         }
     }
     // The disclosure was found on an appended line the file does not have.
@@ -437,6 +431,29 @@ fn extract_tests_expanding_suite_factories(
         gap.sample_line = expansion.reported_line(gap.sample_line);
     }
     Ok((tests, gap, Some(expansion)))
+}
+
+/// A rewrite (helper inlining, rethrow unwrapping, factory expansion) keeps
+/// byte offsets valid only up to its first changed byte. Offsets of
+/// assertions extracted from `rewritten` that end past that point are
+/// dropped, so no later call site is mistaken for the selected one.
+fn keep_offsets_within_original_prefix(
+    tests: &mut [TypeScriptTest],
+    source: &str,
+    rewritten: &str,
+) {
+    let original_prefix = source
+        .bytes()
+        .zip(rewritten.bytes())
+        .take_while(|(original, rewritten)| original == rewritten)
+        .count();
+    for assertion in tests.iter_mut().flat_map(|test| test.assertions.iter_mut()) {
+        assertion.observed_start = assertion.observed_start.filter(|start| {
+            (*start as usize)
+                .saturating_add(assertion.observed_expression.as_deref().map_or(0, str::len))
+                <= original_prefix
+        });
+    }
 }
 
 /// Walk a list of statements and collect every syntactic owner-module mock
