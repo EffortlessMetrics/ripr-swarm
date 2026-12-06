@@ -713,6 +713,7 @@ fn cargo_toml_failure_suppresses_check() {
 fn perl_preview_with_exporter_on_path(on_path: bool) -> output::doctor::DoctorPerlPreview {
     output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: true,
@@ -796,6 +797,7 @@ fn compact_discloses_ignored_perl_executable() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -841,6 +843,7 @@ fn compact_perl_executable_disclosure_cannot_forge_lines() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -1142,6 +1145,7 @@ fn compact_ordinary_path_with_enablement_tip_fits_one_screen() {
     environment.facts.unanalyzed_source_languages = vec![unanalyzed_entry("Go", 3)];
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -3647,6 +3651,7 @@ fn compact_screen_discloses_refused_perl_exporter() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -5609,11 +5614,24 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
 }
 
 /// #16387: `--quiet` is accepted alongside `--json` and alone, matching `pilot`.
+/// Acceptance means the flag parses and doctor runs; a findings decision
+/// (exit 3) on the scratch root is a completed run, not a refusal (#17168
+/// review: do not depend on the checkout's own health).
 #[test]
 fn doctor_quiet_flag_is_accepted_with_and_without_json() -> Result<(), String> {
-    doctor(&args(&["--quiet", "--root", "."])).map_err(|error| error.message().to_string())?;
-    doctor(&args(&["--json", "--quiet", "--root", "."]))
-        .map_err(|error| error.message().to_string())
+    let dir = unique_command_test_dir("doctor-quiet-flag");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
+    let root_arg = dir.to_string_lossy().into_owned();
+    let accepted = |result: Result<(), CommandError>| match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.message() == "doctor found issues" => Ok(()),
+        Err(error) => Err(error.message().to_string()),
+    };
+    let human = accepted(doctor(&args(&["--quiet", "--root", &root_arg])));
+    let json = accepted(doctor(&args(&["--json", "--quiet", "--root", &root_arg])));
+    let _ = std::fs::remove_dir_all(&dir);
+    human?;
+    json
 }
 
 /// #16387: when language detection hits its entry budget, both the human

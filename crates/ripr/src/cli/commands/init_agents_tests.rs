@@ -180,6 +180,7 @@ const PYTHON: AgentLanguages = AgentLanguages {
     python: true,
     typescript: false,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const TYPESCRIPT: AgentLanguages = AgentLanguages {
@@ -187,6 +188,7 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     python: false,
     typescript: true,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
@@ -430,6 +432,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
         rust_only,
         AgentLanguages {
             python_not_enabled: true,
+            detection_partial: false,
             typescript_not_enabled: true,
             ..AgentLanguages::RUST
         }
@@ -462,6 +465,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
     assert_eq!(
         python_only,
         AgentLanguages {
+            detection_partial: false,
             typescript_not_enabled: true,
             ..PYTHON
         }

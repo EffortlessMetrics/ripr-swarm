@@ -192,7 +192,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
-        return doctor_json(
+        let result = doctor_json(
             &root,
             profile,
             &language_detection,
@@ -201,6 +201,12 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             timings,
             &mut progress,
         );
+        if result.is_ok()
+            && let Some(sink) = &progress_sink
+        {
+            sink.commit_success();
+        }
+        return result;
     }
 
     // Human-readable path. Gather every typed fact first, then project a
@@ -244,6 +250,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             ok = false;
         }
     }
+    // A signal after the last probe must not print a complete-looking
+    // report and then exit 130 through the interrupt wrapper (#17168
+    // review): check once more before rendering either surface.
+    check_doctor_cancelled()?;
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
     progress.emit(AnalysisProgressStage::BuildingOutput);
@@ -260,6 +270,12 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         println!("{line}");
     }
     progress.complete();
+    // The sink holds the completed terminal until success is committed; a
+    // passing run that never commits drops into a `failed` projection
+    // (#17168 review). Failed checks keep the held terminal uncommitted.
+    if passed && let Some(sink) = &progress_sink {
+        sink.commit_success();
+    }
 
     if passed {
         Ok(())
@@ -321,6 +337,9 @@ fn doctor_json(
         report.add_advisory_check("linker_temp_redirect", advisory);
     }
     report.attach_canonical_next_action(root);
+    // Same pre-render cancellation rule as the human surface: no complete
+    // JSON document for a run the user already interrupted (#17168 review).
+    check_doctor_cancelled()?;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
     progress.emit(AnalysisProgressStage::BuildingOutput);
     // #9807: timing fields are volatile, so the default `--json` document
@@ -2159,6 +2178,12 @@ fn detect_test_surfaces(
                             "perl: first command: ripr check --perl-facts <packet.json> --diff <diff.patch> --json".to_string(),
                         ));
                     }
+                } else if partial {
+                    surfaces.push(surface(
+                        "perl",
+                        None,
+                        "perl: no Perl files detected in the scanned portion (walk stopped at entry budget)".to_string(),
+                    ));
                 } else {
                     surfaces.push(surface(
                         "perl",
@@ -2497,8 +2522,15 @@ fn perl_preview_lines(preview: &output::doctor::DoctorPerlPreview) -> Vec<String
     let mut lines = vec![
         "- Perl preview:".to_string(),
         format!(
-            "project: {} .pm, {} .pl, {} .t",
-            preview.pm_files, preview.pl_files, preview.t_files
+            "project: {} .pm, {} .pl, {} .t{}",
+            preview.pm_files,
+            preview.pl_files,
+            preview.t_files,
+            if preview.counts_partial {
+                " (counts partial: walk stopped at entry budget)"
+            } else {
+                ""
+            }
         ),
     ];
 
@@ -2611,6 +2643,7 @@ fn probe_perl_preview(
         pm_files: counts.pm,
         pl_files: counts.pl,
         t_files: counts.t,
+        counts_partial: counts.partial,
         adapter_compiled,
         producer: producer_configured.clone(),
         ignored_configured_executable: refused_executable.map(|path| path.display().to_string()),

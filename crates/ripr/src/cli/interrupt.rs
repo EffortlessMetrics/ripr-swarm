@@ -195,10 +195,16 @@ pub(super) fn doctor(args: &[String]) -> Result<(), CommandError> {
         impl Drop for DoctorSignalGuard {
             fn drop(&mut self) {
                 self.native.store(true, Ordering::SeqCst);
-                for (conditional, cancellation, force) in self.registrations.drain(..) {
+                for (_conditional, cancellation, force) in self.registrations.drain(..) {
                     signal_hook::low_level::unregister(cancellation);
                     signal_hook::low_level::unregister(force);
-                    signal_hook::low_level::unregister(conditional);
+                    // The conditional default registration is deliberately
+                    // kept for the rest of the process: unregistering the
+                    // last action for a signal does not restore the previous
+                    // disposition in signal-hook-registry, so SIGTERM would
+                    // be caught and ignored while doctor reports its final
+                    // error (#17168 review). With `native` now set, the kept
+                    // registration performs the native action instead.
                 }
             }
         }

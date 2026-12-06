@@ -978,6 +978,10 @@ pub(crate) struct DoctorPerlPreview {
     pub(crate) pm_files: usize,
     pub(crate) pl_files: usize,
     pub(crate) t_files: usize,
+    /// The file-count walk stopped at its entry budget, so the counts are a
+    /// lower bound (#16387). Absent from the JSON document when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) counts_partial: bool,
     /// Whether this binary was built with `lang-perl`.
     pub(crate) adapter_compiled: bool,
     /// The configured `[perl].producer` name, or `None` when managed mode is

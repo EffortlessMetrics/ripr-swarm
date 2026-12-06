@@ -226,8 +226,12 @@ pub(crate) fn detect_languages_with_budget(
 
     // Perl: the same predicate that gates the Perl preview section, so a
     // CPAN layout with modules below `lib/Name/` is detected and a `.t` under
-    // `target/` or `target-*` is not.
-    if !budget.stopped() && perl_project_detected_bounded(root, &mut budget) {
+    // `target/` or `target-*` is not. The fixed root markers are checked
+    // before the budget gate: a `cpanfile` at the root stays detected even
+    // when the walk below it exhausted its entries.
+    if has_perl_project_markers(root)
+        || (!budget.stopped() && perl_project_detected_bounded(root, &mut budget))
+    {
         found.push(LanguageId::Perl);
     }
 
