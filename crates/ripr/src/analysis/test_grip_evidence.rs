@@ -2157,53 +2157,51 @@ fn same_literal_value(left: &str, right: &str) -> bool {
 }
 
 /// For each related test, whether it runs the changed match arm through its
-/// one call of `owner`. Two readings say so, and either suffices:
+/// one call of `owner`. Empty when the arm cannot be read, so the start
+/// withholds.
 ///
-/// - the plain-literal reading: the arm is a plain literal arm of the
-///   owner's whole-body `match` on a bare parameter, and the call passes
-///   that literal in the parameter ([`arm_scrutinee_argument`]);
-/// - the shared arm reading `check` uses
-///   ([`super::classify::repo_seam_arm_direct_selections`]), which also
-///   reads qualified enum variants (`Tier::Gold =>`), `Option` arms and
-///   ranges, for a tail `match` on a named parameter whose result is the
-///   owner's return value. The call must still be the test's one owner
-///   call in a shape [`arm_owner_call_argument`] admits, so the result an
-///   assertion reads can only be that call's.
-///
-/// Empty when neither reading applies.
+/// A plain literal arm of the owner's whole-body `match` on a bare parameter
+/// is answered by the arm table ([`arm_scrutinee_argument`]): the call must
+/// pass that literal in the parameter. That read is linear in the arm count,
+/// so a generated lookup of thousands of literal arms stays inside the check
+/// budget. Any other arm (a qualified enum variant such as `Tier::Gold =>`,
+/// or a literal arm after an arm the table cannot read) is answered by the
+/// shared arm reading `check` uses
+/// ([`super::classify::repo_seam_arm_direct_selections`]), for a tail
+/// `match` on a named parameter whose result is the owner's return value.
+/// The call must still be the test's one owner call in a shape
+/// [`arm_owner_call_argument`] admits, so the result an assertion reads can
+/// only be that call's.
 fn arm_selecting_one_call_tests(
     seam: &RepoSeam,
     owner: &FunctionSummary,
     related: &[&TestSummary],
     index: &RustIndex,
 ) -> Vec<bool> {
-    let literal = arm_scrutinee_argument(seam, owner);
-    let shared = super::classify::repo_seam_arm_direct_selections(
+    if let Some((parameter, literal)) = arm_scrutinee_argument(seam, owner) {
+        return related
+            .iter()
+            .map(|test| test_runs_arm_in_its_one_owner_call(test, owner, parameter, &literal))
+            .collect();
+    }
+    let Some((scrutinee, selections)) = super::classify::repo_seam_arm_direct_selections(
         seam.file(),
         seam.display_line(),
         owner,
         related,
         index,
-    )
-    .and_then(|(scrutinee, selections)| {
-        let (_, parameters) = arm_owner_signature(owner)?;
-        let parameter = parameters.iter().position(|name| *name == scrutinee)?;
-        Some((parameter, selections))
-    });
-    if literal.is_none() && shared.is_none() {
+    ) else {
         return Vec::new();
-    }
+    };
+    let Some(parameter) = arm_owner_signature(owner)
+        .and_then(|(_, parameters)| parameters.iter().position(|name| *name == scrutinee))
+    else {
+        return Vec::new();
+    };
     related
         .iter()
-        .enumerate()
-        .map(|(position, test)| {
-            literal.as_ref().is_some_and(|(parameter, literal)| {
-                test_runs_arm_in_its_one_owner_call(test, owner, *parameter, literal)
-            }) || shared.as_ref().is_some_and(|(parameter, selections)| {
-                selections.get(position).copied().unwrap_or(false)
-                    && arm_owner_call_argument(test, owner, *parameter).is_some()
-            })
-        })
+        .zip(selections)
+        .map(|(test, selects)| selects && arm_owner_call_argument(test, owner, parameter).is_some())
         .collect()
 }
 
