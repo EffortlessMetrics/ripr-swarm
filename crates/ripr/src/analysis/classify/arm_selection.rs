@@ -876,6 +876,12 @@ impl ArmSelector {
         self.result_remapped
     }
 
+    /// Whether the enclosing `match` is the owner body's tail expression, so
+    /// the arm's result is the owner's return value.
+    pub(in crate::analysis) fn match_is_tail(&self) -> bool {
+        self.match_is_tail
+    }
+
     /// Whether the test binds an owner call's result (`let expected =
     /// reason(None);`): that value may stand on the expected side of an
     /// assertion and move with the arm, so no assertion in the test

@@ -3427,6 +3427,78 @@ fn generic_assertion_templates_without_consumed_discriminator_stay_unresolved() 
     }
 }
 
+/// A match-arm seam whose repair the producer started gets a template that
+/// names the arm the drafted call must select; a guard or wildcard arm names
+/// no input, an arm no related test runs (its route withholds) keeps the
+/// template unresolved, and without the producer fact the template stays
+/// unresolved too (above).
+#[test]
+fn match_arm_template_names_the_arm_its_input_must_select() {
+    let entry_with_reason = |arm: &str, reason: &str| {
+        let mut entry = classified_with(
+            seam_with(
+                "pricing::price_cents",
+                SeamKind::MatchArm,
+                RequiredDiscriminator::MatchArmTaken {
+                    arm: arm.to_string(),
+                },
+                ExpectedSink::ReturnValue,
+            ),
+            SeamGripClass::WeaklyGripped,
+            Vec::new(),
+        );
+        entry.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
+            value: arm.to_string(),
+            reason: reason.to_string(),
+            flow_sink: None,
+            shape: DiscriminatorShape::Other,
+            drafted_boundary: None,
+        }];
+        entry
+    };
+    let entry_for = |arm: &str| entry_with_reason(arm, MATCH_ARM_START_REASON);
+    for (arm, pattern) in [
+        ("Size::Medium =>", "Size::Medium"),
+        ("2 =>", "2"),
+        ("\"silver\" =>", "\"silver\""),
+        ("\"a=>b\" =>", "\"a=>b\""),
+    ] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Concrete, "{arm}");
+        assert_eq!(
+            shape.example(),
+            Some(
+                format!(
+                    "assert_eq!(price_cents(/* an input that selects the `{pattern}` arm */), /* expected */)"
+                )
+                .as_str()
+            ),
+            "{arm}"
+        );
+    }
+    for arm in [
+        "_ =>",
+        "n if n > 3 =>",
+        "x /* */ =>",
+        "=>",
+        "\"silver\" => 5,",
+    ] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Unresolved, "{arm}");
+        assert!(shape.example().is_none(), "{arm}");
+    }
+    // An arm no related test runs names its pattern as missing, but no
+    // repair starts there, so the packet offers no concrete template.
+    let unselected = entry_with_reason(
+        "Size::Medium =>",
+        "No related test call selects arm `Size::Medium =>`; observed `size` values: `Size::Small`",
+    );
+    assert_eq!(
+        assertion_shape_for_entry(&unselected).state(),
+        AssertionState::Unresolved
+    );
+}
+
 #[test]
 fn packet_v2_carries_side_effect_and_call_observer_guidance() -> Result<(), String> {
     let side_effect = seam_with(
@@ -5182,6 +5254,68 @@ fn field_write_assertion_guidance_example_follows_receiver_mode() {
         "expected receiver field-write concrete example, got {:?}",
         example
     );
+}
+
+/// #16331: an assertion shape that quotes code in its own backticks keeps one
+/// code span in the copyable packet's repair lines. The old single-backtick
+/// wrapper closed at the first inner backtick and left the rest as stray
+/// inline code in every Markdown renderer.
+#[test]
+fn gap_packet_repair_lines_fence_assertion_text_that_has_backticks() -> Result<(), String> {
+    // Rust takes the new-test insertion route and other languages keep the
+    // strengthen route; both render the assertion through `code_span`.
+    for language in ["rust", "python"] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "expected typed repair route".to_string())?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.assertion_shape = Some("Assert the owner result at `years == 5` first".to_string());
+        route.changed_behavior = Some("label(`a`)".to_string());
+
+        let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let packet_value = serde_json::from_str::<serde_json::Value>(&packet_json)
+            .map_err(|error| format!("packet JSON should parse: {error}"))?;
+        let packet = packet_value["packets"]
+            .as_array()
+            .and_then(|packets| packets.first())
+            .ok_or_else(|| format!("missing packet: {packet_json}"))?;
+        let lines = packet["llm_guidance"]["copyable_packet"]["repair"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                packet["llm_guidance"]["copyable_packet"]["context"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("``Assert the owner result at `years == 5` first``")),
+            "{language}: no fenced assertion line in {lines:#?}"
+        );
+        // A single-backtick opener would close at the first inner backtick.
+        for line in &lines {
+            assert!(
+                !line.contains(" `Assert the owner") && !line.contains(" `label("),
+                "{language}: unfenced backtick text in {line:?}"
+            );
+        }
+        let markdown = packet["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        assert!(
+            !markdown.contains(" `Assert the owner") && !markdown.contains(" `label("),
+            "{language}: unfenced backtick text in {markdown}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

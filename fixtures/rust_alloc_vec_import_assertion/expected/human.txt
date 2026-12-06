@@ -38,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_alloc_vec_import_assertion/input --diff <cwd>/fixtures/rust_alloc_vec_import_assertion/diff.patch --mode fast probe:src_lib.rs:predicate:3673c27e
   ripr context --root <cwd>/fixtures/rust_alloc_vec_import_assertion/input --diff <cwd>/fixtures/rust_alloc_vec_import_assertion/diff.patch --mode fast --at probe:src_lib.rs:predicate:3673c27e
-  (spot id, for repair)
-  ripr repair 79a92f6875a6a996 --root <cwd>/fixtures/rust_alloc_vec_import_assertion/input
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/rust_alloc_vec_import_assertion/input --at src/lib.rs:2 --kind predicate
 
