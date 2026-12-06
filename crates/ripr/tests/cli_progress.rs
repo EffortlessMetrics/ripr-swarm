@@ -1727,6 +1727,7 @@ const NO_NARRATION: &[&str] = &[
     "capabilities",
     "completions",
     "config",
+    "config show",
     "config validate",
     "coverage-grip",
     "coverage-grip frontier",
