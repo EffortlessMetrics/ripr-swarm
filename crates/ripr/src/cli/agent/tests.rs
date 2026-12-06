@@ -749,7 +749,7 @@ fn agent_repair_rust_gap_id_parses_as_the_seam_repair_route() -> Result<(), Stri
         if options.gap_id.is_some()
             || options.seam_id.as_deref() != Some(RUST_GAP)
             || options.phase != AgentRepairPhase::Before
-            || options.base.is_some() != argv.iter().any(|arg| *arg == "--base")
+            || options.base.is_some() != argv.contains(&"--base")
         {
             return Err(format!("rust gap options not parsed: {options:?}"));
         }
