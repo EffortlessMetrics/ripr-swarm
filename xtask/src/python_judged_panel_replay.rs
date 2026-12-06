@@ -2155,6 +2155,16 @@ mod tests {
         if summary.case_lines.len() != 4 || !summary.case_lines.iter().is_sorted() {
             return Err("summary case lines must cover every case in sorted order".to_string());
         }
+        if summary
+            .case_lines
+            .iter()
+            .any(|line| line.contains("mismatches"))
+        {
+            return Err(format!(
+                "empty mismatch vectors must not render as mismatches: {:?}",
+                summary.case_lines
+            ));
+        }
         Ok(())
     }
 
@@ -2177,6 +2187,16 @@ mod tests {
         }
         if summary.mismatched == 0 {
             return Err("expected at least one typed mismatch".to_string());
+        }
+        let quiet_line = summary
+            .case_lines
+            .iter()
+            .find(|line| line.starts_with("- replay-quiet-row "))
+            .ok_or("summary lost the quiet-row line")?;
+        if !quiet_line.contains(" mismatches=[{") || quiet_line.contains("mismatches=[[") {
+            return Err(format!(
+                "typed mismatch rendering lost or double-wrapped the payload: {quiet_line}"
+            ));
         }
         let record = read_record(&records_dir, "replay-quiet-row")?;
         if record["row_kind"] != json!("seed") {
