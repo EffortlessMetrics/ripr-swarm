@@ -2107,16 +2107,21 @@ fn detect_test_surfaces(
             LanguageId::Perl => {
                 // Phase D PR 2 (#1408): upgraded Perl doctor diagnostics.
                 let counts = count_perl_files(root);
-                let PerlFileCounts { pm, pl, t } = counts;
+                let PerlFileCounts { pm, pl, t, partial } = counts;
                 perl_counts = Some(counts);
                 if pm > 0 || pl > 0 || t > 0 {
                     let framework = detect_perl_framework(root);
+                    let partial_note = if partial {
+                        "; counts partial: walk stopped at entry budget"
+                    } else {
+                        ""
+                    };
                     surfaces.push(surface(
                         "perl",
                         perl_framework_name(framework),
                         format!(
-                            "perl: {} .pm, {} .pl, {} .t; framework: {}",
-                            pm, pl, t, framework
+                            "perl: {} .pm, {} .pl, {} .t; framework: {}{}",
+                            pm, pl, t, framework, partial_note
                         ),
                     ));
                     // Report adapter availability.
@@ -2182,21 +2187,39 @@ struct PerlFileCounts {
     pm: usize,
     pl: usize,
     t: usize,
+    /// The walk stopped at its entry budget, so the counts are a lower bound
+    /// (#16387 whole-command bound, following the language-detection budget).
+    partial: bool,
 }
 
 fn count_perl_files(root: &Path) -> PerlFileCounts {
-    fn visit(dir: &Path, counts: &mut PerlFileCounts) {
+    count_perl_files_with_budget(
+        root,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    )
+}
+
+fn count_perl_files_with_budget(root: &Path, max_entries: usize) -> PerlFileCounts {
+    fn visit(dir: &Path, counts: &mut PerlFileCounts, visited: &mut usize, max_entries: usize) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if counts.partial {
+                return;
+            }
             if cancellation::checkpoint().is_err() {
+                return;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                counts.partial = true;
                 return;
             }
             let path = entry.path();
             if is_walkable_dir(&entry) {
                 if !is_skipped_walk_dir(&path) {
-                    visit(&path, counts);
+                    visit(&path, counts, visited, max_entries);
                 }
             } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
                 match ext {
@@ -2209,7 +2232,8 @@ fn count_perl_files(root: &Path) -> PerlFileCounts {
         }
     }
     let mut counts = PerlFileCounts::default();
-    visit(root, &mut counts);
+    let mut visited = 0usize;
+    visit(root, &mut counts, &mut visited, max_entries);
     counts
 }
 

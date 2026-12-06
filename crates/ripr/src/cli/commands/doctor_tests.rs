@@ -3428,6 +3428,24 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn perl_file_count_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("perl-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.pm")), "1;\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let complete = count_perl_files_with_budget(&root, 100);
+    assert_eq!(complete.pm, 6);
+    assert!(!complete.partial);
+    let capped = count_perl_files_with_budget(&root, 3);
+    assert!(capped.partial);
+    assert!(capped.pm <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 fn joined_path(dirs: &[&str]) -> Result<std::ffi::OsString, String> {
     std::env::join_paths(dirs.iter().copied().map(Path::new))
         .map_err(|err| format!("join PATH: {err}"))
