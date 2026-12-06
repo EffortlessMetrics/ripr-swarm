@@ -56,3 +56,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_trait_inherent_by_value_twin (6)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless rust_trait_inherent_by_value_twin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

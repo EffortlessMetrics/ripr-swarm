@@ -45,3 +45,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_dyn_box_default_overridden_match_arm (5)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless rust_dyn_box_default_overridden_match_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

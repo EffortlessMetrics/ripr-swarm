@@ -1,16 +1,16 @@
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
-    ArmSelector, AssertionRefusal, BindingReturnFlow, ConstFlow, EffectStateCarrier,
-    HELPER_RESULT_NOT_FORWARDED, NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY,
-    OwnerInputs, OwnerPinSyntax, OwnerReturnPin, ProbeContext, PropagationWitnessV1,
-    RecordFieldLine, ReturnOracleAdmission, TransitiveReachIndex, WrapperEntryPairing,
-    activation_and_boundary_input, assertion_compares_hand_built_field,
-    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
-    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
-    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_to_observed_hops,
-    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
-    constructor_starts_empty, contains_as_whole_word, current_path_witness_with,
+    ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, ArmSelector, AssertionRefusal,
+    BindingReturnFlow, ConstFlow, EffectStateCarrier, HELPER_RESULT_NOT_FORWARDED,
+    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
+    OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
+    TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
+    assertion_compares_hand_built_field, assertion_observes_collection_argument,
+    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
+    body_contains_owner_call, bool_field_assertion, call_parameter_names,
+    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
+    confidence_score, constructor_starts_empty, contains_as_whole_word, current_path_witness_with,
     direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
     fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
     getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
@@ -2568,6 +2568,24 @@ impl ClassifiedProbeEvidence {
             )
         } else {
             (observe, discriminate)
+        };
+
+        // #16609: the generic "no assertion" summary is false when a retained
+        // related-test row carries assertion text that is not established as
+        // observing the change (a name-only link, for example). Only the
+        // summary sentence changes; the state, confidence and every row stay.
+        let discriminate = if observe.state == StageState::No
+            && discriminate.state == StageState::No
+            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY
+            && related_tests.iter().any(|row| row.oracle.is_some())
+        {
+            StageEvidence::new(
+                StageState::No,
+                discriminate.confidence.clone(),
+                ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY,
+            )
+        } else {
+            discriminate
         };
 
         let ripr = RiprEvidence {

@@ -229,6 +229,17 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
+  imports its own package only when something puts it on the import path
+  (#15619). When nothing statically does, a pytest route run from that
+  project directory drops from `high` to `medium`, because it fails with
+  `found no collectors` until the project is installed. Established means a
+  pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
+  `setup.cfg`, `tox.ini`), a `conftest.py` in the project or test directory
+  that edits `sys.path`, or the project venv's `site-packages` holding the
+  package, an `__editable__` hook or a `.pth` naming a `src` directory. A test
+  file under `src/` is left alone: pytest's default import mode puts its
+  package root on `sys.path`
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
