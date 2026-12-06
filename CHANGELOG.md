@@ -2450,6 +2450,45 @@ entries below are the complete record.
 - `ripr doctor` reuses Perl project detection and counts modules, scripts and tests in one directory walk for both the test catalog and the Perl preview (#16387).
 - `ripr check` reads the current commit and tracked changes together when producing
   JSON artifacts in a Git checkout, reducing startup subprocesses (#16632).
+- TypeScript literal masking memoizes its parser plan per (text, source type),
+  so a large diff no longer re-parses each test body on a fresh worker thread
+  for every owner and import (zod `--base HEAD~40`: 19 s to 1.7 s wall) (#10925).
+- The TypeScript adapter reuses one large-stack parse worker per calling thread
+  (retired after 10 s idle or a panic) instead of spawning a 256 MiB-stack
+  thread for every parse (zod `--base HEAD~40`: 23,754 thread spawns to 102) (#10925).
+- Reuse source-local type-bound indexes across cancellable probe chunks while preserving line verdicts (#11439).
+- The Python derived-expectation pass memoizes, per workspace owner, the owners
+  it reaches through forwarders instead of rebuilding that set for every
+  compared pair, cutting the pass from about a quarter of a pandas warm check's
+  CPU time to under a twentieth, with byte-identical output (#12515).
+- The cross-package wrapper admit for Rust reach limits looks up same-named
+  functions in a by-name map built once per run instead of scanning every
+  indexed function for each (finding, test file, entry) question. On ripr's
+  own #17021 self-check replay, `ripr check` went from 366 s to 160 s wall
+  with byte-identical JSON (#13577).
+- A scoped Rust check reuses the virtual workspace manifest classification across
+  changed files in the same module graph walk (#13577).
+- When the hidden findings exceed the 20-row window, `ripr check` gives the JSON
+  format flag once and keeps the setting needed to see every ID (#13673).
+- Git calls that cannot run a filter driver (`rev-parse`, `merge-base`,
+  `config`, `ls-tree`, `check-ignore` and index-only `ls-files`) no longer
+  start the repository filter-driver listing first. A one-commit `check` on a
+  small crate spawns 35 git processes instead of 58, and its wall time drops
+  from about 215 ms to about 137 ms on a 4-vCPU Linux container. Calls that can
+  run a filter (`status`, `diff`, `hash-object`, `ls-files -m`) still list and
+  pin on every call (#14242).
+- On a clean default branch, repair, agent stub and pilot reuse the check
+  that selected the last commit when reconciling the changed lines (#16146).
+- `ripr explain` accepts `--at` as an alternative to its positional finding selector.
+  Repeating selector flags on `ripr context` now reports an error (#16356).
+- A bare `ripr repair` over a diff that changes Rust production lines classifies
+  only the seams in the files the diff touches (plus every seam in files that
+  read a changed constant). Discovery still walks the whole repository, but
+  evidence and classification no longer do (measured on tokio, cold: 94-123 s
+  down to 2.5-5 s). The refusal now counts other spots
+  in untouched files as "not examined" instead of classifying them; the verdict
+  and start for changed seams are unchanged, and `ripr repair <seam-id>` still
+  searches the whole repository (#17045).
 
 ### Added
 
@@ -3876,6 +3915,7 @@ entries below are the complete record.
 - `ripr context --format json-compact` preserves the context packet and refusal
   while removing insignificant JSON whitespace (#13356).
 - `ripr agent brief --json --line-ranges` offers lossless grouped inclusive changed-line ranges while retaining default JSON and generated artifacts (#13395).
+- Publish `repair_start` and `repair_saved_packet` definitions in `agent-packet.schema.json` for the `ripr repair --json` / `ripr agent repair --phase before --json` start stdout and the saved `agent-packet.json`, bound to real command bytes by `repair_start_json_schema` (#17038)
 
 ### Fixed
 
@@ -12739,6 +12779,208 @@ entries below are the complete record.
 - Python preview withholds exact assertion credit from a test skipped by
   `unittest.case.skip` (#6344).
 - Pilot and agent brief now withhold a shorthand Rust field when its owner-bound Insta snapshot has unread expected bytes. A literal redaction naming that field preserves its testing gap (#8121).
+- The `ripr agent card` summary spells the instruction state one way: the no-next-action fallback line now uses the same plain wording as the instruction line instead of the raw wire name (for example `fix_site_ready`). The snapshot line now says what the currentness check actually covers: "this seam's files match committed HEAD" or "uncommitted changes in this seam's files", not the whole working tree (#10250).
+- `ripr agent status` counts missing workflow artifacts when a finished gap repair appears alongside a stale attempt (#10984).
+- The CI step summary attributes missing artifacts to a pilot deadline only
+  when a single valid pilot summary records a partial run with reason
+  `timeout` (#11205).
+- The human report labels an unresolved path to a private Rust helper as an analyzer limit when ripr cannot tell which inputs activate the change (#11481).
+- Rust receiver attribution uses the test's own module to read direct imports of
+  unit variants from a same-file root enum (#11808).
+- The `compile_time_invariant` explanation now accounts for build configurations
+  that skip assertion evaluation, such as builds with debug assertions disabled
+  (#12048).
+- Flags-only refusal remedies set `prose_has_more` when the 16-flag list omits further distinct flags (#12158).
+- `ripr agent stub --at --kind --write` reuses the selected seam's classified test placement and repair guard when available, keeping generated integration tests inside the repair packet's admitted test file (#13383).
+- Replaying an explicit stub keeps the classified test target after the seam becomes strongly gripped, so earlier-name stubs are recognized without writing production source or inventing a repair route (#13383).
+- A Rust copy edit of string-literal text outside every function no longer
+  links the same-file or name-token tests that never reach it, and a one-line
+  table row such as `C { id: "init", w: 1 },` is withheld on both diff sides
+  instead of leaving the old-text finding as `weakly_exposed` (#13843).
+- A `-diff` or `binary` Git attribute, or a diff driver marked `binary`, no
+  longer hides a changed source file from `ripr check` or turns its hunks
+  into a binary payload in the `pr.diff` a CI packet records. The attribute
+  can live in `.git/info/attributes` or a personal attributes file, so one
+  checkout analyzed the file and another reported it unread. ripr now reads
+  such a file again as text. The same holds for an attribute committed in
+  `.gitattributes`: a text source file marked `-diff` or `binary` there was
+  reported as unread and is now analyzed. A source file whose changed lines
+  hold a NUL byte (a UTF-16 file, for example) is still reported as unread,
+  and that message now names this cause (#14230).
+- Rust committed-history checks use the analyzed package to register doc examples and resolve their library calls when a nested Cargo manifest is added, edited or deleted locally (#14405).
+- TypeScript: a changed default parameter value that every related test call omits now reads infection `yes` (`default_applied`) instead of `infection_unknown`; calls that pass, spread or may pass `undefined` keep the unknown reading (#14817).
+- TypeScript table tests no longer credit assertions inside inline generator callbacks passed to `.each` (#14833).
+- Rust no longer reads a changed return value `exposed` when the only asserted input gives the same result on both versions through an integer `as` cast (`-a as i64` to `a as i64` asserted at `0`) or a record parameter's field (`-p.x` to `p.x` asserted with `P { x: 0 }`). Such a change now reads `weakly_exposed` (#14840).
+- Repo reports no longer count an assertion that discards a function's returned value as a strong check of its predicate or boolean-tail return-value seams (#15071).
+- TypeScript no longer credits a skipped branch when its first-level guard reads an argument property (`opts.kind === 'a'`, `typeof opts.kind`, `Array.isArray(opts.items)`) or a local derived from one (`const kind = opts.kind;`, `const { kind } = opts;`) after other side-effect-free declarations (#15261).
+- TypeScript no longer credits a skipped branch when its first guard reads a literal argument before rebinding it, or reads its property through a local (#15261).
+- When a focused test edit leaves the gap unchanged, `ripr continue` explains
+  how to preserve the edit and restart the same gap if repair admits it (#15266).
+- A changed `return Err(OrderError::TooMany(2));` (a tuple-variant error with a call-free payload) is now credited by an exact pin such as `assert_eq!(check(4), Err(OrderError::TooMany(2)))`. Before, its parentheses read as a function call, so propagation stayed weak and the finding read `weakly_exposed` however exact the test was, which left an agent's verify loop with no way to finish. A payload that calls, uses a macro or closure, or names a path that is not a declared enum variant still reads weak, and a variant-only check such as `matches!(.., Err(OrderError::TooMany(_)))` still does not confirm a payload-only change (#15274).
+- A Python finding now names a related test that actually passes the changed input. For `if age > max_age:` ripr used to list the first test by file name, even one that never passes `max_age`, and suggested strengthening that test. Among equally strong related tests, one that passes a parameter the changed line reads by keyword (`max_age=10`) now leads the related-test list, the `Related test` line and the suggested test. The verdict is unchanged (#15292).
+- A seam inside a `match` arm (a `return` value, for one) no longer reads strongly gripped from a direct call of its owner alone: activation holds only when a related test's input is read as selecting that arm, and reads unknown otherwise. The arm a test enters stays credited, including a `match (a.is_empty(), b.is_empty())` over string parameters read from the tests' literal arguments (#15401).
+- A nested Python project's `unittest` verify route now runs from the project
+  directory (`(cd -- py && python -m unittest tests.test_price...)`) like the
+  pytest route (POSIX; on Windows both routes stay root-relative), and the
+  editor's copy-verify action binds a nested project's
+  command to its directory or copies nothing (#15500).
+- `ripr first-pr` accepts a root whose `ripr.toml` (its own or an inherited one) enables Python (or TypeScript) and whose only project of that language is nested below it, such as `py/pyproject.toml`, the same root `ripr check` analyzes. It selects the gap from the supplied check output or `--run-chain` instead of reporting `wrong_root`. Without that config the root is still refused, but the reason names the Python packages found below it instead of saying no project markers exist (#15573).
+- `ripr agent stub` refuses trait method stubs that would name an inherited associated type or constant in a parameter binding, still writes them when the implemented trait itself declares that member (with or without a default), and asks for the pre-change result on predicate stubs, including formatting stubs (#15614).
+- Python checks describe a changed line's use of an imported name even
+  when it appears in a type annotation (#15618).
+- TypeScript related tests in the changed owner's own directory now come
+  before equally strong tests of sibling modules, so the `verify:` command
+  names the owner's tests rather than the alphabetically first module (#15626).
+- VS Code activates RIPR when a workspace root contains `deno.json` or
+  `deno.jsonc`, so Deno projects can start the server before opening a
+  source file (#15649). `ripr first-pr` names both files when it asks for
+  a TypeScript project marker.
+- A changed Rust trait default no longer gets direct owner credit from a call
+  that runs an override when the test names a local after the method
+  (`let area = s.area();`) or calls through an indexed or field `dyn Trait`
+  receiver (`v[0].area()`) (#15752).
+- Rust: a test that calls a changed function through another workspace member's `pub use` re-export (`facade::discount(100)`, `facade::pricing::discount(100)`, or `use facade::discount;`) now supplies the function's boundary input, so the change reads as noticed like the same test spelled against the defining crate. One hop only; glob, `cfg`-gated and renamed re-exports keep the earlier reading (#15911).
+- An MCP refresh with an omitted source now reports `in_flight` while it checks
+  for tracked edits. A later explicit refresh receives `analysis_in_flight`
+  and the first caller keeps its place (#15983).
+- Python preview: a changed class-body dunder binding such as `__bool__ = nonempty` -> `__bool__ = empty`, an added `__nonzero__ = __bool__` or a renamed binding no longer reads `exposed` from a strong test that never goes through the dunder. Unless a related test names the dunder in code or uses its protocol (`==`, `hash(`, `str(`, `in` and `with` do not count for `__eq__`, `__hash__`, `__str__`, `__contains__` and `__enter__`/`__exit__`), it reports the `dynamic_dispatch` static limit (#16009).
+- Shared Git diffs use the platform's null device for `diff.orderFile`, so
+  Windows Git can ignore a dangling orderfile without relying on a Unix path
+  alias (#16058).
+- `ripr check` now offers a repair start for weak findings in modules declared by a library beside its Cargo manifest (#16093).
+- A TypeScript added `|| d` / `?? d` fallback no longer reads `exposed` from a bare `undefined` field value (a test may shadow the global; `void 0` still counts) or from the operand alone when the fallback sits behind a short-circuit guard (`a && (b || 'd')`); both read `weakly_exposed` (#16136).
+- For changed Rust field writes, file neighbours report a missing call path
+  when the method is called only by other independent unit tests in a
+  closed single-file library (#16213).
+- The TypeScript literal and comment masker no longer loses its place on a quoted member key after a modifier word (`async 'k'() {}`) or a regex literal after an `if`/`while`/`for` head (`if (a) /x/.test(s)`). Division after other `)` is unchanged (#16244).
+- Python match findings ask for the distinguishing literal input when a test
+  exercises only the retained sequence in an edited or-pattern (#16300).
+- `ripr repair` now shows where to capture `ripr continue` output outside the
+  repository so the capture can finish without invalidating the repair receipt (#16319).
+- Python exposure evidence now withholds a test whose direct multi-argument call demonstrably fails before entry, or whose module cannot collect because a literal pytest case table contains a failing `pytest.param(..., id=...)` (#16324).
+- A TypeScript test that asserts the exact result of the changed function on an input whose result the edit changes now reads `exposed` when the edit adds a comparison to a returned conditional. For example, `expect(discount(5)).toBe(20)` notices `years >= 5 ? 20 : 0` changing to `years > 5 ? 20 : years === 5 ? 15 : 0`, because `discount(5)` gives `20` before and `15` after. The finding used to read weakly exposed and say that no observed call supplied the changed boundary input. An input that gives the same result on both versions, such as `discount(6)`, still reads weakly exposed (#16325).
+- TypeScript preview findings with no ready repair packet no longer send `ripr check` and `ripr agent repair` in a circle: check names the packet state instead of "no gap ID", and agent repair explains a `probe:` finding id and no longer points at a gap, test node or verify command check never prints (#16326).
+- `ripr outcome` reports commit SHAs from `ripr check --json` and repo-exposure
+  snapshots and identifies malformed or conflicting head fields (#16333).
+- `ripr review-comments` explains why Python changes receive no base/head line annotations and gives a command to inspect their advisory findings (#16336).
+- `ripr reports kani` import errors now point to command help with the binding
+  specification and a runnable example for a retained Kani export (#16337).
+- When a deep TypeScript marker triggers VS Code server startup, ripr explains how to check and enable TypeScript analysis from the workspace root (#16340).
+- After a repair, `ripr gate evaluate --agent-receipt` explains which inputs supply gate candidates and how to generate and pass PR guidance (#16343).
+- `ripr agent status --out` accepts the absolute path to the default workflow
+  directory when `--root` is relative (#16354).
+- `ripr check`, `ripr pilot` and `ripr repair` no longer offer a repair start that always refuses at a Cargo project or workspace member nested below the Git top-level. Every surface now uses the attempt's own exact-top-level gate: the start is withheld with the advisory "no repair start offered: this root is not the exact Git top-level (`<top>`) ...", which names the directory to rerun from, and `ripr repair` refuses with `subdirectory_root` before it writes anything. The advisory no longer sits beside a false "no repair route for this kind of change" line (#16428, #16498).
+- `ripr check` reuses the Python numeric coercion parse across changed comparisons
+  in the same function, reducing check time on large in-function diffs (#16443).
+- Repository analysis uses the same Cargo provider verification for the classified cache key and test evidence, so a transient metadata failure cannot cache a verified property under a failed probe's key (#16445).
+- TypeScript predicate repair packets no longer mark a borrowed nested call to the same function as ready when its argument shape cannot be verified. The advisory report asks you to check the owner's parameters and choose a direct call to the boundary instead of replaying the nested call (#16458).
+- Full and compact Rust repo-seam grip credit the match arm selected by a literal passed to an admitted check helper for a free function (#16469).
+- The Rust fallback scanner retains expect-test snapshots around wrapped comparisons,
+  quotes in raw strings, and same-line error observers. An assertion following
+  the raw-string snapshot keeps its own source line and grade (#16480).
+- A Jest test starting with `const { Cart } = require('./cart')` no longer receives credit for a method of `Cart` when the module declares that class and exports it only as `Basket`. The TypeScript preview adapter checks the module's complete export keys and the test's binding before dropping the link (#16493).
+- Pilot, repo-exposure Markdown, and editor incomplete-scope messages spell
+  line breaks in file names, so a name's tail cannot print as its own output
+  line (#16494).
+- Clarified `ripr agent stub --kind` help so the no-`--kind` refusal names the
+  reported-gap boundary and the corrective `--kind`/`--seam-id` routes (#16506).
+- `ripr receipt check --ledger`: a failed cross-reference no longer tells you to regenerate the receipt or pass `--gap`, which reproduced the same failure. `orphan_receipt` names the receipt's gap id and says to delete the stale receipt or regenerate the ledger; `receipt_gap_mismatch` names both ids and the `ripr receipt write --gap <ledger id>` command when that receipt would pass (#16511).
+- `ripr explain` and `ripr context --at` no-match recovery now names the
+  `ripr check --root <root> --committed --base HEAD~1 --format json` last-commit listing
+  when the default diff range is empty because HEAD is the comparison base,
+  instead of only a same-scope listing that names no finding ids (#16522).
+- Rust checks can attribute a branch to an owner call using an immutable local initialized with an integer literal (#16524).
+- A Rust test that reads the other branch's record no longer confirms an edited integer field when both branches share a line (#16524).
+- `ripr pilot` Markdown Next Commands no longer asks for a focused test and a
+  snapshot comparison when no seam ranked; it closes the way the terminal does
+  (nothing to add, a cut scope, declined Rust files, or the changed-code check route) (#16534).
+- `ripr pr-comments summary` now refuses a `--head-sha` that disagrees with the
+  pull-request head recorded by its guidance input instead of attributing the
+  summary to the wrong commit (#16538).
+- Rust checks withhold changed-field credit when a test reads the field from a loop over fresh record literals (#16551).
+- Python withholds exposure credit for a public container read mentioned only in a passing assertion’s failure message or a discarded string. A discarded private slice-reader return or an assertion on the first element of an already seeded list now reports limited evidence for the appended value (#16569).
+- Python preview withholds recorded-value credit when the only reader or
+  container mention is a discarded string literal in a plain test (#16569).
+- Skip the string lexer’s per-byte walk when Rust source contains no double
+  quote, reducing repeated work on large numeric match arms (#16613).
+- Declared the VS Code extension source-build toolchain as Node 24/npm 11, pinned npm 11.21.3 for the editor smoke proof, and made unsupported Node/npm versions fail as engine errors (#16619).
+- The editor withholds the repair start and explains why in the hover when its prerequisite checks cannot run (#16655).
+- Editor diagnostics refresh after a branch switch in a primary Git checkout
+  that uses the reftable backend (#16660).
+- Before attributing a changed Rust constant to a single reader, `ripr check`
+  verifies that it scanned every explicitly named Cargo target source and build
+  script in the manifests it read. An unscanned target, such as an example with
+  `path = "demo.txt"`, leaves the finding `static_unknown` with no suggested
+  repair command (#16659, #16716).
+- Make `cargo xtask bump-version` update the CLI's exact dependencies on
+  `ripr-contract` and refresh `Cargo.lock` so the bumped workspace resolves
+  with locked Cargo (#16896).
+- The doctor 0.4 schema accepts the failed report for an explicit empty root and requires the failed root-directory check (#16923).
+- Rust working-set review now withholds an unrelated closed comparison in a reaching test when canonical Check cannot establish that the guarded assertion executes (#15807).
+- Grip: an `#[ignore]`d test (including `#[ignore = ".."]` and a `cfg_attr(.., ignore)` whose predicate ripr cannot settle) no longer counts as selecting a `match` arm. A default `cargo test` never runs it, so a return value in an arm only that test enters reads activation unknown instead of `strongly_gripped` (#16942).
+- Rust no longer credits a `return` inside a `match` arm that no build compiles (`#[cfg(any())]`) from the input the live arm below it takes; such a seam now reads activation unknown, and an arm under an unsettled `cfg` or `cfg_attr` withholds the emptiness arm reading. When two arms share one line (`(true, true) => return a, (true, false) => return b,`), the seam's column, when known and past the function's first line, now keeps it to its own arm: the second arm is credited only through the string-emptiness tuple reading, never through the first arm's, and same-line enum arms read activation unknown (#16945).
+- A mistyped `--base` in a shallow single-branch clone is reported as "No ref named `X`" with a did-you-mean against local, remote-tracking and tag names, and the widening advice is conditional on the ref living on origin and bound to the selected root with `git -C` (#16955).
+- `ripr check` run with its default scope from a nested crate that is not a workspace member no longer tells you to "edit a tracked source file" when the repository has changes outside that root. The empty-diff next action (and a stderr note for non-human formats) names the changed files and the `ripr check --root <repository top level>` command that sees them, quoted so it pastes as one argument. Runs that pick their own `--base`, `--worktree`, `--committed` or `--path` get no such hint, since the bare command would analyze a different file set. Untracked new files are not counted, matching what `ripr check` analyzes (#16956).
+- `ripr agent repair --gap-id` for a Python gap that can never start a repair now reports the not-ready refusal on a dirty tree instead of a "commit your source changes" hold, and its manual-route text no longer points at a verify command `ripr check` did not print (#16958).
+- The shipped `.pre-commit-hooks.yaml` hooks (`ripr`, `ripr-push`) now select Rust, Python, JavaScript/JSX and TypeScript/TSX files, so a Python or TypeScript repository that copies the first `docs/INTEGRATIONS.md` snippet is no longer skipped on every commit (#16961).
+- In an editor, the warning for a workspace outside a Git work tree (or a bare repository) now says to open a folder inside a Git repository instead of suggesting `--root <path>`, which `ripr lsp` does not accept. The command line keeps its `--root` advice (#16964).
+- Rust check now reads a changed value arm of a one-line tail `if` (`if n > 9 { 2 } else { 1 }`) as `exposed` when an integration test pins the owner through the package's own library path on an input that takes that arm and at a value one version returns there, as it already did for the same arm on a line of its own; a pin on the other arm or on a value neither version returns stays `weakly_exposed`, as does a crate-qualified pin in a test whose body also binds a local or nested `fn` with the owner's name (#16968).
+- TypeScript no longer reads `exposed` when a change only adds or drops one `&&` / `||` operand and no tested input is shown to make that operand decide the result: an exact assertion that reaches the owner with a `true` and a `false` input passes on both versions, so the finding reads `weakly_exposed` and names the operand (#16969).
+- A TypeScript class method whose changed default parameter value no related
+  call lets apply (every receiver call such as `c.inc(1)` passes that
+  argument) now reads `reachable_unrevealed`, like a plain function, instead
+  of `exposed` (#16970).
+- Python message-only edits to a `raise` no longer read `exposed` because an
+  `assertRaisesRegex` / `match=` pattern pins a different raise of the same
+  function: a literal pattern that matches neither the old nor the new
+  message no longer credits the edit (#16972).
+- MCP: `ripr_refresh` on a committed diff that only deletes files no longer suggests retrying with another base. The `empty_scope_hint` now says the diff only deleted files, names them (with `deleted_file_count`) using the same wording as the `ripr check` stderr note, and keeps only the `source` retry; before, that cause reached only the server's stderr (#16977).
+- `ripr_get_repair_card` on a Python, TypeScript or other item that can never
+  bind a seam now routes to reading the gap and writing the test by hand, the
+  same route `ripr_prepare_repair` gives, instead of telling an agent to
+  re-list ids and retry forever; an id the current snapshot does not hold keeps the re-list recovery (#16978).
+- `ripr_prepare_repair` no longer tells an agent to extend the existing fix-site
+  test: `fix_site.established_by` now says to leave it unchanged and add a new
+  test function beside it, matching the edit cage, which admits only new test
+  functions (#16979).
+- MCP: after `ripr_refresh` with an explicit `base`, the repair card's `ripr explain` and `ripr check` detail routes (and `mcp_detail_routes[].cli_route`) now carry `--base <base>`, so they run in a checkout with no default base (for example a `trunk`-only repository) instead of failing with `base_unresolvable`. Default-base sessions keep the short routes, and card identity is unchanged (#16981).
+- The language server no longer publishes the previous diagnostic profile when
+  a pulled `workspace/configuration` answer lands while a `didOpen`, `didSave`
+  or `didClose` refresh is waiting out its debounce; the refresh now uses the
+  settings current when it is submitted (#16982).
+- `ripr.collectContext` accepts the canonical gap id a finding diagnostic
+  publishes as `data.diagnostic_id` when passed as `gap_id`, returning that
+  finding's context packet; an unresolved `gap_id` error now names
+  `finding_id` as the retry route, and `ripr.collectRepairPacket` says that
+  `ripr check` writes neither packet source (#16984).
+- `ripr_get_repair_card` on an item `ripr_list_gaps` just listed but the seam
+  inventory resolves to no seam (for example a Rust probe on a compound
+  `while` condition) no longer calls the id stale or tells an agent to re-list
+  ids and retry, which returned the same id forever; it routes to reading the
+  gap and writing the test by hand, the route `ripr_prepare_repair` gives. An
+  id not in the current snapshot keeps the re-list recovery (#16996).
+- `ripr check --committed` on a dirty working tree, run on the branch that is its own comparison base, now prints the last-commit rerun with `--committed` (human `Safe next action`, agent `stop=` line and JSON `canonical_next_action.stop.scope_route`). Without it, `--base HEAD~1` read the dirty working tree instead of the last commit (#17001).
+- A changed Rust file whose name is not valid UTF-8 (git spells it C-quoted,
+  for example `"src/bad\377.rs"`) is no longer silently dropped: `ripr check`
+  and the MCP refresh now report the run as incomplete with a typed
+  limitation naming the file (invalid bytes shown as `%XX`) and telling you to
+  rename it to a UTF-8 name, instead of reading as a complete analysis (#17008).
+- When the workspace folder is removed and another added while a `didOpen`,
+  `didSave` or `didClose` refresh is waiting out its debounce, the language
+  server now requests analysis of the new folder instead of submitting a
+  request for the removed one that could displace the new folder's refresh
+  (#17025).
+- `ripr repair` and `ripr agent repair --phase before` no longer tell an agent
+  to extend or strengthen an existing test in a Rust integration test file. The
+  edit cage for that file admits only newly added test functions, so the brief
+  now labels the anchor "Nearby test (left unchanged)" and says to add one new
+  test function and leave existing tests unchanged. Python targets still
+  strengthen the named test (#17030).
+- Rust gap-ledger packets retain an unambiguous, fully drafted predicate-boundary
+  discriminator from repo exposure. Targeted Rust guidance asks for a new test
+  function and leaves existing tests unchanged; incomplete or ambiguous facts
+  still require inspection (#17032).
+- `ripr doctor` fails its Cargo.toml check, naming the line, when the manifest is not valid TOML, instead of printing "doctor checks passed" for a setup `check` and `repair` then refuse (#17036).
 
 ### Docs
 
@@ -13362,6 +13604,26 @@ entries below are the complete record.
   (#11329).
 - Clarify which PyPI wheels the source publisher admits and how maintainers approve a staged Linux x86-64 npm package after qualification (#5378).
 - The upgrade, Quickstart and CI guides now stop at the preview when the generated GitHub workflow pins ripr 0.10.0 and calls its unsupported `reports ci-packet` command (#7454).
+- Make the agent dispatch and operator guides an installed-CLI, compact-context
+  workflow with contract-derived tests, cause-specific recovery, distinct
+  runtime/static results and attempt-retained evidence; separate consumer and
+  contributor routes, and add candidate-help, navigation and compiled
+  wrong-behavior controls for the documented examples (#13143).
+- The agent quickstart now explains when to follow a printed preview repair start
+  and how to continue by hand if the start is absent or refused (#16505).
+- The agent quickstart gives the approximate cost of fetching the default MCP
+  tool list. The interoperability guide links to that estimate (#16507).
+- The proposed shared R and Julia contract defines when an approximate numerical
+  assertion distinguishes a changed result and which collection properties its
+  test actually observes (#16598).
+- Document how compile contexts qualify source facts and bound evidence across
+  translation units, build targets and source sets (#16600).
+- The other-editors LSP guide now points non-Git workspaces at the client's
+  `initialize.workspaceFolders`/`rootUri` workspace identity instead of the
+  unsupported `ripr lsp --root` spelling (#16606).
+- The `repo: local` pre-commit snippet in `docs/INTEGRATIONS.md` now sets the shipped stages on `ripr` and adds a separate local `ripr-push` entry for the committed check, and the remote snippet says `rev: v0.11.0` resolves only once that tag is published (#16961).
+- The `ripr init --ci github` docs describe the workflow it actually generates (evidence packet, summary, review comments, report artifacts, optional SARIF) instead of a pilot and badge workflow, README and the CI adoption guide say to stop when the preview pins ripr 0.10.0, and `ripr help --all` lists `--ci github|gitlab` ([#16965](https://github.com/EffortlessMetrics/ripr-swarm/issues/16965)).
+- The 0.11.0 release notes and QUICKSTART no longer say `ripr agent repair --phase before` exits `2` for an unknown seam or that a published 0.10 install takes `--worktree` (#17033).
 
 ### Internal / CI
 
@@ -14866,6 +15128,70 @@ entries below are the complete record.
 - `cargo xtask publish-dry-run` and `cargo xtask publish-precheck` now print
   help for `--help`/`-h` and reject unexpected trailing arguments before
   running their command bodies (#16559).
+- Count sort-key reads, group visits, and suffix characters in the Rust
+  shared-start twin regression test so hosted runner timing cannot change
+  its result (#11238).
+- Add an exact-variant Kani contract for the self-computed oracle cap,
+  constructor-checked domains, production caller controls and an independent
+  wrong-implementation control. Preserve the distinction between the scalar
+  proof and source detection, and document how to maintain its evidence (#12109).
+- `cargo xtask mutation-spot-check` records selected-repository limitations and
+  per-language committed versus artifact-only evidence, while the TypeScript
+  workflow preserves malformed Stryker reports and still writes a receipt (#12901).
+- The mutation spot-check corpus drops `glob`, `bitflags`, and `rust-shlex`,
+  whose hosted runners stopped before producing a completable leg (#12901).
+- Add an opt-in, lightweight Linux resident-session instrument for exact RIPR
+  binaries, with fresh-process semantic comparisons, raw current-RSS samples
+  and a separate measured-child retained-state control. It adds no recurring
+  workflow or product performance guarantee (#12906).
+- Group the documentation-routing and CI-leaf contract suites into one integration executable while retaining their platform gates and native cases (#12914).
+- Validate successful mutation-suite check reports against the published JSON schema and reject a wrongly typed nested probe count (#12924).
+- Add frozen cohort experiment plans, balanced trial schedules and paired
+  reports that retain missing planned attempts, bind task and grading identities,
+  separate reserved partitions and expose quality regressions alongside cost
+  estimates without making an automatic improvement claim (#13560).
+- Agent cohort reports retain per-task all-attempt spend and verified-success
+  costs, distinguish observed paired data from complete comparisons, and name
+  unknown directions without hiding task-level regressions in pooled means (#13944).
+- Document RIPR's OSS Scanner security scope, report/patch guidance and offline image qualification route without claiming enrollment or scanner readiness (#14053).
+- Candidate-admission and hard-cut refusals now name their clearing actions, with
+  a complete reason-code guide in `docs/CI.md` covering ordinary scope limits,
+  generated declarations, identity inputs, history-sync, and merge-ready notices
+  (#14076).
+- Package preflight catches listed Rust modules used only by test or Kani builds, even when their filenames do not look like tests (#14198).
+- Retain the nightly DX trend's rendered JSON and Markdown pages for 14 days (#14250).
+- Extension CI selection fetches exact commit and tree history without a working
+  copy, retaining the full-checkout fallback and fresh protected-destination
+  comparison for speculative merge-queue prefixes (#14500).
+- The macOS advisory lane fails on log-capture and exit-status-file write errors
+  while retaining advisory Cargo outcomes (#14500).
+- A merge group whose hosted gates or test lane has already failed now cancels
+  its remaining jobs, so the required Result fails and the queue ejects the
+  entry without waiting out the rest of the group. Cancellation never passes a
+  group; PR admission and manual dispatch keep complete diagnostics (#14500).
+- xtask observes short-lived commands sooner during qualification. Ordinary captures back off to their existing polling interval and bound each sleep by the remaining timeout (#14500).
+- The Ripr Docs Gate job restores the shared Rust-small dependency cache key instead of its own private key (#14560).
+- Bound shard verifier reads by receipt type, including singleton run-context discovery, and reject oversized receipts before parsing. (#14582)
+- Contributors can run the positioning-language advisory check with `cargo policy check-positioning-language` without building the analyzer (#14634).
+- `cargo xtask pr-ready --pr` explains when a changes-requested review blocks a PR and how to find the review (#14639).
+- Run the docs-history workflow contract during local Unix `cargo xtask check-fast` when its workflow or test changes (#14644).
+- Keep the small and large timings paired in the Python source-fact extraction
+  growth guard. When a retry needs its own small measurement to pass, require
+  its margin to cover the first pair's overrun (#15483).
+- `cargo xtask dx-scoreboard` records an unavailable pilot repo-exposure report as
+  an incomplete trust measurement when the pilot was attempted (#15489).
+- Refuse source-review attestations that say no change is needed and then report a live defect (#16222).
+- `cargo xtask agent-eval` requires the completion record to be the final
+  line of the agent report before scoring the loop as closed (#16292).
+- Add a source release controller command that records or independently
+  verifies the exact run's durable execution start on the authorization issue
+  before channel publication ([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)).
+- The LSP protocol tests check which diagnostics a full refresh publishes when the editor answers a profile change before or during the refresh (#16548).
+- `cargo xtask help precommit` and the generated command catalogs describe the
+  bounded formatting check for native Windows. The precommit report now names
+  the rustfmt batches it ran (#16605).
+- The DX scoreboard identifies incomplete samples separately from numeric regressions and retains the compared values or case counts in its regression evidence (#16642).
+- The lockfile moves `pin-project-lite` from the yanked 0.2.17 to 0.2.19, so the scheduled cargo-deny check passes again (#16944).
 
 ### Removed
 
@@ -14965,6 +15291,7 @@ entries below are the complete record.
   analyzed tree's own `.cargo/config.toml` names when it checks audited
   dependency identities through `cargo metadata`; it withholds that identity
   instead (#15247).
+- Update the VS Code Marketplace packager and its locked dependencies to address npm audit findings in the tool used to publish the extension (#11475).
 
 ## 0.10.0 - Honest-by-construction evidence and downstream gate adoption
 
