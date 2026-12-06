@@ -43,7 +43,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_module_string_reader_module_shadow/input --diff <cwd>/fixtures/python_module_string_reader_module_shadow/diff.patch --mode fast probe:fx_core.py:python_preview:509cf8c1
   ripr context --root <cwd>/fixtures/python_module_string_reader_module_shadow/input --diff <cwd>/fixtures/python_module_string_reader_module_shadow/diff.patch --mode fast --at probe:fx_core.py:python_preview:509cf8c1
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `missing_import_graph`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

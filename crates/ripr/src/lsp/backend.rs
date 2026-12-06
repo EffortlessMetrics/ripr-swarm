@@ -299,6 +299,8 @@ pub(super) struct Backend {
     last_requested_workspace_revision: AtomicU64,
     #[cfg(test)]
     last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -454,6 +456,8 @@ impl Backend {
             last_requested_workspace_revision: AtomicU64::new(0),
             #[cfg(test)]
             last_requested_config: Mutex::new(None),
+            #[cfg(test)]
+            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -545,7 +549,7 @@ impl Backend {
             return;
         }
         let authority = self.workspace_root_authority();
-        let Some(root) = authority.effective_root.clone() else {
+        let Some(mut root) = authority.effective_root.clone() else {
             return;
         };
         if !authority.allows_analysis() {
@@ -601,6 +605,17 @@ impl Backend {
                 if !post_authority.allows_analysis() {
                     return;
                 }
+                // #17025: the root sampled before the sleep can be stale. An
+                // A -> unavailable -> B change inside the window lands on a
+                // selected, analysable B, so the check above passes; the
+                // request must then name B, the root its late-sampled
+                // authority epoch belongs to, not A. A request pairing A with
+                // B's epoch never analyses (the execution guard drops it), but
+                // it is the newer submission and can displace B's own refresh.
+                let Some(post_root) = post_authority.effective_root else {
+                    return;
+                };
+                root = post_root;
             }
         }
         // Read the session configuration only now, after every await above
@@ -625,6 +640,10 @@ impl Backend {
             *last = Some(config.clone());
         }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_root.lock() {
+            *last = Some((root.clone(), authority_epoch));
+        }
         let decision = self.refresh_scheduler.request(
             root,
             config,
@@ -1924,6 +1943,19 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
+        self.last_requested_root
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
+        self.workspace_root_epoch.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -4562,11 +4594,16 @@ impl Backend {
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates),
             ) = kind
             {
+                let requested_base = self
+                    .analysis_config()
+                    .and_then(|config| config.base_ref.clone());
+                let deletion_only = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
+                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
-                    requested_base: self
-                        .analysis_config()
-                        .and_then(|config| config.base_ref.clone()),
+                    requested_base,
+                    deletion_only,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -6179,9 +6216,13 @@ pub(super) fn empty_scope_disclosure(
     requested_base: Option<&str>,
     has_items: bool,
 ) -> Option<String> {
-    let kind = outcome?.kind;
+    let outcome = outcome?;
+    let kind = outcome.kind;
     if !kind.is_empty_scope() || has_items {
         return None;
+    }
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some(deletion);
     }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
@@ -6191,6 +6232,43 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
 }
+
+/// #16992: the saved diff only deleted files, so a base retry cannot help:
+/// deleted code has no new side to analyze. The deleted paths and the
+/// no-other-section fact are the producer's own record on the run-local
+/// changed-line index, under the same gate as MCP's `empty_scope_hint`
+/// deletion arm (`no_scope`, zero changed files, deletion-only index).
+pub(super) fn deletion_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let index = outcome.changed_lines.as_ref()?;
+    if !index.is_deletion_only() {
+        return None;
+    }
+    let deleted = index
+        .deleted_files()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut sentence = crate::analysis::deletion_only_scope_sentence_for(
+        crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
+        requested_base,
+        &deleted,
+    )?;
+    sentence.push_str(". ");
+    sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
+    Some(sentence)
+}
+
+/// The recovery for a deletion-only saved diff (#16992): nothing to retry,
+/// the next saved edit to a file ripr reads is analyzed on refresh.
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
+    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(

@@ -635,18 +635,19 @@ jobs:
   # the job log, and target/windows-subset-verdict.md; missing evidence (a
   # command that never wrote its status file or its log, a failed log
   # capture, or a cargo run that exited 0 without executing a single test)
-  # does fail it. Steady state is ~5 minutes with a warm cache; the
-  # timeout ceiling is higher because the first run on a fresh dependency
-  # graph legitimately exceeds that budget and a stuck runner must still be
-  # bounded. `windows-ci`/`full-ci` remain unchanged: they opt into the full
-  # suite above and are not needed here. Not promoting this job to required
+  # does fail it. Nightly runs from 24 Nov to 5 Dec took 26 to 41 minutes,
+  # and the 5 Dec run hit the former 45-minute limit while its selector
+  # recovery step was still running; the 70-minute ceiling leaves room for a
+  # slow runner while a stuck runner stays bounded. `windows-ci`/`full-ci`
+  # remain unchanged: they opt into the full suite above and are not needed
+  # here. Not promoting this job to required
   # leaves native-Windows verification of new product behavior an author and
   # audit responsibility (docs/CI.md, Advisory Windows Lane).
   windows-advisory-subset:
     name: windows-advisory-subset
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       SELECTOR_CONSUMER_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
@@ -1854,6 +1855,7 @@ jobs:
                   "Genuine fixture producer process boundary timeout-after-primary-exit terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary cancel-active-tree terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary validates the deadline instead of silently disabling or overflowing it",
+                  "Developer setup capability boundary a teardown kill of a process reaped after the liveness probe is not an error",
                   "Developer setup capability boundary reads changed source requirements and leaves execution capabilities unclaimed",
                   "Developer setup capability boundary human guidance preserves every instruction alongside its command",
                   "Developer setup capability boundary reports Cargo target paths relative to the invoking directory",
@@ -1895,9 +1897,9 @@ jobs:
                   missing = sorted(expected_pending - set(pending))
                   unexpected = sorted(set(pending) - expected_pending)
                   raise SystemExit(f'fixture producer PASS skipped an unexpected set of POSIX-only controls; not pending: {missing}; newly pending: {unexpected}; observed {len(pending)} for {len(expected_pending)} expected')
-              if any(stats.get(key) != value for key, value in {'tests': 39, 'passes': 31, 'failures': 0, 'pending': 8}.items()):
+              if any(stats.get(key) != value for key, value in {'tests': 40, 'passes': 32, 'failures': 0, 'pending': 8}.items()):
                   raise SystemExit('fixture producer PASS has an unexpected Windows denominator')
-              print('Verified 31 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
+              print('Verified 32 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
           PY
 
       - name: Require selector consumer receipt, log and native status

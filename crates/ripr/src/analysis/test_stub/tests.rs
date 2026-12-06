@@ -78,7 +78,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 before the predicate change\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1182,6 +1182,285 @@ fn trait_impl_method_is_called_through_its_trait_path() -> Result<(), String> {
 }
 
 #[test]
+fn trait_projection_requires_the_owning_impl_and_expected_value_precedes_the_change()
+-> Result<(), String> {
+    for (declaration, assignment, buffer_type, can_name) in [
+        ("", "", "Self::Buffer", false),
+        ("", "", "ty!(Self::Buffer)", false),
+        (
+            "",
+            "#[cfg(any())] type Buffer = u32;",
+            "Self::Buffer",
+            false,
+        ),
+        ("type Buffer;", "type Buffer = u32;", "Self::Buffer", true),
+        ("type Buffer;", "type Buffer = u32;", "Self::r#Buffer", true),
+        (
+            "type r#Buffer;",
+            "type r#Buffer = u32;",
+            "Self::Buffer",
+            true,
+        ),
+    ] {
+        for condition in ["self == 0", "self != 0"] {
+            let sealed_type = if can_name { "" } else { "type Buffer;" };
+            let sealed_impl = if can_name { "" } else { "type Buffer = u32;" };
+            let source = format!("macro_rules! ty {{ ($t:ty) => {{ $t }}; }}
+mod private {{ pub trait Sealed {{ {sealed_type} }} impl Sealed for u128 {{ {sealed_impl} }} }}
+trait Number: private::Sealed {{ {declaration} fn score(self, buf: &mut {buffer_type}) -> u32; }}
+trait Other {{ type Buffer; }} impl Other for i64 {{ type Buffer = u32; }}
+impl Number for u128 {{ {assignment}
+    fn score(self, buf: &mut {buffer_type}) -> u32 {{ if {condition} {{ *buf + 4 }} else {{ *buf }} }}
+}}");
+            let seam = seam_at(
+                "src/lib.rs",
+                &source,
+                condition,
+                SeamKind::PredicateBoundary,
+                boundary(condition),
+            )?;
+            let result = rust_test_stub(&seam, None, &source, None);
+            if can_name {
+                let stub = result.map_err(|e| e.reason().to_string())?;
+                assert!(
+                    stub.text
+                        .contains("let mut buf: <u128 as Number>::Buffer =")
+                        || stub
+                            .text
+                            .contains("let mut buf: <u128 as Number>::r#Buffer =")
+                );
+                // The inputs are not written for this boundary, so the label names
+                // the condition (#16390) and then the pre-change value contract.
+                let expected = format!(
+                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                );
+                assert!(
+                    stub.fill_ins.iter().any(|line| line.as_str() == expected),
+                    "fill-ins: {:?}",
+                    stub.fill_ins
+                );
+            } else {
+                assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<(), String> {
+    // `Self::N` names the implemented trait's own member whether the impl
+    // restates it or the trait supplies the default; a supertrait's member, a
+    // cfg-disabled default and a trait this file does not declare under the
+    // impl's bare name stay refused.
+    let sealed = "mod sealed { pub trait Sealed { const N: usize = 3; } impl Sealed for u128 {} }";
+    // A trait signature cannot use `Self::N` as an array length; the impl can.
+    let declared = "fn score(self, buf: [u8; 3]) -> u32";
+    let method = "fn score(self, buf: [u8; Self::N]) -> u32";
+    let body = "{ if self == 0 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) } }";
+    for (case, source, can_name) in [
+        (
+            "trait default, no impl override",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "trait declaration without default, impl value",
+            format!(
+                "trait Number {{ const N: usize; {declared}; }}\nimpl Number for u128 {{ const N: usize = 3; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "explicit impl override of a trait default",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ const N: usize = 4; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "raw trait name",
+            format!(
+                "trait r#Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "supertrait-only member",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "cfg-disabled trait default",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ #[cfg(any())] const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "qualified trait path",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nimpl a::Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "imported trait beside a cfg-disabled local namesake",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nuse a::Number;\n#[cfg(any())] trait Number {{ const N: usize = 3; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "trait declared in a sibling module",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nmod b {{ use super::a::Number; impl Number for u128 {{ {method} {body} }} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the trait default",
+            format!(
+                "trait Number {{ const BITS: u32 = 3; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the impl's own value",
+            format!(
+                "trait Number {{ const BITS: u32; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ const BITS: u32 = 3; fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant shadows the trait default",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant declared through a type alias",
+            format!(
+                "pub struct Meter(u8);\ntype Alias = Meter;\nimpl Alias {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl through a use rename",
+            format!(
+                "pub struct Meter(u8);\nuse self::Meter as M;\nimpl M {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl with a parenthesized self type",
+            format!(
+                "pub struct Meter(u8);\nimpl (Meter) {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl from a local macro",
+            format!(
+                "pub struct Meter(u8);\nmacro_rules! inh {{ () => {{ impl Meter {{ const N: usize = 9; }} }} }}\ninh!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "macro call inside the type's inherent impl",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ consts!(); }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "item-level macro call in the file",
+            format!(
+                "pub struct Meter(u8);\nsome_crate::declare!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "foreign self type with unknown inherent constants",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"
+            ),
+            false,
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self == 0",
+            SeamKind::PredicateBoundary,
+            boundary("self == 0"),
+        )?;
+        let result = rust_test_stub(&seam, None, &source, None);
+        if can_name {
+            let stub = result.map_err(|e| format!("{case}: {}", e.reason()))?;
+            assert!(
+                stub.text.contains("let buf: [u8; <u128 as Number>::N] =")
+                    || stub.text.contains("let buf: [u8; <u128 as r#Number>::N] ="),
+                "{case}: {}",
+                stub.text
+            );
+        } else {
+            assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported), "{case}");
+        }
+    }
+    // A local type whose inherent impl declares other constants keeps the stub.
+    let source = format!(
+        "pub struct Meter(u8);\nimpl Meter {{ const M: usize = 9; }}\ntrait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for Meter {{ {method} {body} }}"
+    );
+    let seam = seam_at(
+        "src/lib.rs",
+        &source,
+        "self == 0",
+        SeamKind::PredicateBoundary,
+        boundary("self == 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, &source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text.contains("let buf: [u8; <Meter as Number>::N] ="),
+        "{}",
+        stub.text
+    );
+    Ok(())
+}
+
+#[test]
+fn inherited_result_can_still_use_the_untyped_assertion() -> Result<(), String> {
+    let source = "mod private { pub trait Sealed { type Buffer; } impl Sealed for u128 { type Buffer = u32; } }
+trait Number: private::Sealed { fn score(self) -> Self::Buffer; }
+impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else { 3 } } }";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self != 0",
+        SeamKind::PredicateBoundary,
+        boundary("self != 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("let actual = <u128 as Number>::score(subject);")
+    );
+    assert!(!stub.text.contains(">::Buffer"));
+    // No input is written for this boundary: the label names the condition
+    // (#16390) and then the pre-change value contract.
+    assert!(
+        stub.text
+            .contains("when self != 0 before the predicate change")
+    );
+    Ok(())
+}
+
+#[test]
 fn trait_impl_method_with_a_receiver_passes_it_by_reference() -> Result<(), String> {
     let source = "pub struct Meter(u32);
 impl std::fmt::Display for Meter {
@@ -1257,6 +1536,33 @@ mod tests {
 ";
 
 #[test]
+fn format_trait_predicate_prompt_asks_for_the_text_before_the_change() -> Result<(), String> {
+    let source = "use std::fmt;
+pub struct Level(pub u8);
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.0 > 3 { write!(f, \"high\") } else { write!(f, \"low\") }
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 > 3",
+        SeamKind::PredicateBoundary,
+        boundary("self.0 == 3"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let label = stub
+        .fill_ins
+        .iter()
+        .find(|line| line.starts_with("ripr: write the exact text `"))
+        .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
+    assert!(label.ends_with(" before the predicate change"), "{label}");
+    Ok(())
+}
+
+#[test]
 fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter()
 -> Result<(), String> {
     for (needle, rendered) in [
@@ -1287,6 +1593,11 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         );
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
+        assert!(
+            !stub.text.contains("before the predicate change"),
+            "{needle}: {}",
+            stub.text
+        );
         assert!(
             stub.text.contains("extern crate std;"),
             "{needle}: {}",

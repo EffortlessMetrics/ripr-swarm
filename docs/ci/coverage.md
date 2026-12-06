@@ -371,14 +371,25 @@ MSRV.
 To generate coverage and inspect artifacts locally:
 
 ```bash
-cargo build -p ripr
-cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+cargo build -p repo-policy -p ripr
+cargo llvm-cov clean --workspace
+RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STRIP=debuginfo target/debug/repo-policy run-coverage
 ls -lh lcov.info
 ```
 
-Build `ripr` first. Tests that spawn the binary look for a pre-built
-`target/debug/ripr`, and `cargo llvm-cov` builds into its own target directory,
-so from a clean checkout those tests fail without it.
+Coverage keeps the ordinary prebuild for fixtures that request it. During
+`run-coverage`, Cargo builds the normal analyzer for the product integration
+tests in llvm-cov's target directory. The replay, feedback, report and
+eval-sweep refresh tests select that executable through `RIPR_TEST_BINARY`.
+Eval refresh stages a private copy. A CLI smoke test checks the selected
+analyzer against Cargo's executable and requires an isolated profile from a
+successful fixture analysis.
+
+Outside this workflow, the four harnesses accept an explicit binary or look
+under a nonempty `CARGO_LLVM_COV_TARGET_DIR`. An invalid selection fails
+the test. Without either setting, the three panel harnesses look for a
+prebuilt analyzer and eval refresh can build the workspace debug analyzer
+on a cold checkout.
 
 To view the LCOV report in a browser (if you have `genhtml` installed):
 
