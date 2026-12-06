@@ -2793,6 +2793,18 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
+                crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
+                    .map_err(|error| {
+                        format!(
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started."
+                        )
+                    })?;
+            }
             if let Some(reason) = app::task_first::changed_seam_no_path_start_refusal(
                 &before_input.root,
                 base.as_deref(),
