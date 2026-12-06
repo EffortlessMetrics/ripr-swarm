@@ -1864,6 +1864,35 @@ fn custom_macro_continuation_spacing_change_keeps_its_probe() {
     );
 }
 
+#[test]
+fn uneven_rewrap_inside_custom_macro_keeps_its_probes() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a ++b, c);\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        a ++b, c);")],
+        &[(4, 4, "        a + +b,"), (5, 4, "        c);")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "uneven rewrap inside a custom macro keeps its probes: {probes:?}"
+    );
+}
+
+#[test]
+fn locally_defined_macro_shadowing_a_neutral_name_keeps_its_probes() {
+    let source =
+        "macro_rules! vec { () => {}; }\nfn f() {\n    vec![\n        1 + +2,\n    ];\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        1 ++2,")],
+        &[(4, 4, "        1 + +2,")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "a locally defined vec! is a custom macro and keeps its probes: {probes:?}"
+    );
+}
+
 /// #14175: a trailing line comment added, removed or reworded beside
 /// unchanged code seeds no probe; a changed token beside it, and a `//`
 /// that is string or block-comment content, keep theirs.

@@ -376,6 +376,12 @@ pub(crate) fn probes_for_file_with_relations(
             || removed
                 .iter()
                 .any(|line| removed_prose.contains(&line.line))
+            || new_side_lines
+                .iter()
+                .any(|line| added_custom_macros.contains(line))
+            || removed
+                .iter()
+                .any(|line| removed_custom_macros.contains(&line.line))
         {
             continue;
         }
@@ -2435,6 +2441,32 @@ const SPACING_NEUTRAL_MACROS: [&str; 16] = [
 /// real behavior change (#16960).
 fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
     let masked = mask_comments_and_strings(source);
+    // A locally defined macro shadows any familiar name: `macro_rules! vec`
+    // in this file makes `vec!` a custom macro whose token trees the
+    // spacing-neutral list must not bless.
+    let defined: Vec<String> = {
+        let mut found = Vec::new();
+        let bytes = masked.as_bytes();
+        let mut at = 0usize;
+        while let Some(hit) = masked[at..].find("macro_rules") {
+            let name_at = at + hit + "macro_rules".len();
+            let after = skip_rust_whitespace(&masked, name_at);
+            if bytes.get(after) == Some(&b'!') {
+                let start = skip_rust_whitespace(&masked, after + 1);
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                if end > start {
+                    found.push(masked[start..end].to_string());
+                }
+            }
+            at = name_at;
+        }
+        found
+    };
     let mut names: Vec<String> = Vec::new();
     let bytes = masked.as_bytes();
     let mut at = 0usize;
@@ -2456,9 +2488,10 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 bytes.get(skip_rust_whitespace(&masked, bang + 1)),
                 Some(b'(' | b'[' | b'{')
             )
-            && !TOKEN_MACROS.contains(&name)
-            && !POSITION_MACROS.contains(&name)
-            && !SPACING_NEUTRAL_MACROS.contains(&name)
+            && (!TOKEN_MACROS.contains(&name)
+                && !POSITION_MACROS.contains(&name)
+                && !SPACING_NEUTRAL_MACROS.contains(&name)
+                || defined.iter().any(|local| local == name))
             && !names.iter().any(|seen| seen == name)
         {
             names.push(name.to_string());
