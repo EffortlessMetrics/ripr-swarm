@@ -116,18 +116,18 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     let action = "Tests cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test";
 
     let human = render_check(&output, &OutputFormat::Human)?;
-    assert!(flowed(&human).contains(&action), "{human}");
+    assert!(flowed(&human).contains(action), "{human}");
     let human_full = render_check(&output, &OutputFormat::HumanFull)?;
-    assert!(flowed(&human_full).contains(&action), "{human_full}");
+    assert!(flowed(&human_full).contains(action), "{human_full}");
     let agent = render_check(&output, &OutputFormat::Agent)?;
-    assert!(agent.contains(&action), "{agent}");
+    assert!(agent.contains(action), "{agent}");
     assert!(
         !agent.contains("the documented route is a co-located test"),
         "{agent}"
     );
 
     let explain = explain_finding_with_input(input.clone(), &finding.id)?;
-    assert!(flowed(&explain).contains(&action), "{explain}");
+    assert!(flowed(&explain).contains(action), "{explain}");
 
     let root = workspace.0.display().to_string();
     let diff = workspace.0.join("diff.patch").display().to_string();
@@ -154,7 +154,7 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
         agent_explain.starts_with("#ripr explain agent static-advisory class=infection_unknown"),
         "{agent_explain}"
     );
-    assert!(agent_explain.contains(&action), "{agent_explain}");
+    assert!(agent_explain.contains(action), "{agent_explain}");
     assert!(
         !agent_explain.contains("the documented route is a co-located test"),
         "{agent_explain}"
