@@ -44,6 +44,9 @@ struct CancellationState {
     budget: Option<AnalysisBudget>,
     interrupted: Option<Arc<AtomicBool>>,
     native_publication: Option<Arc<AtomicBool>>,
+    /// The caller's token for a [`AnalysisCancellationToken::sub_budget`]
+    /// token: a reason recorded there stops this token's work too.
+    parent: Option<AnalysisCancellationToken>,
     /// Only an MCP attempt opts into a fresh owned Unix process group.
     /// Capturing the token carries this authority to its analysis workers.
     #[cfg(unix)]
@@ -117,6 +120,7 @@ impl AnalysisCancellationToken {
             budget: None,
             interrupted: None,
             native_publication: None,
+            parent: None,
             #[cfg(unix)]
             owns_process_groups: false,
         }))
@@ -130,6 +134,7 @@ impl AnalysisCancellationToken {
             outcome: AtomicU8::new(OUTCOME_NONE),
             interrupted: None,
             native_publication: None,
+            parent: None,
             #[cfg(unix)]
             owns_process_groups: false,
             budget: Some(AnalysisBudget {
@@ -153,6 +158,7 @@ impl AnalysisCancellationToken {
             budget: None,
             interrupted: Some(interrupted),
             native_publication: Some(native_publication),
+            parent: None,
             #[cfg(unix)]
             owns_process_groups: false,
         }))
@@ -170,6 +176,7 @@ impl AnalysisCancellationToken {
             // MCP publishes a typed attempt on the same session; it never
             // hands publication to the standalone CLI's native escape.
             native_publication: None,
+            parent: None,
             owns_process_groups: true,
         }))
     }
@@ -184,9 +191,40 @@ impl AnalysisCancellationToken {
             budget: None,
             interrupted: self.0.interrupted.clone(),
             native_publication: self.0.native_publication.clone(),
+            parent: None,
             #[cfg(unix)]
             owns_process_groups: self.0.owns_process_groups,
         }))
+    }
+
+    /// A token for an optional sub-phase that must stop `reserve` before this
+    /// token's budget runs out, so the caller still has time to publish what
+    /// the earlier phases found (#12940). `None` when this token has no
+    /// budget: without a deadline there is nothing to stop early for.
+    ///
+    /// The sub-budget reads this token's clock. The interrupt flags are
+    /// shared, and an abort recorded on this token stops the sub-phase at its
+    /// next checkpoint with the same reason. The sub-budget's own deadline is
+    /// recorded only on the sub-budget token: the caller decides from
+    /// [`Self::observed_abort`] on each token whether the sub-phase merely
+    /// ran out of its share or the whole attempt stopped.
+    pub fn sub_budget(&self, reserve: Duration) -> Option<Self> {
+        let budget = self.0.budget.as_ref()?;
+        let left = self.remaining_budget()?.saturating_sub(reserve);
+        Some(Self(Arc::new(CancellationState {
+            reason: AtomicU8::new(ACTIVE),
+            outcome: AtomicU8::new(OUTCOME_NONE),
+            budget: Some(AnalysisBudget {
+                started: (budget.now)(),
+                limit: left,
+                now: Arc::clone(&budget.now),
+            }),
+            interrupted: self.0.interrupted.clone(),
+            native_publication: self.0.native_publication.clone(),
+            parent: Some(self.clone()),
+            #[cfg(unix)]
+            owns_process_groups: self.0.owns_process_groups,
+        })))
     }
 
     /// Time left in the budget, or `None` when the token has no budget.
@@ -237,6 +275,9 @@ impl AnalysisCancellationToken {
             .is_some_and(|flag| flag.load(Ordering::SeqCst))
         {
             self.cancel(AnalysisAbortKind::Cancelled);
+        }
+        if let Some(kind) = self.0.parent.as_ref().and_then(Self::abort_kind) {
+            self.cancel(kind);
         }
         if self.abort_kind().is_none() && self.remaining_budget().is_some_and(|left| left.is_zero())
         {
