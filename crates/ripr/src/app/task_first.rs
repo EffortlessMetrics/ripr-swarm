@@ -4219,9 +4219,9 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         format!("this {language} finding in `{file}`")
     };
-    let verified_route = if language == "TypeScript" {
-        // The check-findings artifact kind makes the manual TypeScript route
-        // verifiable by gap id (#9103, RIPR-SPEC-0310).
+    let verified_route = if matches!(language, "TypeScript" | "JavaScript") {
+        // The check-findings artifact kind makes the manual TypeScript-family
+        // route verifiable by gap id (#9103, RIPR-SPEC-0310).
         "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` before and after the edit, then run `ripr agent verify --before <before> --after <after> --gap-id <canonical gap printed by check> --json`, which reports the gap closed only when it reads exposed in the after snapshot"
     } else {
         ""
@@ -4236,12 +4236,12 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     )
 }
 
-/// The pointer a seam-addressed refusal of a TypeScript or Python item adds
-/// (#10373): such a finding can still start the delegated loop by gap, so
+/// The pointer a seam-addressed refusal of a TypeScript-family or Python item
+/// adds (#10373): such a finding can still start the delegated loop by gap, so
 /// "terminal" must not read as "no repair start exists anywhere". Empty for
 /// the other non-Rust languages.
 pub(crate) fn gap_bound_start_pointer(language: &str) -> &'static str {
-    if matches!(language, "TypeScript" | "Python") {
+    if matches!(language, "TypeScript" | "JavaScript" | "Python") {
         ". When the finding's repair packet is complete and the check analysis is complete, `ripr check --base <base>` prints a gap-bound start (`ripr agent repair --gap-id <gap> --base <base> --phase before`) that runs the delegated loop from the gap itself"
     } else {
         ""
