@@ -331,6 +331,7 @@ mod math_infinity;
 mod may_reach;
 mod membership_activation;
 mod message_pin;
+mod module_entry;
 mod module_value;
 mod range_activation;
 mod test_local_literal;
@@ -2028,10 +2029,11 @@ impl PythonAdapter {
         // The exception-class reading needs the real framework's semantics;
         // keep this per-run fact separate from other module-value credit.
         let pytest_import_unshadowed = import_path_admission.admitted()
-            && exception_variant::pytest_import_unshadowed(
+            && import_identity::external_module_unshadowed(
                 &options.root,
                 &import_roots,
                 extension_names.as_ref(),
+                Path::new("pytest.py"),
             );
         let import_shadow_for = |file: &Path| {
             shadowed_import
@@ -2142,6 +2144,46 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
+        let mut entry_tests = BTreeMap::<PathBuf, Vec<usize>>::new();
+        if import_path_admission.admitted()
+            && all_tests
+                .iter()
+                .any(|test| test.body_text.contains("run_module"))
+            && ["runpy.py", "io.py", "contextlib.py"].iter().all(|module| {
+                import_identity::external_module_unshadowed(
+                    &options.root,
+                    &import_roots,
+                    extension_names.as_ref(),
+                    Path::new(module),
+                )
+            })
+        {
+            for (index, test) in all_tests.iter().enumerate() {
+                if let Some(module) = module_entry::test_target(test) {
+                    let path = PathBuf::from(module.replace('.', "/")).with_extension("py");
+                    // Only accept the complete root-relative module spelling. Paths,
+                    // package initializers and suffix-only matches cannot identify it.
+                    if !module.split('.').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    }) || module.ends_with(".__init__")
+                        || module == "__init__"
+                        || !unshadowed_modules.contains(&path)
+                    {
+                        continue;
+                    }
+                    let writes = foreign_index.excluding(&test.file);
+                    if !writes.reflection_elsewhere()
+                        && !writes.may_replace_reader_code()
+                        && !["run_module", "runpy", "StringIO", "redirect_stdout"]
+                            .iter()
+                            .any(|name| writes.may_rebind(name, Path::new("runpy.py")))
+                    {
+                        entry_tests.entry(path).or_default().push(index);
+                    }
+                }
+            }
+        }
         let mut findings: Vec<Finding> = Vec::new();
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
@@ -2282,6 +2324,10 @@ impl PythonAdapter {
                     type_checking_block::type_checking_only_line_ranges(&changed.path, source)
                 })
                 .unwrap_or_default();
+            let entry = entry_tests.get(&changed.path).and_then(|tests| {
+                let source = workspace_read.sources.get(&changed.path)?;
+                Some((module_entry::entry_lines(&changed.path, source)?, tests))
+            });
             let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
             // An import line that replaces an import line re-points a name
             // (`from a import x` -> `from b import x`, or `old as x,` inside a
@@ -2418,6 +2464,9 @@ impl PythonAdapter {
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    entry_test_indices: entry
+                        .filter(|(lines, _)| lines.contains(&added.line))
+                        .map_or(&[], |(_, tests)| tests.as_slice()),
                     imported_raise_class_sole_site: pytest_import_unshadowed
                         && unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
