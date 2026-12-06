@@ -139,7 +139,8 @@ checkout, partial or ambiguous responses, duplicate JSON keys, pagination
 headers and malformed metadata are reported as `unknown` and retain the existing
 proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
-proof. Work already running and diagnostic artifact retention are unchanged.
+proof. The separate scoped-analysis extension below owns its one running child;
+the other active commands and existing diagnostic artifact retention are unchanged.
 
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
@@ -148,6 +149,32 @@ supersession cannot be cleared by a later unknown read. Each invocation makes
 at most one GET, limited to five seconds plus one second of termination grace,
 with no retries. A full two-shard qualification therefore adds at most ten
 reads and 60 raw runner-seconds of API wait; local validation is additional.
+
+The PR-evidence step additionally enables a Linux-only observer for its long
+`ripr check` child (#14500). Once a minute while that child is running, it
+executes the same compiled-in queue-guard script. A strict typed response must
+bind the exact command head, repository and queue ref and prove absence or
+movement; a native exit code alone cannot stop work. Current, unknown, malformed,
+failed or incomplete observations continue the original analysis. No read starts
+after the analysis deadline, and an observation cannot renew that budget.
+
+The observer child has an eight-second execution cap in addition to the shared
+GET's five-second cap. Existing owned-tree settlement and bounded stream drains
+also apply, so eight seconds is not the complete detection or cleanup bound.
+The analysis child uses the existing isolated process owner to settle descendants
+before releasing the primary identity. A known obsolete computation returns
+`not_proven` with its actual native status; it is distinct from an analysis
+timeout. The error packet and its `--check` consumer both refuse, and failed-run
+artifacts retain captured streams and any drain limitations in
+`target/ripr/pr/queue-stop.json`.
+Capture or cleanup failure retains its full returned error and observer counts
+in that diagnostic too; a diagnostic-write failure appends to the original error.
+The next producer invocation removes that diagnostic before starting fresh work.
+No other run is cancelled, and final eligibility and required Result checks
+remain authoritative. Local invocations without the explicit native binding
+retain their existing route. Observer count and measured wall time are reported;
+the previously observed 16m36s obsolete interval is an upper bound on possible
+savings, not a measured saving from this extension.
 Logs and step summaries report the decision, reason, call count and measured
 API seconds. This is a phase-boundary cost limit; savings require native
 measurement after deployment and are not implied by a passing fixture.

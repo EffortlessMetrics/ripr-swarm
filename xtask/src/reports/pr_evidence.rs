@@ -13,12 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod queue_currentness;
+
 const DEFAULT_ROOT: &str = ".";
 const DEFAULT_BASE: &str = "origin/main";
 const DEFAULT_HEAD: &str = "HEAD";
 const PR_EVIDENCE_JSON: &str = "target/ripr/pr/repo-exposure.json";
 const PR_EVIDENCE_MD: &str = "target/ripr/pr/repo-exposure.md";
 const PR_CHECK_JSON: &str = "target/ripr/pr/check.json";
+const PR_QUEUE_STOP_JSON: &str = "target/ripr/pr/queue-stop.json";
 const PR_DIFF: &str = "target/ripr/pr/pr.diff";
 const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 const PR_EVIDENCE_TIMEOUT_ENV: &str = "RIPR_PR_EVIDENCE_TIMEOUT_SECS";
@@ -342,11 +346,14 @@ fn write_pr_evidence_packet(
 }
 
 fn remove_stale_check_artifact(repo: &Path) -> Result<(), String> {
-    match fs::remove_file(repo.join(PR_CHECK_JSON)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("remove stale {PR_CHECK_JSON} failed: {error}")),
+    for artifact in [PR_CHECK_JSON, PR_QUEUE_STOP_JSON] {
+        match fs::remove_file(repo.join(artifact)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("remove stale {artifact} failed: {error}")),
+        }
     }
+    Ok(())
 }
 
 fn write_pr_evidence_error_packet(
@@ -531,13 +538,22 @@ fn run_ripr_check_binary_with_env(
     timeout: Duration,
     child_env: &[(&str, &str)],
 ) -> Result<String, String> {
-    let output = capture_output_with_timeout(
-        binary,
-        &ripr_args,
-        child_env,
-        timeout,
-        "ripr check for PR evidence",
+    #[cfg(target_os = "linux")]
+    let guarded = queue_currentness::capture_if_enabled(
+        binary, &ripr_args, options, timeout, child_env,
     )?;
+    #[cfg(not(target_os = "linux"))]
+    let guarded = None;
+    let output = match guarded {
+        Some(output) => output,
+        None => capture_output_with_timeout(
+            binary,
+            &ripr_args,
+            child_env,
+            timeout,
+            "ripr check for PR evidence",
+        )?,
+    };
     relay_analysis_trace(&output.stderr);
     if output.timed_out {
         let (shell, label) = native_retry_shell();
