@@ -534,14 +534,24 @@ fn test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> 
 fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> {
     let nested_manifest = "[package]\nname = 'nested'\nversion = '0.0.0'\nedition = '2024'\n[dependencies]\ndemo = { path = '..' }\n[workspace]\n";
     let composing = "#[macro_use]\n#[path = \"../../fuzz/parse_version.rs\"]\nmod shadow;\nuse demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 7); }\n";
-    let finding = Subject::new(&[
-        ("nested/Cargo.toml", nested_manifest),
-        ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
-        ("nested/tests/pin.rs", composing),
-        ("fuzz/Cargo.toml", BIN),
-        ("fuzz/parse_version.rs", SHADOW_FUZZ),
-    ])?
-    .finding()?;
+    let nested = |root_test: &'static str| {
+        Subject::new(&[
+            ("tests/pin.rs", root_test),
+            ("nested/Cargo.toml", nested_manifest),
+            ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
+            ("nested/tests/pin.rs", composing),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", SHADOW_FUZZ),
+        ])?
+        .finding()
+    };
+    // The nested test that mounts the shadowing source is the only witness:
+    // its own assertion loses credit.
+    let finding = nested("")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
+    // #17106: the mount stays in the nested test crate, which nothing can
+    // depend on, so `demo`'s own integration test keeps its credit.
+    let finding = nested(TEST)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
