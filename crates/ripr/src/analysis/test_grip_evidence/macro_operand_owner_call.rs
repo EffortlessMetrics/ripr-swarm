@@ -409,7 +409,6 @@ struct FileShadowNames {
 /// is cleared when either is full.
 fn file_shadow_names(file_source: Option<&str>) -> Rc<FileShadowNames> {
     const MAX_ENTRIES: usize = 64;
-    const MAX_KEY_BYTES: usize = 32 * 1024 * 1024;
     let Some(source) = file_source else {
         return Rc::default();
     };
@@ -421,6 +420,11 @@ fn file_shadow_names(file_source: Option<&str>) -> Rc<FileShadowNames> {
         #[cfg(test)]
         FILE_SHADOW_NAME_READS.with(|reads| reads.set(reads.get() + 1));
         let names = Rc::new(read_file_shadow_names(source));
+        // A source larger than the whole key budget is answered uncached, so
+        // the budget also bounds what one file can keep resident.
+        if source.len() > MAX_KEY_BYTES {
+            return names;
+        }
         if memo.names.len() >= MAX_ENTRIES || memo.key_bytes + source.len() > MAX_KEY_BYTES {
             memo.names.clear();
             memo.key_bytes = 0;
@@ -430,6 +434,9 @@ fn file_shadow_names(file_source: Option<&str>) -> Rc<FileShadowNames> {
         names
     })
 }
+
+/// Key bytes one worker thread's [`file_shadow_names`] memo may hold.
+const MAX_KEY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
 struct FileShadowNameMemo {

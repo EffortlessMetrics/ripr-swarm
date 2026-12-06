@@ -629,3 +629,27 @@ fn file_shadow_names_match_the_separate_alias_and_macro_walks() {
         ["assert_eq", "m"]
     );
 }
+
+/// A source at the key budget is cached; one byte over is answered without
+/// being retained, so one file cannot hold more than the budget resident.
+#[test]
+fn file_shadow_names_retain_no_source_over_the_key_budget() {
+    let retained = || FILE_SHADOW_NAMES.with(|memo| memo.borrow().key_bytes);
+    let reads = || FILE_SHADOW_NAME_READS.with(std::cell::Cell::get);
+    let sized = |len: usize| {
+        let head = "type Alias = u8;\n";
+        format!("{head}{}", " ".repeat(len - head.len()))
+    };
+    for (len, cached) in [(MAX_KEY_BYTES, true), (MAX_KEY_BYTES + 1, false)] {
+        FILE_SHADOW_NAMES.with(|memo| *memo.borrow_mut() = FileShadowNameMemo::default());
+        let source = sized(len);
+        assert_eq!(source.len(), len);
+        let before = reads();
+        for _ in 0..2 {
+            let names = file_shadow_names(Some(&source));
+            assert_eq!(names.type_aliases.iter().collect::<Vec<_>>(), ["Alias"]);
+        }
+        assert_eq!(retained(), if cached { len } else { 0 }, "{len}");
+        assert_eq!(reads() - before, if cached { 1 } else { 2 }, "{len}");
+    }
+}
