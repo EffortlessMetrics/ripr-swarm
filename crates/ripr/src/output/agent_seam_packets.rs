@@ -800,13 +800,18 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
         .map(display_path_text);
     let line = anchor.and_then(|anchor| anchor.line);
     let owner = anchor.and_then(|anchor| anchor.owner.as_deref());
-    let recommended_file = route
-        .target_file
-        .as_deref()
-        .or(route.related_test.as_deref())
-        .map(display_path_text);
     let allowed_edit_surface = allowed_edit_surface_for_gap_route(route);
     let allowed_files = allowed_edit_surface.clone();
+    let rust_test_insertion = uses_rust_test_insertion(record, &allowed_edit_surface);
+    let recommended_file = if rust_test_insertion {
+        allowed_edit_surface.first().cloned()
+    } else {
+        route
+            .target_file
+            .as_deref()
+            .or(route.related_test.as_deref())
+            .map(display_path_text)
+    };
     let forbidden_files = forbidden_files_for_gap_record(record, &allowed_edit_surface);
     let conflict_group = conflict_group_for_gap_record(record, &allowed_edit_surface);
     let freshness = gap_record_queue_freshness(record);
@@ -843,15 +848,15 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
     });
     let recommended_test_json = json!({
         "file": if discriminator_gate.allows_targeted_test() { recommended_file } else { None },
-        "name": if discriminator_gate.allows_targeted_test() { route.related_test.as_deref() } else { None },
-        "reason": recommended_test_reason(route, &discriminator),
+        "name": if discriminator_gate.allows_targeted_test() && !rust_test_insertion { route.related_test.as_deref() } else { None },
+        "reason": recommended_test_reason(route, &discriminator, rust_test_insertion),
     });
     let mut repair_card_json = json!({
         "gap_kind": record.kind.as_str(),
         "changed_behavior": route.changed_behavior.as_deref(),
         "missing_discriminator": missing_discriminator,
         "discriminator_guidance": &discriminator_guidance,
-        "repair": repair_text_for_gap_route(route),
+        "repair": gap_record_action_text(route, &discriminator, rust_test_insertion),
         "repair_route": route,
         "current_evidence_strength": current_evidence_strength.as_str(),
         "verification_commands": &record.verification_commands,
@@ -873,13 +878,13 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
         object.insert("verify_cwd".to_string(), json!(cwd));
     }
     let llm_guidance_json = json!({
-        "prompt": gap_record_prompt(route, &discriminator, &verify_display),
+        "prompt": gap_record_prompt(route, &discriminator, &verify_display, rust_test_insertion),
         "verify_command": &verify_display,
         "stop_conditions": &stop_conditions,
         "copyable_packet": pasteable_packet,
     });
     let mut packet = json!({
-        "task": task_for_gap_route(route, &discriminator),
+        "task": task_for_gap_route(route, &discriminator, rust_test_insertion),
         "source": "gap_decision_ledger",
         "gap_id": gap_id,
         "canonical_gap_id": non_empty(&record.canonical_gap_id),
@@ -1053,6 +1058,7 @@ pub(crate) fn build_gap_record_queue_model(
             .map_err(|error| format!("serialize discriminator guidance failed: {error}"))?;
         let allowed_edit_surface = allowed_edit_surface_for_gap_route(route);
         let conflict_group = conflict_group_for_gap_record(record, &allowed_edit_surface);
+        let rust_test_insertion = uses_rust_test_insertion(record, &allowed_edit_surface);
         candidates.push(GapRecordQueueCandidate {
             source_index,
             gap_id: gap_record_id(record),
@@ -1063,14 +1069,14 @@ pub(crate) fn build_gap_record_queue_model(
             policy_state: record.policy_state.clone(),
             evidence_class: record.evidence_class.clone(),
             repair_kind: route.route_kind.clone(),
-            task: task_for_gap_route(route, &discriminator).to_string(),
+            task: task_for_gap_route(route, &discriminator, rust_test_insertion).to_string(),
             discriminator_guidance,
             suggested_test_file: discriminator_gate
                 .allows_targeted_test()
                 .then(|| allowed_edit_surface.first().cloned())
                 .flatten(),
-            suggested_test_name: discriminator_gate
-                .allows_targeted_test()
+            suggested_test_name: (discriminator_gate.allows_targeted_test()
+                && !rust_test_insertion)
                 .then(|| route.related_test.clone())
                 .flatten(),
             verify_command: crate::output::python_repair_card::rooted_verify_display(
@@ -1873,9 +1879,17 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
+fn uses_rust_test_insertion(record: &GapRecord, allowed: &[String]) -> bool {
+    record.language == "rust"
+        && allowed
+            .first()
+            .is_some_and(|file| Path::new(file).extension() == Some(std::ffi::OsStr::new("rs")))
+}
+
 fn task_for_gap_route(
     route: &GapRepairRoute,
     discriminator: &DiscriminatorAvailability,
+    rust_test_insertion: bool,
 ) -> &'static str {
     if discriminator_gate(route, discriminator).is_inspection_only() {
         return "inspect_static_limitation";
@@ -1883,7 +1897,7 @@ fn task_for_gap_route(
     match route.route_kind.as_str() {
         "InspectStaticLimit" => "inspect_static_limitation",
         "AddOutputGolden" => "add_output_golden",
-        "StrengthenExistingTest" => "strengthen_targeted_test",
+        "StrengthenExistingTest" if !rust_test_insertion => "strengthen_targeted_test",
         _ => "write_targeted_test",
     }
 }
@@ -1937,6 +1951,7 @@ fn inspection_only_route(
 fn recommended_test_reason(
     route: &GapRepairRoute,
     discriminator: &DiscriminatorAvailability,
+    rust_test_insertion: bool,
 ) -> &'static str {
     if discriminator_gate(route, discriminator).is_inspection_only() {
         return "producer discriminator was not produced; inspect the fix site before editing tests";
@@ -1944,6 +1959,7 @@ fn recommended_test_reason(
     match route.route_kind.as_str() {
         "AddOutputGolden" => "add or update the output-contract proof named by the gap route",
         "InspectStaticLimit" => "inspect the static limitation before changing tests",
+        _ if rust_test_insertion => "add one new focused test; leave existing tests unchanged",
         "StrengthenExistingTest" => "strengthen the existing weak related test",
         _ => "place the focused repair where the gap route points",
     }
@@ -2030,6 +2046,50 @@ fn repair_text_for_gap_route(route: &GapRepairRoute) -> String {
     format!("Follow repair route `{}`.", route.route_kind)
 }
 
+const RUST_INSERTION_ACTION: &str =
+    "Add one new test function in the allowed test region; leave existing tests unchanged.";
+
+fn rust_gap_test_action(
+    route: &GapRepairRoute,
+    discriminator: &DiscriminatorAvailability,
+    rust_test_insertion: bool,
+) -> Option<&'static str> {
+    if !rust_test_insertion {
+        return None;
+    }
+    match discriminator_gate(route, discriminator) {
+        DiscriminatorGate::TargetedTestAllowed => Some(RUST_INSERTION_ACTION),
+        DiscriminatorGate::InspectStaticLimitation
+            if discriminator.state() == DiscriminatorState::Stale =>
+        {
+            Some("Refresh the stale analysis before choosing a targeted test; do not edit yet.")
+        }
+        DiscriminatorGate::InspectStaticLimitation => {
+            Some("Inspect the fix site; no usable discriminator is available for a targeted edit.")
+        }
+        DiscriminatorGate::NonTargetedRoute => None,
+    }
+}
+
+fn gap_record_action_text(
+    route: &GapRepairRoute,
+    discriminator: &DiscriminatorAvailability,
+    rust_test_insertion: bool,
+) -> String {
+    let Some(action) = rust_gap_test_action(route, discriminator, rust_test_insertion) else {
+        return repair_text_for_gap_route(route);
+    };
+    if discriminator_gate(route, discriminator).allows_targeted_test() {
+        if let Some(shape) = route.assertion_shape.as_deref() {
+            return format!("{action} Put this check in the new function: `{shape}`.");
+        }
+        if let Some(behavior) = route.changed_behavior.as_deref() {
+            return format!("{action} Focus the new test on `{behavior}`.");
+        }
+    }
+    action.to_string()
+}
+
 fn stop_conditions_for(route: &GapRepairRoute) -> Vec<String> {
     let mut conditions = route.stop_conditions.clone();
     if conditions.is_empty() {
@@ -2047,9 +2107,12 @@ fn gap_record_prompt(
     route: &GapRepairRoute,
     discriminator: &DiscriminatorAvailability,
     verify_command: &str,
+    rust_test_insertion: bool,
 ) -> String {
-    let repair = repair_text_for_gap_route(route);
-    let prefix = if inspection_only_route(route, discriminator) {
+    let repair = gap_record_action_text(route, discriminator, rust_test_insertion);
+    let prefix = if rust_gap_test_action(route, discriminator, rust_test_insertion).is_none()
+        && inspection_only_route(route, discriminator)
+    {
         if discriminator.state() == DiscriminatorState::Stale {
             "The analysis is stale; refresh it before choosing a targeted-test repair. "
         } else {
@@ -2086,10 +2149,14 @@ fn pasteable_gap_repair_packet(input: GapRepairPacketInput<'_>) -> serde_json::V
         authority_boundary,
     } = input;
     let gap_id = gap_record_id(record);
-    let task = format!(
-        "Repair the `{}` gap `{}` using the bounded `{}` route.",
-        record.kind, gap_id, route.route_kind
-    );
+    let rust_test_insertion = uses_rust_test_insertion(record, allowed_edit_surface);
+    let task = match rust_gap_test_action(route, discriminator, rust_test_insertion) {
+        Some(action) => format!("For the `{}` gap `{gap_id}`: {action}", record.kind),
+        None => format!(
+            "Repair the `{}` gap `{}` using the bounded `{}` route.",
+            record.kind, gap_id, route.route_kind
+        ),
+    };
     let context = gap_record_packet_context(
         gap_ledger_path,
         record,
@@ -2097,7 +2164,10 @@ fn pasteable_gap_repair_packet(input: GapRepairPacketInput<'_>) -> serde_json::V
         discriminator,
         allowed_edit_surface,
     );
-    let repair = gap_record_packet_repair(route, discriminator);
+    let rust_target = rust_test_insertion
+        .then(|| allowed_edit_surface.first().map(String::as_str))
+        .flatten();
+    let repair = gap_record_packet_repair(route, discriminator, rust_target);
     let verification = gap_record_packet_verification(record, verify_command);
     let receipt = gap_record_packet_receipt(record);
     let do_not_do = gap_record_packet_do_not_do(record);
@@ -2176,7 +2246,12 @@ fn gap_record_packet_context(
             display_path_text(receipt_path)
         ));
     }
-    if let Some(target_file) = route.target_file.as_deref() {
+    let rust_target = uses_rust_test_insertion(record, allowed_edit_surface)
+        .then(|| allowed_edit_surface.first().map(String::as_str))
+        .flatten();
+    if let Some(target_file) = rust_target {
+        context.push(format!("Repair target: {target_file}."));
+    } else if let Some(target_file) = route.target_file.as_deref() {
         context.push(format!(
             "Repair target: {}.",
             display_path_text(target_file)
@@ -2189,7 +2264,16 @@ fn gap_record_packet_context(
         ));
     }
     if let Some(related_test) = route.related_test.as_deref() {
-        context.push(format!("Related test or proof target: `{related_test}`."));
+        if let Some(target_file) = rust_target {
+            let simple_name = !related_test.contains(['/', '\\', '.']);
+            if simple_name || gap_route_file_token(related_test).as_deref() == Some(target_file) {
+                context.push(format!(
+                    "Related test anchor (leave unchanged): `{related_test}`."
+                ));
+            }
+        } else {
+            context.push(format!("Related test or proof target: `{related_test}`."));
+        }
     }
     if !record.evidence_ids.is_empty() {
         context.push(format!("Evidence IDs: {}.", record.evidence_ids.join(", ")));
@@ -2238,12 +2322,16 @@ fn gap_record_current_evidence_strength(record: &GapRecord) -> String {
 fn gap_record_packet_repair(
     route: &GapRepairRoute,
     discriminator: &DiscriminatorAvailability,
+    rust_target: Option<&str>,
 ) -> Vec<String> {
+    let rust_test_insertion = rust_target.is_some();
     let mut repair = Vec::new();
-    repair.push(format!("Use repair route `{}`.", route.route_kind));
+    if !(rust_test_insertion && route.route_kind == "StrengthenExistingTest") {
+        repair.push(format!("Use repair route `{}`.", route.route_kind));
+    }
     repair.push(format!(
         "Focused proof intent: {}",
-        gap_record_packet_focused_proof_intent(route, discriminator)
+        gap_record_packet_focused_proof_intent(route, discriminator, rust_target)
     ));
     if inspection_only_route(route, discriminator) {
         repair.push(if discriminator.state() == DiscriminatorState::Stale {
@@ -2253,6 +2341,14 @@ fn gap_record_packet_repair(
             "Do not write or promote a targeted test until the producer supplies a discriminator; inspect the fix site instead."
                 .to_string()
         });
+    } else if rust_test_insertion && discriminator_gate(route, discriminator).allows_targeted_test()
+    {
+        repair.push(RUST_INSERTION_ACTION.to_string());
+        if let Some(assertion_shape) = route.assertion_shape.as_deref() {
+            repair.push(format!(
+                "Put this check in the new function: `{assertion_shape}`."
+            ));
+        }
     } else if let Some(assertion_shape) = route.assertion_shape.as_deref() {
         repair.push(format!(
             "Add or strengthen this check: `{assertion_shape}`."
@@ -2293,6 +2389,7 @@ fn gap_record_packet_repair(
 fn gap_record_packet_focused_proof_intent(
     route: &GapRepairRoute,
     discriminator: &DiscriminatorAvailability,
+    rust_target: Option<&str>,
 ) -> String {
     if inspection_only_route(route, discriminator) {
         return if discriminator.state() == DiscriminatorState::Stale {
@@ -2301,9 +2398,8 @@ fn gap_record_packet_focused_proof_intent(
             "Inspect the fix site before adding a targeted assertion; the producer did not supply a discriminator.".to_string()
         };
     }
-    let target = route
-        .target_file
-        .as_deref()
+    let target = rust_target
+        .or(route.target_file.as_deref())
         .or(route.related_test.as_deref())
         .map(|target| format!(" in `{target}`"))
         .unwrap_or_default();
@@ -2318,6 +2414,11 @@ fn gap_record_packet_focused_proof_intent(
             .as_deref()
             .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
+        "StrengthenExistingTest" if rust_target.is_some() => route
+            .assertion_shape
+            .as_deref()
+            .map(|assertion| format!("Put this check in a new test{target}: `{assertion}`."))
+            .unwrap_or_else(|| format!("Add a new focused test{target}.")),
         "StrengthenExistingTest" => route
             .assertion_shape
             .as_deref()
@@ -2379,13 +2480,21 @@ fn gap_record_packet_receipt(record: &GapRecord) -> Vec<String> {
 }
 
 pub(crate) fn gap_record_packet_do_not_do(record: &GapRecord) -> Vec<String> {
+    let generation_limit = if record.repair_route.as_ref().is_some_and(|route| {
+        route_requires_discriminator(route)
+            && uses_rust_test_insertion(record, &allowed_edit_surface_for_gap_route(route))
+    }) {
+        "Do not use RIPR to generate tests or call external model providers. Follow only the bounded action above."
+    } else {
+        "Do not generate tests or call external providers from this packet."
+    };
     let mut guidance = vec![
         "Do not edit production code unless the focused proof exposes a real product defect."
             .to_string(),
         "Do not broaden the change beyond this GapRecord and its repair route.".to_string(),
         "Do not treat static evidence as runtime mutation, coverage, or correctness proof."
             .to_string(),
-        "Do not generate tests or call external providers from this packet.".to_string(),
+        generation_limit.to_string(),
     ];
     if record.language_status != "stable" {
         guidance.push("Do not treat preview-language evidence as gate authority.".to_string());
