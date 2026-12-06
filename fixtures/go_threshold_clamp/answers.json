@@ -1,0 +1,48 @@
+{
+  "base_sha256": "d95a29d3a8f5bfbb100b33cbcb8c7f621ec064f55292dc52149f85242f408833",
+  "source_sha256": "c408bb7615d503f57bbaa2d48ba4cba58a20b0d27a9a379eaee230868a20209f",
+  "tests_sha256": "9a8ce81c4094bb09e8db1898d9052bb0a2174fa9e63fe5e970244f8a135e88a1",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "e620c9cd5a849dd9794d425aa5468929cceb06d7aa4390fafe049c4781be33e0",
+  "base_probe": [
+    49,
+    56
+  ],
+  "head_probe": [
+    49,
+    57
+  ],
+  "owner": "Clamp",
+  "rows": [
+    {
+      "test": "TestBelow",
+      "assertion": [
+        64,
+        99
+      ],
+      "input": 99,
+      "want": 99,
+      "distinguishes": false
+    },
+    {
+      "test": "TestEqual",
+      "assertion": [
+        150,
+        187
+      ],
+      "input": 100,
+      "want": 100,
+      "distinguishes": false
+    },
+    {
+      "test": "TestAbove",
+      "assertion": [
+        238,
+        275
+      ],
+      "input": 101,
+      "want": 100,
+      "distinguishes": false
+    }
+  ]
+}

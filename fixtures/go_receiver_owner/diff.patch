@@ -1,0 +1,10 @@
+diff --git a/policy.go b/policy.go
+--- a/policy.go
++++ b/policy.go
+@@ -4,5 +4,5 @@
+ type Wholesale struct{}
+ type scorer interface{ Score() int }
+ 
+-func (Retail) Score() int     { return 9 }
++func (Retail) Score() int     { return 10 }
+ func (*Wholesale) Score() int { return 20 }
