@@ -18,6 +18,15 @@ impl Drop for ScratchDir {
     }
 }
 
+/// The one spawn site: `ripr config validate --root .` in `dir`.
+fn validate_in(dir: &std::path::Path) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(dir)
+        .args(["config", "validate", "--root", "."])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))
+}
+
 const CASES: &[(&str, &str)] = &[
     (
         "[[overrides]]\ncrate = \"alpha\"\npath = \"crates/alpha/**\"\nseverity.findings.weakly_exposed = \"info\"\n",
@@ -78,11 +87,7 @@ fn config_validate_refusals_name_their_fix() -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch dir: {error}"))?;
         std::fs::write(dir.join("ripr.toml"), toml)
             .map_err(|error| format!("write ripr.toml: {error}"))?;
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&dir)
-            .args(["config", "validate", "--root", "."])
-            .output()
-            .map_err(|error| format!("spawn ripr: {error}"))?;
+        let output = validate_in(&dir)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code() != Some(2) || !stderr.contains(expected) {
             failures.push(format!(
@@ -114,11 +119,7 @@ fn config_validate_accepts_the_override_repair_it_suggests() -> Result<(), Strin
         "[[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.weakly_exposed = \"info\"\n",
     )
     .map_err(|error| format!("write ripr.toml: {error}"))?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(&dir)
-        .args(["config", "validate", "--root", "."])
-        .output()
-        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let output = validate_in(&dir)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -198,11 +199,7 @@ fn config_validate_names_language_tables_the_enabled_list_leaves_inert() -> Resu
         std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch dir: {error}"))?;
         std::fs::write(dir.join("ripr.toml"), toml)
             .map_err(|error| format!("write ripr.toml: {error}"))?;
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&dir)
-            .args(["config", "validate", "--root", "."])
-            .output()
-            .map_err(|error| format!("spawn ripr: {error}"))?;
+        let output = validate_in(&dir)?;
         Ok((
             output.status.code(),
             format!(
