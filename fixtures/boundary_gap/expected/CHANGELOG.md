@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.244 for propagated check-helper argument pins (#14116)
+
+A whole-statement propagated check-helper call `check(..)?` can now lend the
+arguments the test passes to a direct scalar comparison pin, which bumps the
+analyzer cache schema to 1.244. Boolean literal arguments stay literals. The
+portable unchanged-attempt snapshots now carry generation 1.244. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.241 for seam-column arm reading (#16945)
 
 A seam now takes only the match arm its column sits in, and the emptiness arm

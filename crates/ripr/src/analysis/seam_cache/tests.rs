@@ -675,8 +675,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.237 -> 1.238: an `#[ignore]`d test selects no match arm (#16942).
     // 1.238 -> 1.239: a check-helper literal can activate a repo match arm (#16469).
     // 1.239 -> 1.240: the fold reads casts and record-parameter fields (#14840).
-    // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.241");
+    // 1.241 -> 1.244: propagated check-helper calls substitute their
+    // arguments (#14116); 1.242 and 1.243 are claimed in flight.
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.244");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -885,9 +886,10 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.239 -> 0.240: same ignored-test arm reading as full 1.238 (#16942).
     // 0.240 -> 0.241: same check-helper arm selection as full 1.239 (#16469).
     // 0.241 -> 0.242: same cast and record-field fold as full 1.240 (#14840).
-    // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.243");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.243");
+    // 0.243 -> 0.246: same propagated check-helper substitution as full
+    // 1.244 (#14116).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.246");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.246");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 

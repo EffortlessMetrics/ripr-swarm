@@ -2,16 +2,24 @@ use super::*;
 use crate::analysis::rust_index::summarize_file;
 
 #[test]
-fn reads_only_a_bare_call_statement() {
-    assert_eq!(
-        call_arguments("    check(actual, expected);", "check"),
-        Some(vec!["actual".to_string(), "expected".to_string()])
-    );
+fn reads_only_an_exact_bare_or_propagated_call_statement() {
+    for text in [
+        "    check(actual, expected);",
+        "    check(actual, expected)?;",
+    ] {
+        assert_eq!(
+            call_arguments(text, "check"),
+            Some(vec!["actual".to_string(), "expected".to_string()]),
+            "{text}"
+        );
+    }
     for (text, name) in [
         ("let _ = check(a, b);", "check"),
-        ("m::check(a, b);", "check"),
-        ("check(a, b); check(b, a);", "check"),
-        ("recheck(a, b);", "check"),
+        ("let _ = check(a, b)?;", "check"),
+        ("m::check(a, b)?;", "check"),
+        ("check(a, b)?; check(b, a)?;", "check"),
+        ("recheck(a, b)?;", "check"),
+        ("check(a, b)?.pipe();", "check"),
     ] {
         assert_eq!(call_arguments(text, name), None, "{text}");
     }
