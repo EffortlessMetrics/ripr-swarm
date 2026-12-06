@@ -637,8 +637,15 @@ unchanged source alone cannot retain the previous failure's recovery advice.
 A complete admitted provider identity continues using its existing validation
 digest. Both full and compact semantic cache generations change together.
 
+The classified key and evidence use the same completed verification of each
+eligible provider (Anyhow, serde_json, proptest and Bolero) in one analysis
+pass. A new pass verifies again before a warm lookup. The registry verifier's
+independent Cargo reads and input consistency checks still apply (#16445).
+
 Source-backed controls:
 
+- `registered_proptest_profile/provider_diagnostics.rs::classified_key_and_evidence_share_the_first_provider_outcome`
+  compares a one-shot failure with recovery and both warm results on unchanged input.
 - `facts/proptest/metadata_failure_tests.rs::repository_provider_failure_uses_the_same_source_bound_diagnosis`
   covers both evidence paths, no borrowed evidence, full-record actionability,
   changed-source refusal and the independent ordinary owner path.

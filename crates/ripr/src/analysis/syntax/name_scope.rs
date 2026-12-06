@@ -114,6 +114,9 @@ pub(crate) struct UseImport {
     /// A leading `::` bypasses local crate-name shadows. Readers without
     /// dependency-root resolution still see an opaque binding.
     pub(crate) absolute_path: Option<Vec<String>>,
+    /// The item carries `cfg` or `cfg_attr`, so it may be compiled out and
+    /// leave the name to whatever an enclosing scope binds (#16078).
+    pub(crate) conditional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1132,7 +1135,13 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
     match item {
         ast::Item::Use(item_use) => {
             if let Some(tree) = item_use.use_tree() {
+                let first = scope.imports.len();
                 flatten_use_tree(&tree, Some(Vec::new()), false, scope);
+                if super::source_snapshot::has_cfg_attr(item_use) {
+                    for import in &mut scope.imports[first..] {
+                        import.conditional = true;
+                    }
+                }
             }
         }
         ast::Item::ExternCrate(item) => {
@@ -1145,6 +1154,7 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
                     bound,
                     binding: UseBinding::Opaque,
                     absolute_path: None,
+                    conditional: super::source_snapshot::has_cfg_attr(item),
                 });
             }
         }
@@ -1289,6 +1299,7 @@ fn flatten_use_tree(
         bound,
         binding,
         absolute_path,
+        conditional: false,
     });
 }
 
