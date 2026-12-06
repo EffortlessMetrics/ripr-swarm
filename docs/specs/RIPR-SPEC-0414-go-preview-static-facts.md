@@ -237,8 +237,8 @@ Bounded credit:
 | `<`, `<=`, `>`, `>=` against any value | `relational_check` (a boundary check, never `exact_value`) |
 | `if err != nil` then fail | `broad_error`. It credits only a probe that changes whether an error is returned; it never credits a changed error value or variant |
 | `errors.Is(err, X)` / `errors.As(err, &X)` with a resolvable sentinel or type `X`, failing branch fails | `exact_error_variant` |
-| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected, ...)` (import resolved to `github.com/google/go-cmp/cmp`) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
-| `cmp.Diff(expected, actual, ...)` (import resolved to `github.com/google/go-cmp/cmp`) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
+| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
+| `cmp.Diff(expected, actual)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
 | `defer func(){ r := recover(); ... }()` comparing the recovered value | `exact_value` over the panic value |
 | Example `// Output:` or `// Unordered output:` | `exact_value` over printed text |
 | Failure call outside any branch condition, except a bounded inverted or `else` observer path, or not on the governing `t` | No credit |
@@ -252,9 +252,9 @@ local assignment from observed expression to condition, and simple inverted or
 failure sink are bound and no intervening control flow changes the meaning.
 Forms outside that bound remain unsupported rather than actionable gaps.
 
-For go-cmp, no-option calls and specifically accepted inert bounded options may
-receive ordinary credit. A custom `Comparer`, `Transformer`, filter, exporter
-or unresolved option value alters comparison semantics and yields
+For go-cmp, only no-option calls receive ordinary credit. A custom `Comparer`,
+`Transformer`, filter, exporter, any other option, or an unresolved option
+value alters or may alter comparison semantics and yields
 `go_custom_cmp_options`, never ordinary exact-equality credit.
 
 The governing `t` is the lexically nearest enclosing test or subtest parameter
@@ -316,7 +316,7 @@ shared vocabulary cannot express the stop:
 | `go_excluded_by_context` | Changed file excluded by the configured build context |
 | `go_transitive_helper_unresolved` | Helper/public-API chain beyond the two-call-edge bound, or traversal stopped by a cycle or dynamic edge |
 | `go_custom_cmp_options` | go-cmp custom comparison options or unresolved option values prevent ordinary equality semantics |
-| `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper |
+| `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper; it is emitted with native/foreign target identity so those remain distinct capability states |
 
 Shared output metadata in RIPR-SPEC-0026 lists `go` as an allowed `language`
 value but does not yet list these tokens. A later additive schema change
