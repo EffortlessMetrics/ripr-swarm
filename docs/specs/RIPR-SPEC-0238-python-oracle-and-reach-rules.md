@@ -652,8 +652,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    admission and binds the name once by an undecorated, keyword-free class
    statement whose bases are builtin exceptions the module leaves unbound
    (`BaseException` and every builtin subclass), or same-module classes of
-   that shape. A builtin instance
-   is then never an instance of the new class. An alias of a builtin
+   that shape, and neither that module nor another workspace file may
+   rebind the old raise's builtin name (`builtins.ValueError =
+   InvalidVersion` makes the old raise construct the new class). A builtin
+   instance is then never an instance of the new class. An alias of a builtin
    (`InvalidVersion = ValueError`, `from builtins import ValueError as
    InvalidVersion`), a decorator, a metaclass keyword, a base imported from
    another module or an unread module keeps the finding `weakly_exposed`,

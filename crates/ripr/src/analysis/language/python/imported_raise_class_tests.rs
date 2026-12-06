@@ -769,6 +769,7 @@ fn distinct_fact(files: &[(&str, &str)], admitted: bool) -> bool {
     };
     super::exception_variant::imported_raise_class_distinct(
         NEW,
+        Some(OLD),
         owner_file,
         &owner.imports,
         &sources,
@@ -824,6 +825,8 @@ fn distinct_fact_reads_a_class_statement_and_never_a_builtin_alias() {
         "ValueError = KeyError\n\n\nclass InvalidVersion(ValueError):\n    pass\n",
         "class InvalidVersion:\n    pass\n",
         "globals()[\"InvalidVersion\"] = ValueError\n\n\nclass InvalidVersion(ValueError):\n    pass\n",
+        // The old raise's name rebound to the new class (#17102 review).
+        "import builtins\n\n\nclass InvalidVersion(OSError):\n    pass\n\n\nbuiltins.ValueError = InvalidVersion\n",
     ] {
         assert!(
             !distinct_fact(&[version, ("src/verlib/errors.py", errors)], true),

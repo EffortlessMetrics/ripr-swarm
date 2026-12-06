@@ -282,9 +282,12 @@ fn imported_class_module<'a>(
 /// sole-site fact, other sources may name or raise the class, and the class
 /// body is not read: it cannot change which builtin instances it accepts.
 /// `InvalidVersion = ValueError`, `from builtins import ValueError as
-/// InvalidVersion`, a decorator or a metaclass keyword grant nothing.
+/// InvalidVersion`, a decorator or a metaclass keyword grant nothing, and so
+/// does any write that may rebind the old raise's name (`builtins.ValueError
+/// = InvalidVersion`), here or in another workspace file.
 pub(super) fn imported_raise_class_distinct(
     line_text: &str,
+    old_line_text: Option<&str>,
     owner_file: &Path,
     owner_imports: &[super::PythonImport],
     sources: &std::collections::HashMap<std::path::PathBuf, String>,
@@ -302,7 +305,15 @@ pub(super) fn imported_raise_class_distinct(
         return false;
     };
     let facts = ModuleBindingFacts::of(source, &module.body);
+    // The old raise's name must stay the builtin too: a module that runs
+    // `builtins.ValueError = Name` makes the old raise construct `Name`.
+    let Some(old_type) = old_line_text.and_then(raised_type_name) else {
+        return false;
+    };
     distinct_class_statement(&module.body, &facts, &name, file, &foreign, 0)
+        && old_type != name
+        && facts.unbound(&old_type)
+        && !foreign.may_rebind(&old_type, file)
         && facts.unbound("Exception")
         && !mentions_identifier(source, "__builtins__")
         && !mentions_reflection(source)

@@ -2449,6 +2449,7 @@ impl PythonAdapter {
                             .is_some_and(|owner| {
                                 exception_variant::imported_raise_class_distinct(
                                     &added.text,
+                                    old_line_text,
                                     &changed.path,
                                     &owner.imports,
                                     &workspace_read.sources,

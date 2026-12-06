@@ -251,6 +251,10 @@ fn a_match_context_on_an_imported_alias_of_a_builtin_stays_a_gap() -> Result<(),
         "InvalidVersion = ValueError\n",
         "InvalidVersion = Exception\n",
         "from builtins import ValueError as InvalidVersion\n",
+        // A class of its own, but the module rebinds the old raise's name to
+        // it, so the old `raise ValueError(..)` already raises it (#17102
+        // review).
+        "import builtins\n\n\nclass InvalidVersion(OSError):\n    pass\n\n\nbuiltins.ValueError = InvalidVersion\n",
     ] {
         for second_use in [false, true] {
             let mut extra = vec![("src/verlib/errors.py", errors)];
