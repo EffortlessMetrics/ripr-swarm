@@ -505,6 +505,15 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
         // Two parameters, or a destructuring pattern.
         ("fn ignore(_: bool, b: bool) -> bool { b }", "ignore"),
         ("fn ignore((a, _): (bool, bool)) -> bool { true }", "ignore"),
+        // A `use` binds the name the test calls; the declared one is a decoy.
+        (
+            "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::ignore;",
+            "ignore",
+        ),
+        (
+            "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::keep as ignore;",
+            "ignore",
+        ),
         // Not declared at all.
         ("", "ignore"),
         // A file that does not parse cleanly.

@@ -76,6 +76,28 @@ const IF_CALLING_BRANCH: (&str, &str) = (
     "-    if qty > 10 { note(qty) } else { false }\n+    if qty >= 10 { note(qty) } else { false }\n",
 );
 
+/// #17066 review: branches whose value can panic when the mutant selects
+/// them. A masked assertion still goes red on such a mutant, so these keep
+/// their strong grip. Each pairs the owner with its changed condition.
+const PANICKING_BRANCHES: [(&str, &str); 4] = [
+    (
+        "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
+        "i < 10",
+    ),
+    (
+        "pub fn over(qty: usize) -> bool {\n    if qty > 10 { [true][qty] } else { false }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { 100 / (qty - 10) > 1 } else { false }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty - 11 > 0 } else { false }\n}\n",
+        "qty > 10",
+    ),
+];
+
 /// Test-module helpers. `ignore`, `wild`, `unread` and `dropped` never read
 /// their argument; the rest do, or cannot be resolved to one item.
 const HELPERS: &str = "    fn ignore(v: bool) -> bool {
@@ -292,11 +314,40 @@ fn a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate() -> Result
             "assert_eq!({ over(10); true }, true);",
             "assert_eq!(ignore(over(10)), true);",
         ] {
-            for (seam, grip, strength) in repo_grips(owner, body)? {
-                assert_ne!(grip, "strongly_gripped", "{} / {body}: {seam}", owner.0);
-                assert_eq!(strength, "weak", "{} / {body}: {seam}", owner.0);
-            }
+            let grips = repo_grips(owner, body)?;
+            let changed = grips
+                .iter()
+                .find(|(seam, _, _)| seam == "predicate_boundary qty >= 10")
+                .ok_or_else(|| format!("no changed seam: {grips:?}"))?;
+            assert_ne!(
+                changed.1, "strongly_gripped",
+                "{} / {body}: {grips:?}",
+                owner.0
+            );
+            assert_eq!(changed.2, "weak", "{} / {body}: {grips:?}", owner.0);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic() -> Result<(), String>
+{
+    for (source, condition) in PANICKING_BRANCHES {
+        // The diff is not read at repo scope; only the source matters.
+        let grips = repo_grips(
+            (source, "-x\n+x\n"),
+            "assert_eq!(Some(over(10)).is_some(), true);",
+        )?;
+        let changed = grips
+            .iter()
+            .find(|(seam, _, _)| seam == &format!("predicate_boundary {condition}"))
+            .ok_or_else(|| format!("no `{condition}` seam: {grips:?}"))?;
+        assert_eq!(
+            (changed.1.as_str(), changed.2.as_str()),
+            ("strongly_gripped", "strong"),
+            "{source}: {grips:?}"
+        );
     }
     Ok(())
 }

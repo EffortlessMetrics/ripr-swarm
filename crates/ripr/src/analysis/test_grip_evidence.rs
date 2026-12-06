@@ -6293,8 +6293,10 @@ fn owner_value_is_masked(
 /// unconditional boolean tail the boundary pin reads.
 ///
 /// Read from the owner's own syntax only; any statement, call or macro, a
-/// missing `else`, or a `mut` anywhere in the parameter list (`&mut self`,
-/// `x: &mut T`: a channel besides the returned value) answers `false`, and
+/// missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
+/// `x: &mut T`: a channel besides the returned value), a seam that is not one
+/// of the chain's conditions, or, outside the changed condition, any
+/// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
 /// the seam keeps its existing oracle admission. The gate only lets the
 /// masked reading lower credit; it never raises it.
 fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
@@ -6362,16 +6364,86 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
             .and_then(|block| block.stmt_list())
             .is_some_and(|list| list.statements().next().is_none() && list.tail_expr().is_some())
     };
+    let chain = branch.clone();
+    let mut conditions = Vec::new();
     loop {
         if !value_block(branch.then_branch()) {
             return false;
         }
+        conditions.extend(branch.condition());
         match branch.else_branch() {
             Some(ast::ElseBranch::IfExpr(next)) => branch = next,
-            Some(ast::ElseBranch::Block(block)) => return value_block(Some(block)),
-            None => return false,
+            Some(ast::ElseBranch::Block(block)) if value_block(Some(block.clone())) => break,
+            _ => return false,
         }
     }
+    // The seam is one of the chain's conditions, named by its exact text.
+    let spelled = |text: &str| text.split_whitespace().collect::<String>();
+    let wanted = spelled(seam.expression());
+    let mut changed = conditions
+        .iter()
+        .filter(|condition| spelled(&condition.syntax().text().to_string()) == wanted);
+    let (Some(changed), None) = (changed.next(), changed.next()) else {
+        return false;
+    };
+    // #17066 review: a branch value or later condition that can panic
+    // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
+    // that selects it turns a masked test red. Outside the changed
+    // condition, which runs the same in both versions, only expressions
+    // that cannot panic on primitive operands are admitted.
+    chain
+        .syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .filter(|expr| {
+            !expr
+                .syntax()
+                .ancestors()
+                .any(|ancestor| &ancestor == changed.syntax())
+        })
+        .all(|expr| panic_free_chain_expr(&expr))
+}
+
+/// Whether `expr`, one node of a [`pure_if_chain_condition`] chain outside its
+/// changed condition, is a shape that cannot panic on primitive operands:
+/// a literal, path, field, cast, parenthesis, `!`, block or `if`, a
+/// comparison or `&&` / `||`, or `%` / `/` by a positive decimal literal.
+/// Indexing, other arithmetic (overflow, underflow, division by a computed
+/// value), unary minus and deref refuse.
+fn panic_free_chain_expr(expr: &ra_ap_syntax::ast::Expr) -> bool {
+    use ra_ap_syntax::ast::{self, ArithOp, BinaryOp};
+    match expr {
+        ast::Expr::Literal(_)
+        | ast::Expr::PathExpr(_)
+        | ast::Expr::ParenExpr(_)
+        | ast::Expr::FieldExpr(_)
+        | ast::Expr::CastExpr(_)
+        | ast::Expr::BlockExpr(_)
+        | ast::Expr::IfExpr(_) => true,
+        ast::Expr::PrefixExpr(prefix) => prefix.op_kind() == Some(ast::UnaryOp::Not),
+        ast::Expr::BinExpr(binary) => match binary.op_kind() {
+            Some(BinaryOp::LogicOp(_) | BinaryOp::CmpOp(_)) => true,
+            Some(BinaryOp::ArithOp(ArithOp::Rem | ArithOp::Div)) => {
+                matches!(binary.rhs(), Some(ast::Expr::Literal(literal)) if positive_decimal(&literal))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// A decimal integer literal greater than zero (`2`, `1_000u32`).
+fn positive_decimal(literal: &ra_ap_syntax::ast::Literal) -> bool {
+    use ra_ap_syntax::AstNode;
+    let text = literal.syntax().text().to_string();
+    let digits: String = text
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '_')
+        .filter(|ch| *ch != '_')
+        .collect();
+    let rest = text.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '_');
+    (rest.is_empty() || rest.starts_with(['u', 'i']))
+        && digits.parse::<u128>().is_ok_and(|value| value > 0)
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {

@@ -1561,7 +1561,8 @@ impl Reader<'_> {
 ///
 /// Fail-closed toward today's forwarding reading: a file that does not
 /// parse cleanly, a second item of that name anywhere in the file (another
-/// module's helper, a nested `fn`), a method, a destructuring or `ref`
+/// module's helper, a nested `fn`), a `use` that binds the name, a method, a
+/// destructuring or `ref`
 /// parameter, or any other mention of the name (a macro token, a field or
 /// path segment spelled the same) answers `false`. A helper that reads its
 /// parameter and still answers a constant is not recognised here.
@@ -1581,6 +1582,29 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
     let (Some(helper), None) = (helpers.next(), helpers.next()) else {
         return false;
     };
+    // #17066 review: a `use` that binds the name (`use crate::fwd::ignore;`,
+    // `use x::y as ignore;`) may be what the test calls, with the declared
+    // helper sitting unused in another module.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename
+                        .name()
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                }
+        })
+    {
+        return false;
+    }
     if helper
         .syntax()
         .parent()
