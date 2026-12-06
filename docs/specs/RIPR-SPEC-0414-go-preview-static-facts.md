@@ -240,7 +240,7 @@ Bounded credit:
 | `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
 | `cmp.Diff(expected, actual)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
 | `defer func(){ r := recover(); ... }()` comparing the recovered value | `exact_value` over the panic value |
-| Example `// Output:` or `// Unordered output:` | `exact_value` over printed text |
+| Example `// Output:` or `// Unordered output:` | `exact_value` over printed text after Go's output normalization |
 | Failure call outside any branch condition, except a bounded inverted or `else` observer path, or not on the governing `t` | No credit |
 | Any other shape (an unbound boolean check such as `if !ok`, an unchecked boolean result, message-only output, or control flow outside the bounded observer path) | No credit; the finding is `static_unknown` with `unsupported_syntax`, never an actionable gap |
 
