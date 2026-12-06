@@ -26,8 +26,8 @@ Start here:
     least zero`) match the old message "negative value: must be at least zero" and reject the new
     message "negative value: must be at most zero", but an unchanged sibling raise carries the old
     message and static evidence does not place the assertion's owner call at the changed raise. Call
-    the owner with input that reaches this raise, and assert a `match=` pattern that the old message
-    does not satisfy
+    the owner with input that reaches this raise, and assert a message pattern the old message does
+    not satisfy
   Related test: tests/test_checks.py:7 test_large_message (no assertion pins `message "negative value: must be at most zero"`)
   Suggested test file: tests/test_checks.py
   Suggested test: test_large_message

@@ -154,15 +154,16 @@ pub(super) fn python_message_pin_gap(
                     )
                 }) {
                     let reaches = *candidate_reaches_raise.get_or_insert_with(|| {
-                        owner_source.is_some_and(|source| {
-                            super::guard_activation::python_line_entered_by_every_call(
-                                owner,
-                                source,
-                                raise_line,
-                                std::slice::from_ref(candidate),
-                                focus,
-                            )
-                        })
+                        !owner_bound_to_local(owner, &candidate.test.body_text)
+                            && owner_source.is_some_and(|source| {
+                                super::guard_activation::python_line_entered_by_every_call(
+                                    owner,
+                                    source,
+                                    raise_line,
+                                    std::slice::from_ref(candidate),
+                                    focus,
+                                )
+                            })
                     });
                     if !reaches {
                         if !unreached.contains(&pattern) {
@@ -257,7 +258,7 @@ pub(super) fn python_message_pin_gap(
     let action = if unreached.is_empty() {
         "Add a `match=` pattern that the old message does not satisfy."
     } else {
-        "Call the owner with input that reaches this raise, and assert a `match=` pattern that the old message does not satisfy."
+        "Call the owner with input that reaches this raise, and assert a message pattern the old message does not satisfy."
     };
     Some(MessagePinGap {
         action,
@@ -406,6 +407,58 @@ fn writer_call_names(text: &str, exception: &str) -> bool {
     false
 }
 
+/// The body of the function or async function identified by `is_owner`,
+/// wherever a statically live conditional, class, or enclosing scope nested
+/// its definition. Nested definitions are searched because owner discovery
+/// treats them as owners; the exact start line keeps same-named scopes apart.
+fn owner_body<'a>(
+    statements: &'a [Stmt],
+    is_owner: &impl Fn(&str, rustpython_parser::text_size::TextRange) -> bool,
+) -> Option<&'a [Stmt]> {
+    for stmt in statements {
+        match stmt {
+            Stmt::FunctionDef(function) if is_owner(function.name.as_str(), function.range) => {
+                return Some(function.body.as_slice());
+            }
+            Stmt::AsyncFunctionDef(function)
+                if is_owner(function.name.as_str(), function.range) =>
+            {
+                return Some(function.body.as_slice());
+            }
+            _ => {}
+        }
+        for block in nested_blocks(stmt) {
+            if let Some(body) = owner_body(block, is_owner) {
+                return Some(body);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the test text binds the owner function object to a local name.
+/// Call rows do not resolve calls through that alias, so an earlier aliased
+/// call can raise before the direct call this reach proof reads; withhold
+/// credit instead of treating the later row as evidence the assertion runs.
+fn owner_bound_to_local(owner: &PythonOwner, body_text: &str) -> bool {
+    body_text.lines().any(|line| {
+        let line = line.trim();
+        if line.starts_with('#') {
+            return false;
+        }
+        let Some((target, value)) = line.split_once('=') else {
+            return false;
+        };
+        let target = target.trim();
+        value.trim() == owner.name
+            && target != owner.name
+            && !target.is_empty()
+            && target
+                .chars()
+                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    })
+}
+
 /// Whether the owner's own body holds another one-literal `raise` of the same
 /// exception whose message is the changed raise's OLD message. Such a sibling
 /// can satisfy a stale `match=` pattern without ever executing the edited
@@ -429,26 +482,7 @@ fn owner_has_same_message_sibling(
     let is_owner = |name: &str, range: rustpython_parser::text_size::TextRange| {
         name == owner.name && line_for_range_start(&text, range) == owner.start_line
     };
-    let Some(body) = module.body.iter().find_map(|stmt| match stmt {
-        Stmt::FunctionDef(function) if is_owner(function.name.as_str(), function.range) => {
-            Some(function.body.as_slice())
-        }
-        Stmt::AsyncFunctionDef(function) if is_owner(function.name.as_str(), function.range) => {
-            Some(function.body.as_slice())
-        }
-        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
-            Stmt::FunctionDef(function) if is_owner(function.name.as_str(), function.range) => {
-                Some(function.body.as_slice())
-            }
-            Stmt::AsyncFunctionDef(function)
-                if is_owner(function.name.as_str(), function.range) =>
-            {
-                Some(function.body.as_slice())
-            }
-            _ => None,
-        }),
-        _ => None,
-    }) else {
+    let Some(body) = owner_body(module.body.as_slice(), &is_owner) else {
         return false;
     };
     let mut pending = vec![body];

@@ -316,6 +316,38 @@ fn raised_through_local_resolves_only_a_single_raise_of_the_name() {
 }
 
 #[test]
+fn same_message_sibling_reads_version_conditional_owner_body() {
+    let source = "import sys
+
+if sys.version_info >= (3, 0):
+    def check(x):
+        if x < 0:
+            raise ValueError(\"negative value: must be at most zero\")
+        if x > 9:
+            raise ValueError(\"negative value: must be at least zero\")
+";
+    let owner = owner_from(source);
+    assert!(owner_has_same_message_sibling(
+        &owner,
+        Some(source),
+        6,
+        "ValueError",
+        "negative value: must be at least zero"
+    ));
+}
+
+#[test]
+fn owner_bound_to_local_reads_plain_owner_object_assignment() {
+    let owner = owner_from("def check(x):\n    return x\n");
+    assert!(owner_bound_to_local(
+        &owner,
+        "    helper = check\n    helper(10)\n"
+    ));
+    assert!(!owner_bound_to_local(&owner, "    check(10)\n"));
+    assert!(!owner_bound_to_local(&owner, "    helper = check()\n"));
+}
+
+#[test]
 fn literal_message_pattern_reads_both_assertion_forms() {
     assert_eq!(
         literal_message_pattern("pytest.raises(ValueError, match=\"bad\")"),

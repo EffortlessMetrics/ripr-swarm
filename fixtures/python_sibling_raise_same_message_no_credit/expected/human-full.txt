@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_checks.py:7 test_large_message uses strong exact error variant oracle: self.assertRaisesRegex( ValueError, "at least zero", lambda: check(int("10")) ); misses: no assertion pins `message "negative value: must be at most zero"`
 
 Weakness
-  - A strong Python oracle reaches `check`, but no strong related error assertion is established to discriminate this `ValueError` message edit: the literal message patterns (`at least zero`) match the old message "negative value: must be at least zero" and reject the new message "negative value: must be at most zero", but an unchanged sibling raise carries the old message and static evidence does not place the assertion's owner call at the changed raise. Call the owner with input that reaches this raise, and assert a `match=` pattern that the old message does not satisfy
+  - A strong Python oracle reaches `check`, but no strong related error assertion is established to discriminate this `ValueError` message edit: the literal message patterns (`at least zero`) match the old message "negative value: must be at least zero" and reject the new message "negative value: must be at most zero", but an unchanged sibling raise carries the old message and static evidence does not place the assertion's owner call at the changed raise. Call the owner with input that reaches this raise, and assert a message pattern the old message does not satisfy
 
 Next step
   Python preview: strengthen the existing related test with an exception assertion for the missing check `message "negative value: must be at most zero"`

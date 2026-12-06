@@ -4764,6 +4764,10 @@ fn same_message_sibling_pattern_without_raise_reach_is_weakly_exposed() -> Resul
         // the edited one.
         "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_large(self):\n        self.assertRaisesRegex(ValueError, \"at least zero\", lambda: check(int(\"10\")))\n",
         "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+        // A local alias row is not resolved by the call-row reader. Withhold
+        // credit rather than letting a later direct call that the first raise
+        // may prevent from running prove reach.
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        runner = check\n        runner(int(\"10\"))\n        check(-1)\n",
     ] {
         let finding = classify_message_change(SAME_MESSAGE_SIBLING_SOURCE, tests)?;
         assert_eq!(

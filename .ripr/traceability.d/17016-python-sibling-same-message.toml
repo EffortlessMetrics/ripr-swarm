@@ -4,6 +4,8 @@ id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::same_message_sibling_pattern_without_raise_reach_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::same_message_sibling_reads_version_conditional_owner_body",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::owner_bound_to_local_reads_plain_owner_object_assignment",
   "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_repair_card_corpus_pins_alignment_inventory",
 ]
 fixtures = [
