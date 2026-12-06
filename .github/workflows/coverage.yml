@@ -51,9 +51,7 @@ jobs:
       - name: Clean coverage state
         run: cargo llvm-cov clean --workspace
 
-      # Binary-spawning tests resolve a pre-built target/debug/ripr and never
-      # spawn a nested build; the llvm-cov layout does not populate the default
-      # target dir, so build it plainly first (#3764).
+      # Retain the ordinary target for fixtures that explicitly request it (#3764).
       - name: Pre-build spawned binaries
         run: cargo build -p ripr
 
@@ -61,6 +59,7 @@ jobs:
         id: generate-coverage
         env:
           CARGO_PROFILE_TEST_STRIP: debuginfo
+          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr
         run: target/debug/repo-policy run-coverage
 
       - name: Retain bounded failed-profile diagnostics
