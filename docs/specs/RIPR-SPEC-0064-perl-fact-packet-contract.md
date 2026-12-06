@@ -764,8 +764,9 @@ in the gap-ledger Markdown report without reconstructing Perl semantics. It must
 `authority_boundary = "preview_advisory_only"`,
 `public_repair_packet = false`, `repair_packet_ready = false`,
 `agent_packet_ready = false`, `gate_candidate = false`,
-`badge_candidate = false`, and `ripr_zero_candidate = false`. It may echo the
-fact-packet verify command as `verify.command` with
+`badge_candidate = false`, `baseline_candidate = false`,
+`ripr_zero_candidate = false`, and `ripr_plus_candidate = false`. It may echo
+the fact-packet verify command as `verify.command` with
 `verify.status = "preview_fact_only_not_delegated"`, but it must render
 `receipt.command = null`, `receipt.status = "preview_available_not_delegated"`, and
 must not expose receipt argv, allowed edit surfaces, forbidden files, PR, CI,

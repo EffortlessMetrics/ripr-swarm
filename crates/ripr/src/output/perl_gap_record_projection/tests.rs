@@ -193,7 +193,7 @@ fn validator_parity_missing_suggested_assertion_returns_none() {
 
 /// Dynamic boundary sentinel → projection returns None (P-dynamic).
 /// (Mirrors TS G-C dynamic-assertion gate; the Perl analog is the
-/// `perl_dynamic_boundary: true` sentinel from `perl_preview_card.rs`.)
+/// `perl_dynamic_boundary: true` sentinel from the retired preview-card contract.)
 #[test]
 fn validator_parity_dynamic_boundary_returns_none() {
     let mut finding = complete_perl_finding();
@@ -248,7 +248,7 @@ fn validator_parity_no_missing_discriminators_returns_none() {
 
 /// Partial packet sentinel → projection returns None (P-dynamic).
 /// (Mirrors TS G-F cross-language-bridge gate; the Perl analog is the
-/// `perl_packet_status: partial` sentinel from `perl_preview_card.rs`.)
+/// `perl_packet_status: partial` sentinel from the retired preview-card contract.)
 #[test]
 fn validator_parity_partial_packet_returns_none() {
     let mut finding = complete_perl_finding();
@@ -359,7 +359,9 @@ fn preview_projection_json_embeds_redacted_shared_gap_record() -> Result<(), Str
     assert!(!card.agent_packet_ready);
     assert!(!card.gate_candidate);
     assert!(!card.badge_candidate);
+    assert!(!card.baseline_candidate);
     assert!(!card.ripr_zero_candidate);
+    assert!(!card.ripr_plus_candidate);
     assert_eq!(record.gap_state, "actionable");
     assert_eq!(record.policy_state, "not_policy_targeted");
     assert_eq!(record.authority_boundary, "preview_advisory_only");

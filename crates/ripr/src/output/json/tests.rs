@@ -2237,7 +2237,9 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["verify"]["command"], "prove t/app.t");
     assert_eq!(card["verify"]["status"], "preview_fact_only_not_delegated");
     assert!(card["receipt"]["command"].is_null());

@@ -2489,7 +2489,9 @@ fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRec
         || card.get("agent_packet_ready").and_then(Value::as_bool) != Some(false)
         || card.get("gate_candidate").and_then(Value::as_bool) != Some(false)
         || card.get("badge_candidate").and_then(Value::as_bool) != Some(false)
+        || card.get("baseline_candidate").and_then(Value::as_bool) != Some(false)
         || card.get("ripr_zero_candidate").and_then(Value::as_bool) != Some(false)
+        || card.get("ripr_plus_candidate").and_then(Value::as_bool) != Some(false)
         || string_at(card, &["verify", "status"])
             != Some(crate::output::preview_card_projection::PREVIEW_VERIFY_STATUS)
         || string_at(card, &["receipt", "status"])
@@ -2514,11 +2516,31 @@ fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRec
         || record.safe_gate_predicate.is_some()
         || record.repair_route.is_none()
         || !command_displays_are_complete(&record.verification_commands)
+        || record.verification_commands.len() != 1
+    {
+        return None;
+    }
+    let route = record.repair_route.as_ref()?;
+    let suggested_test_location =
+        match (route.target_file.as_deref(), route.related_test.as_deref()) {
+            (Some(file), Some(test)) => Some(format!("{file}::{test}")),
+            _ => None,
+        };
+    if string_at(card, &["canonical_gap_id"]) != Some(record.canonical_gap_id.as_str())
+        || string_at(card, &["gap_state"]) != Some(record.gap_state.as_str())
+        || string_at(card, &["verify", "command"])
+            != record.verification_commands.first().map(String::as_str)
+        || string_at(card, &["suggested_assertion"]) != route.assertion_shape.as_deref()
+        || string_at(card, &["missing_discriminator"]) != route.missing_discriminator.as_deref()
+        || string_at(card, &["suggested_test_location"]) != suggested_test_location.as_deref()
     {
         return None;
     }
     let anchor = record.anchor.as_ref()?;
-    if anchor.file.is_none() || anchor.line.is_none() {
+    if anchor.file.is_none()
+        || anchor.line.is_none()
+        || string_at(card, &["changed_owner"]) != anchor.owner.as_deref()
+    {
         return None;
     }
     let markdown = record.projection_eligibility.get("markdown_advisory")?;

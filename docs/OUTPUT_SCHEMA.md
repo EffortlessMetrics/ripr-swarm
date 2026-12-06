@@ -3712,7 +3712,8 @@ JSON fields:
   `language`, `language_status`, `authority_boundary`, `surface_scope`,
   `public_projection_ready`, `public_repair_packet`, `repair_packet_ready`,
   `agent_packet_ready`, `gate_candidate`, `badge_candidate`,
-  `ripr_zero_candidate`, `packet_id`, `canonical_gap_id`, `gap_state`,
+  `baseline_candidate`, `ripr_zero_candidate`, `ripr_plus_candidate`,
+  `packet_id`, `canonical_gap_id`, `gap_state`,
   `changed_owner`, `evidence_class`, `repair_route`,
   `current_test_evidence`, `missing_discriminator`, `target_test_shape`,
   `suggested_test_location`, `suggested_assertion`, `verify`, `receipt`,
@@ -3722,7 +3723,8 @@ JSON fields:
   `surface_scope = "check_json_human_sarif_github_gap_ledger_markdown"`,
   `public_repair_packet = false`, `repair_packet_ready = false`,
   `agent_packet_ready = false`, `gate_candidate = false`,
-  `badge_candidate = false`, and `ripr_zero_candidate = false`.
+  `badge_candidate = false`, `baseline_candidate = false`,
+  `ripr_zero_candidate = false`, and `ripr_plus_candidate = false`.
   Standalone `perl_suggested_test_location` and `perl_verify_command` evidence
   select the same packet-established direct/reachable test, preferring admitted
   exact evidence and then stable test/relation identity. If that test has no
@@ -3755,7 +3757,8 @@ JSON fields:
   `ripr_zero_count`, and `ripr_plus_count` ineligible and must not synthesize a
   receipt command. Perl preview cards do not project allowed edit surfaces,
   forbidden files, receipt argv, PR, CI, LSP, swarm routing, badge authority,
-  gate authority, or RIPR Zero authority in this slice.
+  gate authority, baseline authority, RIPR Zero authority, or ripr+ authority in
+  this slice.
 - `ripr reports gap-ledger --check-output <check.json>` can derive PR-local
   Python and TypeScript `GapRecord` entries from findings that carry
   `python_repair_card` or `typescript_repair_packet`. Those records are

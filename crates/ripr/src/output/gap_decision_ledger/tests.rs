@@ -3130,6 +3130,14 @@ fn embedded_perl_preview_gap_record_fails_closed_on_authority_promotion() -> Res
     let mut executed_verify = card.clone();
     executed_verify["verify"]["status"] = Value::from("executed");
     assert_rejected(&executed_verify, "executed verify status")?;
+
+    let mut mismatched_verify = card.clone();
+    mismatched_verify["verify"]["command"] = Value::from("prove t/other.t");
+    assert_rejected(&mismatched_verify, "outer/embedded verify mismatch")?;
+
+    let mut baseline_candidate = card.clone();
+    baseline_candidate["baseline_candidate"] = Value::from(true);
+    assert_rejected(&baseline_candidate, "baseline candidate")?;
     Ok(())
 }
 

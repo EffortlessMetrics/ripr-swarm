@@ -1041,7 +1041,9 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["packet_id"], "perl-preview:gap-return");
     assert_eq!(
         card["canonical_gap_id"],
