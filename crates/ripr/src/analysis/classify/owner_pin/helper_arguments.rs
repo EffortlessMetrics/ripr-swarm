@@ -107,7 +107,7 @@ fn parameter_types(helper: &str, name: &str) -> Option<Vec<String>> {
 }
 
 /// The argument texts of the one call statement `text` holds when that
-/// statement is exactly `name(..);`.
+/// statement is exactly `name(..);` or the propagated form `name(..)?;`.
 fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     let parse = parse_clean_source_file(&format!("fn ripr_call() {{ {} }}", text.trim()))?;
     let function = parse
@@ -121,8 +121,13 @@ fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     else {
         return None;
     };
-    let ast::Expr::CallExpr(call) = statement.expr()? else {
-        return None;
+    let call = match statement.expr()? {
+        ast::Expr::CallExpr(call) => call,
+        ast::Expr::TryExpr(try_expr) => match try_expr.expr()? {
+            ast::Expr::CallExpr(call) => call,
+            _ => return None,
+        },
+        _ => return None,
     };
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;

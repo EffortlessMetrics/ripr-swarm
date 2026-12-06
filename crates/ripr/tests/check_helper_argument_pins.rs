@@ -49,6 +49,16 @@ const SCALAR_HELPER: &str = "    fn check(actual: u32, expected: u32) {
     }
 ";
 
+const FALLIBLE_SCALAR_HELPER: &str = "    fn checked(x: u32) -> Result<u32, String> {
+        Ok(x)
+    }
+    fn check(actual: u32, expected: u32) -> Result<(), String> {
+        let _marker = checked(0)?;
+        assert_eq!(actual, expected);
+        Ok(())
+    }
+";
+
 struct TempRepo {
     root: PathBuf,
 }
@@ -109,6 +119,12 @@ fn test_fn(body: &str) -> String {
     format!("    #[test]\n    fn pins_score() {{\n{body}    }}\n")
 }
 
+fn result_test_fn(body: &str) -> String {
+    format!(
+        "    #[test]\n    fn pins_score() -> Result<(), String> {{\n{body}        Ok(())\n    }}\n"
+    )
+}
+
 #[test]
 fn a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes() -> Result<(), String> {
     for (name, tests) in [
@@ -162,6 +178,44 @@ fn a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes() -> Res
     ] {
         let finding = TempRepo::create(&source(&tests))?.changed()?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{name}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_propagated_fallible_helper_call_pins_the_arguments_the_test_passes() -> Result<(), String> {
+    let tests = format!(
+        "{FALLIBLE_SCALAR_HELPER}{}",
+        result_test_fn("        let actual = score(2);\n        check(actual, 4)?;\n")
+    );
+    let finding = TempRepo::create(&source(&tests))?.changed()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn discarded_nonpropagated_and_wrong_fallible_helper_calls_do_not_pin_the_owner()
+-> Result<(), String> {
+    for (name, body, expected) in [
+        (
+            "discarded",
+            "        let actual = score(2);\n        let _ = check(actual, 4);\n",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "nonpropagated",
+            "        let actual = score(2);\n        check(actual, 4);\n",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "wrong argument",
+            "        let actual = score(2);\n        check(0, 4)?;\n",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let tests = format!("{FALLIBLE_SCALAR_HELPER}{}", result_test_fn(body));
+        let finding = TempRepo::create(&source(&tests))?.changed()?;
+        assert_eq!(finding.class, expected, "{name}: {finding:?}");
     }
     Ok(())
 }
