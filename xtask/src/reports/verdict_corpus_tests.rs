@@ -1436,6 +1436,18 @@ fn scored_report(corpus: &Corpus) -> Result<Report, String> {
     build_report(corpus, &checks, &BTreeMap::new(), &BTreeSet::new())
 }
 
+fn write_test_provenance(expected: &Path) -> Result<(), String> {
+    let revision = "0".repeat(40);
+    let analyzer = provenance::AnalyzerProvenance {
+        schema_version: "ripr_verdict_corpus_analyzer.v1".to_string(),
+        analyzer_version: format!("ripr 0.11.0 ({revision})"),
+        analyzer_revision: revision,
+        rowset_sha256: provenance::rowset_sha256(&expected.join("rows"))?,
+        feature_set: "default".to_string(),
+    };
+    provenance::write_provenance(&expected.join(provenance::ANALYZER_FILE), &analyzer)
+}
+
 #[test]
 fn drift_names_moved_missing_and_stale_rows_and_a_subset_compares_only_its_rows()
 -> Result<(), String> {
@@ -1444,7 +1456,25 @@ fn drift_names_moved_missing_and_stale_rows_and_a_subset_compares_only_its_rows(
     let report = scored_report(&corpus)?;
     let expected = dir.join("expected");
     bless(&expected, &report)?;
+    assert!(
+        expected_drift(&expected, &report, true)?
+            .iter()
+            .any(|d| d.contains("analyzer.json is missing"))
+    );
+    write_test_provenance(&expected)?;
     assert!(expected_drift(&expected, &report, true)?.is_empty());
+    let mut detached = parse_json(&expected.join(provenance::ANALYZER_FILE))?;
+    detached["rowset_sha256"] = json!("0".repeat(64));
+    crate::tests::write(
+        &expected.join(provenance::ANALYZER_FILE),
+        &serde_json::to_string_pretty(&detached).map_err(|err| err.to_string())?,
+    );
+    assert!(
+        expected_drift(&expected, &report, true)?
+            .iter()
+            .any(|d| d.contains("does not match the committed rows"))
+    );
+    write_test_provenance(&expected)?;
 
     // A moved verdict is named by case.
     let mut moved = report.clone();
@@ -1492,6 +1522,7 @@ fn drift_names_moved_missing_and_stale_rows_and_a_subset_compares_only_its_rows(
 
     // bless restores exactly the expected state and writes no summary.
     bless(&expected, &report)?;
+    write_test_provenance(&expected)?;
     assert!(expected_drift(&expected, &report, true)?.is_empty());
     assert!(!expected.join("summary.json").exists());
     let unknown = select_cases(&mut corpus.clone(), &["no-such-case".to_string()])

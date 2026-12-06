@@ -25,6 +25,10 @@ fn cases(count: usize, abstentions: usize) -> Population {
     Population {
         schema_version: SCHEMA.to_string(),
         rate: "abstention_rate".to_string(),
+        analyzer_version: None,
+        analyzer_revision: None,
+        analyzer_rowset_sha256: None,
+        analyzer_feature_set: None,
         cases: (0..count)
             .map(|i| Contribution {
                 case_id: format!("case-{i}"),
@@ -565,6 +569,14 @@ fn perl_packet_and_producer_are_scoring_identity() -> Result<(), String> {
     Ok(())
 }
 
+fn rebind_test_rows(dir: &Path) -> Result<(), String> {
+    let path = dir.join("expected/analyzer.json");
+    let mut analyzer = super::super::verdict_corpus::provenance::read_provenance(&path)?;
+    analyzer.rowset_sha256 =
+        super::super::verdict_corpus::provenance::rowset_sha256(&dir.join("expected/rows"))?;
+    super::super::verdict_corpus::provenance::write_provenance(&path, &analyzer)
+}
+
 #[test]
 fn perl_row_provenance_must_match_the_packet_definition() -> Result<(), String> {
     let dir = perl_fixture()?;
@@ -585,6 +597,7 @@ fn perl_row_provenance_must_match_the_packet_definition() -> Result<(), String> 
     let mut wrong = original.clone();
     wrong["packet_provenance"] = json!("edited_producer");
     fixture_json(&row_path, &wrong)?;
+    rebind_test_rows(&dir)?;
     assert!(
         population::Records::load(&dir)
             .is_err_and(|err| err.contains("disagrees with its scoring definition"))
@@ -595,11 +608,13 @@ fn perl_row_provenance_must_match_the_packet_definition() -> Result<(), String> 
         .ok_or("row missing")?
         .remove("packet_provenance");
     fixture_json(&row_path, &missing)?;
+    rebind_test_rows(&dir)?;
     assert!(
         population::Records::load(&dir)
             .is_err_and(|err| err.contains("disagrees with its scoring definition"))
     );
     fixture_json(&row_path, &original)?;
+    rebind_test_rows(&dir)?;
     let base_case = corpus
         .cases
         .iter()
@@ -630,6 +645,7 @@ fn perl_row_provenance_must_match_the_packet_definition() -> Result<(), String> 
     ));
     fixture_json(&case_path, &changed)?;
     fixture_json(&row_path, &wrong)?;
+    rebind_test_rows(&dir)?;
     let after = population::Records::load(&dir)?.population("abstention_rate")?;
     assert!(
         before
@@ -1774,6 +1790,32 @@ fn avoidable_abstention_bar_only_ratchets_down() -> Result<(), String> {
         (metric.target - AVOIDABLE_ABSTENTION_BAR).abs() < 1e-9,
         "avoidable abstention target {} differs from the pinned bar {AVOIDABLE_ABSTENTION_BAR}",
         metric.target
+    );
+    Ok(())
+}
+
+#[test]
+fn population_carries_the_committed_analyzer_binding() -> Result<(), String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/rust-verdict-corpus");
+    let analyzer = super::super::verdict_corpus::provenance::read_provenance(
+        &dir.join("expected/analyzer.json"),
+    )?;
+    let population = population::Records::load(&dir)?.population("abstention_rate")?;
+    assert_eq!(
+        population.analyzer_version.as_deref(),
+        Some(analyzer.analyzer_version.as_str())
+    );
+    assert_eq!(
+        population.analyzer_revision.as_deref(),
+        Some(analyzer.analyzer_revision.as_str())
+    );
+    assert_eq!(
+        population.analyzer_rowset_sha256.as_deref(),
+        Some(analyzer.rowset_sha256.as_str())
+    );
+    assert_eq!(
+        population.analyzer_feature_set.as_deref(),
+        Some(analyzer.feature_set.as_str())
     );
     Ok(())
 }

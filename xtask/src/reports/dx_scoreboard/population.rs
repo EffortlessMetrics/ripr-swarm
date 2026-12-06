@@ -51,6 +51,17 @@ fn projection(rate: &str) -> Result<(Option<PacketProvenance>, &str), String> {
 pub(crate) struct Population {
     pub(super) schema_version: String,
     pub(super) rate: String,
+    /// Analyzer binding copied from the corpus's committed provenance. Older
+    /// baselines predate the binding, so deserialization treats it as absent;
+    /// new scoreboard evidence must carry it whenever the corpus does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) analyzer_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) analyzer_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) analyzer_rowset_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) analyzer_feature_set: Option<String>,
     pub(super) cases: Vec<Contribution>,
 }
 
@@ -340,6 +351,16 @@ impl Records {
         let population = Population {
             schema_version: SCHEMA.to_string(),
             rate: rate.to_string(),
+            analyzer_version: self.report["analyzer_version"].as_str().map(str::to_string),
+            analyzer_revision: self.report["analyzer_revision"]
+                .as_str()
+                .map(str::to_string),
+            analyzer_rowset_sha256: self.report["analyzer_rowset_sha256"]
+                .as_str()
+                .map(str::to_string),
+            analyzer_feature_set: self.report["analyzer_feature_set"]
+                .as_str()
+                .map(str::to_string),
             cases,
         };
         let (n, d) = population.totals()?;

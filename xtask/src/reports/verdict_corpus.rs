@@ -828,6 +828,16 @@ pub(crate) struct Report {
     /// ledger carries a `[grid]` table (`verdict_corpus_grid.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) grid: Option<grid::GridReport>,
+    /// Analyzer build that produced these rows, copied from
+    /// `expected/analyzer.json` when the committed provenance is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_rowset_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_feature_set: Option<String>,
     pub(crate) rows: Vec<CaseRow>,
     pub(crate) non_claims: Vec<String>,
 }
@@ -1161,6 +1171,10 @@ pub(crate) fn summarize(spec: String, non_claims: Vec<String>, rows: Vec<CaseRow
         by_packet_provenance,
         spec_example_coverage: None,
         grid: None,
+        analyzer_version: None,
+        analyzer_revision: None,
+        analyzer_rowset_sha256: None,
+        analyzer_feature_set: None,
         oracle_accuracy: oracle::oracle_accuracy(
             rows.iter()
                 .filter_map(|r| r.oracle.as_ref().map(|o| o.outcome)),
@@ -1239,7 +1253,24 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
             ));
         }
     }
-    Ok(summarize(corpus.spec, corpus.non_claims, rows))
+    let mut report = summarize(corpus.spec, corpus.non_claims, rows);
+    let provenance_path = dir.join("expected").join(provenance::ANALYZER_FILE);
+    if provenance_path.is_file() {
+        let analyzer = provenance::read_provenance(&provenance_path)?;
+        let actual = provenance::rowset_sha256(&rows_dir)?;
+        if actual != analyzer.rowset_sha256 {
+            return Err(format!(
+                "{} digest {} does not match the committed rows ({actual}); re-bless the corpus rather than editing rows or provenance separately",
+                normalize_path(&provenance_path),
+                analyzer.rowset_sha256
+            ));
+        }
+        report.analyzer_version = Some(analyzer.analyzer_version);
+        report.analyzer_revision = Some(analyzer.analyzer_revision);
+        report.analyzer_rowset_sha256 = Some(analyzer.rowset_sha256);
+        report.analyzer_feature_set = Some(analyzer.feature_set);
+    }
+    Ok(report)
 }
 
 pub(crate) fn render_report_json(report: &Report) -> Result<String, String> {
@@ -3194,6 +3225,10 @@ pub(crate) fn expected_drift(
     }
     let ids: BTreeSet<&str> = report.rows.iter().map(|r| r.case_id.as_str()).collect();
     for entry in files_under(expected_dir)? {
+        // `analyzer.json` is the committed provenance sidecar, not a row.
+        if entry == provenance::ANALYZER_FILE {
+            continue;
+        }
         // A `summary.json` left from the old layout is stale too: the
         // summary is derived from the rows, never committed.
         let stale = entry
@@ -3205,6 +3240,30 @@ pub(crate) fn expected_drift(
                 "{} is not part of the expected state; remove it",
                 normalize_path(&expected_dir.join(&entry))
             ));
+        }
+    }
+    let analyzer_path = expected_dir.join(provenance::ANALYZER_FILE);
+    if !analyzer_path.is_file() {
+        drift.push(format!(
+            "{} is missing; re-bless the corpus so its rows are bound to the analyzer that produced them",
+            normalize_path(&analyzer_path)
+        ));
+    } else {
+        match provenance::read_provenance(&analyzer_path)
+            .and_then(|analyzer| {
+                provenance::rowset_sha256(&rows_dir).map(|actual| (analyzer, actual))
+            })
+        {
+            Ok((analyzer, actual)) if actual == analyzer.rowset_sha256 => {}
+            Ok((analyzer, actual)) => drift.push(format!(
+                "{} digest {} does not match the committed rows ({actual}); re-bless the corpus rather than editing rows or provenance separately",
+                normalize_path(&analyzer_path),
+                analyzer.rowset_sha256
+            )),
+            Err(err) => drift.push(format!(
+                "{} is not a valid analyzer binding: {err}",
+                normalize_path(&analyzer_path)
+            )),
         }
     }
     Ok(drift)
@@ -3231,6 +3290,21 @@ fn bless(expected_dir: &Path, report: &Report) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// `bless` plus the public-evidence binding. Tests of row-file layout use
+/// `bless` directly; only the production command invokes this wrapper because
+/// it needs a real git checkout and fixture binary identity.
+fn bless_with_provenance(
+    expected_dir: &Path,
+    report: &Report,
+    feature_set: &str,
+    binary: &str,
+) -> Result<(), String> {
+    bless(expected_dir, report)?;
+    let rows_dir = expected_dir.join(ROWS_DIR);
+    let analyzer = provenance::current_provenance(Path::new("."), &rows_dir, feature_set, binary)?;
+    provenance::write_provenance(&expected_dir.join(provenance::ANALYZER_FILE), &analyzer)
 }
 
 /// How a report heading names a corpus language.
@@ -4146,8 +4220,16 @@ pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
         "split" => split(dir),
         "bless" => {
             let (corpus, _coverage) = validated_corpus_declared(dir)?;
+            let uses_perl = corpus.cases.iter().any(|case| case.perl_facts.is_some());
+            let uses_default = corpus.cases.iter().any(|case| case.perl_facts.is_none());
+            let (feature_set, binary) = match (uses_perl, uses_default) {
+                (true, false) => ("lang-perl", ripr_perl_fixture_binary()?),
+                (false, true) => ("default", ripr_fixture_binary()?),
+                (true, true) => ("mixed", ripr_fixture_binary()?),
+                (false, false) => return Err("verdict-corpus: no cases to bless".to_string()),
+            };
             let report = run_corpus(dir, &corpus, &work_root(dir)?)?;
-            bless(&expected_dir, &report)?;
+            bless_with_provenance(&expected_dir, &report, feature_set, &binary)?;
             println!(
                 "verdict-corpus: blessed {} rows into {}; state why each moved row changed in the PR",
                 report.rows.len(),
@@ -4172,6 +4254,9 @@ pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
         )),
     }
 }
+
+#[path = "verdict_corpus_provenance.rs"]
+pub(crate) mod provenance;
 
 #[path = "verdict_corpus_coverage.rs"]
 pub(crate) mod coverage;

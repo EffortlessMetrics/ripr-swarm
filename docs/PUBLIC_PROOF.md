@@ -158,7 +158,17 @@ Overclaim examples, as recorded:
 
 878 hand-labeled changes (RIPR-SPEC-0219). Each has a ground-truth label from real mutants and an ideal verdict; ripr's observed verdict is compared against it. A false actionable verdict is a reported gap on a change whose tests caught every listed mutant. That is the failure that costs a developer's trust, so it is tracked on its own.
 
-This receipt does not record which ripr build produced the observed verdicts, only the corpus state. The rates below cannot be tied to a specific analyzer revision, and they may not describe the current build.
+Rust verdicts were produced by ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb).
+
+Analyzer bindings committed with each verdict corpus's row files:
+
+| Corpus | Analyzer build | Revision | Rows digest | Feature set |
+| --- | --- | --- | --- | --- |
+| perl | ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb) | b1d89eb02dd1 | 81511b763c11 | lang-perl |
+| python | ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb) | b1d89eb02dd1 | 150987ce9ba3 | default |
+| rust | ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb) | b1d89eb02dd1 | 99399d49318d | default |
+| typescript | ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb) | b1d89eb02dd1 | e4a57aa78bad | default |
+
 
 Only the upstream cases come from real repositories. The authored cases were written to fill verdict and probe-family cells the upstream cases leave empty, so their rates are not real-world rates and are shown apart.
 
@@ -1179,4 +1189,4 @@ Per-receipt regeneration:
 | `install.json` | no in-repo command; committed manual measurement in a cloud container | none |
 
 
-Receipts live in `metrics/public-proof/`. `dx-scoreboard.json`, `verdict-corpus.json` and `corpus-manifest.json` are copies of `metrics/dx-scoreboard/baseline.json`, the report `fixtures/rust-verdict-corpus/expected/rows/` describes (its summary derived from the row files, then the rows in file-name order) and `benchmarks/rust_corpus/manifest.json`; `--check` fails when a source moves ahead of its copy, and `--refresh-receipts` re-copies them. Verdict corpus case PRs do not refresh this page, so its corpus section is a snapshot that can trail the committed rows until the next refresh. Corpus and ranking scoreboard rows are read from `metrics/dx-scoreboard/corpus-full-baseline.json` (falling back to `corpus-fast-baseline.json`) and `metrics/dx-scoreboard/pilot-ranking-baseline.json` when the copied scoreboard receipt did not ingest those boards. The mutation, first-run, agent and install receipts have no in-repo source to compare against: they are committed copies of harness output from the revisions named in their sections, and `--check` cannot detect a hand edit to them. The mutation spot-check receipt is harness output from `cargo xtask mutation-spot-check`.
+Receipts live in `metrics/public-proof/`. `dx-scoreboard.json`, `verdict-corpus.json` and `corpus-manifest.json` are copies of `metrics/dx-scoreboard/baseline.json`, the report `fixtures/rust-verdict-corpus/expected/rows/` describes (its summary derived from the row files, then the rows in file-name order, plus its committed analyzer binding) and `benchmarks/rust_corpus/manifest.json`; the scoreboard populations carry the other language corpora's analyzer bindings. `--check` fails when a source moves ahead of its copy or a verdict corpus analyzer binding is missing, row-mismatched or stale, and `--refresh-receipts` re-copies the canonical sources. Verdict corpus case PRs do not refresh this page, so its corpus section is a snapshot that can trail the committed rows until the next refresh. Corpus and ranking scoreboard rows are read from `metrics/dx-scoreboard/corpus-full-baseline.json` (falling back to `corpus-fast-baseline.json`) and `metrics/dx-scoreboard/pilot-ranking-baseline.json` when the copied scoreboard receipt did not ingest those boards. The mutation, first-run, agent and install receipts have no in-repo source to compare against: they are committed copies of harness output from the revisions named in their sections, and `--check` cannot detect a hand edit to them. The mutation spot-check receipt is harness output from `cargo xtask mutation-spot-check`.
