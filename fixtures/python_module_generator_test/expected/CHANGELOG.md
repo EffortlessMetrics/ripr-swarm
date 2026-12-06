@@ -253,6 +253,17 @@ Updated:
 ## Pending — python_module_generator_test (21)
 
 Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_module_generator_test --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_module_generator_test (22)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

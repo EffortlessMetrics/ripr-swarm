@@ -169,6 +169,17 @@ Updated:
 ## Pending — rust_contradiction_mates_only (15)
 
 Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_contradiction_mates_only (16)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

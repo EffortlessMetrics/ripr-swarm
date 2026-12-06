@@ -3,6 +3,18 @@
 ## Pending
 
 Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless javascript_js_preview --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending
+
+Reason:
 Add TypeScript preview fixture harness coverage for javascript_js_preview
 
 Command:

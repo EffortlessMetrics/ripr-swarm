@@ -2838,6 +2838,8 @@ fn classify_change_for_owner_inner<'a>(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
+            has_heuristic_related_test: !has_oracle_eligible_relation
+                && !related_candidates.is_empty(),
             strong_oracle_present,
             boundary_input_matched,
         },

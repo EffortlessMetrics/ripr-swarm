@@ -8109,6 +8109,17 @@ fn agent_packet_unknown_seam_id_names_the_seam_id_source() -> Result<(), Box<dyn
         stderr.contains("ripr pilot --root ") && stderr.contains("agent-packet-unknown-seam"),
         "{stderr}"
     );
+    // #16355: a stale `gap:` value names the spellings the flag takes, so a
+    // reader who copied the canonical shape learns that pilot's bare repair
+    // ID is accepted too.
+    assert!(
+        stderr.contains("a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown)")
+            && stderr.contains("the bare repair ID that ripr pilot prints after gap")
+            // The explanation carries no backticked command, so the pilot
+            // listing stays the one instructed step.
+            && !stderr.contains("`ripr check --format json`"),
+        "{stderr}"
+    );
 
     // A whole-repo `repo-probe:...` finding ID gets the same family-named
     // refusal as `probe:...` (#8166 review).
