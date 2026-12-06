@@ -240,6 +240,10 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
         "from conftest import BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == 5\n",
         // A class attribute.
         "class TestMonths:\n    BIG = months(137)\n\n    def test_months(self):\n        assert months(31) == 1\n        assert self.BIG == 5\n",
+        // An f-string whose replacement field calls the owner.
+        "def test_months():\n    assert months(31) == 1\n    assert f\"{months(137)}\" == \"5\"\n",
+        // An f-string outside the test function.
+        "EXPECTED = f\"{months(137)}\"\n\n\ndef test_months():\n    assert months(31) == 1\n    assert EXPECTED == \"5\"\n",
     ];
     for shape in shapes {
         let finding = classify_months_file(shape)?;
@@ -287,4 +291,86 @@ fn classify_months_file(test_source: &str) -> Result<Finding, String> {
         "    return round(days / 30.4)",
         &format!("from src.lib import months\n\n\n{test_source}"),
     )
+}
+
+#[test]
+fn a_qualified_or_aliased_owner_call_keeps_the_demotion() -> Result<(), String> {
+    // The row reader resolves these spellings, so the path check reads
+    // them as direct owner calls (#17164 review).
+    for test_source in [
+        "import src.lib\n\n\ndef test_months():\n    assert src.lib.months(31) == 1\n    assert src.lib.months(61) == 2\n",
+        "import src.lib as lib\n\n\ndef test_months():\n    assert lib.months(31) == 1\n    assert lib.months(61) == 2\n",
+        "from src.lib import months as m\n\n\ndef test_months():\n    assert m(31) == 1\n    assert m(61) == 2\n",
+    ] {
+        let finding = classify_edit(MONTHS, 2, "    return round(days / 30.4)", test_source)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{test_source}");
+    }
+    // An alias read as a value, or a call of another module function, is a
+    // path no row reads.
+    for test_source in [
+        "from src.lib import months as m\n\n\ndef test_months():\n    assert m(31) == 1\n    f = m\n    assert f(137) == 5\n",
+        "import src.lib as lib\n\n\ndef test_months():\n    assert lib.months(31) == 1\n    assert lib.twice(137) == 10\n",
+    ] {
+        let finding = classify_edit(
+            "def months(days):\n    return round(days / 30.5)\n\n\ndef twice(d):\n    return 2 * months(d)\n",
+            2,
+            "    return round(days / 30.4)",
+            test_source,
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{test_source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict() -> Result<(), String> {
+    for (source, test_source) in [
+        (
+            "def months(days):\n    return round(days / 30.5)\n\n\nBIG = months(137)\n",
+            "from src.lib import months, BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == 5\n",
+        ),
+        (
+            "def months(days):\n    return round(days / 30.5)\n\n\nclass Rates:\n    BIG = months(137)\n",
+            "from src.lib import months, Rates\n\n\ndef test_months():\n    assert months(31) == 1\n    assert Rates.BIG == 5\n",
+        ),
+    ] {
+        let finding = classify_edit(source, 2, "    return round(days / 30.4)", test_source)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
+    // Under a guard, or after an early return, the expressions can differ
+    // at an input whose call never runs the line (#17164 review): the
+    // demotion stands, but no input is named as a repair target.
+    for (source, line, new_line, test_source) in [
+        (
+            "def scale(x):\n    if x == 0:\n        return x * 2\n    return x\n",
+            3,
+            "        return x * 3",
+            "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0) == 0\n",
+        ),
+        (
+            "def months(days):\n    if days > 100:\n        return 0\n    return round(days / 30.5)\n",
+            4,
+            "    return round(days / 30.4)",
+            "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+        ),
+    ] {
+        let finding = classify_edit(source, line, new_line, test_source)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+        assert!(
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value.contains("evaluate differently")
+                    && !fact.value.contains("such as")),
+            "{source}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    Ok(())
 }

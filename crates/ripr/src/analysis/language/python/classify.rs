@@ -1332,6 +1332,7 @@ fn classify_change_for_owner_inner<'a>(
                 super::constant_arithmetic::python_constant_arithmetic_evidence(
                     old,
                     line_text,
+                    line,
                     owner,
                     owner_source,
                     &related_candidates,
@@ -1346,6 +1347,7 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| {
             super::constant_arithmetic::owner_paths_enumerated(
                 owner,
+                owner_source,
                 &related_candidates,
                 (owners, all_tests),
             )

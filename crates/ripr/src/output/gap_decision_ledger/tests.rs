@@ -2129,7 +2129,9 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
     // divisor no related call separates weakly exposed; its card names a
     // separating input and stays direct-aligned, one more direct card.
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 4) {
+    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
+    // same gap through `import src.lib`, one more direct card.
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 4) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

@@ -31,7 +31,7 @@ use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
-    import_source_module_matches_owner,
+    import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -46,6 +46,7 @@ const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
 pub(super) fn python_constant_arithmetic_evidence(
     old_line: &str,
     new_line: &str,
+    line: usize,
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -101,8 +102,13 @@ pub(super) fn python_constant_arithmetic_evidence(
             return None;
         }
     }
+    // A named input is a repair target only when every call runs the line:
+    // under `if x == 0:` the expressions differ at `1`, but `scale(1)` never
+    // reaches them (#16973 review).
     let example = match params.as_slice() {
-        [param] => first_difference(&old_expr, &new_expr, param),
+        [param] if owner_source.is_some_and(|source| runs_on_every_call(source, owner, line)) => {
+            first_difference(&old_expr, &new_expr, param)
+        }
         _ => None,
     };
     let names = params
@@ -120,6 +126,53 @@ pub(super) fn python_constant_arithmetic_evidence(
         ),
         old_call: old_text,
         new_call: new_text,
+    })
+}
+
+/// Whether `line` starts a statement of the owner's own body that every
+/// call reaches: each statement before it is an assignment, `pass` or a
+/// bare constant (a docstring), so no earlier branch, loop, `return` or
+/// `raise` can leave first, and the line is not nested in a block.
+fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+        return false;
+    };
+    let line_of = |statement: &Stmt| {
+        let at = usize::from(ast::Ranged::range(statement).start());
+        source.get(..at).map(|head| head.matches('\n').count() + 1)
+    };
+    let owner_def = |statement: &Stmt| match statement {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
+            Some(function.body.clone())
+        }
+        Stmt::AsyncFunctionDef(function) if function.name.as_str() == owner.name => {
+            Some(function.body.clone())
+        }
+        _ => None,
+    };
+    let bodies: Vec<Vec<Stmt>> = module
+        .body
+        .iter()
+        .flat_map(|statement| match statement {
+            Stmt::ClassDef(class) => class.body.iter().filter_map(owner_def).collect(),
+            _ => owner_def(statement).into_iter().collect::<Vec<_>>(),
+        })
+        .collect();
+    bodies.iter().any(|body| {
+        for statement in body {
+            if line_of(statement) == Some(line) {
+                return true;
+            }
+            let straight = match statement {
+                Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) | Stmt::Pass(_) => true,
+                Stmt::Expr(expr) => matches!(*expr.value, Expr::Constant(_)),
+                _ => false,
+            };
+            if !straight {
+                return false;
+            }
+        }
+        false
     })
 }
 
@@ -165,8 +218,13 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   callable here, `self.assert*(...)` and `pytest.*(...)`; no `lambda`, no
 ///   user fixture or value helper, no other mention of the owner's name, and
 ///   no relation the reader reaches through another callable.
-/// - Those files import only the owner's module, under the imported names,
-///   the standard library and pytest, with no sibling test-support module,
+/// - The owner's own module names neither the owner nor any other function
+///   of the run outside a function body, so no import-time call computes a
+///   value a test imports.
+/// - Those files import only the owner's module, under the imported names
+///   or a spelling of the owner the row reader resolves (`import src.lib`,
+///   `from src.lib import months as m`), the standard library and pytest,
+///   with no sibling test-support module,
 ///   and run no code outside the test function that could reach the owner
 ///   (`implicit_reach`: a setup hook, an autouse fixture, a module-level
 ///   call, a fixture-declaring `conftest.py`).
@@ -180,9 +238,26 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// helper defined in a test-support module beyond those hops.
 pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
+    owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
 ) -> bool {
+    // The owner's own module runs code at import: `BIG = months(137)` below
+    // `months` computes a value a test may import and assert, an input no
+    // row reads (#16973 review). A module that names the owner or another
+    // function of the run outside its function bodies keeps the verdict.
+    let run_names = |name: &String| name == &owner.name || owners.iter().any(|o| &o.name == name);
+    let Some(module_names) = owner_source.and_then(|source| {
+        let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+            return None;
+        };
+        names_outside(source, &module.body, |_| true)
+    }) else {
+        return false;
+    };
+    if module_names.iter().any(run_names) {
+        return false;
+    }
     // Code outside the test functions runs too: a module-level
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
@@ -204,35 +279,57 @@ pub(super) fn owner_paths_enumerated(
     // cannot follow). Code that may run outside the test function (a setup
     // hook, an autouse fixture, a module-level call, a `conftest.py` that
     // declares a fixture or hook) refuses too.
-    let imports_closed = |test: &PythonTest| {
+    //
+    // The owner's own spellings are the ones the row reader resolves
+    // (`owner_module_callees`): `from src.lib import months as m` gives `m`,
+    // `import src.lib` gives `src.lib.months`. Those imports are accepted,
+    // and the body scan holds every bare alias to the owner's own rule.
+    let imports_closed = |test: &PythonTest, callees: &[String]| {
         test.bare_sibling_modules.is_empty()
             && !test.constant_rebinding.implicit_reach
             && test.imports.iter().all(|import| {
-                let module = if import.source_module.is_empty() {
-                    import.imported.as_str()
-                } else {
+                let from_import = !import.source_module.is_empty();
+                let module = if from_import {
                     import.source_module.as_str()
+                } else {
+                    import.imported.as_str()
                 };
                 let trusted_module = names_stdlib_module(module)
                     || module == "pytest"
                     || module.starts_with("pytest.");
-                import.alias == import.imported
-                    && (trusted_module
-                        || (!import.source_module.is_empty()
-                            && import_source_module_matches_owner(import, owner, &test.file)))
+                let owner_module =
+                    from_import && import_source_module_matches_owner(import, owner, &test.file);
+                let spells_owner = if from_import {
+                    owner_module && import.imported == owner.name && callees.contains(&import.alias)
+                } else {
+                    callees.iter().any(|callee| {
+                        callee
+                            .rsplit_once('.')
+                            .is_some_and(|(receiver, _)| receiver == import.alias)
+                    })
+                };
+                spells_owner
+                    || (import.alias == import.imported && (trusted_module || owner_module))
             })
     };
     let plain = |test: &PythonTest| {
-        imports_closed(test)
+        let callees = owner_module_callees(test, owner);
+        let aliases: Vec<&str> = callees
+            .iter()
+            .map(String::as_str)
+            .filter(|callee| !callee.contains('.') && *callee != owner.name)
+            .collect();
+        imports_closed(test, &callees)
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
-            && body_calls_enumerated(&test.body_text, &owner.name)
+            && body_calls_enumerated(&test.body_text, &owner.name, &aliases)
     };
     let related_plain = related_candidates.iter().all(|candidate| {
         matches!(
             candidate.relation,
             PythonRelationKind::SyntacticCall
+                | PythonRelationKind::ImportAliasCall
                 | PythonRelationKind::SameStem
                 | PythonRelationKind::TestNameSimilarity
                 | PythonRelationKind::FixtureName
@@ -253,61 +350,98 @@ pub(super) fn owner_paths_enumerated(
 /// Every name a test file spells outside its test functions and import
 /// statements, sorted and unique; None when the file does not lex.
 pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
+    names_outside(source, module, |name| name.starts_with("test"))
+}
+
+/// Every name a file spells outside the functions `skipped_def` selects
+/// (top level or one class deep) and its import statements, sorted and
+/// unique; an f-string's replacement fields count as code. None when the
+/// file or an f-string does not lex.
+fn names_outside(
+    source: &str,
+    module: &[Stmt],
+    skipped_def: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
     let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
     let span =
         |range: ast::text_size::TextRange| usize::from(range.start())..usize::from(range.end());
+    let function = |statement: &Stmt| match statement {
+        Stmt::FunctionDef(function) => {
+            skipped_def(function.name.as_str()).then(|| span(function.range))
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            skipped_def(function.name.as_str()).then(|| span(function.range))
+        }
+        _ => None,
+    };
     for statement in module {
         match statement {
             Stmt::Import(_) | Stmt::ImportFrom(_) => {
                 skipped.push(span(ast::Ranged::range(statement)))
             }
-            Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
-                skipped.push(span(function.range));
-            }
-            Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
-                skipped.push(span(function.range));
-            }
-            Stmt::ClassDef(class) => {
-                for inner in &class.body {
-                    match inner {
-                        Stmt::FunctionDef(function)
-                            if function.name.as_str().starts_with("test") =>
-                        {
-                            skipped.push(span(function.range));
-                        }
-                        Stmt::AsyncFunctionDef(function)
-                            if function.name.as_str().starts_with("test") =>
-                        {
-                            skipped.push(span(function.range));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
+            Stmt::ClassDef(class) => skipped.extend(class.body.iter().filter_map(function)),
+            _ => skipped.extend(function(statement)),
         }
     }
     let mut names = std::collections::BTreeSet::new();
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         let at = usize::from(range.start());
-        if let Tok::Name { name } = tok
-            && !skipped.iter().any(|span| span.contains(&at))
-        {
-            names.insert(name);
+        if skipped.iter().any(|span| span.contains(&at)) {
+            continue;
+        }
+        match tok {
+            Tok::Name { name } => {
+                names.insert(name);
+            }
+            // `f"{months(137)}"` calls the owner inside one string token.
+            Tok::String { value, kind, .. } if kind.is_any_fstring() && value.contains('{') => {
+                names.extend(fstring_names(&value)?);
+            }
+            _ => {}
         }
     }
     Some(names.into_iter().collect())
 }
 
-/// Whether a test's text names the owner only in direct calls and calls
-/// nothing else that could reach it; false when the text does not lex.
-fn body_calls_enumerated(body: &str, owner: &str) -> bool {
+/// The names an f-string's text spells, read by lexing the whole text as
+/// code; None when it does not lex.
+fn fstring_names(text: &str) -> Option<Vec<String>> {
+    let code: String = text
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '{' | '}' | ':' | '!') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let mut names = Vec::new();
+    for result in lex(&code, Mode::Module) {
+        if let Tok::Name { name } = result.ok()?.0 {
+            names.push(name);
+        }
+    }
+    Some(names)
+}
+
+/// Whether a test's text names the owner, under its own name or a bare
+/// import alias, only in direct calls and calls nothing else that could
+/// reach it; false when the text does not lex or holds an f-string with a
+/// replacement field, whose code the token scan cannot read.
+fn body_calls_enumerated(body: &str, owner: &str, aliases: &[&str]) -> bool {
     let mut tokens = Vec::new();
     for result in lex(body, Mode::Module) {
         let Ok((tok, _)) = result else {
             return false;
         };
+        if let Tok::String { value, kind, .. } = &tok
+            && kind.is_any_fstring()
+            && value.contains('{')
+        {
+            return false;
+        }
         if !matches!(tok, Tok::Newline | Tok::Indent | Tok::Dedent) {
             tokens.push(tok);
         }
@@ -332,7 +466,7 @@ fn body_calls_enumerated(body: &str, owner: &str) -> bool {
         if is(before, &Tok::Def) || is(before, &Tok::Class) {
             continue;
         }
-        if spelled.as_str() == owner {
+        if spelled.as_str() == owner || (!attribute && aliases.contains(&spelled.as_str())) {
             // The owner as a value, an alias or a decorator argument is a
             // path no row reads.
             if !called {
