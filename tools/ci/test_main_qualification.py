@@ -206,6 +206,11 @@ class MainQualificationTests(unittest.TestCase):
                     result = self.observe(fixture(docs, extension, legacy=True))
                     self.assertEqual("green", result["verdict"], result)
 
+    def test_retired_private_route_cannot_coexist_with_hosted_failure_stops(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.unknown(fixture(docs=docs, legacy=True, failure_stops=True))
+
     def test_partial_historical_layout_cannot_supply_current_proof(self):
         retired = ("Route Ripr Rust Small", "Ripr Rust Small on CX43",
                    "Ripr Rust Small on CPX42", "Ripr Rust Small on CX53")

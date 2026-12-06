@@ -212,6 +212,7 @@ def judge(run, jobs, result):
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if FAILURE_STOPS.intersection(jobs):
+        require(not legacy, "failure_stops_on_retired_execution_route")
         skipped.update(FAILURE_STOPS)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
