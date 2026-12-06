@@ -186,6 +186,15 @@ reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
 
+For a changed Rust field assignment, the producer may also account for uses
+of the owner itself (#16213). In a dependency-closed, single-source library with
+no opaque expansion, a unique inherent method can have every use accounted
+for by a direct statement in a private unit test whose name appears only at
+its declaration. An unindexed call in a different test, such as a derived
+constructor or a test helper, then supplies no path to that method. A use as a function value, a test called as a helper, or an
+unread source boundary withholds this evidence. Derived construction alone
+does not establish what code the fields' defaults run.
+
 The classifier marks a `reachable_unrevealed` finding whose observe summary is
 `rust_assertion_context_unestablished` when it has at least one refused related
 `assert_eq!` and every one is an analyzer limit.
@@ -474,6 +483,12 @@ non-ignored related test matches one of these shapes:
   Ordinary inline snapshots and literal redactions retain their existing
   disposition when configuration is readable. This is bounded syntax admission;
   settings scopes, type aliases and dynamic selectors remain unsupported.
+  For shorthand initializers, the JSON snapshot reader checks the direct
+  owner call, the exact field in its returned literal, the snapshot macro
+  scope and the local field declaration. An omitted field or a visible
+  hand-written serializer supplies no field witness. When the serializer
+  cannot be established, the limitation names that uncertainty. A literal
+  selector naming the field retains the existing gap.
   Snapshot-byte identity and positive projection credit remain with #8121.
   The same reader governs candidate field changes in
   repository seam evidence (#13278). The adapter supplies each extracted field
@@ -1291,6 +1306,46 @@ and an owner outside a doctested library keep today's reading. A gate on an
 enclosing `mod` or `impl` of the example is not collected. Nothing is
 credited.
 
+### String-literal text outside every function (#13843)
+
+A row of a `static` help table (`summary: "Print a completion script.",`) has
+no owning function, so no test can be seen calling it. The only tests ripr
+relates share the file or a name token. Reach read `weak`, a neighbour's
+assertion was graded as if it observed the row, and a copy edit of ten help
+summaries read `weakly_exposed` ten times, each next to an unrelated test,
+although a golden-file test rendered through the binary pins every byte.
+#13896 removed the prose-word links; the class and the next step stayed.
+
+`unowned_literal::withhold_unowned_literal_gap` withholds a `weakly_exposed`
+or `reachable_unrevealed` finding with no `static_limit_kind` and reach `weak`
+through `withhold_gap`, as `static_unknown` under
+`rust_unowned_literal_reader_unresolved`, when every link holds:
+
+- the probe has no owner and no indexed function spans its line;
+- the diff pairs the changed line with one removed line by position
+  (`ChangedFile::replaced_line_counterpart`), and the two differ only inside
+  string literals, read by the shared `string_literal_spans` scan. A one-line
+  struct row (`C { id: "init", w: 1 },`) yields a probe for each side; the
+  base-side probe has no head text and sits at the coordinate where its
+  replacement run starts, so its pair is the one paired removed line recorded
+  there whose text is the probe expression. Two such lines with the same text
+  are no pair;
+- every related test is a proximity relation
+  (`RelationReason::establishes_reach` is false).
+
+Reach and stages are unchanged. The withheld finding links no test: its
+proximity relations never reach the text, so they are dropped and counted in
+a `proximity_tests_unlinked:` evidence line instead of pointing an agent at an
+unrelated assertion. A test whose assertion quotes
+the changed literal whole is related by `assertion_target_affinity`, which
+establishes reach for a probe with no function owner, and keeps its reading.
+A changed identifier, number or call beside the literal, an added line, a
+row inserted beside an edited row (an unequal run pairs neither line, and the
+probe's display `before` text is not a counterpart), a literal inside a
+function body, and a line that begins or ends inside a
+multi-line string keep today's reading. Nothing is credited: the golden-file
+test is not read as an oracle.
+
 ## Scope boundary
 
 - Rust check findings, the TypeScript truncated-discovery and byte-read-limit
@@ -1300,7 +1355,10 @@ credited.
 - `weakly_exposed` findings are out of scope except for the framework
   oracles above and the profile-dependent `debug_assert_eq!` above (which the
   owner pin would credit as `assert_eq!`): a credited weak oracle is read
-  evidence even when a stronger assertion was refused.
+  evidence even when a stronger assertion was refused. String-literal text
+  outside every function (#13843) is the other exception: its weak oracle
+  belongs to a test related only by file or name token, which is not read
+  evidence about the text.
 - Two broader rules were built and dropped. Withholding every refused-context
   gap hid the runtime-controlled gaps above. Withholding `weakly_exposed` when
   a strong oracle's text does not name the changed arm hid the sibling-arm
@@ -1643,6 +1701,8 @@ and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_cl
   indirect-owner decision.
 - `crates/ripr/src/analysis/classify/unpolled_future.rs` owns the
   never-polled future decision (#13702).
+- `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
+  string-literal-outside-every-function decision (#13843).
 - `crates/ripr/src/analysis/language/rust/mod.rs` calls it last in
   `apply_probe_and_oracle_limits`.
 - `crates/ripr/src/analysis/language/typescript/mod.rs` applies byte-read

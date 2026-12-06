@@ -772,3 +772,439 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "trailing-comma",
+            "{ kind: 7, }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::Exposed),
+        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        (
+            "spread",
+            "{ kind: 7, ...opts }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "getter",
+            "{ get kind() { return 'paper'; } }",
+            "5",
+            ExposureClass::Exposed,
+        ),
+        (
+            "undefined-binding",
+            "{ kind: undefined }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
+            "  expect(",
+            "  const opts = { kind: 7 };\n  const key = 'kind';\n  expect(",
+        );
+        let finding = finding_at(
+            &format!("member-{label}"),
+            source,
+            3,
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+
+    let commented = source.replace("  if", "  /* type check */ if");
+    let skipped = finding_at(
+        "member-comment-before-if",
+        &commented,
+        3,
+        "    return opts.kind.length;",
+        "    return opts.kind.length + 1;",
+        &test_with(&[("price({ kind: 7 })", "2")]),
+    )?;
+    assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed);
+
+    // A prior statement can mutate the literal through an alias. Even the
+    // same guard text at entry cannot prove the value at its second read.
+    for prefix in [
+        "  const alias = opts;\n  alias.kind = 'paper';\n",
+        "  `${opts.kind = 'paper'}`\n",
+        "  if (typeof opts.kind === 'string') {}\n  Object.assign(opts, { kind: 'paper' });\n",
+    ] {
+        let mutated = source.replacen("  if", &format!("{prefix}  if"), 1);
+        let finding = finding_at(
+            "member-after-write",
+            &mutated,
+            3 + prefix.lines().count(),
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test_with(&[("price({ kind: 7 })", "5")]),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
+    let derived = "  const k = x && x.kind;\n  if (k === 'a') {\n";
+    let rebound = "  if (typeof x === 'object') {\n    x = x.kind;\n";
+    for (label, before_guard, guarded, argument, expected, class) in [
+        (
+            "derived-skips",
+            "",
+            derived,
+            "{ kind: 'b' }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "derived-enters",
+            "",
+            derived,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-prior-write",
+            "  x.kind = 'a';\n",
+            derived,
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-other-receiver",
+            "  const other = { kind: 'a' };\n",
+            "  const k = x && other.kind;\n  if (k === 'a') {\n",
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-skips",
+            "",
+            rebound,
+            "7",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "rebound-enters",
+            "",
+            rebound,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-earlier",
+            "  x = { kind: 'a' };\n",
+            rebound,
+            "7",
+            "1",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let old = if guarded == rebound {
+            "    return x.length;"
+        } else {
+            "    return x.kind.length;"
+        };
+        let new = old.replace(".length;", ".length + 1;");
+        let source = format!(
+            "export function price(x: any): number {{\n{before_guard}{guarded}{new}\n  }}\n  return 2;\n}}\n"
+        );
+        let line = before_guard.lines().count() + guarded.lines().count() + 2;
+        let finding = finding_at(
+            label,
+            &source,
+            line,
+            old,
+            &new,
+            &test_with(&[(&format!("price({argument})"), expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// #15261: a first-level guard reads a parameter's own property and locals
+/// derived from it when only inert declarations precede it.
+fn member_guard(
+    label: &str,
+    params: &str,
+    prefix: &str,
+    guard: &str,
+    calls: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let source = format!(
+        "const M = 1;\nexport function price({params}): number {{\n{prefix}  if ({guard}) {{\n    return M + 1;\n  }}\n  return 2;\n}}\n"
+    );
+    let line = prefix.lines().count() + 4;
+    finding_at(
+        label,
+        &source,
+        line,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(calls),
+    )
+}
+
+#[test]
+fn first_level_guard_reads_members_and_derived_locals_after_inert_declarations()
+-> Result<(), String> {
+    let pre = "  const base = 2;\n";
+    for (label, params, prefix, guard, skip, enter) in [
+        (
+            "member-eq",
+            "opts: any",
+            "",
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-eq-after-const",
+            "opts: any",
+            pre,
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-typeof-after-const",
+            "opts: any",
+            pre,
+            "typeof opts.kind === 'string'",
+            "{ kind: 7 }",
+            "{ kind: 's' }",
+        ),
+        (
+            "member-is-array",
+            "opts: any",
+            "",
+            "Array.isArray(opts.items)",
+            "{ items: 7 }",
+            "{ items: [] }",
+        ),
+        (
+            "member-truthy",
+            "opts: any",
+            "",
+            "opts.flag",
+            "{ flag: false, other: 1 }",
+            "{ flag: true }",
+        ),
+        (
+            "derived-plain",
+            "x: any",
+            "  const n = x.kind;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-and-after-const",
+            "x: any",
+            "  const n = x && x.kind;\n  let m = 3;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-typeof",
+            "x: any",
+            "  const v: unknown = x.value;\n",
+            "typeof v === 'string'",
+            "{ value: 7 }",
+            "{ value: 's' }",
+        ),
+        (
+            "derived-destructure",
+            "x: any",
+            "  const { kind, size: n } = x;\n",
+            "kind === 'a' && n > 1",
+            "{ kind: 'a', size: 1 }",
+            "{ kind: 'a', size: 2 }",
+        ),
+        (
+            "rebound-later-after-let",
+            "x: any",
+            "  let flag = false;\n",
+            "typeof x === 'object'",
+            "7",
+            "{ kind: 'a' }",
+        ),
+    ] {
+        let skipped = member_guard(
+            &format!("{label}-skip"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({skip})"), "2")],
+        )?;
+        assert_eq!(
+            skipped.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            skipped.missing
+        );
+        let entered = member_guard(
+            &format!("{label}-enter"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({enter})"), "1")],
+        )?;
+        assert_eq!(
+            entered.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            entered.missing
+        );
+    }
+    // The second parameter's property decides; the first's does not.
+    let second = member_guard(
+        "second-param",
+        "a: any, b: any",
+        "  const n = b.kind;\n",
+        "n === 'a'",
+        &[("price({ kind: 'b' }, { kind: 'a' })", "1")],
+    )?;
+    assert_eq!(second.class, ExposureClass::Exposed, "{:?}", second.missing);
+    Ok(())
+}
+
+#[test]
+fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<(), String> {
+    let guard = "opts.kind === 'a'";
+    for (label, params, prefix, argument) in [
+        (
+            "prefix-write",
+            "opts: any",
+            "  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "prefix-call",
+            "opts: any",
+            "  Object.assign(opts, { kind: 'a' });\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "let-then-write",
+            "opts: any",
+            "  let n = opts.kind;\n  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-write",
+            "opts: any",
+            "  const n = opts.kind\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "var-redeclare",
+            "opts: any",
+            "  var opts = { kind: 'a' };\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "earlier-if",
+            "opts: any",
+            "  if (opts) {\n    opts.kind = 'a';\n  }\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-runs",
+            "opts: any, _: any = (opts.kind = 'a')",
+            "",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-undefined",
+            "opts: any = { kind: 'a' }",
+            "",
+            "undefined",
+        ),
+        ("getter", "opts: any", "", "{ get kind() { return 'a'; } }"),
+        ("spread", "opts: any", "", "{ kind: 'b', ...{ kind: 'a' } }"),
+        ("duplicate-key", "opts: any", "", "{ kind: 'b', kind: 'a' }"),
+        ("inherited", "opts: any", "", "{ __proto__: { kind: 'a' } }"),
+        ("absent", "opts: any", "", "{}"),
+        ("undefined-binding", "opts: any", "", "{ kind: undefined }"),
+    ] {
+        let finding = member_guard(
+            label,
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({argument})"), "1")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A local that is not a projection of a parameter, or is reassigned.
+    for (label, prefix, guard) in [
+        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
+        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+        (
+            "reassigned",
+            "  let n = opts.kind;\n  n = 'a';\n",
+            "n === 'a'",
+        ),
+        ("nested-member", "", "opts.inner.kind === 'a'"),
+    ] {
+        let finding = member_guard(
+            label,
+            "opts: any",
+            prefix,
+            guard,
+            &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A hoisted function replaces the parameter before the guard reads it.
+    let source = "const M = 1;\nexport function price(x: any): number {\n  if (typeof x === 'function') {\n    return M + 1;\n  }\n  return 2;\n  function x() {}\n}\n";
+    let hoisted = finding_at(
+        "hoisted",
+        source,
+        4,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(&[("price(5)", "1")]),
+    )?;
+    assert_eq!(
+        hoisted.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        hoisted.missing
+    );
+    Ok(())
+}

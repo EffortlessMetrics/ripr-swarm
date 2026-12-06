@@ -5891,6 +5891,7 @@ fn e2e_review_comments_doc_with_outcome(
         run_status: "limited_diff_scope",
         basis: "changed_production_files_plus_immediate_callers",
         changed_files: changed.iter().map(|f| f.to_string()).collect(),
+        excluded_languages: Vec::new(),
         changed_lines: 1,
         changed_owner_functions: 0,
         changed_production_files: changed.iter().map(|f| f.to_string()).collect(),
@@ -7757,4 +7758,16 @@ fn visible_only_posture_note_requires_an_evidence_free_advisory_report() -> Resu
     assert!(!render_gate_decision_markdown(&enforcing).contains(note));
     ignore_remove_dir_all(dir);
     Ok(())
+}
+
+#[test]
+fn unavailable_package_remains_suppressed_with_its_source_gap_id() {
+    let item = serde_json::json!({"reason":"unavailable_typescript_package_root","gap_id":"gap:pr:ts","canonical_gap_id":"gap:ts","file":"web/src/a.ts","line":3});
+    let candidate = candidate_from_guidance_item("suppressed", &item, true);
+    assert_eq!(candidate.source_id, "gap:pr:ts");
+    assert_eq!(candidate.gap_id.as_deref(), Some("gap:pr:ts"));
+    assert_eq!(candidate.canonical_gap_id.as_deref(), Some("gap:ts"));
+    assert!(candidate.suppressed);
+    assert!(candidate.route_facts.verify_command.is_none());
+    assert!(!candidate.gap_ledger_gate_candidate);
 }

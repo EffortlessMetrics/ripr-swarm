@@ -248,7 +248,8 @@ shared renderer's byte for byte. The finding header line, `--format agent`,
 JSON, MCP, LSP and selector identities keep the shared `./` spelling.
 
 When the hidden identity list exceeds its 20-row window, its remainder
-line names `--format json with RIPR_CHECK_FINDINGS_BYTES=0` for every identity.
+line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
+The Machine data line supplies the `--format json` flag once.
 Default check JSON has its own findings-array byte budget; the explicit
 opt-out recovers the full finding set without changing either display cap.
 When that JSON budget engages, it keeps the highest-priority findings
@@ -261,9 +262,8 @@ the omitted findings need more than 20 rows, so a gap in a late-sorting file is
 named ahead of an already-noticed finding in an early one. The chosen rows
 still print in report (file, line) order, and the remainder line counts the
 findings outside the window by class, for example `… and 7 more omitted
-finding(s): 7 exposed; every identity is in --format json with
-RIPR_CHECK_FINDINGS_BYTES=0.` At 20 or fewer rows every row is listed
-(#14233). The hidden test-stub rows use a separate report-order cutoff: they
+finding(s): 7 exposed. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.` At 20 or
+fewer rows every row is listed (#14233). The hidden test-stub rows use a separate report-order cutoff: they
 take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
@@ -548,12 +548,13 @@ the stub producer refuses them.
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
 the same root. For a file under the root and a `--kind`, which the printed
-route always carries, that resolver reads the seams of
-that one file from a parse of the file alone, with no workspace index, test
-evidence, or seam classification: `check` already judged the location a gap,
-so the stub is not re-judged by a second classifier. (A bare `--at`, with no
-finding vouching for the location, classifies that one file and tries only
-its reported gaps.) Candidates are the seams
+route always carries, candidate selection reads the seams of that one file
+from a parse of the file alone, with no workspace index, test evidence, or
+seam classification used to pick the seam. Once selected, the exact classified
+entry owns placement and its refusals, including integration-file targets and
+unresolved cross-language targets, so the printed route and the command agree.
+(A bare `--at`, with no finding vouching for the location, classifies that one
+file and tries only its reported gaps.) Candidates are the seams
 on the finding line, then the seams in the same function nearest first,
 limited to seams whose kind matches `--kind` (the one seam kind each of the
 four families names: `predicate` boundary, `return_value`, `error_path` error
@@ -561,9 +562,9 @@ variant, `match_arm`), so a seam of another kind never answers for the
 finding. Two equally near seams of that kind whose source spans do not nest
 (`a > 10 && b > 20`) are refused with their seam IDs rather than guessed.
 Concrete match arms use their parser ranges, so a long pattern cannot make
-its sibling arm on the same line appear nested. The stub is placed inline
-(integration-file placement needs classified evidence and stays with
-`--seam-id`). The block is printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+its sibling arm on the same line appear nested. The stub then follows the
+selected classified entry's inline or integration-file placement. The block is
+printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair

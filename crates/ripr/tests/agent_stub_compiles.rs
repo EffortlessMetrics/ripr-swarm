@@ -470,8 +470,8 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // `impl Into<String>` / `impl AsRef<str>` parameters are declared
         // with the concrete `String` / `&str` the argument accepts (#8361).
         ("n > 15", Expect::StopsAtRiprTodo),
-        // A trait method with a `&self` receiver is called through
-        // `<Parser as std::fmt::Display>::fmt(&subject, ..)`.
+        // A `Display::fmt` owner is observed by formatting the value
+        // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
@@ -3168,7 +3168,10 @@ pub mod extra {
         .position(|text| text.contains("amount >= LIMIT"))
         .map(|index| index + 1)
         .ok_or_else(|| "fixture has `amount >= LIMIT`".to_string())?;
-    let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    // #13383: the selector emitted by check must share classified placement,
+    // while the generated placeholder still fails as an unfinished test.
+    stub.args(["--kind", "predicate"]);
     let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();

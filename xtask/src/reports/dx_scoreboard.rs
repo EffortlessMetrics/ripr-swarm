@@ -33,6 +33,7 @@
 mod input;
 mod measure;
 mod muse_plugin;
+mod pilot_pairing;
 mod population;
 mod workloads;
 
@@ -266,9 +267,32 @@ pub(crate) struct Options {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sample {
     pub(crate) metric: String,
-    pub(crate) repo: Option<String>,
+    pub(crate) repo: Option<SampleRepo>,
     pub(crate) outcome: SampleOutcome,
     pub(crate) detail: String,
+}
+
+/// Identity attached to a repository sample. Pilot ranking pools one corpus
+/// under one scoring rule; other instruments only name the repository.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SampleRepo {
+    name: String,
+    scoring_rule_id: Option<String>,
+}
+
+impl SampleRepo {
+    fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scoring_rule_id: None,
+        }
+    }
+}
+
+impl Sample {
+    fn repo_name(&self) -> Option<&str> {
+        self.repo.as_ref().map(|repo| repo.name.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -775,7 +799,7 @@ fn ceiling_breaches(
 ) -> Vec<Value> {
     let mut breaches = Vec::new();
     for entry in &config.corpus {
-        let of_row = |sample: &&Sample| sample.repo.as_deref() == Some(entry.id.as_str());
+        let of_row = |sample: &&Sample| sample.repo_name() == Some(entry.id.as_str());
         let selected = context
             .corpus
             .iter()
@@ -1002,6 +1026,11 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
         .as_str()
         .filter(|source| !source.is_empty())
         .ok_or("ingest file needs a non-empty `source`")?;
+    let scoring_rule_id = if source == "pilot-ranking" {
+        value["scoring_rule_id"].as_str()
+    } else {
+        None
+    };
     let evidence_default = value["evidence"].as_str().unwrap_or_default();
     let rows = value["metrics"]
         .as_array()
@@ -1038,7 +1067,10 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
             .to_string();
         samples.push(Sample {
             metric: id.to_string(),
-            repo: row["repo"].as_str().map(str::to_string),
+            repo: row["repo"].as_str().map(|name| SampleRepo {
+                name: name.to_owned(),
+                scoring_rule_id: scoring_rule_id.map(str::to_owned),
+            }),
             outcome: if completed {
                 SampleOutcome::Value(number)
             } else {
@@ -1727,7 +1759,10 @@ fn spot_check_population(row: &Value) -> Option<Value> {
 /// different population than its baseline, so every row is incomplete (lost
 /// completion to the gate) rather than a rate compared as like for like.
 pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
-    let corpus = value["corpus_version"].as_str().unwrap_or("unknown");
+    let version = value["corpus_version"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty());
+    let corpus = version.unwrap_or("unknown");
     let unavailable = value["unavailable_repos"]
         .as_u64()
         .ok_or("pilot-ranking receipt needs unavailable_repos as a non-negative integer")?;
@@ -1838,7 +1873,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
         // reported uncompared instead of compared as the same population.
         rows.push(json!({
             "id": metric,
-            "repo": format!("pilot-ranking corpus {corpus}"),
+            "repo": version.map(|v| format!("pilot-ranking corpus {v}")),
             "value": rate.unwrap_or(0.0),
             "completed": complete && rate.is_some(),
             "evidence": evidence,
@@ -1847,6 +1882,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
     Ok(json!({
         "schema_version": INPUT_SCHEMA_VERSION,
         "source": "pilot-ranking",
+        "scoring_rule_id": value["scoring_rule_id"],
         "evidence": format!("ripr-pilot-ranking-v1 receipt, corpus {corpus}, {total} repositories"),
         "metrics": rows,
     }))
@@ -2433,25 +2469,18 @@ pub(crate) fn build_report_with_options(
         .iter()
         .filter(|row| row["baseline"]["regressed"].as_bool() == Some(true))
         .map(|row| {
-            json!({
+            let comparison = &row["baseline"];
+            let mut entry = json!({
                 "metric": row["id"],
-                "baseline": row["baseline"]["value"],
-                // The compared value: the baseline plus the delta over the
-                // repositories both runs measured, not the overall worst,
-                // which may come from a repository new to this run.
-                "current": if !row["baseline"]["current"].is_null() {
-                    row["baseline"]["current"].clone()
-                } else { match (
-                    row["baseline"]["value"].as_f64(),
-                    row["baseline"]["delta"].as_f64(),
-                ) {
-                    (Some(base), Some(delta)) => json!(round(base + delta)),
-                    _ => row["value"].clone(),
-                } },
-                "allowed_worsening": row["baseline"]["allowed_worsening"],
-                "reason": row["baseline"]["reason"],
-                "regressed_repos": row["baseline"]["regressed_repos"],
-            })
+                "reason": comparison["reason"],
+                "regressed_repos": comparison["regressed_repos"],
+            });
+            if comparison["current"].is_number() {
+                entry["baseline"] = comparison["value"].clone();
+                entry["current"] = comparison["current"].clone();
+                entry["allowed_worsening"] = comparison["allowed_worsening"].clone();
+            }
+            entry
         })
         .collect();
     // Metrics the baseline measured that this run could not compare, such as
@@ -2762,11 +2791,18 @@ fn metric_row(def: &MetricDef, samples: &[&Sample]) -> Value {
         .map(|sample| {
             let (value, status) = sample_value_status(def, &sample.outcome);
             let mut rendered = json!({
-                "repo": sample.repo,
+                "repo": sample.repo_name(),
                 "value": value,
                 "status": status,
                 "detail": sample.detail,
             });
+            if let Some(rule) = sample
+                .repo
+                .as_ref()
+                .and_then(|repo| repo.scoring_rule_id.as_ref())
+            {
+                rendered["scoring_rule_id"] = json!(rule);
+            }
             if let SampleOutcome::Corpus(population) = &sample.outcome {
                 rendered["population"] = json!(population);
             }
@@ -2926,9 +2962,9 @@ fn repo_regressions(
             (worsening(def, *before, current) > allowed).then(|| {
                 json!({
                     "repo": repo,
-                    "baseline": round(*before),
-                    "current": round(current),
-                    "allowed_worsening": round(allowed),
+                    "baseline": before,
+                    "current": current,
+                    "allowed_worsening": allowed,
                 })
             })
         })
@@ -3164,6 +3200,16 @@ pub(crate) fn compare_with_baseline(
         }
         return population::compare(def, row, base_row);
     }
+    if def.source == "ingest:pilot-ranking" {
+        if baseline["metrics"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().filter(|r| r["id"] == def.id).count() != 1)
+        {
+            return json!({"comparable": false, "value": base_row["value"],
+                "reason": "duplicate pilot ranking metric in baseline"});
+        }
+        return pilot_pairing::compare(def, row, base_row, context, baseline);
+    }
     if def.source == "ingest:mutation-spot-check" {
         if !from_spot_check_v2(base_row) {
             return json!({
@@ -3201,6 +3247,16 @@ pub(crate) fn compare_with_baseline(
             ),
         });
     }
+    compare_sample_rows(def, row, base_row, context, baseline)
+}
+
+fn compare_sample_rows(
+    def: &MetricDef,
+    row: &Value,
+    base_row: &Value,
+    context: &RunContext,
+    baseline: &Value,
+) -> Value {
     // Samples with a repository are judged per repository below.
     let incomplete = |r: &Value| {
         r["samples"].as_array().is_some_and(|samples| {
@@ -3230,11 +3286,9 @@ pub(crate) fn compare_with_baseline(
         }
         return workloads.retain_exclusions(json!({
             "comparable": true,
-            "value": base_row["value"],
             "delta": Value::Null,
-            "allowed_worsening": 0.0,
             "regressed": true,
-            "reason": "a repository stopped completing or regressed; see each repository below",
+            "reason": "a sample did not complete; no aggregate value comparison",
             "regressed_repos": lost,
             "missing_repos": missing,
             "recovered_repos": recovered_repos(row, base_row, &workloads),
@@ -3284,23 +3338,29 @@ pub(crate) fn compare_with_baseline(
     let by_repo = repo_regressions(def, row, base_row, &workloads);
     // Each repository's own verdict decides a growth-allowance metric: the
     // worst values compared above can come from different repositories.
-    let aggregate_regressed = worsening(def, base, current) > allowed;
-    let regressed = if def.pick_growth_allowance && growth.is_some() {
-        !by_repo.is_empty()
-    } else {
-        aggregate_regressed || !by_repo.is_empty()
-    };
-    workloads.retain_exclusions(json!({
+    let aggregate_regressed =
+        !(def.pick_growth_allowance && growth.is_some()) && worsening(def, base, current) > allowed;
+    let regressed = aggregate_regressed || !by_repo.is_empty();
+    let mut comparison = json!({
         "comparable": true,
-        "value": round(base),
+        "value": base,
         "delta": round(current - base),
-        "allowed_worsening": round(allowed),
+        "allowed_worsening": allowed,
         "regressed": regressed,
         "regressed_repos": by_repo,
         "new_repos": new_repos,
         "missing_repos": missing,
         "recovered_repos": recovered,
-    }))
+    });
+    if aggregate_regressed {
+        comparison["current"] = json!(current);
+        if comparison["delta"] == 0.0 {
+            comparison["delta"] = json!(current - base);
+        }
+    } else if regressed {
+        comparison["reason"] = json!("a repository exceeded its own regression allowance");
+    }
+    workloads.retain_exclusions(comparison)
 }
 
 /// Repositories the baseline measured that this run has no value for. Their
@@ -3398,6 +3458,18 @@ pub(crate) fn partially_measured(metric: &Value) -> bool {
     metric["partial"] == true && metric["value"].as_f64().is_some()
 }
 
+fn repo_regression_message(repo: &Value) -> String {
+    let id = repo["repo"].as_str().unwrap_or("?");
+    if let Some(reason) = repo["reason"].as_str() {
+        format!("{id}: {reason}")
+    } else {
+        format!(
+            "{id}: baseline {} -> current {} (allowed worsening {})",
+            repo["baseline"], repo["current"], repo["allowed_worsening"],
+        )
+    }
+}
+
 fn gate_failure_message(report: &Value) -> String {
     let header = match report["gate"]["failure_kind"].as_str() {
         Some(kind) => format!("dx-scoreboard gate failed ({kind}):"),
@@ -3423,20 +3495,7 @@ fn gate_failure_message(report: &Value) -> String {
             .into_iter()
             .flatten()
         {
-            if let Some(reason) = repo["reason"].as_str() {
-                lines.push(format!(
-                    "    {}: {reason}",
-                    repo["repo"].as_str().unwrap_or("?")
-                ));
-                continue;
-            }
-            lines.push(format!(
-                "    {}: baseline {} -> current {} (allowed worsening {})",
-                repo["repo"].as_str().unwrap_or("?"),
-                repo["baseline"],
-                repo["current"],
-                repo["allowed_worsening"],
-            ));
+            lines.push(format!("    {}", repo_regression_message(repo)));
         }
     }
     for metric in report["gate"]["failed_instruments"]
@@ -3774,11 +3833,17 @@ fn baseline_cell(baseline: &Value) -> String {
             baseline["common"]["current"]["numerator"],
             baseline["common"]["current"]["denominator"],
             if baseline["comparable"] != true {
-                baseline["reason"].as_str().unwrap_or("comparison failed")
+                baseline["reason"]
+                    .as_str()
+                    .unwrap_or("comparison failed")
+                    .to_string()
             } else if baseline["regressed"] == true {
-                "**regressed**"
+                format!(
+                    "**regressed** (allowed worsening {})",
+                    baseline["allowed_worsening"]
+                )
             } else {
-                "ok"
+                "ok".to_string()
             },
             baseline["new_cases"].as_array().map_or(0, Vec::len),
             baseline["added"]["numerator"],
@@ -3800,11 +3865,22 @@ fn baseline_cell(baseline: &Value) -> String {
         let new_note = repo_note(baseline, "new_repos", "not in baseline")
             + &repo_note(baseline, "recovered_repos", "completed again")
             + &workloads::comparison_note(baseline);
-        format!(
-            "{} (Δ {}) {verdict}{new_note}",
-            display_value(&baseline["value"]),
-            display_value(&baseline["delta"])
-        )
+        let base = display_value(&baseline["value"]);
+        let mut summary = if let Some(reason) = baseline["reason"].as_str() {
+            reason.to_owned()
+        } else if baseline["current"].is_number() && base == display_value(&baseline["current"]) {
+            format!(
+                "{} → {} (allowed worsening {}) {verdict}",
+                baseline["value"], baseline["current"], baseline["allowed_worsening"]
+            )
+        } else {
+            format!("{base} (Δ {}) {verdict}", display_value(&baseline["delta"]))
+        };
+        for repo in baseline["regressed_repos"].as_array().into_iter().flatten() {
+            summary.push_str("; ");
+            summary.push_str(&repo_regression_message(repo));
+        }
+        summary + &new_note
     } else {
         baseline["reason"]
             .as_str()
@@ -3934,13 +4010,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(50.0),
                 detail: "ok".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },
@@ -3970,13 +4046,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(150.0),
                 detail: "below target".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },

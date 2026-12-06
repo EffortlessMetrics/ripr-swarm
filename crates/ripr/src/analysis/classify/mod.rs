@@ -5,6 +5,7 @@ mod arm_selection;
 mod binding_return_flow;
 mod boundary_pairing;
 mod builder_override;
+pub(in crate::analysis) mod byte_peek;
 mod call_identity;
 mod caller_loop_selector;
 mod changed_span;
@@ -43,9 +44,13 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod unowned_literal;
+pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
-pub(in crate::analysis) use literal_assertion::asserts_only_dropped_literals;
+pub(in crate::analysis) use literal_assertion::{
+    asserts_only_dropped_literals, compares_fresh_field_projection,
+};
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;
@@ -93,7 +98,8 @@ pub(in crate::analysis) use activation::{
     literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
     pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_selected,
-    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
+    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -132,7 +138,7 @@ pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
     exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
-    recommended_next_step_with_boundary, stop_reasons,
+    recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::DiffTouchedTests;
 pub(in crate::analysis) use effect_carrier::EffectStateCarrier;
@@ -149,7 +155,7 @@ pub(in crate::analysis) use field_reach::{
 };
 pub(in crate::analysis) use flow::{
     local_flow_sinks, predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
-    propagation_evidence_with_witness, same_line_arm_result_in,
+    propagation_evidence_with_witness, returns_bare_name_tail, same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -193,7 +199,9 @@ pub(in crate::analysis) use infection::{
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;
-pub(in crate::analysis) use operand_pin::{operand_only_pin, outer_imported_names};
+pub(in crate::analysis) use operand_pin::{
+    operand_only_pin, outer_imported_names, reversed_integer_guard,
+};
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
@@ -206,15 +214,17 @@ pub(in crate::analysis) use owner_pin::{
     claims_payload_eq_candidates, direct_call_name, equality_condition_operands,
     expected_operand_value, function_declaration_is_async, helper_pins_owner_call,
     literal_matches_assertion_operands, matches_owner_ok, owner_builds_declared_error_variant,
-    pin_scope_needs, returned_closure_pin_required, targeted_free_call_reaches_owner,
-    targeted_name_is_alias, targeted_type_name_is_unresolved, trait_impl_self_type_names,
+    owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
+    targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
+    trait_impl_self_type_names,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    bool_field_assertion, owner_record_read_masked_anywhere, use_may_rebind_owner,
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
+    owner_record_read_masked_anywhere, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
@@ -264,6 +274,9 @@ pub(in crate::analysis) use related_tests::{
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+// #13037: the row-miss wording reads the same self-comparison rule that caps
+// the strength, so the two cannot disagree.
+pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
 pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
@@ -279,7 +292,9 @@ pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
     predicate_initialized_field,
 };
-pub(in crate::analysis) use reveal::{only_proximity_oracles, reveal_outcome};
+pub(in crate::analysis) use reveal::{
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+};
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};

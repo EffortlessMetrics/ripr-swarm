@@ -158,133 +158,100 @@ pub(super) fn tracking_ref_spelling(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{FetchRemote, NonBranchRef, fetch_remote, non_branch_advice, non_branch_kind};
-
-    #[test]
-    fn commit_ids_and_version_tags_are_told_apart_from_branch_names() {
-        let full = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(
-            non_branch_kind(full),
-            Some(NonBranchRef::CommitId { full: true })
-        );
-        assert_eq!(
-            non_branch_kind(&"a".repeat(64)),
-            Some(NonBranchRef::CommitId { full: true })
-        );
-        assert_eq!(
-            non_branch_kind("deadbee"),
-            Some(NonBranchRef::CommitId { full: false })
-        );
-        for tag in ["v1", "v1.2.3", "v0.11.0-rc.1", "v2_beta+build"] {
-            assert_eq!(
-                non_branch_kind(tag),
-                Some(NonBranchRef::VersionTag),
-                "{tag}"
-            );
-        }
-        // Branch names, short hex, offsets, ranges and hostile spellings keep
-        // the branch advice.
-        for name in [
-            "main",
-            "feature/v1",
-            "dead",
-            "abcdef",
-            "vnext",
-            "v",
-            "v1..v2",
-            "v1~1",
-            "v1/x",
-            "v1;rm",
-            "v1.",
-            "HEAD",
-        ] {
-            assert_eq!(non_branch_kind(name), None, "{name}");
-        }
-    }
-
-    #[test]
-    fn the_fetch_names_one_plain_remote_or_origin_and_never_invents_one() {
-        let one = vec!["fork".to_string()];
-        assert!(matches!(
-            fetch_remote(Some(&one)),
-            FetchRemote::Named("fork")
-        ));
-        let two = vec!["upstream".to_string(), "origin".to_string()];
-        assert!(matches!(
-            fetch_remote(Some(&two)),
-            FetchRemote::Named("origin")
-        ));
-        let other = vec!["a".to_string(), "b".to_string()];
-        assert!(matches!(fetch_remote(Some(&other)), FetchRemote::Unnamed));
-        let hostile = vec!["-x".to_string()];
-        assert!(matches!(fetch_remote(Some(&hostile)), FetchRemote::Unnamed));
-        assert!(matches!(
-            fetch_remote(Some(&[])),
-            FetchRemote::NoneConfigured
-        ));
-        assert!(matches!(fetch_remote(None), FetchRemote::Unnamed));
-    }
-
-    #[test]
-    fn a_commit_id_is_fetched_by_id_and_a_tag_with_tags() {
-        let full = "0123456789abcdef0123456789abcdef01234567";
-        let advice = non_branch_advice(
-            full,
-            NonBranchRef::CommitId { full: true },
-            FetchRemote::Named("origin"),
-            false,
-        );
-        assert!(
-            advice.contains(&format!("`git fetch origin {full}`")),
-            "{advice}"
-        );
-        assert!(!advice.contains("unshallow"), "{advice}");
-
-        let shallow = non_branch_advice(
-            full,
-            NonBranchRef::CommitId { full: true },
-            FetchRemote::Named("origin"),
-            true,
-        );
-        assert!(
-            shallow.contains("`git fetch --unshallow origin`"),
-            "{shallow}"
-        );
-        assert!(
-            shallow.contains(&format!("`git fetch origin {full}`")),
-            "{shallow}"
-        );
-
-        // An abbreviated id cannot be fetched as typed: name the full id.
-        let short = non_branch_advice(
-            "deadbee",
-            NonBranchRef::CommitId { full: false },
-            FetchRemote::Named("origin"),
-            false,
-        );
-        assert!(
-            short.contains("`git fetch origin <full commit id>`"),
-            "{short}"
-        );
-        assert!(!short.contains("git fetch origin deadbee"), "{short}");
-
-        let tag = non_branch_advice(
-            "v1.2.3",
-            NonBranchRef::VersionTag,
-            FetchRemote::Unnamed,
-            false,
-        );
-        assert!(tag.contains("`git fetch --tags <remote>`"), "{tag}");
-
-        let none = non_branch_advice(
-            "v1.2.3",
-            NonBranchRef::VersionTag,
-            FetchRemote::NoneConfigured,
-            false,
-        );
-        assert!(none.contains("no git remote is configured"), "{none}");
-        assert!(!none.contains("git fetch"), "{none}");
+/// `git ` for the current directory, or `git -C <root> ` when the selected
+/// root is elsewhere, so a printed command acts on the analyzed repository.
+pub(super) fn git_in_root_prefix(root: &Path) -> String {
+    if root == Path::new(".") {
+        "git ".to_string()
+    } else {
+        format!(
+            "git -C {} ",
+            crate::agent::loop_commands::shell_arg(
+                &crate::agent::loop_commands::root_path_display(root)
+            )
+        )
     }
 }
+
+/// Upper bound on refs read for a did-you-mean, so a repository with a huge
+/// ref namespace cannot make a diagnostic expensive.
+const NEAR_MISS_REF_LIMIT: usize = 5000;
+
+/// The shape of a missing base a typo explains better than a shallow clone:
+/// a plain ref name (no revision syntax, no explicit `refs/` path). Commit
+/// ids and version tags are answered earlier by [`non_branch_ref_repair`].
+pub(super) fn is_plain_ref_name(missing_ref: &str) -> bool {
+    !missing_ref.is_empty()
+        && !missing_ref.starts_with('-')
+        && !missing_ref.starts_with("refs/")
+        && missing_ref
+            .chars()
+            .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-' | '/'))
+}
+
+/// Whether `name` is a local branch, tag or remote-tracking ref here.
+/// Checked against ref paths, not `rev-parse`, so a short hex prefix of
+/// some tree or blob object does not count as an existing ref.
+pub(super) fn names_a_ref(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    ["refs/heads", "refs/tags", "refs/remotes"]
+        .iter()
+        .any(|space| {
+            let full = format!("{space}/{name}");
+            crate::git::run_git_output_with_deadline(
+                root,
+                &["show-ref", "--verify", "--quiet", &full],
+                git_timeout,
+            )
+            .is_ok_and(|output| output.status.success())
+        })
+}
+
+/// The closest local branch, remote-tracking branch or tag name to
+/// `missing_ref`, by the shared did-you-mean distance. A local probe, no
+/// network. `None` when nothing is close or Git cannot answer. Only names
+/// that are safe to quote are candidates.
+pub(super) fn near_miss_ref(
+    root: &Path,
+    missing_ref: &str,
+    git_timeout: Option<Duration>,
+) -> Option<String> {
+    let count = format!("--count={NEAR_MISS_REF_LIMIT}");
+    let output = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            "for-each-ref",
+            &count,
+            "--format=%(refname) %(objecttype) %(*objecttype)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        git_timeout,
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| {
+            // Only a ref that peels to a commit can be a working base: a
+            // tag on a tree or blob is never offered as the correction.
+            let mut fields = line.split(' ');
+            let full = fields.next()?;
+            let peels_to_commit = fields.any(|kind| kind == "commit");
+            if !peels_to_commit {
+                return None;
+            }
+            full.strip_prefix("refs/heads/")
+                .or_else(|| full.strip_prefix("refs/tags/"))
+                .or_else(|| full.strip_prefix("refs/remotes/"))
+        })
+        // A ref that exists but does not peel to a commit (a tag on a
+        // tree) must not be offered as its own correction.
+        .filter(|name| is_plain_ref_name(name) && !name.ends_with("/HEAD") && *name != missing_ref)
+        .collect();
+    crate::config::did_you_mean(missing_ref, &names).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests;

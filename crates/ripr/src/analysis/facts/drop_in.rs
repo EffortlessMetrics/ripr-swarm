@@ -126,10 +126,7 @@ fn audited_version_locked(directory: &Path, krate: &str) -> bool {
         })
 }
 
-type LiteralJsonMemo = Option<(
-    String,
-    Option<crate::analysis::workspace::LiteralJsonIdentity>,
-)>;
+use crate::analysis::workspace::ProviderPass;
 
 /// The key a binding scan passes to its verification callback for a plain
 /// `use alloc::<macro>;` import (#15263). It is not a crate name (it holds
@@ -142,9 +139,8 @@ pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
 /// file's directory. Clones share the cache.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DropInManifests {
-    root: Option<PathBuf>,
+    providers: Option<Arc<ProviderPass>>,
     json_root_eligibility: Arc<crate::analysis::workspace::JsonRootEligibilityMemo>,
-    json: Arc<Mutex<LiteralJsonMemo>>,
     json_verdicts: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     verdicts: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
     standard_roots: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
@@ -154,18 +150,35 @@ impl DropInManifests {
     /// The workspace root the manifests are read under, `None` for an index
     /// assembled without one.
     pub(crate) fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.providers.as_deref().map(ProviderPass::root)
     }
 
     pub(crate) fn new(root: &Path) -> Self {
+        Self::with_providers(Arc::new(ProviderPass::new(root)))
+    }
+
+    pub(crate) fn with_providers(providers: Arc<ProviderPass>) -> Self {
         Self {
-            root: Some(root.to_path_buf()),
+            providers: Some(providers),
             json_root_eligibility: Arc::default(),
-            json: Arc::default(),
             json_verdicts: Arc::default(),
             verdicts: Arc::default(),
             standard_roots: Arc::default(),
         }
+    }
+
+    pub(crate) fn providers_for(&self, root: &Path) -> Arc<ProviderPass> {
+        self.providers
+            .as_ref()
+            .filter(|pass| {
+                pass.root() == root
+                    || pass
+                        .root()
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical == root)
+            })
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ProviderPass::new(root)))
     }
 
     /// Closed literal json! admission requires a fresh resolved registry edge
@@ -177,7 +190,7 @@ impl DropInManifests {
     /// snapshot for each question made a check of ripr's own tree ten times
     /// slower (#16038).
     pub(crate) fn verified_literal_json(&self, file: &Path) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let key = root.join(file);
@@ -204,37 +217,26 @@ impl DropInManifests {
         let Some(directory) = directory else {
             return false;
         };
-        let Some(snapshot) = crate::analysis::workspace::config_snapshot_identity(root) else {
+        let Some(providers) = &self.providers else {
             return false;
         };
-        let Ok(mut memo) = self.json.lock() else {
-            return false;
-        };
-        if memo
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != snapshot)
-        {
-            let identity = crate::analysis::workspace::verified_json_identity(root);
-            if crate::analysis::workspace::config_snapshot_identity(root).as_ref()
-                != Some(&snapshot)
-            {
-                return false;
-            }
-            *memo = Some((snapshot, identity));
-        }
-        if crate::analysis::workspace::config_snapshot_identity(&directory).is_none() {
-            return false;
-        }
-        memo.as_ref()
-            .and_then(|(_, identity)| identity.as_ref())
-            .is_some_and(|identity| identity.admits_file(root, file))
+        providers
+            .json()
+            .result()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| {
+                identity.snapshot_matches(root)
+                    && crate::analysis::workspace::config_snapshot_identity(&directory).is_some()
+                    && identity.admits_file(root, file)
+            })
     }
 
     /// Whether `krate`, imported by `file`, is the plain registry package of
     /// that name. `file` is root-relative, as index and dependent-scope paths
     /// are; an absolute path is used as is.
     pub(crate) fn verified(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let file = root.join(file);
@@ -287,7 +289,9 @@ impl DropInManifests {
     }
 
     fn manifest_unbound_root(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else { return false };
+        let Some(root) = self.root() else {
+            return false;
+        };
         let file = root.join(file);
         let Some(directory) = file.parent() else {
             return false;
@@ -529,16 +533,26 @@ pub(super) fn normalized(name: &str) -> String {
     name.replace('-', "_")
 }
 
+/// Names a fixture root. Darwin's clock reports microseconds, so parallel
+/// tests with the same label could read one timestamp, share a directory and
+/// remove each other's fixture (#16104); the serial keeps names distinct.
+#[cfg(test)]
+fn temp_workspace_root(label: &str, nanos: u128) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ripr-drop-in-{label}-{}-{nanos}-{serial}",
+        std::process::id()
+    ))
+}
+
 #[cfg(test)]
 pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ripr-drop-in-{label}-{}-{nanos}",
-        std::process::id()
-    ));
+    let root = temp_workspace_root(label, nanos);
     for (path, text) in files {
         let path = root.join(path);
         if let Some(parent) = path.parent() {
@@ -551,399 +565,4 @@ pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<Path
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KRATE: &str = "pretty_assertions";
-    const FILE: &str = "src/lib.rs";
-
-    /// The spec's audited-version table is a view of `AUDITED_PRELUDE_VERSIONS`:
-    /// the code const is the one authority and this test fails on any drift in
-    /// crate, lock package or version (RIPR-SPEC-0369).
-    #[test]
-    fn spec_audited_version_table_matches_the_code_authority() -> Result<(), String> {
-        let spec = include_str!(
-            "../../../../../docs/specs/RIPR-SPEC-0369-verus-macro-region-and-verification-prelude-globs.md"
-        );
-        let mut from_spec: Vec<(String, String, String)> = Vec::new();
-        for line in spec.lines().filter(|line| line.starts_with("| `")) {
-            let cells = line.split('|').map(str::trim).collect::<Vec<_>>();
-            let (Some(glob), Some(audited)) = (cells.get(1), cells.get(2)) else {
-                continue;
-            };
-            let krate = glob
-                .trim_matches('`')
-                .split("::")
-                .next()
-                .unwrap_or_default();
-            let (lock_name, version) = audited
-                .split_once(' ')
-                .ok_or_else(|| format!("table cell without a version: {audited}"))?;
-            from_spec.push((
-                krate.to_string(),
-                lock_name.to_string(),
-                version.to_string(),
-            ));
-        }
-        let mut from_code: Vec<(String, String, String)> = AUDITED_PRELUDE_VERSIONS
-            .iter()
-            .flat_map(|(krate, lock, versions)| {
-                versions
-                    .iter()
-                    .map(move |v| (krate.to_string(), lock.to_string(), v.to_string()))
-            })
-            .collect();
-        from_spec.sort();
-        from_code.sort();
-        assert!(!from_code.is_empty(), "the audit table must not be empty");
-        assert_eq!(
-            from_spec, from_code,
-            "spec table and code authority drifted"
-        );
-        Ok(())
-    }
-
-    /// The spec's audited-wrapper table is a view of `AUDITED_WRAPPER_VERSIONS`
-    /// (RIPR-SPEC-0369): rows whose first cell names a macro (`tokio::select!`).
-    #[test]
-    fn spec_wrapper_version_table_matches_the_code_authority() -> Result<(), String> {
-        let spec = include_str!(
-            "../../../../../docs/specs/RIPR-SPEC-0369-verus-macro-region-and-verification-prelude-globs.md"
-        );
-        let mut from_spec: Vec<(String, String, String)> = Vec::new();
-        for line in spec.lines().filter(|line| line.starts_with("| ")) {
-            let cells = line.split('|').map(str::trim).collect::<Vec<_>>();
-            let (Some(wrapper), Some(audited)) = (cells.get(1), cells.get(2)) else {
-                continue;
-            };
-            let Some(wrapper) = wrapper.strip_suffix('!') else {
-                continue;
-            };
-            let krate = wrapper.split("::").next().unwrap_or_default();
-            let (lock_name, version) = audited
-                .split_once(' ')
-                .ok_or_else(|| format!("table cell without a version: {audited}"))?;
-            from_spec.push((
-                krate.to_string(),
-                lock_name.to_string(),
-                version.to_string(),
-            ));
-        }
-        let mut from_code: Vec<(String, String, String)> = AUDITED_WRAPPER_VERSIONS
-            .iter()
-            .flat_map(|(krate, lock, versions)| {
-                versions
-                    .iter()
-                    .map(move |v| (krate.to_string(), lock.to_string(), v.to_string()))
-            })
-            .collect();
-        from_spec.sort();
-        from_code.sort();
-        assert!(
-            !from_code.is_empty(),
-            "the wrapper audit table must not be empty"
-        );
-        assert_eq!(
-            from_spec, from_code,
-            "spec wrapper table and code authority drifted"
-        );
-        Ok(())
-    }
-
-    /// #14116: `tokio` is trusted as a pass-through root only at an audited
-    /// locked version, on top of the plain-registry manifest proof.
-    #[test]
-    fn tokio_is_verified_only_at_an_audited_locked_version() -> Result<(), String> {
-        let lock = |version: &str| {
-            format!(
-                "version = 3\n\n[[package]]\nname = \"tokio\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-            )
-        };
-        let manifest =
-            manifest("[dependencies]\ntokio = { version = \"1\", features = [\"macros\"] }");
-        for (label, version, expected) in [
-            ("tokio-audited", "1.54.1", true),
-            ("tokio-older", "1.54.0", false),
-            ("tokio-newer", "1.55.0", false),
-        ] {
-            let root = temp_workspace(
-                label,
-                &[("Cargo.toml", &manifest), ("Cargo.lock", &lock(version))],
-            )?;
-            let verdict = DropInManifests::new(&root).verified(Path::new(FILE), "tokio");
-            let _ = std::fs::remove_dir_all(&root);
-            assert_eq!(verdict, expected, "{label}");
-        }
-        Ok(())
-    }
-
-    fn verified(label: &str, files: &[(&str, &str)], file: &str) -> Result<bool, String> {
-        let root = temp_workspace(label, files)?;
-        let verdict = DropInManifests::new(&root).verified(Path::new(file), KRATE);
-        // Relative and root-joined spellings of one file agree.
-        let joined = DropInManifests::new(&root).verified(&root.join(file), KRATE);
-        let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(verdict, joined, "{label}");
-        Ok(verdict)
-    }
-
-    #[test]
-    fn a_nested_workspace_is_judged_by_its_own_lockfile() -> Result<(), String> {
-        let lock = |version: &str| {
-            format!(
-                "version = 3\n\n[[package]]\nname = \"vstd\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-            )
-        };
-        let dependent = "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n\n[workspace]\n\n[dependencies]\nvstd = \"0\"\n";
-        let audited = lock("0.0.0-2026-10-25-0158");
-        let unaudited = lock("9.9.9");
-        for (label, outer, inner, expected) in [
-            // The inner lock decides: audited inner beats unaudited outer, and the reverse.
-            ("inner-audited", &unaudited, &audited, true),
-            ("inner-unaudited", &audited, &unaudited, false),
-        ] {
-            let root = temp_workspace(
-                label,
-                &[
-                    ("Cargo.lock", outer),
-                    ("inner/Cargo.toml", dependent),
-                    ("inner/Cargo.lock", inner),
-                ],
-            )?;
-            let verdict =
-                DropInManifests::new(&root).verified(Path::new("inner/src/lib.rs"), "vstd");
-            let _ = std::fs::remove_dir_all(&root);
-            assert_eq!(verdict, expected, "{label}");
-        }
-        Ok(())
-    }
-
-    fn manifest(dependencies: &str) -> String {
-        format!("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n{dependencies}\n")
-    }
-
-    #[test]
-    fn a_plain_registry_requirement_is_verified() -> Result<(), String> {
-        for dependencies in [
-            "[dev-dependencies]\npretty_assertions = \"1\"",
-            "[dev-dependencies]\npretty_assertions = { version = \"1\", default-features = false }",
-            "[dependencies]\npretty_assertions = { version = \"1\", optional = true }",
-            "[target.'cfg(unix)'.dev-dependencies]\npretty_assertions = \"1\"",
-        ] {
-            assert!(
-                verified("plain", &[("Cargo.toml", &manifest(dependencies))], FILE)?,
-                "{dependencies}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_crate_name_cargo_may_bind_elsewhere_is_unverified() -> Result<(), String> {
-        for dependencies in [
-            // Not declared at all, or declared under another source.
-            "[dev-dependencies]\nsimilar = \"2\"",
-            "[dev-dependencies]\npretty_assertions = { package = \"fake-assertions\", version = \"1\" }",
-            "[dev-dependencies]\npretty-assertions = { package = \"fake-assertions\", version = \"1\" }",
-            "[dev-dependencies]\npretty_assertions = { path = \"../fake\" }",
-            "[dev-dependencies]\npretty_assertions = { git = \"https://example.invalid/fake\" }",
-            "[dev-dependencies]\npretty_assertions = { version = \"1\", registry = \"internal\" }",
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[target.'cfg(unix)'.dev-dependencies]\npretty_assertions = { path = \"../fake\" }",
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[patch.crates-io]\npretty_assertions = { path = \"../fake\" }",
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[replace]\n\"pretty_assertions:1.4.0\" = { path = \"../fake\" }",
-            "[dev-dependencies]\npretty_assertions = { workspace = true }",
-            // Cargo matches a patch on its `package`, whatever the key.
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[patch.crates-io]\nanything = { path = \"fake\", package = \"pretty_assertions\" }",
-            // Package-ID-spec `[replace]` keys.
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[replace]\n\"pretty_assertions@1.4.1\" = { path = \"fake\" }",
-            "[dev-dependencies]\npretty_assertions = \"1\"\n[replace]\n\"https://github.com/rust-lang/crates.io-index#pretty_assertions@1.4.1\" = { path = \"fake\" }",
-        ] {
-            assert!(
-                !verified("aliased", &[("Cargo.toml", &manifest(dependencies))], FILE)?,
-                "{dependencies}"
-            );
-        }
-        assert!(!verified("unparsed", &[("Cargo.toml", "[package")], FILE)?);
-        assert!(!verified("no-manifest", &[], FILE)?);
-        Ok(())
-    }
-
-    #[test]
-    fn a_member_reads_its_own_manifest_and_the_workspace_above_it() -> Result<(), String> {
-        let member = "crates/a/src/lib.rs";
-        let plain_member = manifest("[dev-dependencies]\npretty_assertions = { workspace = true }");
-        let workspace = |dependency: &str| {
-            format!(
-                "[workspace]\nmembers = [\"crates/a\"]\n\n[workspace.dependencies]\n{dependency}\n"
-            )
-        };
-        assert!(verified(
-            "inherited",
-            &[
-                ("Cargo.toml", &workspace("pretty_assertions = \"1\"")),
-                ("crates/a/Cargo.toml", &plain_member),
-            ],
-            member,
-        )?);
-        assert!(!verified(
-            "inherited-alias",
-            &[
-                (
-                    "Cargo.toml",
-                    &workspace("pretty_assertions = { package = \"fake\", version = \"1\" }"),
-                ),
-                ("crates/a/Cargo.toml", &plain_member),
-            ],
-            member,
-        )?);
-        // The root declares it plainly, but the member's own manifest decides.
-        assert!(!verified(
-            "member-alias",
-            &[
-                (
-                    "Cargo.toml",
-                    &manifest("[dev-dependencies]\npretty_assertions = \"1\"")
-                ),
-                (
-                    "crates/a/Cargo.toml",
-                    &manifest("[dev-dependencies]\npretty_assertions = { path = \"../fake\" }"),
-                ),
-            ],
-            member,
-        )?);
-        // A root patch applies to every member.
-        assert!(!verified(
-            "root-patch",
-            &[
-                (
-                    "Cargo.toml",
-                    &format!(
-                        "{}\n[patch.crates-io]\npretty-assertions = {{ path = \"fake\" }}\n",
-                        workspace("pretty_assertions = \"1\"")
-                    ),
-                ),
-                ("crates/a/Cargo.toml", &plain_member),
-            ],
-            member,
-        )?);
-        // `package.workspace` names a workspace off the ancestor chain.
-        assert!(!verified(
-            "foreign-workspace",
-            &[
-                ("Cargo.toml", &workspace("pretty_assertions = \"1\"")),
-                (
-                    "crates/a/Cargo.toml",
-                    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nworkspace = \"../../ws2\"\n\n[dev-dependencies]\npretty_assertions = { workspace = true }\n",
-                ),
-            ],
-            member,
-        )?);
-        // A `paths` override substitutes a same-named package unnamed.
-        assert!(!verified(
-            "config-paths",
-            &[
-                (
-                    "Cargo.toml",
-                    &manifest("[dev-dependencies]\npretty_assertions = \"1\"")
-                ),
-                (".cargo/config.toml", "paths = [\"vendorx\"]\n"),
-            ],
-            FILE,
-        )?);
-        // An unrelated config setting leaves the verdict alone.
-        assert!(verified(
-            "config-unrelated",
-            &[
-                (
-                    "Cargo.toml",
-                    &manifest("[dev-dependencies]\npretty_assertions = \"1\"")
-                ),
-                (".cargo/config.toml", "[build]\njobs = 2\n"),
-            ],
-            FILE,
-        )?);
-        assert!(!verified(
-            "config-patch",
-            &[
-                (
-                    "Cargo.toml",
-                    &manifest("[dev-dependencies]\npretty_assertions = \"1\"")
-                ),
-                (
-                    ".cargo/config.toml",
-                    "[patch.crates-io]\npretty_assertions = { path = \"fake\" }\n",
-                ),
-            ],
-            FILE,
-        )?);
-        Ok(())
-    }
-
-    #[test]
-    fn a_file_outside_the_root_is_unverified() -> Result<(), String> {
-        let root = temp_workspace(
-            "outside",
-            &[(
-                "Cargo.toml",
-                &manifest("[dev-dependencies]\npretty_assertions = \"1\""),
-            )],
-        )?;
-        let outside = std::env::temp_dir().join("elsewhere/src/lib.rs");
-        let verdict = DropInManifests::new(&root).verified(&outside, KRATE);
-        let unrooted = DropInManifests::default().verified(Path::new(FILE), KRATE);
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!verdict);
-        assert!(!unrooted);
-        Ok(())
-    }
-
-    #[test]
-    fn standard_roots_require_closed_manifest_and_fresh_index() -> Result<(), String> {
-        for (extra, admitted) in [
-            ("", true),
-            (
-                "[dependencies]\nstd={package='alternate',path='alias'}",
-                false,
-            ),
-            ("[target.'cfg(unix)'.dependencies]\ncore='1'", false),
-            ("[workspace.dependencies]\nstd='1'", false),
-            ("dependencies='opaque'", false),
-            ("[lib]\nname=17", false),
-            ("target='opaque'", false),
-            ("workspace='opaque'", false),
-        ] {
-            let text = if !extra.is_empty() && !extra.starts_with('[') {
-                format!("{extra}\n{}", manifest(""))
-            } else {
-                manifest(extra)
-            };
-            let root = temp_workspace("standard-root", &[("Cargo.toml", &text)])?;
-            let subject = if extra.contains("core=") {
-                "core"
-            } else {
-                "std"
-            };
-            assert_eq!(
-                DropInManifests::new(&root).unbound_standard_root(Path::new(FILE), subject),
-                admitted,
-                "{extra}"
-            );
-            std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
-        }
-        let root = temp_workspace("standard-currentness", &[("Cargo.toml", &manifest(""))])?;
-        let first = DropInManifests::new(&root);
-        assert!(first.unbound_standard_root(Path::new(FILE), "std"));
-        std::fs::write(root.join("Cargo.toml"), manifest("[dependencies]\nstd='1'"))
-            .map_err(|error| error.to_string())?;
-        assert!(
-            first.unbound_standard_root(Path::new(FILE), "std"),
-            "same index snapshot cache"
-        );
-        assert!(
-            !DropInManifests::new(&root).unbound_standard_root(Path::new(FILE), "std"),
-            "new index declaration invalidation"
-        );
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
-        Ok(())
-    }
-}
+mod tests;

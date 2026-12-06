@@ -74,7 +74,7 @@ source = "ingest:first-run"
 fn sample(metric: &str, repo: Option<&str>, outcome: SampleOutcome) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: repo.map(str::to_string),
+        repo: repo.map(SampleRepo::named),
         outcome,
         detail: String::new(),
     }
@@ -955,7 +955,7 @@ fn first_run_receipt_counts_install_through_first_successful_check() -> Result<(
     let find = |metric: &str, repo: Option<&str>| {
         samples
             .iter()
-            .find(|s| s.metric == metric && s.repo.as_deref() == repo)
+            .find(|s| s.metric == metric && s.repo_name() == repo)
             .map(|s| s.outcome.clone())
     };
     assert_eq!(
@@ -2876,7 +2876,11 @@ fn gate_compares_every_repository_not_just_the_worst() -> Result<(), String> {
     assert_eq!(report["gate"]["status"].as_str(), Some("fail"));
     let repos = &metric(&report, "speed.warm_check_ms")?["baseline"]["regressed_repos"];
     assert_eq!(repos[0]["repo"], json!("b"));
-    assert!(gate_failure_message(&report).contains("b: baseline 100"));
+    let entry = &report["gate"]["regressions"][0];
+    assert!(entry.get("current").is_none());
+    let detail = "b: baseline 100.0 -> current 3000.0 (allowed worsening 500.0)";
+    assert!(gate_failure_message(&report).contains(detail));
+    assert!(render_markdown(&report).contains(detail));
     Ok(())
 }
 
@@ -3066,7 +3070,7 @@ fn measured(timed_out: bool, peak_rss_bytes: Option<u64>) -> MeasuredOutput {
 fn the_peak_of_an_incomplete_run_is_not_a_value() {
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
-        repo: Some("r".to_string()),
+        repo: Some(SampleRepo::named("r")),
         outcome,
         detail,
     };
@@ -3085,8 +3089,67 @@ fn contradictions_from_one_source_are_incomplete() {
     assert_eq!(detail, "not scanned: warm check JSON");
     let (outcome, _) = contradiction_outcome(Some((2, vec!["x".to_string()])), &[]);
     assert!(matches!(outcome, SampleOutcome::Value(n) if (n - 2.0).abs() < 1e-9));
-    let (outcome, _) = contradiction_outcome(None, &["pilot repo-exposure.json"]);
-    assert!(matches!(outcome, SampleOutcome::NotMeasured));
+}
+
+#[test]
+fn missing_pilot_exposure_is_a_trust_gate_completion_loss() -> Result<(), String> {
+    let id = "trust.self_contradictions";
+    let repo = "fixture";
+    let config = load_config(&committed_config())?;
+    let boards = vec!["trust".to_string()];
+    let context = pinned_context("r", &[repo]);
+    let make_sample = |contradictions, missing_sources| {
+        let (outcome, detail) = contradiction_outcome(contradictions, missing_sources);
+        Sample {
+            detail,
+            ..sample(id, Some(repo), outcome)
+        }
+    };
+
+    let pilot = json!({"seams": [{"evidence": {"reach": "yes"}, "related_tests_total": 1}]});
+    let (pilot_count, pilot_examples) = repo_exposure_contradictions(&pilot);
+    let (warm_count, _) = check_contradictions(&json!({"findings": []}))?;
+    let complete = make_sample(Some((pilot_count + warm_count, pilot_examples)), &[]);
+    let baseline = build_report(&config, &boards, &[complete], &context, None, false);
+    assert_eq!(
+        metric(&baseline, id)?["samples"][0]["status"],
+        "meets_target"
+    );
+
+    let missing = make_sample(None, &["pilot repo-exposure.json", "warm check JSON"]);
+    let report = build_report(
+        &config,
+        &boards,
+        &[missing],
+        &context,
+        Some(&baseline),
+        true,
+    );
+    let row = metric(&report, id)?;
+    assert_eq!(row["samples"][0]["status"], "incomplete");
+    assert_eq!(
+        row["samples"][0]["detail"],
+        "not scanned: pilot repo-exposure.json, warm check JSON"
+    );
+    assert_eq!(report["gate"]["status"], "fail");
+    assert_eq!(
+        row["baseline"]["regressed_repos"],
+        json!([{"repo": repo, "reason": "did not complete where the baseline did"}])
+    );
+
+    let skipped = make_sample(None, &[]);
+    let report = build_report(
+        &config,
+        &boards,
+        &[skipped],
+        &context,
+        Some(&baseline),
+        true,
+    );
+    let row = metric(&report, id)?;
+    assert_eq!(row["samples"][0]["status"], "not_measured");
+    assert_eq!(report["gate"]["regressions"], json!([]));
+    Ok(())
 }
 
 #[test]
@@ -3594,7 +3657,7 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     assert!(
         samples
             .iter()
-            .all(|sample| sample.repo.as_deref() == Some("pilot-ranking corpus 2026-10-04.1"))
+            .all(|sample| sample.repo_name() == Some("pilot-ranking corpus 2026-10-04.1"))
     );
     assert!(
         samples
@@ -3668,33 +3731,183 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     Ok(())
 }
 
+fn ranking_receipt(corpus: &str, picks: u64, confirmed: u64, scored: u64) -> Value {
+    let cut = json!({
+        "picks": picks,
+        "confirmed": confirmed,
+        "refuted": scored - confirmed,
+        "unscored": picks - scored,
+        "precision": confirmed as f64 / scored as f64,
+        "scored_share": scored as f64 / picks as f64,
+        "distinct_functions": picks,
+        "distinct_function_share": 1.0,
+    });
+    json!({
+        "schema_version": "ripr-pilot-ranking-v1",
+        "scoring_rule_id": "fixture-rule",
+        "corpus_version": corpus,
+        "status": "complete",
+        "repos_total": 5,
+        "unavailable_repos": 0,
+        "pooled": {"top5": cut.clone(), "top10": cut},
+    })
+}
+
+#[test]
+fn ranking_gate_compares_only_same_scoring_rule() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let boards = vec!["ranking".to_string()];
+    let report = |receipt: &Value, baseline: Option<&Value>| -> Result<Value, String> {
+        let samples = parse_ingest(receipt, &config)?;
+        Ok(build_report_with_options(
+            &config,
+            &boards,
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let receipt = ranking_receipt("same", 10, 4, 8);
+    let base = report(&receipt, None)?;
+    let mut other = receipt.clone();
+    other["scoring_rule_id"] = json!("other-rule");
+    let mut legacy = receipt.clone();
+    legacy
+        .as_object_mut()
+        .ok_or("receipt object")?
+        .remove("scoring_rule_id");
+    let legacy_base = report(&legacy, None)?;
+    let mut mixed_base = base.clone();
+    for row in mixed_base["metrics"].as_array_mut().ok_or("metrics")? {
+        let samples = row["samples"].as_array_mut().ok_or("samples")?;
+        let mut other_sample = samples[0].clone();
+        other_sample["scoring_rule_id"] = json!("other-rule");
+        samples.push(other_sample);
+    }
+    for (current, baseline) in [
+        (&other, &base),
+        (&legacy, &base),
+        (&receipt, &legacy_base),
+        (&legacy, &legacy_base),
+        (&receipt, &mixed_base),
+    ] {
+        let result = report(current, Some(baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+        let metrics = result["metrics"].as_array().ok_or("metrics")?;
+        assert_eq!(metrics.len(), 9);
+        for row in metrics {
+            let pairing = &row["baseline"];
+            assert_eq!(pairing["comparable"], false);
+            assert!(
+                pairing["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("scoring rule"))
+            );
+            assert!(pairing["delta"].is_null());
+        }
+    }
+    let mut better = ranking_receipt("same", 10, 5, 8);
+    better["claim_boundary"] = json!("edited explanation");
+    assert_eq!(report(&better, Some(&base))?["gate"]["status"], "pass");
+    let worse = report(&ranking_receipt("same", 10, 3, 8), Some(&base))?;
+    assert_eq!(worse["gate"]["failure_kind"], "regression");
+    assert!(
+        worse["gate"]["regressions"]
+            .as_array()
+            .ok_or("regressions")?
+            .iter()
+            .any(|r| r["metric"] == "ranking.pilot_precision_top10")
+    );
+    Ok(())
+}
+
+#[test]
+fn ranking_gate_isolates_corpora_and_refuses_ambiguous_samples() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let report = |receipts: &[&Value], baseline: Option<&Value>| -> Result<Value, String> {
+        let mut samples = Vec::new();
+        for receipt in receipts {
+            samples.extend(parse_ingest(receipt, &config)?);
+        }
+        Ok(build_report_with_options(
+            &config,
+            &["ranking".into()],
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let a = ranking_receipt("A", 30, 7, 14);
+    let a_loss = ranking_receipt("A", 29, 6, 13);
+    let mut b = ranking_receipt("B", 30, 7, 14);
+    b["scoring_rule_id"] = json!("B-rule");
+    let base = report(&[&a, &b], None)?;
+    assert_eq!(report(&[&b, &a], Some(&base))?["gate"]["status"], "pass");
+    let control = report(&[&a_loss, &b], Some(&base))?;
+    let expected = &control["gate"]["regressions"];
+    let share = expected
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| r["metric"] == "ranking.pilot_scored_share_top10")
+        })
+        .ok_or("corpus A scored-share regression")?;
+    assert_eq!(share["allowed_worsening"], json!(0.015));
+    assert_eq!(
+        share["regressed_repos"][0]["repo"],
+        "pilot-ranking corpus A"
+    );
+    let mut drift = b.clone();
+    drift["scoring_rule_id"] = json!("new-B-rule");
+    let mut legacy = b.clone();
+    legacy["scoring_rule_id"] = Value::Null;
+    let old_order = report(&[&a, &b, &drift], None)?;
+    let new_order = report(&[&drift, &b, &a], None)?;
+    for (current, baseline) in [
+        (vec![&a_loss, &drift], &base),
+        (vec![&a_loss, &legacy], &base),
+        (vec![&a_loss, &b, &b], &base),
+        (vec![&a_loss, &b], &old_order),
+        (vec![&a_loss, &b], &new_order),
+    ] {
+        let result = report(&current, Some(baseline))?;
+        assert_eq!(&result["gate"]["regressions"], expected);
+        assert_eq!(result["gate"]["failure_kind"], "regression");
+        for row in result["metrics"].as_array().ok_or("metrics")? {
+            let excluded = row["baseline"]["uncompared_repos"]
+                .as_array()
+                .ok_or("exclusions")?;
+            assert_eq!(excluded.len(), 1);
+            assert_eq!(excluded[0]["repo"], "pilot-ranking corpus B");
+        }
+    }
+    assert_eq!(
+        report(&[&a, &drift], Some(&base))?["gate"]["failure_kind"],
+        "completeness_failed"
+    );
+    for name in [Value::Null, json!(""), json!("  ")] {
+        let mut anonymous = a.clone();
+        anonymous["corpus_version"] = name;
+        let baseline = report(&[&anonymous], None)?;
+        let result = report(&[&anonymous], Some(&baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+    }
+    Ok(())
+}
+
 /// The committed floors must fail a single pick moving the wrong way, even
 /// in the tightest case where every top-10 pick is judged (one flip moves
 /// precision by exactly 0.02), and any lost pick.
 #[test]
 fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String> {
-    let receipt_on = |corpus: &str, picks: u64, confirmed: u64, scored: u64| {
-        let cut = json!({
-            "picks": picks,
-            "confirmed": confirmed,
-            "refuted": scored - confirmed,
-            "unscored": picks - scored,
-            "precision": confirmed as f64 / scored as f64,
-            "scored_share": scored as f64 / picks as f64,
-            "distinct_functions": picks,
-            "distinct_function_share": 1.0,
-        });
-        json!({
-            "schema_version": "ripr-pilot-ranking-v1",
-            "corpus_version": corpus,
-            "status": "complete",
-            "repos_total": 5,
-            "unavailable_repos": 0,
-            "pooled": {"top5": cut.clone(), "top10": cut},
-        })
-    };
     let receipt =
-        |picks: u64, confirmed: u64, scored: u64| receipt_on("test", picks, confirmed, scored);
+        |picks: u64, confirmed: u64, scored: u64| ranking_receipt("test", picks, confirmed, scored);
     let config = load_config(&committed_config())?;
     let boards = vec!["ranking".to_string()];
     let report = |value: &Value, baseline: Option<&Value>| -> Result<Value, String> {
@@ -3743,7 +3956,7 @@ fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String>
     // A baseline from another answer key is reported uncompared, never
     // compared as the same population.
     // The run is worse on every axis, so any compared row would regress.
-    let other = report(&receipt_on("other", 50, 3, 50), None)?;
+    let other = report(&ranking_receipt("other", 50, 3, 50), None)?;
     let crossed = report(&receipt(40, 1, 40), Some(&other))?;
     assert!(regressed(&crossed).is_empty(), "{}", crossed["gate"]);
     let uncompared: std::collections::BTreeSet<&str> = crossed["gate"]["uncompared"]
@@ -3780,6 +3993,7 @@ fn ranking_gate_allows_refuted_counts_to_grow_with_admitted_picks_only() -> Resu
     let receipt = |top5: Value, top10: Value| {
         json!({
             "schema_version": "ripr-pilot-ranking-v1",
+            "scoring_rule_id": "fixture-rule",
             "corpus_version": "test",
             "status": "complete",
             "repos_total": 5,
@@ -3873,6 +4087,7 @@ fn pick_growth_allowance_is_judged_per_repository() -> Result<(), String> {
             "status": "below_target",
             "value": refuted as f64,
             "detail": format!("0 confirmed, {refuted} refuted of {picks} picks"),
+            "scoring_rule_id": "fixture-rule",
         })
     };
     let row = |a: (u64, u64), b: (u64, u64)| {
@@ -4678,7 +4893,7 @@ fn complete_check_json(findings: usize) -> Value {
 fn repo_sample(metric: &str, outcome: SampleOutcome, detail: String) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: Some("serde".to_string()),
+        repo: Some(SampleRepo::named("serde")),
         outcome,
         detail,
     }
@@ -6276,8 +6491,15 @@ fn a_declared_partial_contradiction_sample_is_out_of_scope_not_incomplete() -> R
         matches!(outcome, SampleOutcome::Incomplete(_)),
         "{outcome:?}"
     );
-    // An undeclared row with nothing to scan keeps its earlier reading.
+    // An attempted pilot whose repo-exposure document is missing was not
+    // scanned: it is incomplete, not out of scope (#15489).
     let (outcome, _) = contradiction_outcome(None, &["pilot repo-exposure.json"]);
+    assert!(
+        matches!(outcome, SampleOutcome::Incomplete(_)),
+        "{outcome:?}"
+    );
+    // With no source missing there is nothing to scan and nothing lost.
+    let (outcome, _) = contradiction_outcome(None, &[]);
     assert!(matches!(outcome, SampleOutcome::NotMeasured), "{outcome:?}");
 
     // The gate: a new repository whose sample is out of scope passes, while

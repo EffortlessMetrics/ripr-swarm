@@ -2446,10 +2446,14 @@ idx + 1 });` got no pin and read as a gap although
    established, as for the call-free constructor of rule 3, when the sink
    is the error variant on the changed line itself, the changed text is one
    `Err(..)` constructor (optionally after `return`) of that exact variant,
-   and any payload is call-free: no call or tuple parentheses, macro,
-   closure, `?`, string or nested brace literal. A unit variant
-   (`Err(E::V)`) has no payload and qualifies; a tuple payload
-   (`Err(E::V(x))`) reads as a call and stays a candidate. The variant
+   and any payload is call-free: no call, macro, closure, `?`, string or
+   nested brace literal. A unit variant (`Err(E::V)`) has no payload and
+   qualifies. A tuple payload (`Err(E::V(idx + 1))`, `Err(E::V(2, col))`)
+   qualifies when its one argument list holds no parentheses, brackets,
+   braces, macro, closure, `?` or string: the declared-variant condition
+   below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
+   (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
+   (#15274). The variant
    path, `Type::Variant` bare or after `crate::` (no other prefix), must name, in the owner's file, a declared
    workspace enum that declares that variant, under a name no import or
    alias in that file rebinds (rule 2's owner-file condition). An import
@@ -4377,6 +4381,25 @@ the owner-alone identity still verifies the test's imports and workspace crate
 names. Qualified paths retain the existing module, crate-alias and verified
 owner re-export reading; type paths and methods retain their separate handling.
 
+A path through another workspace member's re-export names the owner too
+(#15911). The shared call identity reads the library root of each member that
+the test's crate imports and that depends on the owner's library through
+exactly one `[dependencies]` name. Two top-level shapes count: `pub use
+owner_crate::module::owner;`, when `module` is the owner's own module, makes
+`member::owner(..)` and `use member::owner;` the owner; `pub use owner_crate;`
+or `pub use owner_crate as name;` makes `member::name` the owner's crate root
+wherever a crate name is read. The reading is one hop of bounded syntax and
+grants nothing when it cannot be that narrow: a root holding any glob `use`, an
+`extern crate` item, or a module or import that rebinds the dependency's name;
+a `cfg`-gated, `::`-anchored or restricted-visibility `use`; an item leaf that
+is renamed; a name more than one `use` binds; a glob import of the member in
+the test; and a re-export that reaches the owner through a second member. Those
+keep the earlier reading. In the test, a `mod` or rebinding of the member's name
+in any enclosing scope makes the path that module's, never the member's, and an
+imported path through a crate re-export names the owner only when the rest of
+the path is exactly the owner's module. A unit test inside the re-exporting
+package's own targets is not read through that package's library. Tests: `crates/ripr/tests/member_reexport_owner_call.rs`.
+
 Bare calls also consult memoized local pattern-binding facts at the captured
 call's file-absolute line. A local function pointer, closure, uninitialized
 binding later assigned a callable, or a loop/match/closure parameter cannot
@@ -4403,7 +4426,14 @@ three non-owner fixtures (`rust_nested_use_cfg`, `rust_nested_use_dependency_ali
 `weakly_exposed` (#14940). The fixtures use direct calls,
 not function values.
 
-Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. A re-export counts only from the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. For a qualified call, the re-export fallback reads only the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+
+For a bare call imported directly from another package's library, the import
+must reach the changed function. For example, `use pricing_core::sub::discount;`
+can reach the root function through `sub`'s `pub use super::discount;`.
+If `sub` exports `other as discount`, the same assertion supplies no boundary
+input for the changed function. Conditional alternatives leave the binding
+unresolved (#16561).
 
 `computed_input_parameters` uses the same admission for direct owner calls and
 helper-entry calls, and its entry-row precondition uses `chain_entry_rows`.

@@ -182,8 +182,10 @@ Options:
                    holding several changes
                    stubs the one the finding reported; two separate seams of
                    that kind on one line are refused with their seam IDs.
-                   `ripr check` prints it. Without it, --at tries only the
-                   file's reported gaps, so a seam tests pin is refused.
+                   `ripr check` prints it. Without it, --at considers only
+                   the file's reported gaps; when existing tests already pin
+                   the seam, the refusal says no reported gap is in the
+                   function. Pass --kind FAMILY or --seam-id ID instead.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -229,8 +231,9 @@ comparison, what it returns with the other bound (`>` and `>=` swap, as do
 `<` and `<=`), so you keep the intended one; ripr never writes the expected
 value itself.
 `--at --kind` still selects from that one file's seams without using
-classification to pick the seam; after selection it looks up the inventory
-grip so the stub can disclose it. A strongly_gripped seam is still a
+classification to pick the seam; after successful selection it reuses the
+matching classified entry for placement, repair-route guards and disclosure
+when available. A strongly_gripped seam is still a
 scaffold (`state: ready`, exit 0): nothing is "configured off" — the seam is
 exposed because existing tests already discriminate it, so the disclosure
 says the stub is an optional scaffold, not evidence of a missing discriminator (only a class a user severity actually
@@ -376,7 +379,7 @@ Options:
                    corrupt_or_unavailable result, never as another attempt's
                    state.
   --json           Emit the machine-readable status report. Human Markdown is the default.
-  --out PATH       Must resolve to the default workflow directory
+  --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
 
@@ -577,39 +580,4 @@ errors exit `2`.
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::AGENT_REPAIR_HELP;
-
-    #[test]
-    fn agent_repair_help_seam_id_names_before_phase_finding_id_acceptance() -> Result<(), String> {
-        // #8686: pin the `--seam-id` entry, not AGENT_HELP.
-        let seam_id = AGENT_REPAIR_HELP
-            .split("  --seam-id ID")
-            .nth(1)
-            .and_then(|rest| rest.split("  --attempt ID").next())
-            .ok_or("AGENT_REPAIR_HELP must have a --seam-id entry before --attempt")?;
-        for needle in [
-            "`ripr check` finding ID",
-            "`probe:`",
-            "`repo-probe:`",
-            "canonical gap ID",
-            "`file:line`",
-            "`--phase before`",
-            "`--phase after` keeps exact seam",
-            "unmapped ID refuses",
-            "`ripr pilot`",
-        ] {
-            if !seam_id.contains(needle) {
-                return Err(format!(
-                    "AGENT_REPAIR_HELP --seam-id omitted {needle:?}: {seam_id}"
-                ));
-            }
-        }
-        if seam_id.contains("are not seam IDs") {
-            return Err(format!(
-                "stale pre-#8556 wording must not remain on --seam-id: {seam_id}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;

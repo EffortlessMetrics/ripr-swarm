@@ -703,3 +703,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — ts_repair_packet_boundary_constant_first (55)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_constant_first --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -3670,3 +3670,58 @@ Durable rules:
 
 The benchmark corpus encoding lives at `benchmarks/agent-discrimination/`
 (sibling entry).
+
+## 2026-11-30: CLI fixture commits must retain the shared Git owner (#3742)
+
+The #16674 merge-group run `46370971459` reported an unlocalized `NotFound`
+in `first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration`.
+Its producer fixture used the shared Git helper for initialization and staging,
+then bypassed it for the commit. The basic fixture and head-advance helpers had
+the same split. Their raw `Output` was used only to assert successful exit.
+
+The #16085 helper already disables detached maintenance, bounds the command,
+and reconciles an uncertain commit without blindly committing twice. Routing
+all three setup commits through that owner preserves their exact arguments
+and propagates failure. Do not hide a possible writer by excluding lock files
+from the complete no-write snapshot or by sleeping before the comparison.
+Snapshot errors now name the operation and path while preserving the error
+kind; producer-copy errors name both paths.
+
+A bounded local Git 2.56.1 comparison observed a detached maintenance launch
+for all eight raw commits and none of eight commits with the existing helper
+configuration. It did not reproduce a post-return missing-file race and did
+not execute the Rust control. The original bare error therefore remains
+unlocalized; the source repair removes a demonstrated unowned-write path,
+and hosted qualification must establish the resulting test behavior. Other
+direct Git probes and broader Windows/load acceptance remain separate work.
+
+## 2026-12-04: An owned deadline hid an artifact-directory lock wait (#17052)
+
+Three release-harness tests reported `exceeded owned process deadline` on
+every Windows host that ran them, hosted and local, and passed in WSL. Since
+#16584 the owned Cargo configuration pinned `build.build-dir` to the canonical
+target while the `--target-dir` operand kept the caller's spelling. On
+Windows the canonical form adds the `\\?\` verbatim prefix, so the two named
+one directory with different texts. Under the pinned Cargo 1.95.0 a qualified
+install then printed `Blocking waiting for file lock on artifact directory`
+and waited: one idle thread, no child process, and the deadline as the only
+visible symptom. One test alone on a quiet host reproduced the fifteen-minute
+stop. By hand the same install finished in seconds under 1.95.0 with different
+build and target directories, with one spelling for both, and under 1.100.0 in
+every shape. The four tests pass on Linux with either spelling, where
+`canonicalize` returns the operand's own text when the operand is already
+resolved. Why 1.95.0 waits on two spellings of one directory was not
+established; the repair keeps the operands alike instead.
+
+The deadline message carried neither the deadline, the measured time nor the
+child's last stderr line, so the daily Windows advisory, which reports and
+does not fail, recorded a timing symptom in every run checked from 2026-12-01
+to 2026-12-04. The roster fixture had the same blind spot in miniature:
+`git -c` before `clone` configures that one process only, and the stage's own
+later `reset --hard` followed the host's `core.autocrlf=true`.
+
+Read an owned deadline as "the child is waiting" until a process sample shows
+work, and name the wait in the message. Keep two operands that name one
+directory spelled alike. Give a fixture's later Git commands the configuration
+its first one had, and prove it under a simulated host setting on every
+platform.

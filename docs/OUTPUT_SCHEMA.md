@@ -123,7 +123,7 @@ map is:
 | `ripr agent brief` | `schema_version` | `0.2` |
 | `ripr agent receipt` | `schema_version` | `0.5` |
 | `ripr agent verify` | `schema_version` | `0.3` |
-| `ripr agent repair --phase before --json` and `ripr repair --json` (#11584) start stdout | `schema_version` | `0.5` |
+| `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` refusal stdout (`repair_after_refusal`) | `schema_version` | `0.2` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` failure stdout (`repair_after_failure`; #6033) | `schema_version` | `0.4` |
@@ -184,6 +184,7 @@ records that distinction.
 | `schemas/ripr/agent-brief-refusal.schema.json` | `0.2` | `crates/ripr/src/output/agent_brief.rs`; the refusal envelope `ripr agent brief --json` writes when it cannot produce a brief, keyed with the brief's version |
 | `schemas/ripr/context.schema.json` | `1.1` | `crates/ripr/src/output/json/context_packet.rs` (`CONTEXT_PACKET_VERSION_CONTRACT`, pinned under the packet's top-level `version` key); the one-finding packet (`ripr context --json`) |
 | `schemas/ripr/agent-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the one-seam packet document (`ripr agent packet --seam-id <id> --json`); the `--gap-ledger` document has its own schema |
+| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr repair --json` and `ripr agent repair --seam-id <id> --phase before --json` (packet envelope, prepared `next`, `repair_attempt`; #17038); the gap-bound `--gap-id` start is not covered. `#/$defs/repair_saved_packet` covers the saved `agent-packet.json` (`target/ripr/workflow/` and the attempt's `artifacts/`), which has the prepared `next` and no `repair_attempt` |
 | `schemas/ripr/agent-seam-packets.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the repository-wide packet document (`ripr check --format agent-seam-packets-json`), sharing the packet definitions of `agent-packet.schema.json` |
 | `schemas/ripr/agent-gap-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the GapRecord-backed packet document (`ripr agent packet --gap-ledger <path> --gap-id <id> --json`), advisory or blocked |
 | `schemas/ripr/agent-packet-refusal.schema.json` | `0.5` | `crates/ripr/src/app.rs`; the refusal envelope `ripr agent packet --json` writes when it cannot produce a seam packet, keyed with the packet's version |
@@ -405,6 +406,23 @@ The binding uses `schema_version: "ripr_kani_binding.v1"` and these required fie
 
 Digests use `sha256:<64 lowercase hex>`. To derive `repository.source_digest`, sort source files by path and hash the UTF-8 concatenation of each `path\tsha256:<filehex>\n` record. The snapshot identity is `captured:<source_digest>`. Each returned harness file must be listed with the harness role. Files are checked individually inside the selected root; symlinks, traversal, duplicate paths, malformed bindings and mismatched hashes are refused. Native input is bounded to 16 MiB, binding input to 2 MiB, source inventory to 4096 files, each source file to 16 MiB and total source bytes to 256 MiB.
 
+To try the [one-file example binding](verification/kani-binding-v1.example.json),
+run these commands in a POSIX shell at the repository root. The retained export
+names its source `proof.rs`, so copy the [retained source bytes](../crates/ripr/src/app/kani_import/fixtures/native-captures/proof.rs.txt)
+under that name in a fresh directory.
+
+```sh
+capture=crates/ripr/src/app/kani_import/fixtures/native-captures
+root=$(mktemp -d)
+cp "$capture/proof.rs.txt" "$root/proof.rs"
+ripr reports kani --root "$root" --input "$capture/failure.native.json" --binding docs/verification/kani-binding-v1.example.json
+```
+
+The import writes both reports under `$root/target/ripr/reports/`. The example
+binds one source file and one harness. The retained verdict for `a_failure` is
+`FAILURE`; exit 0 means the import succeeded. The binding's invocation describes
+an offline example and the report records `external_unattested` provenance.
+
 Target and selected identities are checked against native results. Other context fields are retained declarations, not evidence that the verifier used them. Partial runs retain missing selected scope. Native success, safety checks, unreachable checks and expected-panic results keep their native meaning; successful-property identities and functional coverage are not synthesized from counts. This report establishes no source-inventory completeness, authentic or fresh execution, non-vacuity, specification adequacy, discharged stub contracts, static exposure improvement, repair receipt or merge approval. See [the assurance contract](specs/RIPR-SPEC-0135-assurance-state-vocabulary.md#external-kani-observation-import).
 
 ## Repair card (`RepairCardV1`, schema `repair_card.v1`)
@@ -540,8 +558,10 @@ The field set is fixed; absent facts are `null` or empty, never omitted:
   `alternatives` — further distinct stated commands in message order (at most
   three).
 - `tool` — the first stated MCP tool name, verbatim.
-- `flags` — `--flag` tokens the message tells the reader to pass, add, use or
-  repeat (flags already inside `command` are not repeated).
+- `flags` — the first 16 distinct `--flag` tokens outside backticked `ripr`
+  command spans, in prose order. With a stated command or tool, every such flag
+  counts. Without a stated step, only flags in instructions such as `pass`,
+  `add`, or `use` count, including their continued lists.
 - `fill_in` — placeholders in `command` (`<ref>`, `BASE`, `{root}`) the
   consumer must fill before running it.
 - `retry_stated` — `true` only when the message itself tells the reader to
@@ -554,14 +574,13 @@ The field set is fixed; absent facts are `null` or empty, never omitted:
 - `conditional` — `true` when the only step the message gives is conditional
   (`if it persists, run ...`): the command or tool is a fallback, not a first
   move. An unconditional step always outranks a conditional one.
-- `prose_has_more` — `true` when `command` or `tool` is not self-sufficient:
-  the message names flags (`flags`, every `--flag` outside the command span)
-  or `env` prerequisites the span does not carry, for example a restart that
-  must repeat the original `--root` and trust-binding flags. A consumer must
-  not run `command` as-is when this is `true`; `command` may omit
-  prerequisites the prose states.
+- `prose_has_more` — `true` when a stated command or tool has flags or `env`
+  prerequisites elsewhere in the message, or when a flags-only remedy omits
+  distinct instructed flags beyond the 16-flag cap.
 
-A consumer branches on `remedy.kind` and `remedy.command`, never on the prose.
+A consumer branches on `remedy.kind` and `remedy.command`. When
+`prose_has_more` is `true`, consult the message for the full instructions
+before using the remedy.
 `kind` values are listed under `refusal_remedy_kind` in Enums.
 
 ## Agent card refusal envelope (`agent_card_refusal`, schema `0.1`)
@@ -693,8 +712,10 @@ generation time instead of refusing later at the repair before phase's
 dirty-premise gate. The block is present only when the classified seam
 establishes the repair route (the same fail-closed flip the pilot's offered
 repair start uses); otherwise the key stays absent rather than inventing a
-route — notably for `--at --kind` file-parse selections, which carry no
-classified entry. The `0.2` field set is unchanged; refused envelopes keep it.
+route. `--at --kind` first selects a shape, then reuses its exact classified
+gap entry when available for the same placement and divergence guard as
+`--seam-id`. An unavailable entry cannot establish a repair route. The `0.2`
+field set is unchanged; refused envelopes keep it.
 
 Schema `0.2` replaces `0.1` for all ready and refused stub documents (#7762).
 Ready stub documents add `already_present`; the new refusal-kind spelling
@@ -706,7 +727,8 @@ from absence. The disclosure fields introduced in `0.1` (#7290) remain:
 - `grip_class` — the inventory seam grip class when classification named
   this seam (`strongly_gripped`, `weakly_gripped`, `ungripped`, …), else
   `null`. `--at --kind` still selects from a file parse without using
-  classification to pick the seam; the field is a lookup after selection.
+  classification to pick the seam; the selected entry is looked up afterward
+  for placement, guard behavior and disclosure.
 - `classification` — the check-side exposure counterpart of `grip_class`
   from the shared grip-to-exposure table (`strongly_gripped` → `exposed`,
   `weakly_gripped` → `weakly_exposed`, `ungripped` → `no_static_path`, …),
@@ -803,9 +825,13 @@ capability without failing installed-binary analysis. An additive
 `.github/workflows/ripr.yml` installs ripr without a version (the 0.10
 template) or pins a version other than the running one; its `evidence` names
 the refresh command. When the root has a `.mcp.json`, an additive `mcp_config`
-check reports `pass` if its `ripr` server entry runs `ripr mcp --stdio` (what
+check reports `pass` if its `ripr` server entry specifies `ripr mcp --stdio` (what
 `ripr init --mcp` writes) and `advisory` otherwise, with `evidence` naming the
-problem; it never changes `status`, and no file means no check. The source-build profile
+problem; it never changes `status`, and no file means no check. A matching
+entry with no URL and an omitted or `stdio` transport also emits `mcp_stdio_executable`. This check reports `pass` when doctor
+finds `ripr` on its own PATH and `advisory` with a recovery step when it cannot.
+The check only inspects executable lookup. Server startup and MCP discovery
+require separate evidence. The source-build profile
 fails on missing tools or rustc below RIPR's build MSRV. Missing cargo or rustc
 evidence names an install route (rustup or the OS package manager); a rustc
 below the build minimum still names `rustup update stable`. It reports its
@@ -890,6 +916,9 @@ The published schema for this document is
 The `schema_version`, `tool`, `ripr_version`, `ripr_build_msrv`, `root`,
 `profile`, `status`, `checks[]`, `runtime_probes[]`, `languages`, and `binary`
 fields keep their `0.3` meanings; `0.4` is additive on top of them.
+An explicit empty `--root` is echoed as `""` when doctor exits 3 with a failed
+`root_directory` check. A passing report requires a nonempty root.
+
 Schema `0.4` adds the environment facts the human `ripr doctor` screen already
 printed and `--json` did not, as typed fields. Both surfaces read one probe per
 run, so a fact cannot be printed for a user and missing from the machine
@@ -1608,6 +1637,15 @@ count. `summary.changed_rust_files` stays Rust-adapter-only (#2103):
 preview-language files never inflate it, so it is `0` for a Python-only diff
 by design; read `changed_files_by_language` for other languages.
 
+`typescript_repo_scope_excluded_files` is an optional positive count in JSON
+rendered from the repo analysis API. It counts discovered TypeScript/JavaScript
+declarations, docs-site files and tool configs that the adapter excluded by role.
+Declaring an eligible docs-site file or tool config in
+`[languages.typescript] handwritten_files` removes it from that count.
+A missing field can mean zero exclusions or unavailable accounting, including
+truncated discovery. The separate `repo-exposure-json` CLI inventory reports
+TypeScript presence and its diff-first limitation.
+
 `summary.conflicting_expressions` (additive, no `schema_version` bump, #11554)
 counts changed expressions, keyed by file, line and expression text, that
 carry findings of more than one exposure class. It is emitted only when it is
@@ -1686,7 +1724,10 @@ resolves carries an additive `stop.scope_route` (#14423): the
 and the agent `stop=` line name, from one decision; it is omitted otherwise.
 The base may be the checked-out branch or, in a clone, `origin/<branch>` at
 the same commit; an untracked or ignored source file in the working tree
-omits it, because the last commit cannot reach that file.
+omits it, because the last commit cannot reach that file. When the run was a
+committed read that left uncommitted source unanalyzed (`--committed` on a
+dirty working tree), the route ends with `--committed` (#17001), because
+`--base HEAD~1` alone reads the dirty working tree.
 Classification
 fixture goldens strip the member so analyzer contracts stay finding-shaped.
 
@@ -1707,16 +1748,24 @@ the human screen applies (the gap-bound route wins over the seam route, and a
 static-limited finding gets none). A blocked start names `uncommitted_file` or
 `uncommitted_files` and carries no `command`: a seam route names
 `uncommitted_file` for a held inline test target and `uncommitted_files` for the
-uncommitted production files `ripr repair` refuses to start over (#13636), and a
+uncommitted files `ripr repair` refuses to start over (#13636), and a
 gap route names `uncommitted_files`. Both routes spell the files relative to the
 analyzed root (files outside it as `../...`). The seam route lists the dirty files
-the start's early preflight refuses; a `ready` seam route can still be refused by
-the start's full check (for example a dirty production file carrying an inline
-test module), which names the files itself.
+the start's early preflight refuses, then those its exact surface check refuses
+(#16519): the selected external test file, test files outside the packet's
+surface, and oversized or unreadable files that differ from HEAD. The human
+screen then reads "Commit your change first" instead of "Commit your production
+change first". A `ready` seam route can still be refused for reasons outside the
+dirty premise, which the start names itself.
 When the check did not analyze those files (a committed-only run, or source or
 test changes it left unanalyzed), neither route prints a commit step and the
-route is refused instead. An absent key means no route was offered, not
-that none exists. The member is present only on the navigation-aware CLI path
+route is refused instead. When no path commit records those files as the
+user has them (a file staged apart from its worktree copy, a staged-only mode
+change, an untracked file, or a merge, cherry-pick or revert in progress,
+#16440), the route is refused too and the human screen
+names the reasons and a read-only inspect command instead of the commit, as
+pilot's `path_commit_unsafe` does (#16518). An absent key means no route
+was offered, not that none exists. The member is present only on the navigation-aware CLI path
 (never on the generic renderer or `json-terse`), precedes
 `canonical_next_action`, and classification goldens strip it. The schema
 enforces the repair shape: a repair names `seam_id` or `canonical_gap_id`;
@@ -2981,6 +3030,14 @@ The evidence-first fields are additive in schema `0.2`:
   assertion than the strength-only pick, which can be equally strong).
   `oracle_alignment` keeps what the selected assertions show.
 
+  When family selection replaces `alignment_reason` with one of those two
+  values, the additive optional `superseded_alignment_reason` (#6910; absent
+  otherwise, no `schema_version` bump) retains the strength-only
+  `alignment_reason` that would have surfaced before the override, for example
+  `strong_oracle_observes_different_sink`, so the passed-over decision stays
+  inspectable. It is omitted when the strength-only reason was
+  `no_strong_oracle` or one of the two override values.
+
   An `orthogonal` card is delegated to an agent packet only when its finding's
   `evidence` carries `python_owner_result_field_unread: <binding>.<field>
   (<test>)` for the card's selected test and `self.<field>` discriminator
@@ -3786,7 +3843,8 @@ JSON fields:
   `typescript_workspace_read_limited`, or
   `rust_future_never_polled`, or
   `activation_boundary_input_unresolved`, or
-  `rust_gated_doctest_unread`.
+  `rust_gated_doctest_unread`, or
+  `rust_unowned_literal_reader_unresolved`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4673,7 +4731,8 @@ written by earlier versions, retain the summary-based classification.
 - `typescript_workspace_read_limited` -- (RIPR-SPEC-0240, additive, #11985) TypeScript workspace reads refused discovered source files under `RIPR_TS_MAX_FILE_READ_BYTES` or `RIPR_TS_MAX_WORKSPACE_READ_BYTES`, so a test or call path may be absent from the evidence index. A TypeScript or JavaScript finding that would be `no_static_path` with no earlier named limit becomes `static_unknown` with this kind and stop reason `gap_evidence_unresolved`. Findings with observed related tests and existing named limits are unchanged. Actionability names the same limit, and recovery names both byte settings or a narrower root. The read refusals still mark the run partial; no finding is invented for an unread changed source. The existing typed-limitation contract withholds canonical repair-gap and TypeScript repair-packet projection. The optional kind uses the existing wire shape/version and makes no coverage claim.
 - `rust_future_never_polled` -- (RIPR-SPEC-0240, additive, #13702) Every test that reaches the changed `async fn` owner is a plain synchronous `#[test]` (no async test attribute such as `#[tokio::test]` or `#[async_std::test]`) whose every owner call builds a future and drops it unpolled: a bare statement, the sole argument of `std::mem::drop(..)`/`core::mem::drop(..)` (or of a bare `drop(..)` when no user-defined `drop` is indexed or brought into the test's file), or a `let` initializer bound to `_` or to a name the test never mentions again, in a body with no `.await`, `async` block, `block_on`, `block_in_place`, `Runtime`, `Handle`, `spawn` or `poll` spelling. The owner's body never runs in those tests, so reach is not claimed: the reach stage becomes `unknown` ("future created but never polled"), infection becomes `unknown` when it reads `yes` or `weak` (propagation, read from the owner's own code, is kept), stale reach and infection evidence lines are dropped, and a `weakly_exposed`, `reachable_unrevealed`, `infection_unknown` or `propagation_unknown` finding becomes `static_unknown` with stop reason `gap_evidence_unresolved`. Every related test, whatever its relation, must be one of those direct-call tests, and every spelling of the owner's name in the indexed files must be its declaration, one of those test bodies or a plain `use` leaf. An awaited call, a call driven by an executor, an async test attribute, a mention inside a macro, a closure whose tail expression is the call, a `use … as …` alias or `macro_rules!` naming the owner, a user-defined `drop`, another function naming the owner, or a helper relation keeps today's reading; a closure whose body drops the call as a statement (`let c = || { fetch_len("abc"); }; c();`) still drops the future unpolled and is named. Nothing is credited and no runtime is chosen; repair does not start. The optional kind uses the existing wire shape/version and makes no coverage claim.
 - `activation_boundary_input_unresolved` -- (RIPR-SPEC-0068, additive, #14951) A changed Rust predicate boundary compares an operand that binds to no owner argument ripr can read from a test call (local, computed such as `cents % 100 > 49`, iterator-derived or closure-derived). The repo seam's activate-stage summary leads with this token and the evidence record's static-limitation `category` is read from it, with the sub-case in `repair_route`. A `check` finding carries it only when its owner is `no_static_path` with reach `no`, the reach summary ends with `(unreferenced in workspace)`, at least one test is related, and the shared decision finds the boundary input unresolved; the class, stages and related tests are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
-- `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
+- `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
+- `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 
 Reserved `flow_sink` values:
 
@@ -4821,6 +4880,16 @@ when the selected finding is withheld by `#[mutants::skip]`. It is not a
 - `mcp_tool`
 - `flags`
 - `none`
+
+`pilot_repair_start_state` values (`pilot-summary.json`
+`next.repair_start_premise.state`, #16409):
+
+- `no_known_block`
+- `commit_required`
+- `path_commit_unsafe`
+- `start_withheld`
+- `premise_unknown`
+- `not_observed`
 
 ## Badge Output
 
@@ -6796,7 +6865,11 @@ Field contract:
   not a gate decision.
 - `inputs.root` - the analyzed workspace root as supplied to the command.
 - `inputs.mutation_calibration` - optional imported calibration report path;
-  `null` when not provided.
+  `null` when not provided. The file must be `ripr calibrate cargo-mutants`
+  JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
+  (or legacy `summary`) object. Any other file is refused with the
+  regenerate command instead of reporting `calibration.status: "loaded"`
+  (#16527).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),
@@ -10181,12 +10254,13 @@ JSON shape:
 ```
 
 `inputs.before_repository_head` and `inputs.after_repository_head` carry the
-repository head each compared snapshot reports (`artifact.repository.head`):
-`null` when an artifact carries no head (the `ripr pilot` snapshot shape).
-`inputs.head_match` is `true` when both artifacts carry a full head SHA and
-the heads are equal, `false` when both are present and differ, and `null`
-when the pair cannot be confirmed either way — `null` means "cannot
-confirm", never "confirmed equal". A `false` cross-head pair also carries the
+full commit SHA each snapshot reports at `head.commit` (check JSON) or
+`artifact.repository.head` (repo-exposure JSON). When both fields are present
+they must agree. An absent, malformed, or conflicting head yields `null` for
+that side and for `inputs.head_match`. The receipt and stderr disclose malformed
+or conflicting fields. Two unambiguous heads yield `true` for the same commit
+SHA or `false` for different SHAs. Agreement alone cannot establish repository
+identity or identical working trees. A `false` cross-head pair also carries the
 mismatch into the markdown receipt's Inputs head line and the review
 receipt's `reviewer_may_believe` section, so a JSON-consuming driver sees
 the mismatch in-band instead of only on stderr (#6031).
@@ -11061,7 +11135,8 @@ Success payload (200-level result object, no `protocol_version`,
 - `scope_disclosure` — #12416: for an empty-scope snapshot only
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
-  not-all-clear fact and cause wording as MCP's `empty_scope_hint` plus the
+  not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
+  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
   editor set-a-base recovery route (the `baseRef` initialization option;
   in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
   has no base key); `null` for a
@@ -11114,6 +11189,14 @@ ripr review-comments \
   --gap-ledger target/ripr/reports/gap-decision-ledger.json \
   --out target/ripr/review/comments.json
 ```
+
+For base/head guidance, `analysis_scope.excluded_languages` retains the
+`check --json` language-completeness row for each unsupported changed source
+language. For example, a changed Go file contributes a `go` row with status
+`unsupported`, zero findings and the producer's limitation. Markdown lists
+the exclusion even when all recommendation lanes are empty. Rust comments in
+the same diff retain their identities. The field is omitted when there are no
+such exclusions and on guidance from older producers.
 
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input
@@ -11449,6 +11532,10 @@ Field contract:
   `gate evaluate` reads such records as non-blocking. Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
+  On the gap-ledger route, `unavailable_typescript_package_root` withholds
+  Verify when the recorded nested package cannot be resolved safely under
+  the selected root. The row retains its gap identity and directs the user
+  to restore the package directory under that root and regenerate the ledger.
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
@@ -16267,15 +16354,18 @@ Field contract:
   `blocked_artifact`, and `timeout` require `status = "blocked"` and a
   bounded next command when one is known.
 - A root without `Cargo.toml` that `ripr doctor` detects as TypeScript or
-  JavaScript (for example a `package.json` plus `.ts` files), not also as
-  Python, and that has no `tsconfig.json` or `jsconfig.json` at the root and
-  no `package.json` with JavaScript or TypeScript source at the root or under
-  `src/`, `test/` or `tests/` (`package.json` alone is not enough)
+  JavaScript, not as Python, and that holds no Rust source, but that
+  no-config detection does not select (for example a `package.json` whose
+  TypeScript files are only under `lib/`): no TypeScript project marker at
+  the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
+  detectable TypeScript source below `src` or `tests`, no qualifying package
+  one level down, and no `package.json` with JavaScript or TypeScript source
+  at the root or under `src/`, `test/` or `tests/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
-  command, not `wrong_root`. Its message says to add `tsconfig.json`
-  (`jsconfig.json` for a JavaScript-only root). A root also detected as
-  Python keeps `wrong_root`.
+  command, not `wrong_root`. Its message names those markers and says to add
+  `tsconfig.json` (`jsconfig.json` for a JavaScript-only root). A root also
+  detected as Python keeps `wrong_root`.
 - For a check-output-derived or legacy preview/mixed, presentation-text, or unclassifiable
   records ledger with no selected repair, `blocked_artifact`
   carries `selected.reason_code = "source_currentness_unavailable"`
@@ -16737,6 +16827,19 @@ Field contract:
   `multiple_open_repair_seams`, `repair_attempt_head_unknown`,
   `repair_attempt_baseline_ambiguous`, `repair_attempt_baseline_unavailable`,
   `pilot_found_no_repair_target`,
+  `pilot_repair_start_premise_withheld` (a complete pilot summary whose
+  `next.repair_start_premise.state` withheld the start, #16409: it repeats
+  pilot's reason, and for `commit_required` names the commit prerequisite
+  and a pilot rerun for the selected root. Status rechecks the recorded
+  `files` with one read per file: the commit is echoed only while the same
+  path-commit check still finds no hazard, and only over the listed files
+  that still differ from HEAD. It is rebuilt from the current root and
+  those files with pilot's builder, never copied from the artifact. A later
+  unstaged edit keeps the commit. A recheck that finds a hazard (staged
+  work the commit would lose, an untracked or skip-worktree file, or a file
+  in none of HEAD, the index or the worktree), files all committed or
+  reverted since, or a check that cannot run gets a pilot rerun and no
+  commit. The withheld start is never offered),
   `pilot_withheld_static_limitations_no_repair_target`,
   `pilot_routed_to_check_no_repair_target`) then names the choices. A seam
   the repair eligibility gate refuses (or cannot verify) is not offered a
@@ -17867,6 +17970,25 @@ block. `crates/ripr/tests/agent_packet_json_schema.rs` validates the real
 command's bytes for every seam of a fixture crate and pins the documents the
 schema rejects. The `--gap-ledger` document below has a different packet shape
 (`source`, `status`, `inputs`, `source_currentness`) and its own schema.
+
+The start stdout of `ripr repair --json` and `ripr agent repair --phase
+before --json` (the `--seam-id` envelope plus the `repair_attempt` block) is
+published as
+[`schemas/ripr/agent-packet.schema.json#/$defs/repair_start`](../schemas/ripr/agent-packet.schema.json)
+(#17038). Its `next` block is the prepared form: `before_snapshot_command`,
+`after_snapshot_command`, `analysis_outcome_command`, `verify_after_edit` and
+`receipt_after_verify` are `null` and `repair_after_command` names the
+`ripr agent repair ... --phase after` run; `next` is absent when the packet is
+not a `write_targeted_test`. The saved `agent-packet.json` of the attempt
+(`target/ripr/workflow/` and the attempt's `artifacts/`) has the same prepared
+`next` and no `repair_attempt`, and is `#/$defs/repair_saved_packet` of that schema.
+`crates/ripr/tests/repair_start_json_schema.rs` validates both start routes'
+real bytes and both saved files. The gap-bound start (`ripr agent repair
+--gap-id <id> --phase before --json`) prints the gap packet envelope with the
+same `repair_attempt` block, and its `packet_path` names the gap packet
+artifact; that document is not covered by this definition (#17044), and
+`test_runner_cache_guidance`, which only that route emits, is declared here
+only so the shared block's shape stays written down.
 
 The `ripr check --format agent-seam-packets-json` document is published as
 [`schemas/ripr/agent-seam-packets.schema.json`](../schemas/ripr/agent-seam-packets.schema.json),
@@ -19142,6 +19264,9 @@ Field contract:
   carries the same prefix so every printed command runs verbatim in document
   order. `suggested_test_command` is a bare
   `cargo test <name>` and runs from the analyzed root.
+- When `top_seams` is empty, every `next` command is `null`: there is no
+  packet to inspect and no focused test for the snapshot pair to measure, and
+  `warnings[]` names the route instead (#17072).
 
 Static examples use abbreviated JSON fragments to show routing behavior.
 
@@ -19353,8 +19478,33 @@ stdout and suppresses the human terminal. Packet files are still written under
     "inspect_packet": "target/ripr/pilot/agent-seam-packets.json",
     "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
     "outcome_command": "ripr outcome --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json",
+    "repair_start_premise": {
+      "state": "no_known_block",
+      "files": [],
+      "commit_prerequisite_command": null,
+      "advisory": null,
+      "inspect_command": null,
+      "withheld_repair_command": null
+    },
     "repair_command": "ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before"
   }
+}
+```
+
+With an uncommitted tracked production file, the same `next` block withholds
+the start (#16409):
+
+```json
+{
+  "repair_start_premise": {
+    "state": "commit_required",
+    "files": ["src/lib.rs"],
+    "commit_prerequisite_command": "git -C /work/repo --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
+    "advisory": null,
+    "inspect_command": null,
+    "withheld_repair_command": "ripr agent repair --root /work/repo --seam-id 67fc764ba37d77bd --phase before"
+  },
+  "repair_command": null
 }
 ```
 
@@ -19512,6 +19662,32 @@ and the cut seams do not count as analyzed, so the change is never read as
 completely classified. The field is omitted when the evidence pass was healthy
 or no supplement ran, so those summaries are unchanged.
 
+When the current change names Rust files but reverse-dependency package-scope
+expansion is limited or unavailable under the selected root, the run's
+ranking is incomplete, even when some gaps rank. `pilot-summary.json` carries
+additive top-level `analysis_status: "incomplete"` and `analysis_scope` object. The
+object records `selected_root` and `executed_root` (the same root: explicit
+roots are never silently widened), `limited_scope`, and `limitations[]`. Each
+limitation carries the producer-owned `kind`, `producer_stage`, `detail`,
+`recovery_kind` and `recovery`, plus `recovery_root`: the absolute verified Cargo
+ancestor path, or `null` when none applies or its path is not lossless UTF-8.
+`recovery_command` is either the verified root-correct
+`ripr pilot --root <ancestor> --out <ancestor>/target/ripr/pilot`
+invocation or `null` when no ancestor root is verified. Terminal, Markdown,
+JSON stdout and the saved summary carry the same incomplete status and
+producer limitation rather than a vacuous no-gap result. Incomplete scope sets
+`actionable_seams_total_is_lower_bound` and the human totals to a lower bound,
+including when some gaps still rank. It withholds `next.after_snapshot_command`
+and `next.outcome_command` as `null` and omits a before-snapshot command.
+Agent Status rechecks the structured recovery path as an absolute, strict Cargo
+ancestor inside the selected root's current Git work tree, then rebuilds the
+command through the shared shell-quoting owner. Missing, foreign, relative or
+unchanged-root facts keep an explicit incomplete warning and no next command;
+saved `recovery_command` text is not command authority. Both fields are
+omitted when the scope producer is complete, when the mode does not use
+package expansion, or when the change names no Rust files, so healthy schema
+`0.4` documents stay byte-identical.
+
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
 entries `repo-exposure.json` lists in `limitations[]` (`category`
@@ -19605,9 +19781,10 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, or when `declined_rust_files` is present (#9308); `false` when
-  no limit applied and the total is exact. The
-  Markdown summary says "at least N" in the same case.
+  may hold more, when `declined_rust_files` is present (#9308), or when
+  `analysis_status` is `incomplete` because package attribution is limited
+  (#16556); `false` when no such limitation applies and the total is exact.
+  Markdown and nonzero terminal totals say "at least N" in the same cases.
 - `seam_limit` — complete summaries only. `null` when no limit applied;
   otherwise `{"analyzed": <kept>, "total": <available>, "source":
   "default"|"configured"}`, where `source` names whether the cap is the
@@ -19678,9 +19855,11 @@ Field contract:
 - `language_routes` — additive; `null` only when not collected. `state` is
   `not_detected` (no TypeScript, JavaScript, Python or Perl files outside the
   default-ignored directories), `supplementary` (Rust seams exist; the ranking
-  stands and the terminal and Markdown are unchanged), or `required` (pilot's
-  Rust scan produced no seams, so an empty `top_actionable_seams` is not a clean
-  result for these languages). Each `routes[]` entry carries `language`,
+  and Rust repair route stand, while terminal and Markdown disclose the unrouted
+  languages as scope evidence rather than claiming whole-repository coverage),
+  or `required` (pilot's Rust scan produced no seams, so an empty
+  `top_actionable_seams` is not a clean result for these languages). Each
+  `routes[]` entry carries `language`,
   `file_count`, `language_status` (`preview` when this binary includes the
   adapter, otherwise `unavailable`), `enabled` (listed in the effective
   `[languages] enabled`; JavaScript follows `typescript`), `route`
@@ -19698,7 +19877,16 @@ Field contract:
   ripr adapter reads (Go, Java, C, shell and others); the empty ranking is then
   a non-claim, and no follow-up command applies. `unanalyzed_languages` —
   additive, present only when such source exists — lists `{language,
-  file_count}` per language name. `rust_excluded_from_scope` — additive,
+  file_count}` per language name. Those unsupported-language counts also bound
+  human scope when Rust seams exist; no new analysis route is implied.
+  `supplementary` describes the nonempty Rust inventory, even when all its
+  seams are strongly gripped and `top_actionable_seams` is empty. In that case
+  the human next step uses the existing language route after any actual
+  Rust/Python repair or Rust limitation recovery. The terminal identifies
+  `pilot-summary.json` as the scope/count artifact and the seam packet as the
+  ranked handoff. Markdown names absent or disabled Rust as a scan that did
+  not run, rather than converting it into a measured zero.
+  `rust_excluded_from_scope` — additive,
   present only when Rust files exist but Rust is not in the effective
   `[languages] enabled` set (#5205) — carries `{language: "rust",
   file_count, enabled: false, guidance}`; pilot bypasses the Rust inventory
@@ -19712,7 +19900,103 @@ Field contract:
 - `next` — advisory follow-up commands. Complete summaries include the public
   `ripr outcome` before/after receipt command, and `repair_command`: the
   `ripr agent repair --seam-id <id> --phase before` command for the top seam
-  when its repair-packet eligibility flip holds, otherwise `null` (#3906).
+  when its repair-packet eligibility flip holds and its start premise does
+  not block it (below), otherwise `null` (#3906).
+- `next.repair_start_premise` — additive, present only when the top seam has
+  a repair start (no-route and partial summaries omit it, so they are
+  byte-identical). It is the before phase's dirty-premise preflight
+  (`seam_start_premise`), observed once per run and shared with the terminal
+  and Markdown summaries (RIPR-SPEC-0318, #16409); JSON stdout under
+  `--format json` is the same document as the saved `pilot-summary.json`.
+  Fields: `state`, `files` (the paths to commit for `commit_required`, the
+  paths no path commit records safely for `path_commit_unsafe`, otherwise
+  `[]`), `commit_prerequisite_command` (the shared `git -C <root>
+  --literal-pathspecs commit -m "<message>" -- <files>` spelling `ripr check`
+  prints for the same state, or `null`), `advisory` (the one-line "no repair
+  start offered" text the terminal and Markdown print for `start_withheld`,
+  `premise_unknown` and `path_commit_unsafe`, otherwise `null`),
+  `inspect_command` (`path_commit_unsafe` only: the read-only `git -C <root>
+  --literal-pathspecs diff --cached -- <files>` when every listed file has
+  staged work, `git -C <root> --literal-pathspecs status --short
+  --untracked-files=all -- <files>` when every listed file is untracked, or
+  `git -C <root> --literal-pathspecs status -v --untracked-files=all --
+  <files>` for a mix (`--untracked-files=all` names an untracked file even
+  under `status.showUntrackedFiles=no`), which prints the staged diff and names
+  the untracked files, or `git -C <root> status` while a merge, cherry-pick or
+  revert is in progress, #16440; otherwise `null`),
+  and `withheld_repair_command` (the start withheld from `repair_command`, or
+  `null` when `repair_command` carries it). States:
+  - `no_known_block` — neither the preflight nor the start's exact surface
+    check names a file, and no held inline target differs from HEAD;
+    `repair_command` carries the start. Since #16519 the exact surface check
+    (the selected external test file, test files outside the packet's
+    surface, symlinks, oversized and unreadable files) is asked before this
+    state is reported, and the files it names are committed by
+    `commit_required`. It is still not a clean claim: the start can refuse
+    for reasons outside the dirty premise, which it reports itself.
+  - `commit_required` — the start refuses until `files` are committed: every
+    file the preflight names (staged or unstaged tracked production files,
+    deleted files, dirty files carrying another inline `#[cfg(test)]`
+    module), then the files the start's exact surface check names (#16519:
+    the selected external test file and other test-surface, oversized or
+    unreadable files that differ from HEAD), then a held inline target that
+    differs from HEAD, each once. A held target alone is enough. Every listed file is one `git commit --
+    <files>` records as the user has it: its staged copy equals its worktree
+    copy or still equals HEAD (otherwise the state is `path_commit_unsafe`).
+    `repair_command` is `null`; run `commit_prerequisite_command`, then
+    `withheld_repair_command`.
+  - `path_commit_unsafe` — `git commit -- <files>` records each listed
+    path's worktree copy, and at least one file it would name (the held
+    inline target or a premise file) would not be recorded as the user has
+    it: a staged copy (its blob or its mode) that differs from the copy the
+    commit records and from HEAD (`git status` `MM` or `AM`, including an
+    index-only change whose worktree copy matches HEAD, and a staged
+    `git add --chmod` the worktree file lacks), where the commit would
+    replace the staged work or commit nothing; an untracked new file, where
+    the commit fails; a worktree edit an index flag hides from status
+    (`--skip-worktree`, where the commit records nothing, or
+    `--assume-unchanged`, withheld as unverifiable); a listed file that is
+    in none of HEAD, the index or the worktree, where the commit fails; or
+    copies that could not be read. The commit records
+    the worktree's executable bit when `core.filemode` is true and HEAD's
+    mode (`100644` for a new file) when it is false, so a staged mode change
+    the worktree does not carry is lost either way. An intent-to-add entry
+    (`git add -N`, status `.A`) stages nothing, and its commit records the
+    worktree copy, so it stays `commit_required`. No commit and no start are offered
+    (`commit_prerequisite_command` and `repair_command` are `null`), `files`
+    names those files, `advisory` gives each file's reason, and
+    `inspect_command` shows them read-only. Pilot writes nothing to the
+    index. An added file whose staged copy equals its worktree copy (`A`)
+    commits correctly and stays `commit_required`. A merge, cherry-pick or
+    revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`
+    with no rebase state, #16440) is the same state for every file: Git
+    refuses a path commit during a merge or cherry-pick, and during a
+    conflicted revert the path commit succeeds but ends the revert.
+    `advisory` names the operation once with its own `--continue` and
+    `--abort` commands, and `inspect_command` is `git -C <root> status`. A
+    rebase stop keeps `commit_required`, because Git records a path commit
+    there and keeps the rebase state. That holds unless a merge or pick
+    marker exists beside it, because Git's own guard checks those first. A
+    `MERGE_HEAD` (for example `git rebase -r` stopped on a merge) reads as a
+    merge. A `CHERRY_PICK_HEAD` reads as a rebase when it equals
+    `REBASE_HEAD` under `rebase-merge`, and otherwise as a cherry-pick (for
+    example a `git cherry-pick` run at an edit stop). A revert begun at a
+    rebase stop still blocks.
+  - `start_withheld` — the start refuses whatever is committed here (a root
+    that is not the exact Git top-level, #15488), or its prerequisite cannot
+    be printed as one command; `repair_command` is `null`.
+  - `premise_unknown` — the preflight could not be read, so whether the start
+    begins is not established; `repair_command` is `null` and the state is
+    never reported as `no_known_block`.
+  - `not_observed` — the summary was rendered without observing the
+    premise (library renders only; the `ripr pilot` command always
+    observes it); `repair_command` keeps the start, and this is not a clean
+    claim.
+  `ripr agent status` never offers `withheld_repair_command`: for a
+  withholding state its `next_command` is `null` and the
+  `pilot_repair_start_premise_withheld` warning repeats pilot's reason (for
+  `commit_required`, the `commit_prerequisite_command` and then a pilot
+  rerun). The schema version stays `0.4`.
   When `language_routes.state` is `unanalyzed_only`, when
   `rust_excluded_from_scope` is present, or when nothing ranked because every
   seam was withheld (`withheld_static_limitations_total` > 0) and no Python
@@ -19724,10 +20008,16 @@ Field contract:
 
 The Markdown sibling prints the same summary, puts the top recommendation first,
 and includes the inspected seam, why it matters, the focused test to write, and
-the top seam's targeted test brief. Its Next Commands block offers one route:
-the repair transaction's `--phase before` command when `repair_command` is
-set, otherwise the before/after snapshot commands. The terminal closes the same
-way, with the repair command as step 1 of three. When `language_routes.state`
+the top seam's targeted test brief. Its Next Commands block offers one route,
+read from the same observation as `next.repair_start_premise`. When the top
+seam has a repair start, the block lists the repair transaction's `--phase
+before` command (`no_known_block`, `not_observed`), or
+`commit_prerequisite_command` followed by that start (`commit_required`),
+or only the `advisory` line with no command (`path_commit_unsafe`,
+`start_withheld`, `premise_unknown`). It offers the before/after snapshot
+commands only when the top seam has no repair start and no other route
+applies. The terminal closes the same way, with the repair command (or the
+commit) as step 1 of three. When `language_routes.state`
 is `required`, the terminal and Markdown replace the plain no-recommendation
 line with one saying pilot found no Rust seams, list each language with its
 route (Markdown adds the reused guidance text), and close with the route
@@ -19893,6 +20183,14 @@ produced by `ripr agent packet --gap-ledger ... --gap-id ...`; it does not
 rerun analysis, edit source, generate tests, call a provider, run mutation
 testing, or parse the diagnostic message. Stale, missing, disabled, or
 unvalidated gap artifacts fail closed to refresh-only actions.
+
+A `ripr.collectContext` call that names no `gap_ledger` also accepts the
+canonical gap id a finding diagnostic publishes as `data.diagnostic_id` (and
+`data.canonical_gap_id`) when the ledger does not hold it: the id resolves
+through the current snapshot to the one finding carrying it, and the result is
+that finding's context packet, the same one `{"finding_id": ...}` returns. An
+id that two findings share, or that no finding carries, is a `-32602` error
+that names `finding_id` as the route to retry with (#16984).
 
 The `command_specs` objects in the diagnostic example are abbreviated to show
 the projection shape; real emitted objects carry the complete `CommandSpec`
@@ -21202,7 +21500,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.230",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.241",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22006,7 +22304,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.230",
+      "schema_version": "1.241",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

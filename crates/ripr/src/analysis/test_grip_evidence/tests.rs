@@ -1,6 +1,8 @@
 mod assertion_call_kind;
+mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod enclosing_arm;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
@@ -13024,8 +13026,8 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
-            RelationReason::SameTestFile,
-            "same_test_file",
+            RelationReason::OwnerNamedTest,
+            "owner_named_test",
             3,
             RelationConfidence::Medium,
         ),
@@ -13036,8 +13038,8 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
-            RelationReason::OwnerNamedTest,
-            "owner_named_test",
+            RelationReason::SameTestFile,
+            "same_test_file",
             5,
             RelationConfidence::Medium,
         ),
@@ -13048,9 +13050,27 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
+            RelationReason::ReExportChainFollowed,
+            "re_export_chain_followed",
+            6,
+            RelationConfidence::Medium,
+        ),
+        (
             RelationReason::FixtureOwnerAffinity,
             "fixture_owner_affinity",
             7,
+            RelationConfidence::Low,
+        ),
+        (
+            RelationReason::SeamCalleeCall,
+            "seam_callee_call",
+            8,
+            RelationConfidence::Medium,
+        ),
+        (
+            RelationReason::WeakTokenSubstring,
+            "weak_token_substring",
+            9,
             RelationConfidence::Low,
         ),
     ];

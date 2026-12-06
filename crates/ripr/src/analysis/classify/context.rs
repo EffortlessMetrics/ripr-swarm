@@ -71,7 +71,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
     /// ([`crate::analysis::diff::owner_may_be_swapped`]). The legacy
-    /// whole-body constant-tail edge then claims no direct return.
+    /// whole-body constant-tail edge then claims no direct return, and no
+    /// sink (including the #13037 bare-name tail sink) credits propagation.
     pub owner_may_be_swapped: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
@@ -106,6 +107,15 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
+    /// #13037: the probe's return sink comes from the bare-name tail rule
+    /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
+    /// the owner without the tail line being the owner's only change
+    /// ([`Self::owner_sole_change`]). That rule reads only the new-side
+    /// owner, so an old owner that held more (a deleted early return) may
+    /// have returned the pinned value too; no direct return completes. A new
+    /// owner (nothing removed inside it) has no old return to agree with.
+    pub bare_name_tail_unpaired: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -149,6 +159,8 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            byte_peek_change: None,
+            bare_name_tail_unpaired: false,
         }
     }
 
@@ -298,32 +310,4 @@ impl<'a> ProbeContext<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    #[test]
-    fn probe_context_carries_probe_owner_and_related_tests() {
-        let probe = Probe {
-            before_condition: None,
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new(PathBuf::from("src/lib.rs"), 1, 1),
-            owner: None,
-            family: ProbeFamily::StaticUnknown,
-            delta: DeltaKind::Unknown,
-            before: None,
-            after: Some("let value = total;".to_string()),
-            expression: "let value = total;".to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        };
-
-        let index = RustIndex::default();
-        let context = ProbeContext::new(&probe, None, Vec::new(), false, &index, false);
-
-        assert_eq!(context.probe.id.0, "probe:test");
-        assert!(context.owner_fn.is_none());
-        assert!(context.related_tests.is_empty());
-    }
-}
+mod tests;

@@ -139,13 +139,24 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
+    // #11481: the Rust adapter puts the named helper-path limitation in
+    // `missing` when it cannot establish a private helper's reach.
+    let infection_reach_limit = finding.class == ExposureClass::InfectionUnknown
+        && finding.ripr.reach.state == StageState::Weak
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::TransitiveReachUnresolved)
+        && finding
+            .static_limit_kind
+            .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
-        ) || untraced_reach_weak_finding(finding))
+        ) || infection_reach_limit
+            || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
         "Analyzer limit"
@@ -1028,13 +1039,26 @@ fn render_finding_block(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
+        let (description, next) = [
+            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
+            crate::domain::PYTHON_CASE_ID_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
+        .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+        .unwrap_or_else(|| {
+            (
+                static_limit_kind.describe_for_family(&finding.probe.family),
+                static_limit_kind.next_step(),
+            )
+        });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
-            static_limit_kind.describe_for_family(&finding.probe.family)
+            description
         ));
-        out.push_str(&format!("  Next: {}\n", static_limit_kind.next_step()));
+        out.push_str(&format!("  Next: {next}\n"));
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path
@@ -1965,431 +1989,13 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 }
 
 #[cfg(test)]
-mod classification_hint_tests {
-    fn classification_hint(class: &ExposureClass, ripr: &RiprEvidence) -> Option<String> {
-        super::classification_hint(class, ripr, None)
-    }
-    use crate::domain::{
-        ASSERTION_CONTEXT_UNESTABLISHED, CALLEE_ONLY_REACH_PREFIX, Confidence, ExposureClass,
-        RevealEvidence, RiprEvidence, StageEvidence, StageState,
-    };
-
-    fn ripr(reach: StageState, observe: StageState) -> RiprEvidence {
-        let stage = |state: StageState| StageEvidence::new(state, Confidence::Low, "fixture");
-        RiprEvidence {
-            reach: stage(reach),
-            infect: stage(StageState::Yes),
-            propagate: stage(StageState::Yes),
-            reveal: RevealEvidence {
-                observe: stage(observe),
-                discriminate: stage(StageState::No),
-            },
-        }
-    }
-
-    fn callee_only_reach() -> StageEvidence {
-        StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            format!("{CALLEE_ONLY_REACH_PREFIX}: observes_callee_outcome"),
-        )
-    }
-
-    #[test]
-    fn no_static_path_hint_names_the_missing_reach_not_an_output_trace() {
-        let hint = classification_hint(
-            &ExposureClass::NoStaticPath,
-            &ripr(StageState::No, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some("no related test was found that reaches this change")
-        );
-    }
-
-    #[test]
-    fn no_static_path_hint_without_missing_reach_does_not_claim_no_test() {
-        let hint = classification_hint(
-            &ExposureClass::NoStaticPath,
-            &ripr(StageState::Weak, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some("no static path from a related test to this change was found")
-        );
-    }
-
-    #[test]
-    fn reachable_unrevealed_hint_agrees_with_a_reaching_test() {
-        let hint = classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &ripr(StageState::Yes, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but no assertion observes the changed behavior"
-            )
-        );
-        let partial = classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &ripr(StageState::Yes, StageState::Weak),
-        );
-        assert!(
-            partial
-                .as_deref()
-                .is_some_and(|hint| !hint.contains("no related test")),
-            "a reaching test must never be described as absent: {partial:?}"
-        );
-    }
-
-    #[test]
-    fn infection_unknown_hint_claims_a_sink_only_when_propagation_is_yes() {
-        let mut evidence = ripr(StageState::Yes, StageState::Yes);
-        evidence.propagate = StageEvidence::new(StageState::Yes, Confidence::Medium, "x");
-        let reached = classification_hint(&ExposureClass::InfectionUnknown, &evidence);
-        assert_eq!(
-            reached.as_deref(),
-            Some(
-                "the change reaches something a test can check, but ripr could not tell which inputs would trigger it"
-            )
-        );
-        for state in [StageState::Unknown, StageState::Weak, StageState::No] {
-            evidence.propagate = StageEvidence::new(state.clone(), Confidence::Low, "x");
-            let hint = classification_hint(&ExposureClass::InfectionUnknown, &evidence);
-            assert!(
-                hint.as_deref()
-                    .is_some_and(|hint| !hint.contains("reaches a sink")),
-                "{state:?}: {hint:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn weakly_exposed_hint_names_the_incomplete_stage() {
-        // Rewalk W4: the boundary gap (infection weak, exact oracle present)
-        // used to read "partially complete — see full form for details".
-        let mut evidence = ripr(StageState::Yes, StageState::Yes);
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Weak, Confidence::Medium, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                // Assertion-level: the admitted relational case (#10916) has
-                // asserted inputs that evaluate differently, so an
-                // input-level claim would misstate the gap.
-                "a related test reaches this change, but no assertion tells the old and new behavior apart"
-            )
-        );
-
-        evidence.infect = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.reveal.observe = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but its assertions observe the result only loosely"
-            )
-        );
-
-        // Unknown is not established evidence, so the hint must not state
-        // the gap as fact.
-        evidence.reveal.observe = StageEvidence::new(StageState::Unknown, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but whether its assertions observe the result is not established"
-            )
-        );
-        evidence.reveal.observe = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Unknown, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but static evidence cannot tell whether any test input tells the old and new behavior apart"
-            )
-        );
-    }
-
-    // #7003: a callee-only finding has no test seen calling the owner, so
-    // no hint may claim "reaches this change" for it — not the
-    // missing-discriminator sentence, not the partial-path hint, not the
-    // unrevealed hint.
-    #[test]
-    fn callee_only_hint_never_claims_a_reaching_test() {
-        let mut evidence = ripr(StageState::Weak, StageState::Yes);
-        evidence.reach = callee_only_reach();
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Weak, Confidence::Medium, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        let mut unrevealed = ripr(StageState::Weak, StageState::No);
-        unrevealed.reach = callee_only_reach();
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        unrevealed.reveal.observe = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-    }
-
-    // #7055 A2: the unestablished-assertion arm is a reach claim ("a related
-    // test asserts here") and must fall back for callee-only evidence the
-    // same way the sibling `observe == No` arm does.
-    #[test]
-    fn callee_only_unestablished_assertion_falls_back_to_no_calling_test_hint() {
-        let mut unrevealed = ripr(StageState::Weak, StageState::No);
-        unrevealed.reach = callee_only_reach();
-        unrevealed.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-        assert!(
-            hint.as_deref()
-                .is_some_and(|hint| !hint.contains("a related test asserts here")),
-            "callee-only must not imply a reaching test: {hint:?}"
-        );
-
-        // Negative: owner-reaching unestablished assertion keeps the
-        // assertion guidance without inventing a macro identity.
-        let mut reaching = ripr(StageState::Yes, StageState::No);
-        reaching.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &reaching);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test asserts here, but ripr could not establish that the assertion runs and is the intended standard assertion macro"
-            )
-        );
-    }
-
-    // #8927: a refused `assert!` on an effect probe must not be described as
-    // the standard `assert_eq!`; the hint names the macro the refusal names.
-    #[test]
-    fn unestablished_assertion_hint_names_the_refused_macro() {
-        let mut reaching = ripr(StageState::Yes, StageState::No);
-        reaching.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = super::classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &reaching,
-            Some("assert"),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test asserts here, but ripr could not establish that the assertion runs and is the standard `assert!`"
-            )
-        );
-        let hint = super::classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &reaching,
-            Some("assert_eq"),
-        );
-        assert!(hint.is_some_and(|hint| hint.ends_with("the standard `assert_eq!`")));
-    }
-
-    // #15336: only a proximity-only weak reach names the shared file/name
-    // link; another weak reach summary keeps the bare "not established" hint.
-    #[test]
-    fn unrevealed_weak_reach_names_the_link_only_for_proximity_summaries() {
-        let mut evidence = ripr(StageState::Weak, StageState::No);
-        evidence.reach = StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            "A test may reach this change through a helper ripr cannot trace",
-        );
-        assert_eq!(
-            classification_hint(&ExposureClass::ReachableUnrevealed, &evidence).as_deref(),
-            Some(super::UNESTABLISHED_REACH_HINT)
-        );
-        evidence.reach.summary =
-            "No test is seen calling render; tests share only a name token".to_string();
-        assert_eq!(
-            classification_hint(&ExposureClass::ReachableUnrevealed, &evidence).as_deref(),
-            Some(super::UNREVEALED_WEAK_REACH_HINT)
-        );
-        assert_eq!(
-            classification_hint(&ExposureClass::WeaklyExposed, &evidence).as_deref(),
-            Some(super::UNESTABLISHED_REACH_HINT)
-        );
-        // The marker alone is not enough: a ruled-out (`No`) reach keeps the
-        // bare hint, and callee-only reach keeps its own.
-        evidence.reach.state = StageState::No;
-        assert_eq!(
-            classification_hint(&ExposureClass::ReachableUnrevealed, &evidence).as_deref(),
-            Some(super::UNESTABLISHED_REACH_HINT)
-        );
-        evidence.reach = callee_only_reach();
-        assert_eq!(
-            classification_hint(&ExposureClass::ReachableUnrevealed, &evidence).as_deref(),
-            Some(super::NO_CALLING_TEST_HINT)
-        );
-    }
-
-    // #7330: generic weak reach must not produce a "reaches this change" hint
-    // through partial_path_hint (trait-shadow and similar weak_token_substring
-    // witnesses).
-    #[test]
-    fn generic_weak_reach_never_claims_reaching_test_in_partial_path_hint() {
-        let mut evidence = ripr(StageState::Weak, StageState::No);
-        evidence.reach = StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            "No test is seen calling render; tests share only its file or a name token: render_is_empty",
-        );
-        for class in [
-            ExposureClass::WeaklyExposed,
-            ExposureClass::ReachableUnrevealed,
-        ] {
-            let hint = classification_hint(&class, &evidence);
-            let expected = if class == ExposureClass::ReachableUnrevealed {
-                super::UNREVEALED_WEAK_REACH_HINT
-            } else {
-                "test reach to this change is not established"
-            };
-            assert_eq!(hint.as_deref(), Some(expected), "{class:?}");
-            assert!(
-                hint.as_deref()
-                    .is_none_or(|hint| !hint.contains("reaches this change")),
-                "{class:?}: {hint:?}"
-            );
-        }
-    }
-
-    // #7330: weak discriminator evidence must not bypass weak reach.
-    #[test]
-    fn non_callee_weak_reach_with_weak_discriminator_does_not_claim_reach() {
-        let mut evidence = ripr(StageState::Weak, StageState::Yes);
-        evidence.reach = StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            "No test is seen calling discounted_total; tests share only its file or a name token: neighbour",
-        );
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some("test reach to this change is not established")
-        );
-    }
-}
+mod classification_hint_tests;
 
 #[cfg(test)]
-mod trim_field_period_tests {
-    use super::trim_field_period;
-
-    #[test]
-    fn strips_a_single_trailing_period() {
-        assert_eq!(
-            trim_field_period("add a co-located test so an assertion can notice if it is wrong."),
-            "add a co-located test so an assertion can notice if it is wrong"
-        );
-    }
-
-    #[test]
-    fn keeps_ellipsis_and_abbreviation_dots() {
-        // Gemini review on #8096: trim_end_matches('.') also ate ellipses.
-        assert_eq!(
-            trim_field_period("TypeScript preview advisory: ..."),
-            "TypeScript preview advisory: ..."
-        );
-        assert_eq!(trim_field_period("ends with two.."), "ends with two..");
-        assert_eq!(trim_field_period("no period"), "no period");
-    }
-}
+mod trim_field_period_tests;
 
 #[cfg(test)]
-mod next_step_prefix_tests {
-    use super::next_step_prefix;
-
-    #[test]
-    fn nested_producer_label_renders_with_dash() {
-        // #7755: "Next step: TypeScript preview advisory: ..." stacks two colons.
-        assert_eq!(
-            next_step_prefix("TypeScript preview advisory: changed behavior is observed"),
-            "  Next step — "
-        );
-        assert_eq!(
-            next_step_prefix("Static limit `unsupported_syntax`: malformed input"),
-            "  Next step — "
-        );
-    }
-
-    #[test]
-    fn plain_prose_and_late_colon_keep_the_colon_form() {
-        assert_eq!(
-            next_step_prefix("add a co-located test that reaches the changed behavior"),
-            "  Next step: "
-        );
-        // A colon deep in the sentence is prose, not a leading label.
-        let late = format!(
-            "verify the assertion observes the boundary: {}",
-            "word ".repeat(12)
-        );
-        assert_eq!(next_step_prefix(&late), "  Next step: ");
-    }
-}
+mod next_step_prefix_tests;
 
 #[cfg(test)]
-mod one_line_tests {
-    use super::{LINE_BUDGET, one_line};
-
-    #[test]
-    fn one_line_closes_a_long_open_code_span_instead_of_dropping_it() {
-        // #4411 review: cutting before a long span's backtick reduced
-        // "see `xxxx…` then" to "see…".
-        let text = format!("see `{}` then", "x".repeat(200));
-        let rendered = one_line(&text);
-        assert!(rendered.starts_with("see `xxxx"), "{rendered}");
-        assert!(rendered.ends_with("…`"), "{rendered}");
-        assert_eq!(rendered.matches('`').count() % 2, 0, "{rendered}");
-    }
-
-    #[test]
-    fn one_line_truncates_at_a_word_boundary() {
-        // Rewalk W4: the Python digest cut "places amount" to "places amo…".
-        let text = format!("{} places amount at the boundary", "word ".repeat(34));
-        let rendered = one_line(&text);
-        assert!(rendered.ends_with("places…"), "{rendered}");
-        assert!(rendered.chars().count() <= LINE_BUDGET + 1);
-    }
-
-    #[test]
-    fn one_line_never_leaves_a_code_span_open() {
-        // Rewalk (TypeScript): the safe-next-action reason ended
-        // "the observed call input `discountedTotal(…" with an open span.
-        let text = format!(
-            "{}missing discriminator `amount == DISCOUNT_THRESHOLD` is absent",
-            "word ".repeat(29)
-        );
-        let rendered = one_line(&text);
-        assert_eq!(rendered.matches('`').count() % 2, 0, "{rendered}");
-        assert!(rendered.ends_with("missing discriminator…"), "{rendered}");
-    }
-
-    #[test]
-    fn one_line_cuts_an_unbroken_token_hard() {
-        let rendered = one_line(&"x".repeat(LINE_BUDGET + 20));
-        assert_eq!(rendered.chars().count(), LINE_BUDGET + 1);
-        assert!(rendered.ends_with('…'));
-    }
-}
+mod one_line_tests;

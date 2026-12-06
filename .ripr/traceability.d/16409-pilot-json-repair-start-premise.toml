@@ -1,0 +1,25 @@
+# Registers the #16409 pilot summary JSON premise under RIPR-SPEC-0318 (Rule
+# 4): `pilot-summary.json` (and `--format json` stdout) reads the repair
+# start's dirty premise from the observation the terminal and Markdown print,
+# withholds `next.repair_command` when that premise blocks the start, and
+# names the state, files, commit and withheld start in
+# `next.repair_start_premise`; an unreadable premise is never called clean,
+# and a staged inline target is never named in a printed path commit.
+[[extend]]
+id = "RIPR-SPEC-0318"
+tests = [
+  "crates/ripr/tests/check_repair_agree.rs::pilot_json_withholds_a_repair_start_its_premise_refuses",
+  "crates/ripr/tests/check_repair_agree.rs::pilot_json_never_calls_an_unreadable_premise_clean",
+  "crates/ripr/tests/check_repair_agree.rs::pilot_never_prints_a_commit_over_a_staged_inline_target",
+  "crates/ripr/tests/check_repair_agree.rs::pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit",
+  "crates/ripr/tests/check_repair_agree.rs::agent_status_never_offers_a_start_pilot_withheld",
+  "crates/ripr/tests/check_repair_agree.rs::agent_status_rechecks_a_recorded_commit_before_echoing_it",
+  "crates/ripr/src/output/pilot/render/complete/start_step_tests.rs::repair_start_gate_reads_each_observation_without_calling_unknown_clean",
+]
+code = [
+  "crates/ripr/src/edit_cage/mod.rs",
+  "crates/ripr/src/output/pilot/render/complete.rs",
+  "crates/ripr/src/cli/commands/pilot.rs",
+  "crates/ripr/src/app/navigation.rs",
+  "crates/ripr/src/app/agent_status.rs",
+]

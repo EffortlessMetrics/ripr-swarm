@@ -47,7 +47,7 @@ use super::refresh_scheduler::{
 use super::state::{
     AnalysisAttemptState, AnalysisFailure, AnalysisFailureKind, AnalysisHealth, AnalysisSnapshot,
     CommittedDiagnostics, ConfigPullCoordinator, ConfigPullState, DocumentStalenessReason,
-    DocumentState, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
+    DocumentState, PullQuarantine, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
     WorkspaceFolderEventRejection, WorkspaceFolderSelection, WorkspaceFolderSet,
     WorkspaceRootAuthority, WorkspaceRootState, content_digest, format_duration,
 };
@@ -97,6 +97,11 @@ use std::time::{Duration, Instant};
 /// analysis run instead of canceling and re-queuing on every keystroke.
 /// Explicit refresh and config reload bypass the debounce (#1908).
 const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// How long an explicit refresh waits for an announced settings change to
+/// apply before it runs under the settings it has (#16548). Long enough for a
+/// busy client to answer `workspace/configuration`; short enough that the
+/// refresh gesture never looks dead (#8733).
+const EXPLICIT_REFRESH_SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
 /// Claims the one in-flight interactive debounce window (#8528).
 ///
@@ -292,6 +297,10 @@ pub(super) struct Backend {
     refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -305,8 +314,13 @@ pub(super) struct Backend {
     consumed_source_barrier: Mutex<Option<ConsumedSourceBarrier>>,
     #[cfg(test)]
     refresh_publication_barrier: Mutex<Option<RefreshPublicationBarrier>>,
+    #[cfg(test)]
+    pub(super) pull_capture_barriers: Mutex<Option<PullCaptureBarriers>>,
     pub(super) progress: Arc<AnalysisProgressTracker>,
 }
+
+#[cfg(test)]
+type PullCaptureBarriers = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 
 #[cfg(test)]
 type ConsumedSourceBarrierChannels = (
@@ -339,6 +353,7 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
+const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -347,8 +362,16 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
-    /// Whether the client currently holds the registration.
-    registered: bool,
+    /// Only acknowledged registrations have an ID to release on a root change.
+    ordinary_registered: bool,
+    /// The ordinary registration is attempted once per root, as before the
+    /// stack watch: a rejecting or silent client must not cost every analysis
+    /// attempt another bounded registration round trip.
+    ordinary_attempted: bool,
+    stack_registered: bool,
+    /// An inconclusive probe is retried on the next ordinary analysis attempt.
+    primary_reftable: Option<bool>,
+    checkout: Option<super::reftable_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -431,12 +454,18 @@ impl Backend {
             refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
+            #[cfg(test)]
+            last_requested_config: Mutex::new(None),
+            #[cfg(test)]
+            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
             consumed_source_barrier: Mutex::new(None),
             #[cfg(test)]
             refresh_publication_barrier: Mutex::new(None),
+            #[cfg(test)]
+            pull_capture_barriers: Mutex::new(None),
             progress: Arc::new(AnalysisProgressTracker::new(client.clone())),
             client,
         }
@@ -520,7 +549,7 @@ impl Backend {
             return;
         }
         let authority = self.workspace_root_authority();
-        let Some(root) = authority.effective_root.clone() else {
+        let Some(mut root) = authority.effective_root.clone() else {
             return;
         };
         if !authority.allows_analysis() {
@@ -534,9 +563,6 @@ impl Backend {
                 return;
             }
         }
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
         // Debounce interactive triggers (did_open/did_save/did_close) so
         // rapid saves collapse into one analysis run. Explicit refresh,
         // config reload, and watched-input bypass the debounce (#1908).
@@ -579,13 +605,45 @@ impl Backend {
                 if !post_authority.allows_analysis() {
                     return;
                 }
+                // #17025: the root sampled before the sleep can be stale. An
+                // A -> unavailable -> B change inside the window lands on a
+                // selected, analysable B, so the check above passes; the
+                // request must then name B, the root its late-sampled
+                // authority epoch belongs to, not A. A request pairing A with
+                // B's epoch never analyses (the execution guard drops it), but
+                // it is the newer submission and can displace B's own refresh.
+                let Some(post_root) = post_authority.effective_root else {
+                    return;
+                };
+                root = post_root;
             }
         }
+        // Read the session configuration only now, after every await above
+        // (the pending-marker publication, the root-authority transition and
+        // the interactive debounce). A `workspace/configuration` answer that
+        // commits during the debounce schedules its own `config_reload`
+        // refresh; a config sampled before the sleep would then reach the
+        // scheduler as a newer request carrying the superseded settings and
+        // replace that refresh, publishing e.g. the `actionable` profile while
+        // status reports the pulled `full` one (#16982). No await separates
+        // this read from `refresh_scheduler.request`, so the submitted request
+        // carries the configuration current at submission.
+        let Some(config) = self.analysis_config() else {
+            return;
+        };
         let workspace_revision = self.workspace_revision();
         #[cfg(test)]
         self.last_requested_workspace_revision
             .store(workspace_revision, Ordering::Release);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_config.lock() {
+            *last = Some(config.clone());
+        }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_root.lock() {
+            *last = Some((root.clone(), authority_epoch));
+        }
         let decision = self.refresh_scheduler.request(
             root,
             config,
@@ -691,6 +749,9 @@ impl Backend {
         if !self.refresh_request_is_current(request) {
             return RefreshAttemptOutcome::NotStarted;
         }
+        // An ordinary analysis attempt can recover an inconclusive startup probe.
+        // Synchronize before analysis so a subsequent checkout is observable.
+        self.sync_diagnostics_input_watch().await;
         let enabled_languages = request.config.repo_config().languages().enabled().to_vec();
         let started = Instant::now();
         self.log_refresh_started(request).await;
@@ -1004,8 +1065,7 @@ impl Backend {
                         .await;
                     return cancellation_outcome(request);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
                     .await;
             }
             // Documents that enter quarantine under this transaction's
@@ -1062,9 +1122,7 @@ impl Backend {
                     .as_ref()
                     .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
                     .unwrap_or_default();
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
             }
         }
         if !self.refresh_request_is_current(request) {
@@ -1151,9 +1209,12 @@ impl Backend {
                     .unwrap_or((None, None));
                 if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
                     let version = self.negotiated_version(raw_version);
-                    self.client
-                        .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
-                        .await;
+                    self.publish_diagnostics(
+                        uri,
+                        withdrawn_quarantine_diagnostics(reason),
+                        version,
+                    )
+                    .await;
                     continue;
                 }
                 let diagnostics = self.committed_served_diagnostics_for_uri(&uri);
@@ -1162,9 +1223,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri, diagnostics, version)
-                    .await;
+                self.publish_diagnostics(uri, diagnostics, version).await;
             }
         }
         // #13441: the empty-scope marker is served, not stored, so the plan
@@ -1223,9 +1282,7 @@ impl Backend {
                         } else {
                             self.negotiated_version(raw_version)
                         };
-                        self.client
-                            .publish_diagnostics(uri.clone(), items, version)
-                            .await;
+                        self.publish_diagnostics(uri.clone(), items, version).await;
                     }
                     continue;
                 }
@@ -1235,8 +1292,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri.clone(), items.clone(), version)
+                self.publish_diagnostics(uri.clone(), items.clone(), version)
                     .await;
                 self.set_last_diagnostics_for_uri(&uri, items);
             }
@@ -1614,9 +1670,7 @@ impl Backend {
             // transaction. Bind no version (fail-closed unknown) rather
             // than sampling a live version the restored content was never
             // analyzed against.
-            self.client
-                .publish_diagnostics(uri, diagnostics, None)
-                .await;
+            self.publish_diagnostics(uri, diagnostics, None).await;
         }
     }
 
@@ -1743,9 +1797,7 @@ impl Backend {
                 }
                 pending.insert(uri.clone(), signature.clone());
             }
-            self.client
-                .publish_diagnostics(uri, items.clone(), version)
-                .await;
+            self.publish_diagnostics(uri, items.clone(), version).await;
         }
     }
 
@@ -1886,6 +1938,27 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
+        self.last_requested_config
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
+        self.last_requested_root
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
+        self.workspace_root_epoch.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
         self.last_requested_workspace_revision
             .load(Ordering::Acquire)
@@ -1926,58 +1999,95 @@ impl Backend {
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         let root = self.effective_root();
-        if !watch.armed || watch.synced_root == root {
+        if !watch.armed {
             return;
         }
-        if watch.registered {
-            watch.registered = false;
-            let unregistration = Unregistration {
-                id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
-                method: "workspace/didChangeWatchedFiles".to_string(),
-            };
-            if let Err(error) = self
-                .bounded_client_request(self.client.unregister_capability(vec![unregistration]))
-                .await
+        if watch.synced_root != root {
+            let removals = [
+                (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
+                (watch.stack_registered, REFTABLE_WATCH_ID),
+            ]
+            .into_iter()
+            .filter(|(registered, _)| *registered)
+            .map(|(_, id)| Unregistration {
+                id: id.to_owned(),
+                method: "workspace/didChangeWatchedFiles".to_owned(),
+            })
+            .collect::<Vec<_>>();
+            if !removals.is_empty()
+                && let Err(error) = self
+                    .bounded_client_request(self.client.unregister_capability(removals))
+                    .await
             {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!(
-                            "ripr could not release previous-root diagnostics watchers: {error}"
-                        ),
-                    )
-                    .await;
-            }
-        }
-        watch.synced_root = root.clone();
-        let Some(root) = root else {
-            return;
-        };
-        let relative_pattern_support = self
-            .watched_files_relative_pattern_support
-            .load(Ordering::SeqCst);
-        let mut watchers = match diagnostics_input_watchers(&root, relative_pattern_support) {
-            Ok(watchers) => watchers,
-            Err(reason) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!(
-                            "ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"
-                        ),
+                        format!("ripr could not release the previous diagnostics watcher registration: {error}"),
                     )
                     .await;
                 return;
             }
-        };
+            watch.ordinary_registered = false;
+            watch.ordinary_attempted = false;
+            watch.stack_registered = false;
+            watch.primary_reftable = None;
+            watch.checkout = None;
+            watch.synced_root = root.clone();
+        }
+        let Some(root) = root else { return };
+        let relative = self
+            .watched_files_relative_pattern_support
+            .load(Ordering::SeqCst);
+        if !watch.ordinary_attempted {
+            watch.ordinary_attempted = true;
+            let watchers = match Self::root_input_watchers(&root, relative) {
+                Ok(watchers) => watchers,
+                Err(reason) => {
+                    self.client
+                        .log_message(
+                            MessageType::INFO,
+                            format!("ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"),
+                        )
+                        .await;
+                    return;
+                }
+            };
+            watch.ordinary_registered = self
+                .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
+                .await;
+        }
+        if watch.stack_registered || watch.primary_reftable == Some(false) {
+            return;
+        }
+        let config = self.analysis_config().unwrap_or_default();
+        if watch.primary_reftable.is_none() {
+            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        }
+        if watch.primary_reftable == Some(true)
+            && let Ok(watchers) =
+                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
+        {
+            let checkout = super::reftable_watch::checkout(root, config).await;
+            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
+                watch.stack_registered = true;
+                watch.checkout = checkout;
+            }
+        }
+    }
+
+    fn root_input_watchers(
+        root: &Path,
+        relative_pattern_support: bool,
+    ) -> Result<Vec<LSPAny>, String> {
+        let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
         let root_uri = relative_pattern_support
-            .then(|| file_uri_for_path(&root).ok())
+            .then(|| file_uri_for_path(root).ok())
             .flatten();
         if root_uri.is_some() || !relative_pattern_support {
-            let absolute = crate::output::path::path_display_lossy(&root);
+            let absolute = crate::output::path::path_display_lossy(root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
@@ -1988,8 +2098,12 @@ impl Backend {
                 absolute.trim_end_matches('/'),
             ));
         }
+        Ok(watchers)
+    }
+
+    async fn register_input_watch(&self, id: &str, watchers: Vec<LSPAny>) -> bool {
         let registration = Registration {
-            id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
+            id: id.to_owned(),
             method: "workspace/didChangeWatchedFiles".to_string(),
             register_options: Some(serde_json::json!({ "watchers": watchers })),
         };
@@ -1997,16 +2111,40 @@ impl Backend {
             .bounded_client_request(self.client.register_capability(vec![registration]))
             .await
         {
-            Ok(()) => watch.registered = true,
+            Ok(()) => true,
             Err(error) => {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!("ripr root input watching unavailable: {error}"),
+                        format!("ripr root input watching unavailable: {id}: {error}"),
                     )
                     .await;
+                false
             }
         }
+    }
+
+    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+        let Some(root) = self.effective_root() else {
+            return false;
+        };
+        if !events.iter().any(|event| {
+            path_from_file_uri(&event.uri).is_some_and(|path| {
+                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
+            })
+        }) {
+            return false;
+        }
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
+            return false;
+        }
+        let next =
+            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+        // An unreadable identity cannot establish that the checkout stayed put.
+        let changed = next.is_none() || next != watch.checkout;
+        watch.checkout = next;
+        changed
     }
 
     fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
@@ -2068,6 +2206,29 @@ impl Backend {
             .lock()
             .map(|features| features.clone())
             .unwrap_or_else(|_| ClientFeatureProfile::unsupported())
+    }
+
+    /// Strip unsupported related locations only from the outgoing notification.
+    /// Retained evidence and budget selection use the producer's diagnostics.
+    async fn publish_diagnostics(
+        &self,
+        uri: Uri,
+        mut diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+    ) {
+        let related_supported = self
+            .client_features
+            .lock()
+            .map(|features| features.publish_related_information)
+            .unwrap_or(false);
+        if !related_supported {
+            for diagnostic in &mut diagnostics {
+                diagnostic.related_information = None;
+            }
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
     }
 
     /// Whether the client negotiated `publishDiagnostics` version support
@@ -2200,20 +2361,47 @@ impl Backend {
             .and_then(|last| last.clone())
     }
 
+    #[cfg(test)]
+    async fn pause_after_pull_capture(&self) {
+        let barriers = self
+            .pull_capture_barriers
+            .lock()
+            .ok()
+            .and_then(|b| b.clone());
+        if let Some((captured, resume)) = barriers {
+            captured.wait().await;
+            resume.wait().await;
+        }
+    }
+
     fn latest_pull_snapshot(
         &self,
     ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>)> {
+        self.with_pull_snapshot(|_| Some(()))
+            .map(|(snapshot, ids, ())| (snapshot, ids))
+    }
+
+    /// Capture document authority in commit lock order while the chosen snapshot
+    /// is still current. Render and send only after the capture releases its locks.
+    fn with_pull_snapshot<R>(
+        &self,
+        capture: impl FnOnce(&AnalysisSnapshot) -> Option<R>,
+    ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>, R)> {
         let latest_analysis = self.latest_analysis.lock().ok()?;
         let snapshot = latest_analysis.as_ref()?.clone();
-        let stored_result_ids = self.diagnostic_result_ids.lock().ok()?;
-        let result_ids = stored_result_ids
+        let result_ids = self
+            .diagnostic_result_ids
+            .lock()
+            .ok()?
             .as_ref()
             .filter(|result_ids| result_ids.matches_snapshot(&snapshot))
-            .cloned()
-            .unwrap_or_else(|| {
-                Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
-            });
-        Some((snapshot, result_ids))
+            .cloned();
+        let captured = capture(&snapshot)?;
+        drop(latest_analysis);
+        let result_ids = result_ids.unwrap_or_else(|| {
+            Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
+        });
+        Some((snapshot, result_ids, captured))
     }
 
     #[cfg(test)]
@@ -3373,8 +3561,7 @@ impl Backend {
             let uris = self.clear_all_diagnostic_uris();
             if !self.pull_diagnostics_enabled() {
                 for uri in uris {
-                    self.client
-                        .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                         .await;
                 }
             }
@@ -3873,6 +4060,21 @@ impl Backend {
         self.config_pull.set_state(state);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_config_pull_state_for_test(&self, state: ConfigPullState) {
+        self.set_config_pull_state(state);
+    }
+
+    /// Put the session where `schedule_configuration_pull` leaves it while
+    /// the client has not answered: the in-flight slot claimed and the state
+    /// `Pending`.
+    #[cfg(test)]
+    pub(super) fn begin_config_pull_for_test(&self) -> bool {
+        let claimed = self.config_pull.begin_or_queue();
+        self.set_config_pull_state(ConfigPullState::Pending);
+        claimed
+    }
+
     /// Schedule one coalesced `workspace/configuration` pull (#2031). At most
     /// one request is in flight; a schedule request arriving while one is
     /// in flight collapses into a single queued re-pull for the latest epoch.
@@ -3981,7 +4183,10 @@ impl Backend {
             return;
         };
         let next = current.with_pulled_options(pulled.as_ref());
-        self.set_config_pull_state(ConfigPullState::Applied);
+        // #16548: the pull is disclosed as applied only once the settings
+        // are committed and the analysis they obsolete is invalidated. An
+        // explicit refresh waiting on this pull then starts from the new
+        // settings and cannot be dropped by this invalidation.
         if next.effective_settings_eq(&current) {
             // Retain the pulled layer (it decides precedence and source
             // disclosure on later reloads) without rescheduling analysis:
@@ -3989,6 +4194,7 @@ impl Backend {
             if next != current {
                 self.set_analysis_config(next);
             }
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
@@ -3997,13 +4203,15 @@ impl Backend {
             // Mirror the session-change path: the pulled layer is retained
             // and re-applied once the repository configuration recovers; it
             // cannot authorize a refresh on its own.
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
-        self.invalidate_analysis_input_and_end_queued_progress(
-            RefreshReason::ConfigReload.as_str(),
-        )
-        .await;
+        self.invalidate_analysis_input(RefreshReason::ConfigReload.as_str());
+        self.set_config_pull_state(ConfigPullState::Applied);
+        self.progress
+            .end_queued(AnalysisProgressEnd::Superseded)
+            .await;
         self.publish_analysis_status().await;
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
             .await;
@@ -4508,6 +4716,24 @@ impl Backend {
         }
     }
 
+    async fn disclose_pull_withdrawal(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        uri: &Uri,
+        marker: &PullQuarantine,
+    ) {
+        if !snapshot.served_diagnostics_for_uri(uri).is_empty()
+            && self.quarantine.claim_pull_disclosure(marker)
+        {
+            self.client
+                .log_message(
+                    MessageType::WARNING,
+                    quarantine_withdrawal_log_message(&marker.path, marker.reason),
+                )
+                .await;
+        }
+    }
+
     /// The diagnostics the committed snapshot serves for one URI under the
     /// stored delivery selection (#1973).
     fn committed_served_diagnostics_for_uri(&self, uri: &Uri) -> Vec<Diagnostic> {
@@ -4563,13 +4789,12 @@ impl Backend {
                 state.version
             }
         });
-        self.client
-            .publish_diagnostics(
-                uri.clone(),
-                items,
-                self.negotiated_version(version.flatten()),
-            )
-            .await;
+        self.publish_diagnostics(
+            uri.clone(),
+            items,
+            self.negotiated_version(version.flatten()),
+        )
+        .await;
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4742,8 +4967,7 @@ impl Backend {
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), items.clone(), version)
+            self.publish_diagnostics(uri.clone(), items.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, items);
@@ -4780,9 +5004,7 @@ impl Backend {
                 if let Ok(mut pending) = self.pending_push_marker_uris.lock() {
                     pending.insert(uri.clone(), signature);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
                 drop(transition);
                 return;
             }
@@ -4791,8 +5013,7 @@ impl Backend {
         let diagnostics = self.committed_served_diagnostics_for_uri(uri);
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), diagnostics.clone(), version)
+            self.publish_diagnostics(uri.clone(), diagnostics.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, diagnostics);
@@ -4884,13 +5105,10 @@ impl Backend {
             let items = pending_quarantine
                 .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
                 .unwrap_or_default();
-            self.client
-                .publish_diagnostics(uri.clone(), items, version)
-                .await;
+            self.publish_diagnostics(uri.clone(), items, version).await;
             return;
         }
-        self.client
-            .publish_diagnostics(uri.clone(), diagnostics, version)
+        self.publish_diagnostics(uri.clone(), diagnostics, version)
             .await;
     }
 
@@ -5516,10 +5734,18 @@ fn diagnostics_input_watchers(
     root: &Path,
     relative_pattern_support: bool,
 ) -> Result<Vec<LSPAny>, String> {
-    // Python presence shares the existing root-transition registration, not
-    // the unanchored source-directory patterns. Its events still classify as
-    // PythonSourcePresence and reload config through the canonical detector.
-    let patterns = DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]);
+    anchored_input_watchers(
+        root,
+        relative_pattern_support,
+        DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]),
+    )
+}
+
+fn anchored_input_watchers<'a>(
+    root: &Path,
+    relative_pattern_support: bool,
+    patterns: impl Iterator<Item = &'a str>,
+) -> Result<Vec<LSPAny>, String> {
     if relative_pattern_support {
         let base = file_uri_for_path(root)?;
         return Ok(patterns
@@ -5548,696 +5774,11 @@ fn diagnostics_input_watchers(
 
 #[cfg(test)]
 mod flat_python_watch_tests;
+#[cfg(test)]
+mod reftable_watch_tests;
 
 #[cfg(test)]
-mod workspace_input_tests {
-    use super::*;
-    use crate::config::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn python_project_markers_reload_configuration_and_stay_root_scoped() -> Result<(), String> {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-
-        for marker in PYTHON_PROJECT_MARKERS {
-            let root_marker = root.join(marker);
-            assert_eq!(
-                workspace_input_kind(&root, &root_marker),
-                Some(WorkspaceInputKind::PythonProjectMarker),
-                "root marker {marker}"
-            );
-            assert!(workspace_input_path_is_relevant(&root, &root_marker));
-            assert_eq!(
-                workspace_input_kind(&root, &root.join("nested").join(marker)),
-                None,
-                "nested marker {marker} is not consumed by root detection"
-            );
-            assert_eq!(
-                workspace_input_kind(&root, &outside.join(marker)),
-                None,
-                "outside marker {marker}"
-            );
-        }
-
-        assert!(WorkspaceInputKind::PythonProjectMarker.reloads_repository_config());
-        assert!(!WorkspaceInputKind::PythonProjectMarker.invalidates_workspace_graph());
-        Ok(())
-    }
-
-    #[test]
-    fn parent_segments_in_the_workspace_root_still_classify_root_python_sources()
-    -> Result<(), String> {
-        let repo =
-            std::env::temp_dir().join(format!("ripr-root-parent-segments-{}", std::process::id()));
-        let nested = repo.join("crates").join("pkg");
-        std::fs::create_dir_all(&nested).map_err(|err| err.to_string())?;
-        let root = nested.join("..").join("..");
-        let source = repo.join("src").join("app.py");
-        let dotted_source = repo.join("src").join("nested").join("..").join("app.py");
-        let outside = repo.join("scripts").join("app.py");
-        let generated = repo.join("src").join("client_pb2.py");
-        let escaped = repo.join("src").join("..").join("..").join("outside.py");
-        let source_kind = workspace_input_kind(&root, &source);
-        let dotted_kind = workspace_input_kind(&root, &dotted_source);
-        let outside_kind = workspace_input_kind(&root, &outside);
-        let generated_kind = workspace_input_kind(&root, &generated);
-        let escaped_kind = workspace_input_kind(&root, &escaped);
-        let _ = std::fs::remove_dir_all(&repo);
-        if source_kind != Some(WorkspaceInputKind::PythonSourcePresence) {
-            return Err(format!(
-                "src/app.py under a root with parent segments was {source_kind:?}"
-            ));
-        }
-        if dotted_kind != Some(WorkspaceInputKind::PythonSourcePresence) {
-            return Err(format!(
-                "src/nested/../app.py was not collapsed before classification: {dotted_kind:?}"
-            ));
-        }
-        if outside_kind.is_some() || generated_kind.is_some() || escaped_kind.is_some() {
-            return Err(format!(
-                "non-inputs were classified: outside={outside_kind:?} generated={generated_kind:?} escaped={escaped_kind:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn typescript_detection_inputs_classify_like_the_detector() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-
-        for marker in ["tsconfig.json", "jsconfig.json"] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(marker)),
-                Some(WorkspaceInputKind::TypescriptProjectMarker),
-                "root marker {marker}"
-            );
-            // One level down is a package root the detector reads (#15988);
-            // two levels down outside a workspace container is not.
-            assert_eq!(
-                workspace_input_kind(&root, &root.join("pkg").join(marker)),
-                Some(WorkspaceInputKind::TypescriptProjectMarker)
-            );
-            assert_eq!(
-                workspace_input_kind(&root, &root.join("pkg/deep").join(marker)),
-                None
-            );
-            assert_eq!(workspace_input_kind(&root, &outside.join(marker)), None);
-        }
-        for source in [
-            "src/app.ts",
-            "src/deep/view.tsx",
-            "tests/a.mts",
-            "tests/a.cts",
-        ] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(source)),
-                Some(WorkspaceInputKind::TypescriptSourcePresence),
-                "{source}"
-            );
-        }
-        for non_input in [
-            "src/api.generated.ts",
-            "src/types.d.ts",
-            "src/node_modules/p/i.ts",
-            "src/vendor/lib.ts",
-            "lib/app.ts",
-        ] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(non_input)),
-                None,
-                "{non_input}"
-            );
-        }
-        assert!(WorkspaceInputKind::TypescriptProjectMarker.reloads_repository_config());
-        assert!(WorkspaceInputKind::TypescriptSourcePresence.reloads_repository_config());
-        assert!(!WorkspaceInputKind::TypescriptSourcePresence.invalidates_workspace_graph());
-    }
-
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn package_led_javascript_inputs_classify_like_the_detector() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("package.json")),
-            Some(WorkspaceInputKind::JavascriptPackagePresence)
-        );
-        for non_input in ["pkg/package.json", "src/package.json"] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(non_input)),
-                None,
-                "{non_input}"
-            );
-        }
-        assert_eq!(
-            workspace_input_kind(&root, &outside.join("package.json")),
-            None
-        );
-        for source in [
-            "index.js",
-            "test.mjs",
-            "app.ts",
-            "src/app.js",
-            "src/deep/view.jsx",
-            "test/a.cjs",
-            "test/a.ts",
-            "tests/a.js",
-        ] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(source)),
-                Some(WorkspaceInputKind::JavascriptPackagePresence),
-                "{source}"
-            );
-        }
-        // src/tests TypeScript keeps its existing presence class.
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("src/app.ts")),
-            Some(WorkspaceInputKind::TypescriptSourcePresence)
-        );
-        for non_input in [
-            "eslint.config.js",
-            ".eslintrc.cjs",
-            "app.min.js",
-            "src/webpack.config.mjs",
-            "src/node_modules/p/i.js",
-            "src/.cache/i.js",
-            "lib/app.js",
-            "scripts/app.js",
-            "README.md",
-        ] {
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(non_input)),
-                None,
-                "{non_input}"
-            );
-        }
-        assert!(WorkspaceInputKind::JavascriptPackagePresence.reloads_repository_config());
-        assert!(!WorkspaceInputKind::JavascriptPackagePresence.invalidates_workspace_graph());
-
-        // #11419: source-directory markers resolve through the host
-        // filesystem, so on a case-insensitive host (Windows, macOS) the
-        // differently-cased spellings classify like the canonical ones —
-        // exactly what the detector sees through `root.join(dir)`.
-        if crate::output::path::host_paths_case_insensitive() {
-            for source in ["Src/app.js", "Test/a.js", "TESTS/a.js", "Src/deep/view.jsx"] {
-                assert_eq!(
-                    workspace_input_kind(&root, &root.join(source)),
-                    Some(WorkspaceInputKind::JavascriptPackagePresence),
-                    "{source}"
-                );
-            }
-        }
-    }
-
-    /// #15988: the nested globs are pinned literally, anchored at the root
-    /// in both client forms, and each matches the path class it is for.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn nested_package_watchers_are_root_anchored_literal_globs() -> Result<(), String> {
-        let expected = [
-            "*/src/**/*.{ts,tsx,mts,cts}",
-            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
-            "*/tests/**/*.{ts,tsx,mts,cts}",
-            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
-            "{packages,apps,libs,libraries}/*/package.json",
-            "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-            "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-        ];
-        assert_eq!(nested_package_globs(), expected);
-
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let base = file_uri_for_path(&root).map_err(|err| format!("root URI failed: {err}"))?;
-        let anchored = nested_package_watchers(Some(&base), "unused");
-        let expected_anchored = expected
-            .iter()
-            .map(|pattern| {
-                serde_json::json!({
-                    "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
-                })
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(anchored, expected_anchored);
-
-        let absolute = nested_package_watchers(None, "/work/repo");
-        let expected_absolute = expected
-            .iter()
-            .map(|pattern| serde_json::json!({"globPattern": format!("/work/repo/{pattern}")}))
-            .collect::<Vec<_>>();
-        assert_eq!(absolute, expected_absolute);
-
-        // The unanchored once-per-session set carries none of them.
-        let unanchored = workspace_input_watchers();
-        for pattern in expected {
-            assert!(
-                !unanchored.iter().any(|watcher| watcher
-                    .get("globPattern")
-                    .and_then(|glob| glob.as_str())
-                    == Some(pattern)),
-                "{pattern}"
-            );
-        }
-        Ok(())
-    }
-
-    /// #15988: events no input kind names that still ask for the reload, and
-    /// their nearest look-alikes that do not.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let asks = |relative: &str, typ| {
-            event_may_change_detection_unclassified(&root, &root.join(relative), typ)
-        };
-
-        // A Cargo manifest beside a package-led manifest, at the root or in a
-        // workspace container's package.
-        for manifest in [
-            "Cargo.toml",
-            "packages/app/Cargo.toml",
-            "libs/core/Cargo.toml",
-        ] {
-            assert!(asks(manifest, FileChangeType::CREATED), "{manifest}");
-            assert!(asks(manifest, FileChangeType::DELETED), "{manifest}");
-            assert!(!asks(manifest, FileChangeType::CHANGED), "{manifest}");
-        }
-        for manifest in ["website/Cargo.toml", "packages/app/src/Cargo.toml"] {
-            assert!(!asks(manifest, FileChangeType::CREATED), "{manifest}");
-        }
-
-        // A deleted folder that could hold detection inputs.
-        for folder in [
-            "library",
-            "packages",
-            "packages/app",
-            "packages/app/src",
-            "packages/app/src/deep",
-            "library/src",
-            "library/tests/deep",
-            "src",
-            "src/deep",
-        ] {
-            assert!(asks(folder, FileChangeType::DELETED), "{folder}");
-            assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
-            assert!(!asks(folder, FileChangeType::CHANGED), "{folder}");
-        }
-        for elsewhere in [
-            "packages/app/docs",
-            "library/docs/deep",
-            "website/lib/deep",
-            "node_modules/pkg",
-            ".cache/pkg",
-            "tools/a/b",
-        ] {
-            assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
-        }
-        // A classified input keeps its own kind and is not counted twice.
-        assert!(!asks("packages/app/tsconfig.json", FileChangeType::DELETED));
-        // Outside the root.
-        assert!(!event_may_change_detection_unclassified(
-            &root,
-            &root.with_file_name("other").join("packages/app"),
-            FileChangeType::DELETED
-        ));
-    }
-
-    /// #15988: the inputs `detect_nested_typescript_package` reads below the
-    /// root. A directory one level down is a TypeScript package root; a
-    /// workspace container's child is that and a package-led JavaScript root.
-    #[cfg(feature = "lang-typescript")]
-    #[test]
-    fn nested_package_inputs_classify_like_the_detector() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let kind = |relative: &str| workspace_input_kind(&root, &root.join(relative));
-
-        for marker in [
-            "library/tsconfig.json",
-            "packages/tsconfig.json",
-            "packages/app/tsconfig.json",
-            "apps/web/jsconfig.json",
-            "src/tsconfig.json",
-        ] {
-            assert_eq!(
-                kind(marker),
-                Some(WorkspaceInputKind::TypescriptProjectMarker),
-                "{marker}"
-            );
-        }
-        for source in [
-            "library/src/index.ts",
-            "library/tests/deep/a.mts",
-            "packages/app/src/index.ts",
-            "libs/core/tests/a.tsx",
-            "libraries/ui/src/deep/view.cts",
-        ] {
-            assert_eq!(
-                kind(source),
-                Some(WorkspaceInputKind::TypescriptSourcePresence),
-                "{source}"
-            );
-        }
-        for input in [
-            "packages/app/package.json",
-            "apps/web/package.json",
-            "packages/app/index.js",
-            "packages/app/src/index.js",
-            "packages/app/src/deep/view.jsx",
-            "libs/core/test/a.mjs",
-            "libraries/ui/tests/a.cjs",
-        ] {
-            assert_eq!(
-                kind(input),
-                Some(WorkspaceInputKind::JavascriptPackagePresence),
-                "{input}"
-            );
-        }
-        for non_input in [
-            // Only a workspace container's packages are package-led roots.
-            "tools/gen/package.json",
-            "website/package.json",
-            "website/index.js",
-            "website/src/app.js",
-            "packages/package.json",
-            // One package level only.
-            "packages/app/nested/package.json",
-            "packages/app/nested/src/index.ts",
-            "packages/scope/app/tsconfig.json",
-            "library/deep/src/index.ts",
-            // Hidden and excluded directories are never package roots.
-            ".github/src/index.ts",
-            "node_modules/pkg/tsconfig.json",
-            "packages/node_modules/package.json",
-            "packages/.cache/package.json",
-            "packages/app/src/node_modules/p/i.js",
-            // The names the root rules refuse stay refused in a package.
-            "packages/app/eslint.config.js",
-            "packages/app/src/types.d.ts",
-            "packages/app/lib/app.js",
-            "library/src/api.generated.ts",
-        ] {
-            assert_eq!(kind(non_input), None, "{non_input}");
-        }
-    }
-
-    #[test]
-    fn cargo_workspace_inputs_remain_recursive_and_graph_scoped() -> Result<(), String> {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-
-        for name in ["Cargo.toml", "Cargo.lock"] {
-            let member_input = root.join("member").join(name);
-            assert_eq!(
-                workspace_input_kind(&root, &member_input),
-                Some(WorkspaceInputKind::CargoGraph)
-            );
-            assert!(workspace_input_path_is_relevant(&root, &member_input));
-            assert_eq!(workspace_input_kind(&root, &outside.join(name)), None);
-        }
-
-        assert!(!WorkspaceInputKind::CargoGraph.reloads_repository_config());
-        assert!(WorkspaceInputKind::CargoGraph.invalidates_workspace_graph());
-        // `package.json` is a package-led JavaScript input only with the
-        // TypeScript adapter compiled in.
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("package.json")),
-            cfg!(feature = "lang-typescript")
-                .then_some(WorkspaceInputKind::JavascriptPackagePresence)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn python_source_under_src_or_tests_is_a_configuration_input() -> Result<(), String> {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-
-        for dir in PYTHON_SOURCE_DIR_MARKERS {
-            let source_file = root.join(dir).join("app.py");
-            assert_eq!(
-                workspace_input_kind(&root, &source_file),
-                Some(WorkspaceInputKind::PythonSourcePresence),
-                "{dir}/app.py drives no-config Python detection"
-            );
-            assert!(workspace_input_path_is_relevant(&root, &source_file));
-
-            let nested = root.join(dir).join("pkg").join("mod.py");
-            assert_eq!(
-                workspace_input_kind(&root, &nested),
-                Some(WorkspaceInputKind::PythonSourcePresence),
-                "nested {dir} sources are covered by recursive detection"
-            );
-
-            for generated in [
-                "client_pb2.py",
-                "client_pb2_grpc.py",
-                "client.generated.py",
-                "client_generated.py",
-                "generated_client.py",
-            ] {
-                assert_eq!(
-                    workspace_input_kind(&root, &root.join(dir).join(generated)),
-                    None,
-                    "generated {dir}/{generated} never changes detection state"
-                );
-            }
-
-            for excluded in PYTHON_EXCLUDED_DIRS
-                .iter()
-                .copied()
-                .chain([PYTHON_VENDOR_DIR])
-            {
-                let path = root.join(dir).join(excluded).join("ignored.py");
-                assert_eq!(
-                    workspace_input_kind(&root, &path),
-                    None,
-                    "{dir}/{excluded}/ignored.py is excluded from detection traversal"
-                );
-            }
-
-            assert_eq!(
-                workspace_input_kind(&root, &root.join(dir).join("lib.rs")),
-                None,
-                "non-Python files under {dir} are not detection inputs"
-            );
-            assert_eq!(
-                workspace_input_kind(&root, &outside.join(dir).join("app.py")),
-                None,
-                "outside-root {dir}/ sources fail closed"
-            );
-        }
-
-        // Flat source is a configuration input; arbitrary child trees are not.
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("app.py")),
-            Some(WorkspaceInputKind::PythonSourcePresence)
-        );
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("generated_app.py")),
-            None
-        );
-        assert_eq!(
-            workspace_input_kind(&root, &root.join("scripts").join("app.py")),
-            None
-        );
-
-        assert!(WorkspaceInputKind::PythonSourcePresence.reloads_repository_config());
-        assert!(!WorkspaceInputKind::PythonSourcePresence.invalidates_workspace_graph());
-
-        if crate::output::path::host_paths_case_insensitive() {
-            // Source-directory markers resolve through the case-insensitive
-            // host filesystem (Windows, macOS), so differently-cased components classify the same.
-            let upper = root.join("SRC").join("app.py");
-            assert_eq!(
-                workspace_input_kind(&root, &upper),
-                Some(WorkspaceInputKind::PythonSourcePresence)
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn root_relative_components_follow_explicit_host_case_rule() {
-        let root = Path::new("/Work/Repo");
-        let path = Path::new("/work/repo/src/lib.rs");
-        assert_eq!(
-            root_relative_components_on(root, path, true),
-            Some(vec!["src".to_string(), "lib.rs".to_string()])
-        );
-        assert_eq!(root_relative_components_on(root, path, false), None);
-        assert_eq!(
-            root_relative_components_on(root, Path::new("/Work/Repo/src/Lib.rs"), false),
-            Some(vec!["src".to_string(), "Lib.rs".to_string()])
-        );
-    }
-
-    #[test]
-    fn dynamic_watchers_cover_the_canonical_detection_input_set() {
-        let actual = workspace_input_watchers()
-            .into_iter()
-            .filter_map(|watcher| {
-                watcher
-                    .get("globPattern")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-            })
-            .collect::<BTreeSet<_>>();
-        let expected = std::iter::once(CONFIG_FILE_NAME)
-            .chain(["Cargo.toml", "Cargo.lock"])
-            .chain(PYTHON_PROJECT_MARKERS.iter().copied())
-            .chain(TYPESCRIPT_PROJECT_MARKERS.iter().copied())
-            .map(|name| format!("**/{name}"))
-            .chain(
-                PYTHON_SOURCE_DIR_MARKERS
-                    .iter()
-                    .map(|dir| format!("{dir}/**/*.py")),
-            )
-            .chain(
-                TYPESCRIPT_SOURCE_DIR_MARKERS
-                    .iter()
-                    .map(|dir| format!("{dir}/**/*.{{ts,tsx,mts,cts}}")),
-            )
-            .chain(JAVASCRIPT_LED_MANIFESTS.iter().map(|name| name.to_string()))
-            .chain(
-                (!JAVASCRIPT_LED_MANIFESTS.is_empty())
-                    .then(|| "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}".to_string()),
-            )
-            .chain(
-                JAVASCRIPT_LED_SOURCE_DIRS
-                    .iter()
-                    .map(|dir| format!("{dir}/**/*.{{ts,tsx,mts,cts,js,jsx,mjs,cjs}}")),
-            )
-            .collect::<BTreeSet<_>>();
-
-        // Diagnostics and flat Python presence follow root transitions, so they
-        // register separately from this once-per-session set.
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn dynamic_watchers_anchor_diagnostics_inputs_at_the_root() -> Result<(), String> {
-        let expected = [
-            "target/ripr/reports/gap-decision-ledger.json",
-            ".git/HEAD",
-            "*.py",
-        ];
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let globs = |relative_pattern_support| {
-            diagnostics_input_watchers(&root, relative_pattern_support).map(|watchers| {
-                watchers
-                    .into_iter()
-                    .filter_map(|watcher| watcher.get("globPattern").cloned())
-                    .collect::<Vec<_>>()
-            })
-        };
-
-        // With RelativePattern support: anchored at the root URI.
-        let base = file_uri_for_path(&root).map_err(|err| format!("root URI failed: {err}"))?;
-        let expected_anchored = expected
-            .iter()
-            .map(|relative| serde_json::json!({"baseUri": base.as_str(), "pattern": relative}))
-            .collect::<Vec<_>>();
-        assert_eq!(globs(true)?, expected_anchored);
-
-        // Without it: absolute string globs, because VS Code matches a
-        // string glob against the absolute path and a bare relative string
-        // never fires.
-        let absolute = crate::output::path::path_display_lossy(&root);
-        let expected_absolute = expected
-            .iter()
-            .map(|relative| serde_json::json!(format!("{absolute}/{relative}")))
-            .collect::<Vec<_>>();
-        let plain = globs(false)?;
-        assert_eq!(plain, expected_absolute);
-        for glob in plain.iter().filter_map(|glob| glob.as_str()) {
-            assert!(!glob.contains("**"), "{glob} must not be workspace-wide");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn dynamic_watchers_skip_absolute_diagnostics_globs_for_metacharacter_roots()
-    -> Result<(), String> {
-        for name in ["a*b", "a?b", "a[b]", "a{b,c}"] {
-            let root = std::env::temp_dir().join(name);
-            if diagnostics_input_watchers(&root, false).is_ok() {
-                return Err(format!(
-                    "{} has no reliable string glob and must not register",
-                    root.display()
-                ));
-            }
-            // A RelativePattern base is a URI, not a glob, so it still works.
-            if diagnostics_input_watchers(&root, true)?.len() != DIAGNOSTICS_INPUT_PATHS.len() + 1 {
-                return Err(format!(
-                    "{} must still anchor a RelativePattern",
-                    root.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn root_gap_ledger_and_git_head_are_diagnostics_inputs_only() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let ledger = root
-            .join("target")
-            .join("ripr")
-            .join("reports")
-            .join("gap-decision-ledger.json");
-        let head = root.join(".git").join("HEAD");
-        for path in [&ledger, &head] {
-            assert_eq!(
-                workspace_input_kind(&root, path),
-                Some(WorkspaceInputKind::DiagnosticsInput),
-                "{} must refresh diagnostics",
-                path.display()
-            );
-            assert!(workspace_input_path_is_relevant(&root, path));
-        }
-        assert!(!WorkspaceInputKind::DiagnosticsInput.reloads_repository_config());
-        assert!(!WorkspaceInputKind::DiagnosticsInput.invalidates_workspace_graph());
-    }
-
-    #[test]
-    fn nested_or_sibling_ledger_and_head_paths_are_not_diagnostics_inputs() {
-        let root = std::env::temp_dir().join("ripr-workspace-input-root");
-        let outside = std::env::temp_dir().join("ripr-workspace-input-outside");
-        let reports = root.join("target").join("ripr").join("reports");
-        for path in [
-            root.join("sub")
-                .join("target")
-                .join("ripr")
-                .join("reports")
-                .join("gap-decision-ledger.json"),
-            root.join("sub").join(".git").join("HEAD"),
-            reports.join("repo-exposure.json"),
-            reports.join("swarm-attempt-ledger.json"),
-            reports.join("actionable-gaps.json"),
-            root.join(".git").join("ORIG_HEAD"),
-            root.join(".git").join("refs").join("heads").join("main"),
-            root.join("HEAD"),
-            root.join("gap-decision-ledger.json"),
-            outside
-                .join("target")
-                .join("ripr")
-                .join("reports")
-                .join("gap-decision-ledger.json"),
-            outside.join(".git").join("HEAD"),
-        ] {
-            assert_eq!(
-                workspace_input_kind(&root, &path),
-                None,
-                "{} must not refresh diagnostics",
-                path.display()
-            );
-        }
-    }
-}
+mod workspace_input_tests;
 
 struct RefreshCancellationGuard<'a> {
     backend: &'a Backend,
@@ -6734,128 +6275,7 @@ fn analysis_failure_shown_message(message: &str) -> String {
 mod interactive_debounce_fold_tests;
 
 #[cfg(test)]
-mod bounded_failure_message_tests {
-    use super::{analysis_failure_shown_message, bounded_failure_message};
-
-    /// A workspace that is not a Git work tree: the shown warning must keep
-    /// the remedy (where to run, `--root`, the no-history pilot command)
-    /// within the 240-character bound, shortening only the cause. The long
-    /// root has spaces so the path redaction cannot absorb it.
-    #[test]
-    fn non_git_workspace_warning_keeps_the_remedy_inside_the_bound() -> Result<(), String> {
-        let root = crate::lsp::tests::unique_lsp_test_root("non-git-remedy")?;
-        let deep = root
-            .path()
-            .join("a long folder name with spaces ".repeat(6))
-            .join("another long folder name");
-        // The refusal only formats the path, so the long root is never created:
-        // on Windows it would pass MAX_PATH and fail with "path not found".
-        // The production builder of the non-Git refusal; a non-Git temp root
-        // is not constructible here because unit-test temp roots sit inside
-        // the checkout's own work tree.
-        let error = crate::core_error::CoreError::repository_root_unusable(
-            crate::analysis::not_a_work_tree_message(&deep),
-        );
-        let shown = analysis_failure_shown_message(
-            &error.with_context("workspace analysis failed").to_string(),
-        );
-        assert!(shown.contains("is not inside a Git work tree"), "{shown}");
-        for remedy in [
-            "pass `--root <path>` to one",
-            "`ripr pilot --root .` works without Git history",
-        ] {
-            assert!(shown.contains(remedy), "remedy {remedy:?} cut: {shown}");
-        }
-        assert!(
-            shown.chars().count()
-                <= super::super::component_outcome::CLIENT_VISIBLE_MESSAGE_CHAR_BOUND,
-            "{shown}"
-        );
-        assert!(
-            shown.ends_with('…'),
-            "the long root cause must be the part shortened: {shown}"
-        );
-        Ok(())
-    }
-
-    /// The shortest root and a multibyte root go through the same
-    /// composition: the remedy survives and the bound counts scalars.
-    #[test]
-    fn non_git_workspace_warning_keeps_the_remedy_for_short_and_multibyte_roots() {
-        let long_multibyte = format!("/{}", "é ".repeat(200));
-        for root in ["/", long_multibyte.as_str()] {
-            let error = crate::core_error::CoreError::repository_root_unusable(
-                crate::analysis::not_a_work_tree_message(std::path::Path::new(root)),
-            );
-            let shown = analysis_failure_shown_message(
-                &error.with_context("workspace analysis failed").to_string(),
-            );
-            for remedy in [
-                "pass `--root <path>` to one",
-                "`ripr pilot --root .` works without Git history",
-            ] {
-                assert!(shown.contains(remedy), "remedy {remedy:?} cut: {shown}");
-            }
-            assert!(
-                shown.chars().count()
-                    <= super::super::component_outcome::CLIENT_VISIBLE_MESSAGE_CHAR_BOUND,
-                "{shown}"
-            );
-        }
-    }
-
-    /// Negative control: a short failure is shown whole and unchanged.
-    #[test]
-    fn short_analysis_failure_warning_is_unchanged() {
-        assert_eq!(
-            analysis_failure_shown_message("workspace analysis failed: Cargo.toml not found"),
-            "ripr analysis failed: workspace analysis failed: Cargo.toml not found"
-        );
-    }
-
-    /// #8584: `ripr/analysisStatus` copies `AnalysisFailure.message`, which
-    /// is bounded here. The wrapper must keep the truncation marker inside
-    /// the 240-character summary bound and still redact path tokens.
-    #[test]
-    fn analysis_status_failure_message_marks_truncation_inside_the_bound() {
-        let message = format!("cargo config error: {}", "x".repeat(400));
-        let bounded = bounded_failure_message(&message);
-        assert!(
-            bounded.ends_with('…'),
-            "truncated analysisStatus text must carry a marker: {bounded}"
-        );
-        assert_eq!(
-            bounded.chars().count(),
-            super::super::component_outcome::CLIENT_VISIBLE_MESSAGE_CHAR_BOUND,
-            "the marker must stay inside the published bound: {bounded}"
-        );
-        assert_eq!(
-            bounded,
-            super::super::component_outcome::bounded_message(&message)
-        );
-    }
-
-    #[test]
-    fn analysis_status_failure_message_redacts_paths_before_the_cut() {
-        let message = format!(
-            "failed reading {} {}",
-            "/tmp/ripr-secret-config.toml",
-            "x".repeat(400)
-        );
-        let bounded = bounded_failure_message(&message);
-        assert!(bounded.contains("<path>"), "{bounded}");
-        assert!(
-            !bounded.contains("/tmp/ripr-secret-config.toml"),
-            "redaction must cover the remaining summary: {bounded}"
-        );
-        assert!(bounded.ends_with('…'), "{bounded}");
-        assert_eq!(
-            bounded.chars().count(),
-            super::super::component_outcome::CLIENT_VISIBLE_MESSAGE_CHAR_BOUND,
-            "{bounded}"
-        );
-    }
-}
+mod bounded_failure_message_tests;
 
 /// #4860: whether a refresh analysis error is the attempt's cancellation.
 /// The attempt's token, not the error text, says whether the work stopped
@@ -7653,7 +7073,8 @@ impl LanguageServer for Backend {
         )
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
-        let changes = self.watched_file_change_kinds(&params.changes);
+        let mut changes = self.watched_file_change_kinds(&params.changes);
+        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }
@@ -7866,8 +7287,7 @@ impl LanguageServer for Backend {
         }
         if !self.pull_diagnostics_enabled() {
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                     .await;
             }
         }
@@ -8038,13 +7458,12 @@ impl LanguageServer for Backend {
                 .iter()
                 .any(is_empty_scope_marker);
         if (pending_marker_was_tracked || marker_was_served) && !self.pull_diagnostics_enabled() {
-            self.client
-                .publish_diagnostics(
-                    params.text_document.uri.clone(),
-                    Vec::new(),
-                    Self::clear_version(),
-                )
-                .await;
+            self.publish_diagnostics(
+                params.text_document.uri.clone(),
+                Vec::new(),
+                Self::clear_version(),
+            )
+            .await;
         }
         self.close_document(params);
         drop(close_guard);
@@ -8342,11 +7761,18 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
     if echoed.len() < id.len() {
         echoed.push_str("...");
     }
-    let source = if key == "gap_id" {
-        "the gap ledger (`gap_ledger`, default target/ripr/reports/gap-decision-ledger.json)"
-    } else {
-        "the current analysis snapshot"
-    };
+    if key == "gap_id" {
+        // #16984: a refresh cannot add an id to a ledger the server never
+        // writes, so the recovery names the id route that does resolve.
+        return LspError::invalid_params(format!(
+            "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
+target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
+{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
+available yet"
+        ));
+    }
+    let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
 available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
@@ -8361,7 +7787,14 @@ impl Backend {
         &self,
         params: DocumentDiagnosticParams,
     ) -> LspResult<DocumentDiagnosticReportResult> {
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let uri = params.text_document.uri;
+        let Some((snapshot, result_ids, quarantine)) = self.with_pull_snapshot(|_| {
+            let documents = self.quarantine.documents.lock().ok()?;
+            let quarantine = documents
+                .state_or_untracked(&uri)
+                .and_then(|state| PullQuarantine::capture(&state));
+            Some(quarantine)
+        }) else {
             // Pre-analysis state (#7774): an empty report here would be
             // indistinguishable from "analysis ran and found nothing",
             // which is a completeness claim the server cannot support
@@ -8391,17 +7824,18 @@ impl Backend {
             )
             .into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let uri = params.text_document.uri;
         // A quarantined (dirty-buffer) document is served one Information
         // marker under a distinct result id (#1970/#7771): saved-state
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine = self.document_quarantine(&uri);
+        let quarantine = project_pull_quarantine(&snapshot, quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
-        if let Some((_, reason)) = quarantine {
-            result_id = quarantined_document_result_id(&result_id, reason);
+        if let Some(marker) = &quarantine {
+            result_id = quarantined_document_result_id(&result_id, marker.reason);
         }
         if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
             return Ok(DocumentDiagnosticReport::Unchanged(
@@ -8414,17 +7848,16 @@ impl Backend {
             )
             .into());
         }
-        if let Some((_, reason)) = quarantine {
-            if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                self.disclose_withdrawal_once(&uri).await;
-            }
+        if let Some(marker) = quarantine {
+            self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                .await;
             return Ok(
                 DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
                     related_documents: None,
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(reason),
+                            items: withdrawn_quarantine_diagnostics(marker.reason),
                         },
                 })
                 .into(),
@@ -8480,7 +7913,33 @@ impl Backend {
         // set before the URI set clone and per-document scan, and before the
         // snapshot fast path so a missing snapshot cannot skip the bound.
         check_previous_result_ids(&params.previous_result_ids)?;
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let Some((snapshot, result_ids, documents)) = self.with_pull_snapshot(|snapshot| {
+            let uris: BTreeSet<_> = snapshot
+                .diagnostics_by_uri
+                .keys()
+                .chain(params.previous_result_ids.iter().map(|entry| &entry.uri))
+                .collect();
+            let store = self.quarantine.documents.lock().ok()?;
+            let mut lookup = store.batch_state_lookup();
+            let documents = uris
+                .into_iter()
+                .map(|uri| {
+                    let (quarantine, version) = lookup(uri)
+                        .map(|state| {
+                            // Workspace reports bind the observed version independently of push negotiation.
+                            let version = if state.buffer_authority_unknown {
+                                None
+                            } else {
+                                state.version
+                            };
+                            (PullQuarantine::capture(&state), version)
+                        })
+                        .unwrap_or_default();
+                    (uri.clone(), quarantine, version)
+                })
+                .collect::<Vec<_>>();
+            Some(documents)
+        }) else {
             // Pre-analysis state (#7774): serve the typed pending marker
             // for every document the client already tracks, under the same
             // stable state identity the document pull path uses, promising
@@ -8500,18 +7959,9 @@ impl Backend {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_workspace_report_withdrawn(&params, recovery).into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let mut uris = snapshot
-            .diagnostics_by_uri
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        uris.extend(
-            params
-                .previous_result_ids
-                .iter()
-                .map(|entry| entry.uri.clone()),
-        );
         // #5276 (PR #5452 review): a workspace whose served set is empty
         // because the profile withheld every finding has no documents to
         // report and may have no previous result ids, so the withholding
@@ -8522,41 +7972,21 @@ impl Backend {
                 .log_message(MessageType::WARNING, disclosure)
                 .await;
         }
-        let mut items = Vec::with_capacity(uris.len());
+        let mut items = Vec::with_capacity(documents.len());
         // Serve the stored delivery selection (#1973). Disclose a partial
         // delivery state once per workspace report rather than once per
         // document; the per-document membership still comes from the stored
         // selection so push and pull agree.
         let mut disclosed = false;
-        for uri in uris {
-            // One projection couples the quarantine decision to the
-            // bound version (#1747): a concurrent edit between them could
-            // otherwise serve analyzed content under a newer version.
-            // Unknown buffer authority binds no version. Pull versions
-            // are unconditional: `versionSupport` governs push
-            // publications only, while the workspace report carries its
-            // version directly (LSP 3.17).
-            let (quarantine_reason, raw_version) = self
-                .with_document_state(&uri, |state| {
-                    let quarantine = quarantine_from_state(state);
-                    let version = if state.buffer_authority_unknown {
-                        None
-                    } else {
-                        state.version
-                    };
-                    (quarantine, version)
-                })
-                .unwrap_or((None, None));
-            let quarantine_reason = self
-                .disclosed_quarantine(quarantine_reason)
-                .map(|(_, reason)| reason);
+        for (uri, quarantine, raw_version) in documents {
+            let quarantine = project_pull_quarantine(&snapshot, quarantine);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
             let version = raw_version.map(i64::from);
             let mut result_id = result_ids.document_id(&snapshot, &uri);
-            if let Some(reason) = quarantine_reason {
-                result_id = quarantined_document_result_id(&result_id, reason);
+            if let Some(marker) = &quarantine {
+                result_id = quarantined_document_result_id(&result_id, marker.reason);
             }
             let previous = params
                 .previous_result_ids
@@ -8583,11 +8013,10 @@ impl Backend {
                 }
                 disclosed = true;
             }
-            let diagnostics = if let Some(reason) = quarantine_reason {
-                if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                    self.disclose_withdrawal_once(&uri).await;
-                }
-                withdrawn_quarantine_diagnostics(reason)
+            let diagnostics = if let Some(marker) = quarantine {
+                self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                    .await;
+                withdrawn_quarantine_diagnostics(marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -8625,6 +8054,16 @@ impl Backend {
                 self.reload_repository_config().await;
                 return Ok(None);
             }
+            // #16548: a settings change the client announced just before
+            // this command may still be awaiting its `workspace/configuration`
+            // answer. Starting now would run the full inventory under the
+            // previous settings, and the pull would then invalidate it and
+            // replace it with a deferred-seam run, so the seam evidence this
+            // command asks for would never be published. Wait for the pull,
+            // bounded; an unanswered pull does not hold the command.
+            self.config_pull
+                .wait_until_settled(EXPLICIT_REFRESH_SETTINGS_WAIT)
+                .await;
             // Explicit refresh: run the full seam inventory (RIPR-SPEC-0105).
             // This is the demand path that transitions a seams_deferred snapshot
             // to full/limited with complete seam evidence.
@@ -8777,12 +8216,29 @@ impl Backend {
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
             let config = self.analysis_config()?;
-            return collect_gap_record_context_packet(
+            if let Some(packet) = collect_gap_record_context_packet(
                 &snapshot.root,
                 config.repo_config(),
                 args,
                 gap_id,
-            );
+            ) {
+                return Some(packet);
+            }
+            // #16984: a finding diagnostic publishes its canonical gap id as
+            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
+            // a client copying that id had no route but `finding_id`. Without
+            // an explicitly named ledger, resolve the id through the current
+            // snapshot's unique finding that carries it; an explicit
+            // `gap_ledger` keeps the ledger as the only source.
+            let explicit_ledger = args
+                .get("gap_ledger")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            if explicit_ledger {
+                return None;
+            }
+            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
+            return self.finding_context_packet(snapshot, finding);
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -8818,6 +8274,17 @@ impl Backend {
         let snapshot = snapshot?;
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
+        self.finding_context_packet(&snapshot, finding)
+    }
+
+    /// The context packet for one snapshot finding, shared by the
+    /// `finding_id` route and the canonical-gap-id route of
+    /// `ripr.collectContext`.
+    fn finding_context_packet(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        finding: &crate::domain::Finding,
+    ) -> Option<LSPAny> {
         let max_related_tests = self
             .analysis_config()
             .map(|config| config.repo_config().reports().max_related_tests())
@@ -9936,6 +9403,18 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
     )
 }
 
+/// The response and its result ID must describe the root that produced the
+/// captured snapshot, even if a folder change has since withdrawn that root.
+/// Resolve path containment only after releasing the snapshot and document locks.
+fn project_pull_quarantine(
+    snapshot: &AnalysisSnapshot,
+    quarantine: Option<PullQuarantine>,
+) -> Option<PullQuarantine> {
+    let mut marker = quarantine?;
+    marker.reason = disclosed_staleness_reason(Some(&snapshot.root), &marker.path, marker.reason);
+    Some(marker)
+}
+
 /// The quarantine reading for one pre-read document state (#1747): the
 /// lock-free core behind [`Backend::document_quarantine`]. Publish sites
 /// read the state once via `with_document_state` and derive both the
@@ -9978,83 +9457,7 @@ fn quarantine_restored_log_message(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod diagnostic_budget_projection_tests {
-    use super::*;
-
-    #[test]
-    fn workspace_status_budget_json_preserves_all_reason_variants() {
-        use crate::lsp::diagnostic_budget::{
-            DiagnosticBudgetResult, DiagnosticOverflowReason, OmittedDiagnosticItem,
-            OmittedDiagnosticReason, SelectedDiagnosticItem,
-        };
-
-        let result = DiagnosticBudgetResult {
-            schema_version: crate::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SCHEMA_VERSION,
-            snapshot_profile_budget_identity: "profile:workspace".to_string(),
-            complete_evidence_identity: "evidence:complete".to_string(),
-            continuation_or_inspect_route: "ripr/inspect".to_string(),
-            selection_basis_version:
-                crate::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SELECTION_VERSION,
-            total_canonical_items: 5,
-            eligible_items: 1,
-            selected: vec![SelectedDiagnosticItem {
-                canonical_id: "finding:selected".to_string(),
-                document: "file:///workspace/src/lib.rs".to_string(),
-                payload_bytes: 17,
-                inline_detail_omitted: true,
-            }],
-            omitted: vec![
-                OmittedDiagnosticItem {
-                    canonical_id: "finding:profile".to_string(),
-                    reason: OmittedDiagnosticReason::ProfileFiltered,
-                },
-                OmittedDiagnosticItem {
-                    canonical_id: "finding:document".to_string(),
-                    reason: OmittedDiagnosticReason::DocumentItemLimit,
-                },
-                OmittedDiagnosticItem {
-                    canonical_id: "finding:workspace".to_string(),
-                    reason: OmittedDiagnosticReason::WorkspaceItemLimit,
-                },
-                OmittedDiagnosticItem {
-                    canonical_id: "finding:bytes".to_string(),
-                    reason: OmittedDiagnosticReason::SerializedByteLimit,
-                },
-            ],
-            selected_bytes: 17,
-            complete_bytes: 100,
-            overflowed: true,
-            overflow_reasons: std::collections::BTreeSet::from([
-                DiagnosticOverflowReason::DocumentItemLimit,
-                DiagnosticOverflowReason::WorkspaceItemLimit,
-                DiagnosticOverflowReason::SerializedByteLimit,
-                DiagnosticOverflowReason::InlineDetailLimit,
-            ]),
-        };
-
-        let json = diagnostic_budget_result_json(&result);
-        assert_eq!(json["schema_version"], "lsp-diagnostic-budget-v1");
-        assert_eq!(json["selected"][0]["canonical_id"], "finding:selected");
-        assert_eq!(json["selected"][0]["payload_bytes"], 17);
-        assert_eq!(json["selected"][0]["inline_detail_omitted"], true);
-        assert_eq!(json["omitted"][0]["reason"], "profile_filtered");
-        assert_eq!(json["omitted"][1]["reason"], "document_item_limit");
-        assert_eq!(json["omitted"][2]["reason"], "workspace_item_limit");
-        assert_eq!(json["omitted"][3]["reason"], "serialized_byte_limit");
-        assert_eq!(
-            json["overflow_reasons"],
-            serde_json::json!([
-                "document_item_limit",
-                "workspace_item_limit",
-                "serialized_byte_limit",
-                "inline_detail_limit"
-            ])
-        );
-        assert_eq!(json["selected_bytes"], 17);
-        assert_eq!(json["complete_bytes"], 100);
-        assert_eq!(json["overflowed"], true);
-    }
-}
+mod diagnostic_budget_projection_tests;
 
 fn workspace_status_report_paths() -> serde_json::Value {
     serde_json::json!({
@@ -10324,138 +9727,7 @@ pub(super) fn language_adapter_not_enabled_recovery(
 }
 
 #[cfg(test)]
-mod language_adapter_recovery_tests {
-    use super::language_adapter_not_enabled_recovery;
-    use crate::domain::LanguageId;
-
-    #[test]
-    fn compiled_in_preview_recovery_names_languages_enabled() -> Result<(), String> {
-        // rust-only (`--features lang-rust`) has no preview adapter compiled
-        // in; that lane is covered by the uncompiled-adapter sibling.
-        let Some(language) = LanguageId::ALL
-            .into_iter()
-            .find(|language| *language != LanguageId::Rust && language.is_available())
-        else {
-            return Ok(());
-        };
-        let recovery = language_adapter_not_enabled_recovery(language, None, 1);
-        for needle in ["[languages] enabled", "restart", language.as_str()] {
-            if !recovery.contains(needle) {
-                return Err(format!(
-                    "compiled-in recovery must name {needle:?}: {recovery}"
-                ));
-            }
-        }
-        if let Some(prerequisite) = language.enable_prerequisite()
-            && !recovery.contains(&prerequisite)
-        {
-            return Err(format!(
-                "compiled-in recovery must append enable_prerequisite: {recovery}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn compiled_in_perl_recovery_names_fact_packet_prerequisite() -> Result<(), String> {
-        // Default and rust-only builds omit `lang-perl`; the uncompiled
-        // sibling covers that lane. `--all-features` compiles Perl in, and
-        // enablement plus restart is still not enough.
-        if !LanguageId::Perl.is_available() {
-            return Ok(());
-        }
-        let recovery = language_adapter_not_enabled_recovery(LanguageId::Perl, None, 1);
-        let Some(prerequisite) = LanguageId::Perl.enable_prerequisite() else {
-            return Err(
-                "compiled-in Perl must own enable_prerequisite so LSP recovery can reuse it"
-                    .to_string(),
-            );
-        };
-        for needle in [
-            "[languages] enabled",
-            "restart",
-            "perl",
-            prerequisite.as_str(),
-        ] {
-            if !recovery.contains(needle) {
-                return Err(format!(
-                    "compiled-in perl recovery must name {needle:?}: {recovery}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unavailable_language_report_state_matches_compiled_fact() -> Result<(), String> {
-        use super::resolve_unavailable_language_report;
-        use crate::domain::language_availability::AvailabilityState;
-        let (report, _) = resolve_unavailable_language_report(LanguageId::Python, 2, None);
-        if LanguageId::Python.is_available() {
-            if report.state == AvailabilityState::DetectedNotCompiled {
-                return Err(format!(
-                    "compiled-in python must not read as not_compiled: {:?}",
-                    report.state
-                ));
-            }
-        } else if report.state != AvailabilityState::DetectedNotCompiled {
-            return Err(format!(
-                "uncompiled python must read as detected_not_compiled: {:?}",
-                report.state
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn uncompiled_adapter_recovery_ignores_default_disabled_intent() -> Result<(), String> {
-        // With a loaded default configuration the language is not in
-        // `[languages] enabled`, so the resolver reads the intent as disabled
-        // and returns `NotEnabled` with no remediation. The recovery must
-        // still be the build route, never "add the language to ripr.toml".
-        let Some(language) = LanguageId::ALL
-            .into_iter()
-            .find(|language| *language != LanguageId::Rust && !language.is_available())
-        else {
-            return Ok(());
-        };
-        let config = crate::lsp::config::LspAnalysisConfig::default();
-        let recovery = language_adapter_not_enabled_recovery(language, Some(&config), 1);
-        let expected = language.unavailable_adapter_recovery();
-        if recovery != expected {
-            return Err(format!(
-                "uncompiled {language:?} with default config must name the build route, got {recovery:?} expected {expected:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn uncompiled_adapter_recovery_reuses_language_owner_text() -> Result<(), String> {
-        // `--all-features` compiles every adapter, so there is no uncompiled
-        // preview language to prove here; the compiled-in sibling covers that
-        // lane.
-        let Some(language) = LanguageId::ALL
-            .into_iter()
-            .find(|language| *language != LanguageId::Rust && !language.is_available())
-        else {
-            return Ok(());
-        };
-        let recovery = language_adapter_not_enabled_recovery(language, None, 1);
-        let expected = language.unavailable_adapter_recovery();
-        if recovery != expected {
-            return Err(format!(
-                "uncompiled adapter must reuse LanguageId recovery, got {recovery:?} expected {expected:?}"
-            ));
-        }
-        if recovery.contains("[languages] enabled") {
-            return Err(format!(
-                "uncompiled adapter must not claim enablement is enough: {recovery}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod language_adapter_recovery_tests;
 
 fn workspace_status_run_status(snapshot: &AnalysisSnapshot) -> &'static str {
     super::diagnostics::derive_run_status_with_outcome(
@@ -10983,368 +10255,7 @@ fn top_gap_artifact_rejection(
 }
 
 #[cfg(test)]
-mod top_limitation_selection_tests {
-    use super::*;
-    use crate::analysis::{PartialDiffScope, PartialDiffStopReason};
-    use crate::analysis_outcome::{
-        AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
-        AnalysisOutcomeCounts, AnalysisOutcomeKind, AnalysisRecovery, AnalysisRecoveryKind,
-        AnalysisStage,
-    };
-    use crate::lsp::state::RefreshMetadata;
-    use tower_lsp_server::LspService;
-
-    fn incomplete_outcome(finding_count: u64) -> Result<AnalysisOutcome, String> {
-        let limitation = AnalysisLimitation::new(
-            AnalysisLimitationKind::UnresolvedConflictMarkers,
-            AnalysisStage::DiffParse,
-            AnalysisRecovery::new(
-                AnalysisRecoveryKind::ResolveConflicts,
-                "resolve conflict markers before retrying analysis",
-            )?,
-        )
-        .with_path("src/lib.rs")?
-        .with_affected_items(1)?;
-        AnalysisOutcome::new(
-            AnalysisOutcomeKind::UnsupportedInput,
-            AnalysisIdentity {
-                input_identity: Some("sha256:lsp-fixture".to_string()),
-                ..AnalysisIdentity::default()
-            },
-            AnalysisOutcomeCounts {
-                candidate_line_count: finding_count,
-                finding_count,
-                ..AnalysisOutcomeCounts::default()
-            },
-            vec![limitation],
-        )
-    }
-
-    fn snapshot_for_outcome(
-        outcome: AnalysisOutcome,
-        partial_scope: Option<PartialDiffScope>,
-    ) -> AnalysisSnapshot {
-        AnalysisSnapshot {
-            root: PathBuf::from("C:").join("repo"),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: Some("main".to_string()),
-            mode: crate::app::Mode::Draft,
-            refresh: RefreshMetadata::default(),
-            findings: Vec::new(),
-            analysis_outcome: Some(outcome),
-            diagnostic_profile: LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: crate::lsp::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: BTreeMap::new().into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            seam_inventory_on_full_refresh: false,
-            partial_scope,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            owner_opt_out_findings: 0,
-            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        }
-    }
-
-    fn partial_scope_fixture() -> PartialDiffScope {
-        PartialDiffScope {
-            run_status: PartialDiffScope::RUN_STATUS.to_string(),
-            diff_identity: "sha256:diff".to_string(),
-            file_budget: 1,
-            line_budget: 10,
-            budget_disclosures: Vec::new(),
-            selected_files: vec!["src/lib.rs".to_string()],
-            unselected_files: vec!["src/mod_cap.rs".to_string()],
-            selected_changed_lines: 4,
-            uninspected_files_lower_bound: 2,
-            uninspected_changed_lines_lower_bound: 6,
-            stop_reason: PartialDiffStopReason::FileBudget,
-            next_file_changed_lines: Some(3),
-            whole_diff_budgets: None,
-            over_limit_files: Vec::new(),
-            line_budget_limits: Vec::new(),
-            partition_identity: "sha256:partition".to_string(),
-        }
-    }
-
-    #[test]
-    fn top_gap_artifact_rejection_is_order_independent() {
-        use super::super::gap_artifacts::GapArtifactRejection;
-
-        let first_order = vec![
-            GapArtifactRejection::WrongRoot("/workspace/other".to_string()),
-            GapArtifactRejection::DisabledLanguage("typescript".to_string()),
-        ];
-        let second_order = vec![
-            GapArtifactRejection::DisabledLanguage("typescript".to_string()),
-            GapArtifactRejection::WrongRoot("/workspace/other".to_string()),
-        ];
-
-        let selected = |rejections: &[GapArtifactRejection]| {
-            top_gap_artifact_rejection(rejections)
-                .map(|rejection| (rejection.as_str(), limitation_sample_sources(rejection)))
-        };
-        let expected = ("disabled_language", vec!["typescript".to_string()]);
-
-        assert_eq!(selected(&first_order), Some(expected.clone()));
-        assert_eq!(selected(&second_order), Some(expected));
-    }
-
-    #[test]
-    fn top_limitation_retains_typed_incomplete_outcome() -> Result<(), String> {
-        let repo_root = PathBuf::from("C:").join("repo");
-        let repo_root_text = repo_root.to_string_lossy().to_string();
-        let snapshot = snapshot_for_outcome(incomplete_outcome(0)?, None);
-        let snapshot = AnalysisSnapshot {
-            root: repo_root.clone(),
-            rust_consumed_sources: Default::default(),
-            ..snapshot
-        };
-        let health = AnalysisHealth {
-            state: AnalysisAttemptState::Succeeded,
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some("limited_incomplete_input".to_string()),
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(repo_root.clone());
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        assert_eq!(value["status"], "analysis_outcome_incomplete");
-        assert_eq!(value["selected_count"], 1);
-        assert_eq!(value["total_count"], 1);
-        assert_eq!(value["limitation_category"], "unsupported_input");
-        assert_eq!(value["run_status"], "limited_incomplete_input");
-        assert_eq!(value["analysis_outcome"]["kind"], "unsupported_input");
-        assert_eq!(
-            value["analysis_outcome"]["limitations"][0]["recovery"]["kind"],
-            "resolve_conflicts"
-        );
-        assert!(
-            !value["analysis_outcome"]
-                .to_string()
-                .contains(&repo_root_text)
-        );
-
-        let (service, _socket) = LspService::new(|client| Backend::new(client, repo_root));
-        let backend = service.inner();
-        *backend
-            .latest_analysis
-            .lock()
-            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
-            Some(std::sync::Arc::new(snapshot));
-        let analysis_status = backend.analysis_status_payload_for_health(&health);
-        assert_eq!(analysis_status["run_status"], "limited_incomplete_input");
-        assert_eq!(
-            analysis_status["analysis_outcome"]["kind"],
-            "unsupported_input"
-        );
-        Ok(())
-    }
-
-    /// #5276: under the actionable profile a live `static_unknown` finding
-    /// is withheld from every diagnostic/listing surface while
-    /// `analysis_outcome.finding_count` reports it. The status payload must
-    /// name the withholding — count, classes, and the
-    /// `diagnostic_profile = "full"` recovery route — so an agent can tell
-    /// "no findings" from "withheld by profile" on the wire.
-    #[test]
-    fn analysis_status_discloses_withheld_unknown_findings_with_full_route() -> Result<(), String> {
-        let repo_root = PathBuf::from("C:").join("repo");
-        let mut unknown = crate::lsp::tests::sample_finding();
-        unknown.class = crate::domain::ExposureClass::StaticUnknown;
-        // A member of an unpublished canonical group counts too: the group's
-        // unknown-class primary is not visible, so neither member is served
-        // anywhere (PR #5452 review).
-        let mut grouped_unknown = unknown.clone();
-        grouped_unknown.id = "probe:pricing:99:predicate".to_string();
-        grouped_unknown.canonical_gap = Some(crate::lsp::tests::sample_canonical_gap());
-        let mut snapshot = snapshot_for_outcome(incomplete_outcome(2)?, None);
-        snapshot.findings = vec![unknown, grouped_unknown];
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-        let health = AnalysisHealth {
-            state: AnalysisAttemptState::Succeeded,
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            ..AnalysisHealth::default()
-        };
-        let (service, _socket) = LspService::new(|client| Backend::new(client, repo_root.clone()));
-        let backend = service.inner();
-        *backend
-            .latest_analysis
-            .lock()
-            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
-            Some(std::sync::Arc::new(snapshot));
-        let payload = backend.analysis_status_payload_for_health(&health);
-        let withheld = &payload["withheld_findings"];
-        assert_eq!(withheld["count"], 2, "{payload:#}");
-        assert_eq!(withheld["classes"], serde_json::json!(["static_unknown"]));
-        assert!(
-            withheld["recovery_route"]
-                .as_str()
-                .is_some_and(|route| route.contains("diagnosticProfile")),
-            "the disclosure must name the full-profile escape hatch: {withheld}"
-        );
-
-        // The same findings under the full profile withhold nothing: a
-        // present zero-count entry, no route.
-        let (full_service, _full_socket) =
-            LspService::new(|client| Backend::new(client, repo_root.clone()));
-        let full_backend = full_service.inner();
-        let mut full_snapshot = snapshot_for_outcome(incomplete_outcome(1)?, None);
-        full_snapshot.diagnostic_profile = LspDiagnosticProfile::Full;
-        *full_backend
-            .latest_analysis
-            .lock()
-            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
-            Some(std::sync::Arc::new(full_snapshot));
-        let full_payload = full_backend.analysis_status_payload_for_health(&health);
-        assert_eq!(
-            full_payload["withheld_findings"]["count"], 0,
-            "{full_payload:#}"
-        );
-        assert_eq!(
-            full_payload["withheld_findings"]["recovery_route"],
-            serde_json::Value::Null
-        );
-
-        // No snapshot at all: the disclosure is absent, not zero.
-        let (empty_service, _empty_socket) =
-            LspService::new(|client| Backend::new(client, repo_root));
-        let empty_payload = empty_service
-            .inner()
-            .analysis_status_payload_for_health(&health);
-        assert_eq!(
-            empty_payload["withheld_findings"],
-            serde_json::Value::Null,
-            "{empty_payload:#}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn partial_scope_precedes_incomplete_outcome_and_retains_it() -> Result<(), String> {
-        let snapshot = snapshot_for_outcome(incomplete_outcome(0)?, Some(partial_scope_fixture()));
-        let health = AnalysisHealth {
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some(PartialDiffScope::RUN_STATUS.to_string()),
-            state: AnalysisAttemptState::Succeeded,
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(PathBuf::from("C:").join("repo"));
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        assert_eq!(value["status"], "limited_partial_scope");
-        assert_eq!(value["run_status"], "limited_partial_scope");
-        assert_eq!(value["analysis_outcome"]["kind"], "unsupported_input");
-        assert!(
-            value["why_not_actionable"]
-                .as_str()
-                .is_some_and(|text| text.contains("at least 2 changed file(s)"))
-        );
-        let why = value["why_not_actionable"].as_str().unwrap_or_default();
-        assert!(
-            why.contains("raise RIPR_PARTIAL_DIFF_FILE_BUDGET to at least 2, then re-run"),
-            "the LSP limitation must name the stopping budget and its size: {why}"
-        );
-        assert!(!why.contains("and/or"), "no generic budget wording: {why}");
-        Ok(())
-    }
-
-    #[test]
-    fn partial_scope_with_no_known_uninspected_files_never_says_at_least_zero() -> Result<(), String>
-    {
-        let mut scope = partial_scope_fixture();
-        scope.uninspected_files_lower_bound = 0;
-        scope.uninspected_changed_lines_lower_bound = 0;
-        scope.stop_reason = PartialDiffStopReason::LineBudgetExceededOnFirstFile;
-        scope.selected_changed_lines = 14;
-        scope.next_file_changed_lines = None;
-        let snapshot = snapshot_for_outcome(incomplete_outcome(0)?, Some(scope));
-        let health = AnalysisHealth {
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some(PartialDiffScope::RUN_STATUS.to_string()),
-            state: AnalysisAttemptState::Succeeded,
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(PathBuf::from("C:").join("repo"));
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        assert_eq!(value["status"], "limited_partial_scope");
-        let why = value["why_not_actionable"].as_str().unwrap_or_default();
-        assert!(!why.contains("at least 0"), "{why}");
-        assert!(
-            why.contains("every changed file ripr's language adapters read was selected, but the budget was exceeded"),
-            "{why}"
-        );
-        assert!(
-            why.contains("raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 14, then re-run"),
-            "a first-file line stop names the line budget first: {why}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn failed_retained_snapshot_retains_typed_incomplete_outcome() -> Result<(), String> {
-        let snapshot = snapshot_for_outcome(incomplete_outcome(0)?, None);
-        let health = AnalysisHealth {
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some("limited_incomplete_input".to_string()),
-            state: AnalysisAttemptState::Failed,
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(PathBuf::from("C:").join("repo"));
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        assert_eq!(value["status"], "analysis_failed_retained_snapshot");
-        assert_eq!(value["analysis_outcome"]["kind"], "unsupported_input");
-        Ok(())
-    }
-
-    #[test]
-    fn stale_snapshot_retains_typed_incomplete_outcome() -> Result<(), String> {
-        let snapshot = snapshot_for_outcome(incomplete_outcome(0)?, None);
-        let health = AnalysisHealth {
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some("stale".to_string()),
-            state: AnalysisAttemptState::Succeeded,
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(PathBuf::from("C:").join("repo"));
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        assert_eq!(value["status"], "snapshot_stale");
-        assert_eq!(value["analysis_outcome"]["kind"], "unsupported_input");
-        Ok(())
-    }
-
-    #[test]
-    fn incomplete_outcome_with_findings_does_not_claim_zero_findings() -> Result<(), String> {
-        let snapshot = snapshot_for_outcome(incomplete_outcome(2)?, None);
-        let health = AnalysisHealth {
-            snapshot_id: Some("snapshot:lsp-fixture".to_string()),
-            snapshot_run_status: Some("limited_incomplete_input".to_string()),
-            state: AnalysisAttemptState::Succeeded,
-            ..AnalysisHealth::default()
-        };
-        let authority = WorkspaceRootAuthority::selected(PathBuf::from("C:").join("repo"));
-        let value = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-        let why_not_actionable = value["why_not_actionable"]
-            .as_str()
-            .ok_or_else(|| "expected why_not_actionable text".to_string())?;
-
-        assert!(!why_not_actionable.contains("zero findings"));
-        assert!(why_not_actionable.contains("reported findings do not make the input complete"));
-        assert_eq!(value["analysis_outcome"]["kind"], "unsupported_input");
-        Ok(())
-    }
-}
+mod top_limitation_selection_tests;
 
 fn workspace_status_rejection_repair(
     rejection: &super::gap_artifacts::GapArtifactRejection,
@@ -11551,4074 +10462,31 @@ impl Backend {
 }
 
 #[cfg(test)]
-mod gap_record_context_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static TEMP_ROOT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-
-    fn top_gap_named(canonical_gap_id: &str) -> super::super::gap_artifacts::ValidatedGapArtifact {
-        use super::super::gap_artifacts::{
-            GapArtifactCorpusCurrentness, GapArtifactIdentity, ValidatedActionableGapsArtifact,
-            ValidatedGapArtifact, ValidatedGapArtifactCommon,
-        };
-        ValidatedGapArtifact::ActionableGaps(ValidatedActionableGapsArtifact {
-            common: ValidatedGapArtifactCommon {
-                root: None,
-                language: None,
-                language_status: None,
-                gap_state: None,
-                related_paths: Vec::new(),
-                static_limit_kinds: Vec::new(),
-                has_text_static_limit: false,
-            },
-            corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
-            identities: vec![GapArtifactIdentity {
-                canonical_gap_id: Some(canonical_gap_id.to_string()),
-                seam_id: None,
-                finding_id: None,
-            }],
-            verify_commands: Vec::new(),
-            receipt_commands: Vec::new(),
-            verify_command_specs: Vec::new(),
-            receipt_command_specs: Vec::new(),
-        })
-    }
-
-    #[test]
-    fn latest_attempt_outcome_never_borrows_another_gaps_attempt() -> Result<(), String> {
-        let root = temp_root()?;
-        let ledger = root.join("target/ripr/reports/swarm-attempt-ledger.json");
-        fs::write(
-            &ledger,
-            serde_json::json!({
-                "latest_attempts": [
-                    { "canonical_gap_id": "gap:rust:other", "outcome": "evidence_improved" },
-                    { "canonical_gap_id": "gap:rust:top", "outcome": "no_movement" }
-                ]
-            })
-            .to_string(),
-        )
-        .map_err(|err| format!("write attempt ledger failed: {err}"))?;
-
-        // The top gap's own attempt is found even when it is not first.
-        let top = top_gap_named("gap:rust:top");
-        assert_eq!(
-            read_latest_attempt_outcome(&ledger, Some(&top)),
-            serde_json::json!("no_movement")
-        );
-        // A gap with no attempt of its own has no outcome; the first entry
-        // belongs to another gap.
-        let unattempted = top_gap_named("gap:rust:never-attempted");
-        assert_eq!(
-            read_latest_attempt_outcome(&ledger, Some(&unattempted)),
-            serde_json::json!("not_available")
-        );
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_context_packet_for_gap_id_reads_explicit_ledger() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:pr:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected gap packet".to_string())?;
-
-        assert_eq!(packet["source"], "gap_decision_ledger");
-        let gap_packet = &packet["packets"][0];
-        assert_eq!(gap_packet["gap_id"], "gap:pr:pricing:threshold-boundary");
-        assert_eq!(
-            gap_packet["repair_route"]["route_kind"],
-            "AddBoundaryAssertion"
-        );
-        assert_eq!(
-            gap_packet["verification_commands"][0],
-            "cargo xtask fixtures boundary_gap"
-        );
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_context_packet_for_gap_id_matches_canonical_gap_id() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:rust:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:rust:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected gap packet".to_string())?;
-
-        assert_eq!(
-            packet["packets"][0]["gap_id"],
-            "gap:pr:pricing:threshold-boundary"
-        );
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_context_packet_for_gap_id_uses_default_ledger_path() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:pr:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected gap packet".to_string())?;
-
-        assert_eq!(packet["source"], "gap_decision_ledger");
-        assert_eq!(
-            packet["packets"][0]["repair_card"]["source_artifact"],
-            display_path(&root.join(DEFAULT_GAP_DECISION_LEDGER_OUT))
-        );
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    /// Synthetic unit ledger: unknown IDs select no record even when the
-    /// unrelated artifact is stale; selected records still require admission.
-    #[test]
-    fn collect_context_unknown_gap_does_not_project_an_unrelated_stale_ledger() -> Result<(), String>
-    {
-        let owned_root =
-            super::super::tests::unique_lsp_test_root("context-unrelated-stale-ledger")?;
-        let root = owned_root.path();
-        fs::create_dir_all(root.join("target/ripr/reports"))
-            .map_err(|err| format!("create reports directory failed: {err}"))?;
-        write_gap_ledger(root)?;
-        let args_value = serde_json::json!({ "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-        let config = crate::config::RiprConfig::default();
-        let selected_id = "gap:rust:pricing:threshold-boundary";
-        let current = collect_gap_record_context_packet(root, &config, args, selected_id)
-            .ok_or_else(|| "expected the current selected context".to_string())?;
-        assert_eq!(current["source"], "gap_decision_ledger");
-        assert_eq!(
-            current["packets"][0]["gap_id"],
-            "gap:pr:pricing:threshold-boundary"
-        );
-        assert_eq!(
-            current["packets"][0]["verification_commands"][0],
-            "cargo xtask fixtures boundary_gap"
-        );
-        assert!(
-            collect_gap_record_context_packet(root, &config, args, "gap:rust:absent").is_none()
-        );
-        let ledger_path = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
-        let ledger_bytes =
-            fs::read(&ledger_path).map_err(|err| format!("read original ledger failed: {err}"))?;
-        let ledger: serde_json::Value = serde_json::from_slice(&ledger_bytes)
-            .map_err(|err| format!("parse original ledger failed: {err}"))?;
-        fs::create_dir_all(root.join("tests"))
-            .map_err(|err| format!("create test directory failed: {err}"))?;
-        fs::write(
-            root.join("tests/unclaimed_corpus.rs"),
-            "#[test] fn unclaimed_corpus() { assert_eq!(2 + 2, 4); }\n",
-        )
-        .map_err(|err| format!("write unclaimed test failed: {err}"))?;
-        let key = crate::analysis::workspace_cache_key_at_with_config(root, &config)?;
-        assert_ne!(
-            ledger["source_subject"]["corpus"]["files_content_hash"], key.files_content_hash,
-            "the existing corpus owner must detect the unclaimed addition"
-        );
-        assert_eq!(
-            fs::read(&ledger_path).map_err(|err| format!("read retained ledger failed: {err}"))?,
-            ledger_bytes
-        );
-        let stale = collect_gap_record_context_packet(root, &config, args, selected_id)
-            .ok_or_else(|| "expected a stale selected-record refusal".to_string())?;
-        assert_eq!(stale["status"], "not_actionable_or_incomplete");
-        assert!(
-            stale["reason"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("stale_corpus:"))
-        );
-        assert!(stale.get("packets").is_none() && stale.get("verify_command").is_none());
-        assert!(
-            collect_gap_record_context_packet(root, &config, args, "gap:rust:absent").is_none(),
-            "an unknown gap selects no record from the unchanged stale ledger"
-        );
-        Ok(())
-    }
-
-    fn temp_root() -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("system clock before UNIX_EPOCH: {err}"))?
-            .as_nanos();
-        let sequence = TEMP_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let process_id = std::process::id();
-        let root = std::env::temp_dir().join(format!(
-            "ripr-lsp-gap-record-context-{process_id}-{stamp}-{sequence}"
-        ));
-        fs::create_dir_all(root.join("target/ripr/reports"))
-            .map_err(|err| format!("create temp root {} failed: {err}", root.display()))?;
-        Ok(root)
-    }
-
-    /// Writes the fixture ledger stamped against `root` as the producer does
-    /// (#4544); the fixture's source files are absent, so the stamp is current.
-    fn write_gap_ledger(root: &Path) -> Result<(), String> {
-        let path = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
-        let ledger = serde_json::from_str::<serde_json::Value>(gap_ledger_json())
-            .map_err(|err| format!("parse fixture ledger failed: {err}"))?;
-        let stamped = crate::output::gap_source_subject::with_source_subject_for_test(root, ledger);
-        fs::write(path, stamped.to_string())
-            .map_err(|err| format!("write gap ledger in {} failed: {err}", root.display()))
-    }
-
-    /// #4544: the command-time context and repair packet readers re-check
-    /// the ledger stamp; an edited anchor file or a missing stamp returns a
-    /// typed sentinel instead of a current-looking packet.
-    #[test]
-    fn gap_packets_disclose_stale_or_unverifiable_ledger_subject() -> Result<(), String> {
-        let root = temp_root()?;
-        let result = (|| {
-            write_gap_ledger(&root)?;
-            let args_value = serde_json::json!({
-                "gap_id": "gap:pr:pricing:threshold-boundary",
-                "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-            });
-            let args = args_value
-                .as_object()
-                .ok_or_else(|| "expected object args".to_string())?;
-            let ledger_path = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
-            let gap_id = "gap:pr:pricing:threshold-boundary";
-
-            let current = collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                gap_id,
-            )
-            .ok_or_else(|| "expected a current packet".to_string())?;
-            if current["status"] == "not_actionable_or_incomplete" {
-                return Err(format!(
-                    "a current ledger must render its packet: {current}"
-                ));
-            }
-
-            // The anchor file appears after the ledger stamped it as absent.
-            fs::create_dir_all(root.join("src")).map_err(|err| err.to_string())?;
-            fs::write(root.join("src/pricing.rs"), "pub fn price() {}\n")
-                .map_err(|err| err.to_string())?;
-            for packet in [
-                collect_gap_record_context_packet(
-                    &root,
-                    &crate::config::RiprConfig::default(),
-                    args,
-                    gap_id,
-                ),
-                collect_repair_packet_from_ledger(
-                    &root,
-                    &crate::config::RiprConfig::default(),
-                    &ledger_path,
-                    Some(gap_id),
-                ),
-            ] {
-                let packet = packet.ok_or_else(|| "expected a stale sentinel".to_string())?;
-                let reason = packet["reason"].as_str().unwrap_or_default();
-                if packet["status"] != "not_actionable_or_incomplete"
-                    || !reason.starts_with("stale_subject: src/pricing.rs changed")
-                    || !reason.contains("ripr reports gap-ledger")
-                {
-                    return Err(format!("unexpected stale packet: {packet}"));
-                }
-            }
-
-            // A ledger without a stamp cannot be matched to the workspace.
-            fs::write(&ledger_path, gap_ledger_json()).map_err(|err| err.to_string())?;
-            let packet = collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                gap_id,
-            )
-            .ok_or_else(|| "expected an unverifiable sentinel".to_string())?;
-            if !packet["reason"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("unverifiable_subject: source_subject_missing")
-            {
-                return Err(format!("unexpected unstamped packet: {packet}"));
-            }
-            Ok(())
-        })();
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        result
-    }
-
-    fn gap_ledger_json() -> &'static str {
-        r#"{
-  "schema_version": "0.1",
-  "tool": "ripr",
-  "kind": "gap_decision_ledger",
-  "root": ".",
-  "records": [
-    {
-      "gap_id": "gap:pr:pricing:threshold-boundary",
-      "source_currentness": "candidate_current",
-      "canonical_gap_id": "gap:rust:pricing:threshold-boundary",
-      "kind": "MissingBoundaryAssertion",
-      "language": "rust",
-      "language_status": "stable",
-      "scope": "pr_local",
-      "evidence_class": "static_exposure",
-      "gap_state": "actionable",
-      "policy_state": "new",
-      "repairability": "repairable",
-      "repair_route": {
-        "route_kind": "AddBoundaryAssertion",
-        "target_file": "tests/pricing.rs",
-        "target_line": 33,
-        "related_test": "tests/pricing.rs::discount_threshold",
-        "assertion_shape": "assert_eq!(price(threshold), expected)",
-        "changed_behavior": "amount >= threshold",
-        "stop_conditions": ["Stop if the target owner moved."]
-      },
-      "anchor": {
-        "file": "src/pricing.rs",
-        "line": 42,
-        "owner": "pricing::discounted_total",
-        "dedupe_fingerprint": "gap:rust:pricing:threshold-boundary"
-      },
-      "evidence_ids": ["evidence:pricing"],
-      "projection_eligibility": {
-        "agent_packet": { "eligible": true, "reason": "bounded_repair_route" }
-      },
-      "verification_commands": ["cargo xtask fixtures boundary_gap"],
-      "receipt_command": "ripr outcome --before target/ripr/workflow/before.json --after target/ripr/workflow/after.json --out target/ripr/receipts/gap-pr-pricing.targeted-test-outcome.json",
-      "authority_boundary": "advisory"
-    }
-  ]
-}"#
-    }
-
-    // -- coverage-gap tests --
-    //
-    // These pin the previously-uncovered None branches of
-    // `collect_gap_record_context_packet`, `context_arguments`,
-    // `gap_record_matches`, and the missing match arms of
-    // `evidence_stage_status`. Region coverage on this file was 85.35%
-    // before; the branches below are pure-function paths with no
-    // production-code change.
-
-    #[test]
-    fn collect_gap_record_context_packet_with_blank_gap_id_returns_none() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "   ",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        assert!(
-            collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                "   "
-            )
-            .is_none()
-        );
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_with_missing_ledger_file_returns_none()
-    -> Result<(), String> {
-        let root = temp_root()?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        assert!(
-            collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                "gap:pr:pricing:threshold-boundary"
-            )
-            .is_none()
-        );
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_with_malformed_ledger_returns_sentinel()
-    -> Result<(), String> {
-        let root = temp_root()?;
-        let path = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
-        fs::write(path, "{ not valid json")
-            .map_err(|err| format!("write malformed ledger in {} failed: {err}", root.display()))?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:pr:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected malformed-artifact sentinel, not null".to_string())?;
-        assert_eq!(packet["kind"], "repair_packet");
-        assert_eq!(packet["status"], "not_actionable_or_incomplete");
-        assert_eq!(packet["reason"], MALFORMED_GAP_LEDGER_REASON);
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_rejects_out_of_root_ledger() -> Result<(), String> {
-        let root = temp_root()?;
-        // A client-supplied absolute path outside the workspace root must not
-        // be read, even when the file exists and is a valid ledger.
-        let outside = std::env::temp_dir().join(format!(
-            "ripr-lsp-gap-record-outside-{}-{}",
-            std::process::id(),
-            TEMP_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&outside)
-            .map_err(|err| format!("create outside dir {} failed: {err}", outside.display()))?;
-        let outside_ledger = outside.join("gap-decision-ledger.json");
-        fs::write(&outside_ledger, gap_ledger_json()).map_err(|err| {
-            format!(
-                "write outside ledger {} failed: {err}",
-                outside_ledger.display()
-            )
-        })?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": outside_ledger,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        assert!(
-            collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                "gap:pr:pricing:threshold-boundary"
-            )
-            .is_none()
-        );
-
-        fs::remove_dir_all(&outside)
-            .map_err(|err| format!("remove outside dir {} failed: {err}", outside.display()))?;
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_accepts_in_root_absolute_ledger() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        // An absolute path that stays at-or-below the root remains readable.
-        let absolute_ledger = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": absolute_ledger,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:pr:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected gap packet".to_string())?;
-        assert_eq!(packet["source"], "gap_decision_ledger");
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_rejects_symlink_escape_ledger() -> Result<(), String> {
-        let root = temp_root()?;
-        let outside = std::env::temp_dir().join(format!(
-            "ripr-lsp-gap-record-symlink-outside-{}-{}",
-            std::process::id(),
-            TEMP_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&outside)
-            .map_err(|err| format!("create outside dir {} failed: {err}", outside.display()))?;
-        let outside_ledger = outside.join("gap-decision-ledger.json");
-        fs::write(&outside_ledger, gap_ledger_json()).map_err(|err| {
-            format!(
-                "write outside ledger {} failed: {err}",
-                outside_ledger.display()
-            )
-        })?;
-        let link = root.join("linked-ledger");
-        #[cfg(unix)]
-        let link_result = std::os::unix::fs::symlink(&outside_ledger, &link);
-        #[cfg(windows)]
-        let link_result = std::os::windows::fs::symlink_file(&outside_ledger, &link);
-        if let Err(err) = link_result {
-            eprintln!("skipping symlink escape test: {err}");
-            let _ = fs::remove_dir_all(&outside);
-            let _ = fs::remove_dir_all(&root);
-            return Ok(());
-        }
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": "linked-ledger",
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        assert!(
-            collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                "gap:pr:pricing:threshold-boundary"
-            )
-            .is_none(),
-            "symlink escape out of the workspace root must be rejected"
-        );
-
-        fs::remove_dir_all(&outside)
-            .map_err(|err| format!("remove outside dir {} failed: {err}", outside.display()))?;
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_with_unknown_gap_id_returns_none() -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:unknown:missing",
-            "source_currentness": "candidate_current",
-            "gap_ledger": DEFAULT_GAP_DECISION_LEDGER_OUT,
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        assert!(
-            collect_gap_record_context_packet(
-                &root,
-                &crate::config::RiprConfig::default(),
-                args,
-                "gap:pr:unknown:missing"
-            )
-            .is_none()
-        );
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn collect_gap_record_context_packet_with_blank_ledger_arg_falls_back_to_default()
-    -> Result<(), String> {
-        let root = temp_root()?;
-        write_gap_ledger(&root)?;
-        let args_value = serde_json::json!({
-            "gap_id": "gap:pr:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "gap_ledger": "   ",
-        });
-        let args = args_value
-            .as_object()
-            .ok_or_else(|| "expected object args".to_string())?;
-
-        let packet = collect_gap_record_context_packet(
-            &root,
-            &crate::config::RiprConfig::default(),
-            args,
-            "gap:pr:pricing:threshold-boundary",
-        )
-        .ok_or_else(|| "expected gap packet".to_string())?;
-        assert_eq!(
-            packet["packets"][0]["repair_card"]["source_artifact"],
-            display_path(&root.join(DEFAULT_GAP_DECISION_LEDGER_OUT))
-        );
-
-        fs::remove_dir_all(&root)
-            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
-        Ok(())
-    }
-
-    /// Parse miss for unreadably shaped arguments: `None` here is a bad
-    /// request, not "no evidence". Dispatch converts it to InvalidParams
-    /// (#4358) instead of JSON-RPC `result: null`.
-    fn assert_context_arguments_parse_miss_is_typed_invalid_params(
-        arguments: &[LSPAny],
-        command: &str,
-        keys: &[&'static str],
-        shapes: &str,
-    ) -> Result<(), String> {
-        if context_arguments(arguments).is_some() {
-            return Err(
-                "unreadably shaped args are a parse miss at `context_arguments`, not a packet"
-                    .to_string(),
-            );
-        }
-        let error = match context_command_target(command, arguments, keys, shapes) {
-            Ok(target) => {
-                return Err(format!(
-                    "dispatch must convert a parse miss into InvalidParams, got target {target:?}"
-                ));
-            }
-            Err(error) => error,
-        };
-        if error.code != tower_lsp_server::jsonrpc::ErrorCode::InvalidParams {
-            return Err(format!(
-                "expected InvalidParams, got code {:?}: {}",
-                error.code, error.message
-            ));
-        }
-        if !(error.message.contains(command) && error.message.contains("expects one object")) {
-            return Err(format!(
-                "error must name the command and accepted object shape: {}",
-                error.message
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn context_arguments_returns_none_for_empty_argument_list() -> Result<(), String> {
-        assert_context_arguments_parse_miss_is_typed_invalid_params(
-            &[],
-            COLLECT_CONTEXT_COMMAND,
-            &["gap_id", "seam_id", "finding_id"],
-            COLLECT_CONTEXT_ARGUMENT_SHAPES,
-        )?;
-        assert_context_arguments_parse_miss_is_typed_invalid_params(
-            &[],
-            COLLECT_EVIDENCE_CONTEXT_COMMAND,
-            &["seam_id"],
-            COLLECT_EVIDENCE_CONTEXT_ARGUMENT_SHAPES,
-        )
-    }
-
-    #[test]
-    fn context_arguments_returns_none_when_first_argument_is_not_an_object() -> Result<(), String> {
-        let arg = serde_json::Value::String("not-an-object".to_string());
-        let arguments = std::slice::from_ref(&arg);
-        assert_context_arguments_parse_miss_is_typed_invalid_params(
-            arguments,
-            COLLECT_CONTEXT_COMMAND,
-            &["gap_id", "seam_id", "finding_id"],
-            COLLECT_CONTEXT_ARGUMENT_SHAPES,
-        )?;
-        assert_context_arguments_parse_miss_is_typed_invalid_params(
-            arguments,
-            COLLECT_EVIDENCE_CONTEXT_COMMAND,
-            &["seam_id"],
-            COLLECT_EVIDENCE_CONTEXT_ARGUMENT_SHAPES,
-        )?;
-        let null_arg = serde_json::Value::Null;
-        assert_context_arguments_parse_miss_is_typed_invalid_params(
-            std::slice::from_ref(&null_arg),
-            COLLECT_CONTEXT_COMMAND,
-            &["gap_id", "seam_id", "finding_id"],
-            COLLECT_CONTEXT_ARGUMENT_SHAPES,
-        )
-    }
-
-    #[test]
-    fn gap_record_matches_compares_pr_local_and_canonical_ids() -> Result<(), String> {
-        let records = crate::output::gap_decision_ledger::parse_gap_records_json(gap_ledger_json())
-            .map_err(|err| format!("parse fixture ledger failed: {err}"))?;
-        let record = records
-            .first()
-            .ok_or_else(|| "expected fixture to contain one record".to_string())?;
-
-        assert!(gap_record_matches(
-            record,
-            "gap:pr:pricing:threshold-boundary"
-        ));
-        assert!(gap_record_matches(
-            record,
-            "gap:rust:pricing:threshold-boundary"
-        ));
-        assert!(!gap_record_matches(record, "gap:pr:other:missing"));
-        Ok(())
-    }
-
-    #[test]
-    fn absolute_join_keeps_absolute_paths_and_joins_relative_paths() -> Result<(), String> {
-        // Use the host platform's temp_dir to produce an absolute path
-        // without embedding a platform-specific literal — the policy gate
-        // rejects literal Windows-drive paths committed to repository docs.
-        let root = std::env::temp_dir();
-        let already_absolute = root.join("already-absolute.json");
-        if !already_absolute.is_absolute() {
-            return Err(format!(
-                "expected temp_dir-derived path to be absolute, got {}",
-                already_absolute.display()
-            ));
-        }
-
-        assert_eq!(absolute_join(&root, &already_absolute), already_absolute);
-        assert_eq!(
-            absolute_join(&root, Path::new("nested/file.json")),
-            root.join("nested/file.json")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn evidence_stage_status_maps_every_stage_state_variant() {
-        use crate::domain::Confidence;
-
-        let cases = [
-            (StageState::Yes, "present"),
-            (StageState::Weak, "weak"),
-            (StageState::No, "missing"),
-            (StageState::Unknown, "unknown"),
-            (StageState::Opaque, "opaque"),
-            (StageState::NotApplicable, "not_applicable"),
-        ];
-        for (state, expected) in cases {
-            let label = format!("{state:?}");
-            let evidence = StageEvidence::new(state, Confidence::Medium, "");
-            assert_eq!(
-                evidence_stage_status(&evidence),
-                expected,
-                "unexpected status for stage state {label}"
-            );
-        }
-    }
-
-    #[test]
-    fn display_path_normalizes_backslashes_to_forward_slashes() {
-        // Display-only: `\` is rewritten on Windows hosts; a Unix `\` is a
-        // filename byte and stays visible.
-        let path = std::path::PathBuf::from(r"a\b\c.rs");
-        let expected = if cfg!(windows) {
-            "a/b/c.rs"
-        } else {
-            r"a\b\c.rs"
-        };
-        assert_eq!(display_path(&path), expected);
-    }
-
-    #[test]
-    fn refresh_failed_log_message_formats_actionable_duration_and_message() {
-        let formatted =
-            refresh_failed_log_message("analysis crashed", std::time::Duration::from_millis(420));
-        assert!(
-            formatted.starts_with("ripr analysis refresh failed after "),
-            "missing prefix in {formatted}"
-        );
-        assert!(
-            formatted.ends_with(": analysis crashed"),
-            "missing message suffix in {formatted}"
-        );
-    }
-}
+mod gap_record_context_tests;
 
 #[cfg(test)]
-mod push_budget_disclosure_tests {
-    use super::*;
-
-    #[test]
-    fn omitted_diagnostics_are_visible_without_becoming_actionable() -> Result<(), String> {
-        let uri = push_test_uri()?;
-        let diagnostics = (0..51)
-            .map(|index| headline_diagnostic(&format!("diag:{index:02}"), true))
-            .collect::<Vec<_>>();
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &single_document_batches(diagnostics.clone())?,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-            "snapshot:one",
-            "evidence:one",
-        );
-        let omissions = selection.document_omissions();
-        let omission = omissions.get(uri.as_str()).ok_or("missing omission")?;
-        assert_eq!(
-            (
-                omission.selected_count,
-                omission.omitted_count,
-                omission.total_count
-            ),
-            (50, 1, 51)
-        );
-        let mut published = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
-        published.push(delivery_omission_diagnostic(omission));
-        assert_eq!(published.len(), 51);
-        assert_eq!(
-            rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), Some(omission), false),
-            published,
-            "rollback must restore the bounded publication, not 51 raw findings plus a summary"
-        );
-        assert!(
-            rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), Some(omission), true)
-                .is_empty(),
-            "quarantined buffers remain withdrawn on rollback"
-        );
-        let limitation = published.last().ok_or("missing limitation")?;
-        assert_eq!(
-            limitation.code,
-            Some(tower_lsp_server::ls_types::NumberOrString::String(
-                "ripr-diagnostic-budget-omitted".to_string()
-            ))
-        );
-        assert_eq!(
-            limitation
-                .data
-                .as_ref()
-                .and_then(|data| data.get("omitted_count")),
-            Some(&serde_json::json!(1))
-        );
-        assert_eq!(
-            limitation
-                .data
-                .as_ref()
-                .and_then(|data| data.get("retrieval_route")),
-            Some(&serde_json::json!("ripr/listActionableItems"))
-        );
-        assert!(
-            limitation
-                .data
-                .as_ref()
-                .and_then(|data| data.get("headline_eligible"))
-                .is_none()
-        );
-
-        let complete = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &single_document_batches(diagnostics[..50].to_vec())?,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-            "snapshot:two",
-            "evidence:two",
-        );
-        assert!(
-            complete.document_omissions().is_empty(),
-            "a complete refresh retracts the limitation"
-        );
-        assert_eq!(
-            complete
-                .diagnostics_for_document(uri.as_str(), &diagnostics[..50])
-                .len(),
-            50
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn byte_omission_excludes_profile_filtered() -> Result<(), String> {
-        let uri = push_test_uri()?;
-        let diagnostics = vec![
-            headline_diagnostic("diag:eligible-a", true),
-            headline_diagnostic("diag:eligible-b", true),
-            headline_diagnostic("diag:filtered", false),
-        ];
-        let first_bytes = serde_json::to_vec(&diagnostics[0])
-            .map_err(|error| error.to_string())?
-            .len();
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &single_document_batches(diagnostics)?,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget {
-                max_serialized_bytes: first_bytes,
-                ..Default::default()
-            },
-            "snapshot:bytes",
-            "evidence:bytes",
-        );
-        let omissions = selection.document_omissions();
-        let omission = omissions.get(uri.as_str()).ok_or("missing byte omission")?;
-        assert_eq!(omission.scope, "workspace");
-        assert_eq!(
-            (
-                omission.selected_count,
-                omission.omitted_count,
-                omission.total_count,
-            ),
-            (1, 1, 2),
-            "profile-filtered evidence is not a delivery omission"
-        );
-        assert_eq!(omission.byte_budget, first_bytes);
-
-        let filtered_only = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &single_document_batches(vec![headline_diagnostic("diag:filtered", false)])?,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-            "snapshot:filtered",
-            "evidence:filtered",
-        );
-        assert!(filtered_only.document_omissions().is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_budget_reports_document_with_zero_selected() -> Result<(), String> {
-        let first: Uri = "file:///workspace/src/a.rs"
-            .parse()
-            .map_err(|error| format!("parse first URI: {error}"))?;
-        let second: Uri = "file:///workspace/src/b.rs"
-            .parse()
-            .map_err(|error| format!("parse second URI: {error}"))?;
-        let by_uri = BTreeMap::from([
-            (first.clone(), vec![headline_diagnostic("diag:a", true)]),
-            (second.clone(), vec![headline_diagnostic("diag:b", true)]),
-        ]);
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &by_uri,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget {
-                max_items_per_document: 1,
-                max_items_per_workspace_response: 1,
-                ..Default::default()
-            },
-            "snapshot:workspace",
-            "evidence:workspace",
-        );
-        let omissions = selection.document_omissions();
-        let omission = omissions
-            .get(second.as_str())
-            .ok_or("missing zero-selected omission")?;
-        assert_eq!(
-            (
-                omission.selected_count,
-                omission.omitted_count,
-                omission.total_count
-            ),
-            (0, 1, 1)
-        );
-        assert_eq!(omission.scope, "workspace");
-        let mut published = selection.diagnostics_for_document(second.as_str(), &by_uri[&second]);
-        assert!(published.is_empty());
-        published.push(delivery_omission_diagnostic(omission));
-        assert_eq!(
-            published.len(),
-            1,
-            "omission is visible without a selected finding"
-        );
-        assert_eq!(
-            rollback_push_diagnostics(
-                &second,
-                &by_uri[&second],
-                Some(&selection),
-                Some(omission),
-                false
-            ),
-            published,
-            "rollback keeps the one visible limitation for a zero-selected document"
-        );
-        Ok(())
-    }
-
-    fn push_test_uri() -> Result<tower_lsp_server::ls_types::Uri, String> {
-        "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))
-    }
-
-    fn headline_diagnostic(id: &str, eligible: bool) -> tower_lsp_server::ls_types::Diagnostic {
-        tower_lsp_server::ls_types::Diagnostic {
-            message: format!("diagnostic {id}"),
-            data: Some(serde_json::json!({
-                "diagnostic_id": id,
-                "headline_eligible": eligible,
-            })),
-            ..Default::default()
-        }
-    }
-
-    fn single_document_batches(
-        diagnostics: Vec<tower_lsp_server::ls_types::Diagnostic>,
-    ) -> Result<
-        std::collections::BTreeMap<
-            tower_lsp_server::ls_types::Uri,
-            Vec<tower_lsp_server::ls_types::Diagnostic>,
-        >,
-        String,
-    > {
-        Ok(std::collections::BTreeMap::from([(
-            push_test_uri()?,
-            diagnostics,
-        )]))
-    }
-
-    fn disclosure_payload(message: &str) -> Result<serde_json::Value, String> {
-        let json_start = message
-            .find('{')
-            .ok_or_else(|| format!("disclosure is missing a JSON payload: {message}"))?;
-        serde_json::from_str(&message[json_start..])
-            .map_err(|err| format!("parse disclosure payload failed: {err}"))
-    }
-
-    #[test]
-    fn overflowed_push_publication_discloses_bounded_omission_summary() -> Result<(), String> {
-        let diagnostics = (0..25)
-            .map(|index| headline_diagnostic(&format!("diag:{index:02}"), true))
-            .collect::<Vec<_>>();
-        let batches = single_document_batches(diagnostics.clone())?;
-        let budget = crate::lsp::diagnostic_budget::DiagnosticBudget {
-            max_items_per_document: 3,
-            max_items_per_workspace_response: 100,
-            max_serialized_bytes: 1 << 20,
-            max_inline_detail_bytes: 4096,
-        };
-
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &batches,
-            &budget,
-            "test-snapshot-profile",
-            "test-complete-evidence",
-        );
-        let DiagnosticDeliveryOutcome::Applied {
-            result,
-            document_by_canonical_id,
-            ..
-        } = &selection.outcome
-        else {
-            return Err(format!(
-                "expected applied budget outcome, got {:?}",
-                selection.outcome
-            ));
-        };
-        assert!(result.overflowed, "budget must report overflow");
-
-        let disclosure = push_budget_omission_disclosure(result, &budget, document_by_canonical_id)
-            .ok_or_else(|| "overflowed publication must emit an omission disclosure".to_string())?;
-        assert!(
-            disclosure.starts_with(
-                "ripr push diagnostic delivery budget overflowed; publication is partial: "
-            ),
-            "disclosure must name the partial publication state: {disclosure}"
-        );
-        let payload = disclosure_payload(&disclosure)?;
-        assert_eq!(payload["kind"], "push_delivery_budget_omission");
-        assert_eq!(payload["total_canonical_items"], 25);
-        assert_eq!(payload["eligible_items"], 25);
-        assert_eq!(payload["selected_count"], 3);
-        assert_eq!(payload["omitted_count"], 22);
-        assert_eq!(
-            payload["overflow_reasons"],
-            serde_json::json!(["document_item_limit"])
-        );
-        assert_eq!(payload["budget"]["max_items_per_document"], 3);
-        assert_eq!(payload["budget"]["max_items_per_workspace_response"], 100);
-        assert_eq!(
-            payload["omitted_by_document"]["file:///workspace/src/lib.rs"], 22,
-            "per-document omitted count must cover every omitted identity: {payload}"
-        );
-        assert!(
-            payload["complete_bytes"].as_u64().unwrap_or(0) > 0,
-            "complete byte evidence must be present: {payload}"
-        );
-        let omitted_items = payload["omitted_items"]
-            .as_array()
-            .ok_or_else(|| format!("omitted_items must be an array: {payload}"))?;
-        assert_eq!(
-            omitted_items.len(),
-            PUSH_BUDGET_DISCLOSURE_MAX_OMITTED_ITEMS,
-            "omitted identities must be capped at the disclosure bound: {payload}"
-        );
-        assert_eq!(payload["omitted_items_total"], 22);
-        assert_eq!(payload["omitted_items_truncated"], true);
-        assert_eq!(omitted_items[0]["canonical_id"], "diag:03");
-        assert_eq!(omitted_items[0]["reason"], "document_item_limit");
-
-        // Selection behavior is unchanged: only budget-selected diagnostics
-        // are published for the batch.
-        let published =
-            selection.diagnostics_for_document("file:///workspace/src/lib.rs", &diagnostics);
-        assert_eq!(published.len(), 3);
-        assert_eq!(result.selected_ids().count(), 3);
-        Ok(())
-    }
-
-    #[test]
-    fn delivery_filter_reuses_budget_ids_without_reserializing() -> Result<(), String> {
-        let mut batches = single_document_batches(vec![
-            headline_diagnostic("diag:actionable-a", true),
-            headline_diagnostic("diag:actionable-b", true),
-            headline_diagnostic("diag:actionable-c", true),
-        ])?;
-        let budget = crate::lsp::diagnostic_budget::DiagnosticBudget {
-            max_items_per_document: 2,
-            ..crate::lsp::diagnostic_budget::DiagnosticBudget::default()
-        };
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &batches,
-            &budget,
-            "test-snapshot-profile",
-            "test-complete-evidence",
-        );
-        let DiagnosticDeliveryOutcome::Applied {
-            result,
-            ids_by_document,
-            ..
-        } = &selection.outcome
-        else {
-            return Err(format!(
-                "expected applied budget outcome, got {:?}",
-                selection.outcome
-            ));
-        };
-        let selected_ids = result
-            .selected_ids()
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>();
-        if selected_ids.len() != 2 {
-            return Err(format!("expected two selected ids, got {selected_ids:?}"));
-        }
-        let document = batches
-            .keys()
-            .next()
-            .ok_or("missing document")?
-            .as_str()
-            .to_string();
-        let diagnostics = batches.values_mut().next().ok_or("missing batch")?.clone();
-        let ordered_ids = ids_by_document.get(document.as_str()).map(Vec::as_slice);
-        if ordered_ids.map(<[String]>::len) != Some(diagnostics.len()) {
-            return Err(format!(
-                "ids_by_document must cover the document in batch order: {ordered_ids:?}"
-            ));
-        }
-        let served = selection.diagnostics_for_document(&document, &diagnostics);
-        // Independently reserialize every diagnostic and re-derive canonical
-        // identities: the stored-selection filter must agree exactly.
-        let reserialized = diagnostics
-            .iter()
-            .filter(|diagnostic| {
-                let payload = serde_json::to_vec(diagnostic).unwrap_or_default();
-                let id = crate::lsp::diagnostic_budget::diagnostic_canonical_id(
-                    diagnostic, &document, &payload,
-                );
-                selected_ids.contains(id.as_str())
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if served != reserialized || served.len() != 2 {
-            return Err(format!(
-                "stored-selection filter diverged from reserialization: served={} reserialized={}",
-                served.len(),
-                reserialized.len()
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn zero_selection_serves_nothing_and_names_the_fallback() -> Result<(), String> {
-        let batches = single_document_batches(vec![
-            headline_diagnostic("diag:advisory-a", false),
-            headline_diagnostic("diag:advisory-b", false),
-        ])?;
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &batches,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-            "test-snapshot-profile",
-            "test-complete-evidence",
-        );
-        let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
-            return Err(format!(
-                "expected applied budget outcome, got {:?}",
-                selection.outcome
-            ));
-        };
-        if !result.selected.is_empty() || result.total_canonical_items != 2 {
-            return Err(format!(
-                "expected collapsed selection over two items, got {result:?}"
-            ));
-        }
-        let published = selection.diagnostics_for_document(
-            "file:///workspace/src/lib.rs",
-            batches.values().next().ok_or("missing batch")?,
-        );
-        if !published.is_empty() {
-            return Err(format!(
-                "a legitimately empty selection must publish nothing, got {}",
-                published.len()
-            ));
-        }
-        let message = push_budget_zero_selection_log_message(result);
-        for expected in [
-            "selected zero of 2 items",
-            "published nothing for this round",
-            "every item was omitted by the budget",
-        ] {
-            if !message.contains(expected) {
-                return Err(format!(
-                    "zero-selection message missing `{expected}`: {message}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn non_overflowed_push_publication_emits_no_omission_disclosure() -> Result<(), String> {
-        let batches = single_document_batches(vec![
-            headline_diagnostic("diag:actionable", true),
-            headline_diagnostic("diag:other", true),
-            headline_diagnostic("diag:advisory", false),
-        ])?;
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &batches,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-            "test-snapshot-profile",
-            "test-complete-evidence",
-        );
-        let DiagnosticDeliveryOutcome::Applied {
-            result,
-            document_by_canonical_id,
-            ..
-        } = &selection.outcome
-        else {
-            return Err(format!(
-                "expected applied budget outcome, got {:?}",
-                selection.outcome
-            ));
-        };
-        assert!(
-            !result.overflowed,
-            "profile filtering alone must not count as overflow"
-        );
-        assert_eq!(
-            result.omitted.len(),
-            1,
-            "the profile-filtered diagnostic is still recorded as omitted"
-        );
-        assert!(
-            push_budget_omission_disclosure(
-                result,
-                &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-                document_by_canonical_id,
-            )
-            .is_none(),
-            "non-overflowed publication must stay silent"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn budget_error_fallback_publishes_everything_and_names_the_partial_state() -> Result<(), String>
-    {
-        let diagnostics = vec![
-            headline_diagnostic("diag:first", true),
-            headline_diagnostic("diag:second", true),
-        ];
-        let batches = single_document_batches(diagnostics.clone())?;
-        let invalid_budget = crate::lsp::diagnostic_budget::DiagnosticBudget {
-            max_items_per_document: 0,
-            ..crate::lsp::diagnostic_budget::DiagnosticBudget::default()
-        };
-
-        let selection = crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-            &batches,
-            &invalid_budget,
-            "test-snapshot-profile",
-            "test-complete-evidence",
-        );
-        let DiagnosticDeliveryOutcome::Unavailable { detail, .. } = &selection.outcome else {
-            return Err(format!(
-                "expected unavailable budget outcome, got {:?}",
-                selection.outcome
-            ));
-        };
-        assert!(
-            detail.contains("max_items_per_document"),
-            "fallback detail must name the failing limit: {detail}"
-        );
-
-        // The fallback keeps the #1911 semantics at the call site: an
-        // unavailable budget serves the batch unfiltered instead of applying
-        // the strict filter.
-        let published =
-            selection.diagnostics_for_document("file:///workspace/src/lib.rs", &diagnostics);
-        assert_eq!(
-            published.len(),
-            diagnostics.len(),
-            "fallback must publish everything unfiltered"
-        );
-
-        let message = push_budget_unavailable_log_message(detail);
-        assert!(
-            message.contains("push diagnostic delivery budget unavailable"),
-            "fallback disclosure must name the unavailable budget: {message}"
-        );
-        assert!(
-            message.contains("unfiltered"),
-            "fallback disclosure must state delivery was unfiltered: {message}"
-        );
-        assert!(
-            message.contains("budget enforcement was not applied"),
-            "fallback disclosure must name the partial state explicitly: {message}"
-        );
-        Ok(())
-    }
-}
+mod push_budget_disclosure_tests;
 
 #[cfg(test)]
-mod delivery_selection_parity_tests {
-    use super::*;
-    use tower_lsp_server::LspService;
-    use tower_lsp_server::ls_types::{
-        DocumentDiagnosticParams, PartialResultParams, TextDocumentIdentifier,
-        WorkspaceDiagnosticParams,
-    };
-
-    fn parity_uri(name: &str) -> Result<tower_lsp_server::ls_types::Uri, String> {
-        format!("file:///workspace/src/{name}")
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))
-    }
-
-    /// A gap-ledger diagnostic whose budget eligibility is explicit. The
-    /// `gap_id` data key keeps the snapshot consistency invariant
-    /// (findings + seams + gap diagnostics == diagnostic count) satisfiable
-    /// without fabricating findings.
-    fn parity_diagnostic(id: &str, eligible: bool) -> tower_lsp_server::ls_types::Diagnostic {
-        tower_lsp_server::ls_types::Diagnostic {
-            message: format!("diagnostic {id}"),
-            data: Some(serde_json::json!({
-                "diagnostic_id": id,
-                "gap_id": id,
-                "headline_eligible": eligible,
-            })),
-            ..Default::default()
-        }
-    }
-
-    fn parity_workspace_diagnostics(
-        documents: Vec<(
-            tower_lsp_server::ls_types::Uri,
-            Vec<tower_lsp_server::ls_types::Diagnostic>,
-        )>,
-    ) -> WorkspaceDiagnostics {
-        let diagnostics_by_uri = documents.iter().cloned().collect::<BTreeMap<_, _>>();
-        let batches = documents
-            .into_iter()
-            .map(|(uri, diagnostics)| DiagnosticBatch { uri, diagnostics })
-            .collect();
-        let snapshot = AnalysisSnapshot {
-            root: PathBuf::from("/workspace"),
-            rust_consumed_sources: Default::default(),
-            input_identity: Some(
-                crate::lsp::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
-                    PathBuf::from("/workspace"),
-                    1,
-                    &LspAnalysisConfig::default(),
-                ),
-            ),
-            base: Some("origin/main".to_string()),
-            mode: crate::app::Mode::Draft,
-            refresh: crate::lsp::state::RefreshMetadata::default(),
-            findings: Vec::new(),
-            analysis_outcome: None,
-            diagnostic_profile: LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: crate::lsp::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: diagnostics_by_uri.into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            seam_inventory_on_full_refresh: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            owner_opt_out_findings: 0,
-            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        };
-        WorkspaceDiagnostics { snapshot, batches }
-    }
-
-    fn parity_backend() -> Result<ParityHarness, String> {
-        let (service, socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start test runtime: {err}"))?;
-        Ok(ParityHarness {
-            service,
-            _socket: socket,
-            runtime,
-        })
-    }
-
-    struct ParityHarness {
-        service: tower_lsp_server::LspService<Backend>,
-        // Keep the socket alive for the whole test so client log-message
-        // disclosures have an open channel, mirroring the other LSP handler
-        // tests in this crate.
-        _socket: tower_lsp_server::ClientSocket,
-        runtime: tokio::runtime::Runtime,
-    }
-
-    fn commit(
-        backend: &Backend,
-        diagnostics: WorkspaceDiagnostics,
-    ) -> Result<AnalysisSnapshot, String> {
-        backend
-            .refresh_plan(diagnostics)
-            .ok_or_else(|| "expected committed snapshot".to_string())?;
-        backend
-            .latest_analysis_snapshot()
-            .ok_or_else(|| "expected latest analysis snapshot".to_string())
-    }
-
-    fn stored_selection(
-        snapshot: &AnalysisSnapshot,
-    ) -> Result<&crate::lsp::diagnostic_budget::DiagnosticDeliverySelection, String> {
-        snapshot
-            .delivery_selection
-            .as_deref()
-            .ok_or_else(|| "committed snapshot must carry a delivery selection".to_string())
-    }
-
-    fn applied_result(
-        selection: &crate::lsp::diagnostic_budget::DiagnosticDeliverySelection,
-    ) -> Result<&crate::lsp::diagnostic_budget::DiagnosticBudgetResult, String> {
-        match &selection.outcome {
-            DiagnosticDeliveryOutcome::Applied { result, .. } => Ok(result),
-            DiagnosticDeliveryOutcome::Unavailable { detail, .. } => Err(format!(
-                "expected applied selection, got unavailable: {detail}"
-            )),
-        }
-    }
-
-    fn diagnostic_ids(
-        diagnostics: &[tower_lsp_server::ls_types::Diagnostic],
-    ) -> Result<Vec<String>, String> {
-        diagnostics
-            .iter()
-            .map(|diagnostic| {
-                diagnostic
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("diagnostic_id"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| format!("diagnostic missing diagnostic_id: {diagnostic:?}"))
-            })
-            .collect()
-    }
-
-    /// Pull one document through the real async `textDocument/diagnostic`
-    /// handler and return the served canonical ids plus the result id.
-    /// Typed delivery limitations are transport items, not canonical evidence.
-    fn pulled_document(
-        backend: &Backend,
-        runtime: &tokio::runtime::Runtime,
-        uri: &tower_lsp_server::ls_types::Uri,
-        previous_result_id: Option<String>,
-    ) -> Result<(String, Vec<String>), String> {
-        let report = runtime
-            .block_on(backend.diagnostic(DocumentDiagnosticParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
-                identifier: None,
-                previous_result_id,
-                work_done_progress_params: Default::default(),
-                partial_result_params: PartialResultParams::default(),
-            }))
-            .map_err(|err| format!("document pull failed: {err}"))?;
-        let json = serde_json::to_value(report)
-            .map_err(|err| format!("serialize document report failed: {err}"))?;
-        if json.get("kind").and_then(serde_json::Value::as_str) != Some("full") {
-            return Err(format!("expected full document report: {json}"));
-        }
-        let result_id = json
-            .get("resultId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "full document report did not carry resultId".to_string())?
-            .to_string();
-        let ids = json
-            .get("items")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| format!("full document report had no items array: {json}"))?
-            .iter()
-            .filter(|item| {
-                item["code"] != super::super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
-                    && item["code"]
-                        != super::super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE
-            })
-            .map(|item| {
-                item.get("data")
-                    .and_then(|data| data.get("diagnostic_id"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| format!("pulled item missing diagnostic_id: {item}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((result_id, ids))
-    }
-
-    /// The push-side projection for one snapshot: exactly the computation the
-    /// publish loop performs per batch, read from the stored selection.
-    fn push_projection(
-        snapshot: &AnalysisSnapshot,
-    ) -> Result<BTreeMap<String, Vec<String>>, String> {
-        let selection = stored_selection(snapshot)?;
-        snapshot
-            .diagnostics_by_uri
-            .iter()
-            .map(|(uri, diagnostics)| {
-                diagnostic_ids(&selection.diagnostics_for_document(uri.as_str(), diagnostics))
-                    .map(|ids| (uri.as_str().to_string(), ids))
-            })
-            .collect()
-    }
-
-    fn sorted(ids: &[String]) -> Vec<String> {
-        let mut sorted = ids.to_vec();
-        sorted.sort();
-        sorted
-    }
-
-    // Keep the payload oracles separate from the selected-ID-only tests.
-    mod analysis_pending_tests;
-    mod omission_tests;
-    mod quarantine_marker_tests;
-
-    #[test]
-    fn input_change_reset_clears_component_degradation_dedup() -> Result<(), String> {
-        // #1997 review: the degradation-dedup state belongs to the old
-        // input/root context; a suppressed signature must re-warn once in the
-        // new context instead of staying silently suppressed.
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        {
-            let Ok(mut last) = backend.last_component_degradation.lock() else {
-                return Err("dedup lock poisoned".to_string());
-            };
-            *last = Some("seam_inventory=failed:seam_inventory_failed:walk failed".to_string());
-        }
-        backend.reset_health_for_input_change();
-        let cleared = backend
-            .last_component_degradation
-            .lock()
-            .map(|last| last.is_none())
-            .unwrap_or(false);
-        if !cleared {
-            return Err("input-change reset must clear the degradation dedup state".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn push_and_pull_serve_identical_selected_sets_for_one_snapshot() -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let runtime = &harness.runtime;
-        let uri_a = parity_uri("a.rs")?;
-        let uri_b = parity_uri("b.rs")?;
-        let snapshot = commit(
-            backend,
-            parity_workspace_diagnostics(vec![
-                (
-                    uri_a.clone(),
-                    vec![
-                        parity_diagnostic("gap:a-1", true),
-                        parity_diagnostic("gap:a-2", true),
-                        parity_diagnostic("gap:a-3", true),
-                    ],
-                ),
-                (
-                    uri_b.clone(),
-                    vec![
-                        parity_diagnostic("gap:b-1", true),
-                        parity_diagnostic("gap:b-2", true),
-                        parity_diagnostic("gap:b-advisory", false),
-                    ],
-                ),
-            ]),
-        )?;
-        let selection = stored_selection(&snapshot)?;
-        let DiagnosticDeliveryOutcome::Applied {
-            selected_ids_by_document,
-            ..
-        } = &selection.outcome
-        else {
-            return Err("expected applied selection".to_string());
-        };
-        let push = push_projection(&snapshot)?;
-
-        // Item-level and per-document parity: the pull handler, the push
-        // projection, and the stored per-document selected sets all agree.
-        for uri in [&uri_a, &uri_b] {
-            let (_, pull_ids) = pulled_document(backend, runtime, uri, None)?;
-            let push_ids = push
-                .get(uri.as_str())
-                .ok_or_else(|| format!("push projection missing {}", uri.as_str()))?;
-            if pull_ids != *push_ids {
-                return Err(format!(
-                    "push/pull item parity failed for {}: pull={pull_ids:?} push={push_ids:?}",
-                    uri.as_str()
-                ));
-            }
-            let stored = selected_ids_by_document
-                .get(uri.as_str())
-                .ok_or_else(|| format!("stored selection missing {}", uri.as_str()))?;
-            if sorted(&pull_ids) != sorted(stored) {
-                return Err(format!(
-                    "per-document membership parity failed for {}: pull={pull_ids:?} stored={stored:?}",
-                    uri.as_str()
-                ));
-            }
-        }
-
-        // The workspace pull handler agrees per document as well.
-        let workspace = runtime
-            .block_on(backend.workspace_diagnostic(WorkspaceDiagnosticParams {
-                identifier: None,
-                previous_result_ids: Vec::new(),
-                work_done_progress_params: Default::default(),
-                partial_result_params: PartialResultParams::default(),
-            }))
-            .map_err(|err| format!("workspace pull failed: {err}"))?;
-        let workspace_json = serde_json::to_value(workspace)
-            .map_err(|err| format!("serialize workspace report failed: {err}"))?;
-        let items = workspace_json
-            .get("items")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| format!("workspace report had no items: {workspace_json}"))?;
-        for item in items {
-            let uri = item
-                .get("uri")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| format!("workspace item missing uri: {item}"))?;
-            let ids = item
-                .get("items")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| format!("workspace item missing diagnostics: {item}"))?
-                .iter()
-                .filter_map(|diagnostic| {
-                    diagnostic
-                        .get("data")
-                        .and_then(|data| data.get("diagnostic_id"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect::<Vec<_>>();
-            let push_ids = push
-                .get(uri)
-                .ok_or_else(|| format!("push projection missing {uri}"))?;
-            if ids != *push_ids {
-                return Err(format!(
-                    "workspace pull diverged from push for {uri}: pull={ids:?} push={push_ids:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn hover_prefers_gap_diagnostic_over_overlapping_finding() -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let uri = parity_uri("pricing.rs")?;
-        let mut finding = parity_diagnostic("finding:pricing", true);
-        finding.range = tower_lsp_server::ls_types::Range::new(
-            tower_lsp_server::ls_types::Position::new(0, 0),
-            tower_lsp_server::ls_types::Position::new(0, 20),
-        );
-        let mut gap = finding.clone();
-        gap.data = Some(serde_json::json!({
-            "diagnostic_id": "gap:pricing",
-            "source": "gap_decision_ledger",
-            "gap_id": "gap:rust:pricing:threshold-boundary",
-            "source_currentness": "candidate_current",
-            "language": "rust",
-            "language_status": "supported",
-            "repairability": "actionable",
-            "repair_route": "AddBoundaryAssertion"
-        }));
-
-        commit(
-            backend,
-            parity_workspace_diagnostics(vec![(uri.clone(), vec![finding, gap])]),
-        )?;
-        let params = HoverParams {
-            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
-                text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
-                position: tower_lsp_server::ls_types::Position::new(0, 1),
-            },
-            work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(
-            ),
-        };
-
-        let hover = backend
-            .hover_for_position(&params)
-            .ok_or_else(|| "overlapping gap diagnostic should provide a hover".to_string())?;
-        let hover_text = serde_json::to_string(&hover).map_err(|error| error.to_string())?;
-        if !hover_text.contains("gap:rust:pricing:threshold-boundary") {
-            return Err(format!(
-                "overlapping gap diagnostic did not own the hover content: {hover_text}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #15335: two statements removed together are projected onto one
-    /// current-file position, so their diagnostics overlap. The hover names
-    /// the old line of the finding it describes and lists the other removed
-    /// statement with its own old line.
-    #[test]
-    fn hover_over_removed_lines_sharing_a_position_names_every_old_line() -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let uri = parity_uri("pricing.rs")?;
-        let removed = |id: &str, expression: &str, old_line: usize| {
-            let mut finding = crate::lsp::tests::sample_finding();
-            finding.id = id.to_string();
-            finding.probe.expression = expression.to_string();
-            finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
-            finding.base_line = Some(old_line);
-            finding
-        };
-        let diagnostic = |id: &str| tower_lsp_server::ls_types::Diagnostic {
-            message: format!("diagnostic {id}"),
-            data: Some(serde_json::json!({"finding_id": id})),
-            range: tower_lsp_server::ls_types::Range::new(
-                tower_lsp_server::ls_types::Position::new(3, 0),
-                tower_lsp_server::ls_types::Position::new(3, 20),
-            ),
-            ..Default::default()
-        };
-        let mut diagnostics = parity_workspace_diagnostics(vec![(
-            uri.clone(),
-            vec![
-                diagnostic("probe:removed:first"),
-                diagnostic("probe:removed:second"),
-            ],
-        )]);
-        diagnostics.snapshot.findings = vec![
-            removed("probe:removed:first", "log.push(total);", 2),
-            removed("probe:removed:second", "log.push(total * 2);", 3),
-        ];
-        commit(backend, diagnostics)?;
-        let params = HoverParams {
-            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
-                text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
-                position: tower_lsp_server::ls_types::Position::new(3, 1),
-            },
-            work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(
-            ),
-        };
-        let hover = backend
-            .hover_for_position(&params)
-            .ok_or_else(|| "removed findings should provide a hover".to_string())?;
-        let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
-            return Err("hover is not markdown".to_string());
-        };
-        let text = markup.value;
-        for expected in [
-            "not a candidate edit target (old line 2)",
-            "## Other removed code at this position",
-            "- old line 3: `log.push(total * 2);` (",
-            "finding `probe:removed:second`",
-        ] {
-            if !text.contains(expected) {
-                return Err(format!("hover lost `{expected}`:\n{text}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn omitted_identities_and_reasons_are_shared_by_both_transports() -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let runtime = &harness.runtime;
-        let uri = parity_uri("omitted.rs")?;
-        let complete = vec![
-            parity_diagnostic("gap:keep-1", true),
-            parity_diagnostic("gap:drop-advisory", false),
-            parity_diagnostic("gap:keep-2", true),
-        ];
-        let snapshot = commit(
-            backend,
-            parity_workspace_diagnostics(vec![(uri.clone(), complete.clone())]),
-        )?;
-        let selection = stored_selection(&snapshot)?;
-        let result = applied_result(selection)?;
-        let stored_omitted = result
-            .omitted
-            .iter()
-            .map(|item| (item.canonical_id.clone(), item.reason))
-            .collect::<BTreeMap<_, _>>();
-        if stored_omitted.len() != 1
-            || stored_omitted.get("gap:drop-advisory")
-                != Some(&crate::lsp::diagnostic_budget::OmittedDiagnosticReason::ProfileFiltered)
-        {
-            return Err(format!(
-                "expected one profile-filtered omission, got {stored_omitted:?}"
-            ));
-        }
-
-        // Both transports leave exactly the stored omitted identities
-        // unserved, with the stored reasons.
-        let (_, pull_ids) = pulled_document(backend, runtime, &uri, None)?;
-        let push = push_projection(&snapshot)?;
-        let push_ids = push
-            .get(uri.as_str())
-            .ok_or_else(|| "push projection missing document".to_string())?;
-        let complete_ids = diagnostic_ids(&complete)?;
-        for (transport, served) in [("pull", &pull_ids), ("push", push_ids)] {
-            let unserved = complete_ids
-                .iter()
-                .filter(|id| !served.contains(id))
-                .cloned()
-                .collect::<Vec<_>>();
-            let stored = stored_omitted.keys().cloned().collect::<Vec<_>>();
-            if unserved != stored {
-                return Err(format!(
-                    "{transport} unserved identities diverge from stored omissions: unserved={unserved:?} stored={stored:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_status_discloses_withheld_owner_opt_out_findings() -> Result<(), String> {
-        // #14136: the committed snapshot's withheld count reaches the
-        // `ripr/workspaceStatus` payload with the shared reason token, and a
-        // snapshot with nothing withheld reports a null reason.
-        for (withheld, reason) in [
-            (2usize, serde_json::json!("owner_mutants_skip")),
-            (0usize, serde_json::Value::Null),
-        ] {
-            let harness = parity_backend()?;
-            let backend = harness.service.inner();
-            let mut diagnostics = parity_workspace_diagnostics(Vec::new());
-            diagnostics.snapshot.owner_opt_out_findings = withheld;
-            commit(backend, diagnostics)?;
-            let status = backend
-                .collect_workspace_status()
-                .ok_or_else(|| "expected workspace status".to_string())?;
-            let section = &status["diagnostics"];
-            if section["owner_opt_out_findings"] != serde_json::json!(withheld)
-                || section["owner_opt_out_reason"] != reason
-            {
-                return Err(format!(
-                    "workspace status diverged from the committed snapshot for {withheld} withheld: {section}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn pull_after_budget_limits_discloses_the_push_overflow_state_and_route() -> Result<(), String>
-    {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let runtime = &harness.runtime;
-        let uri = parity_uri("overflow.rs")?;
-        let diagnostics = (0..60)
-            .map(|index| parity_diagnostic(&format!("gap:overflow-{index:02}"), true))
-            .collect::<Vec<_>>();
-        let snapshot = commit(
-            backend,
-            parity_workspace_diagnostics(vec![(uri.clone(), diagnostics)]),
-        )?;
-        let selection = stored_selection(&snapshot)?;
-        let result = applied_result(selection)?;
-        if !result.overflowed
-            || !result.overflow_reasons.contains(
-                &crate::lsp::diagnostic_budget::DiagnosticOverflowReason::DocumentItemLimit,
-            )
-        {
-            return Err(format!("expected document-limit overflow, got {result:?}"));
-        }
-        let route = result.continuation_or_inspect_route.clone();
-
-        // Push disclosure state.
-        let DiagnosticDeliveryOutcome::Applied {
-            document_by_canonical_id,
-            ..
-        } = &selection.outcome
-        else {
-            return Err("expected applied selection".to_string());
-        };
-        let push_disclosure =
-            push_budget_omission_disclosure(result, &selection.budget, document_by_canonical_id)
-                .ok_or_else(|| "overflowed push publication must disclose".to_string())?;
-        let push_payload: serde_json::Value = serde_json::from_str(
-            &push_disclosure[push_disclosure
-                .find('{')
-                .ok_or_else(|| "push disclosure missing JSON payload".to_string())?..],
-        )
-        .map_err(|err| format!("parse push disclosure failed: {err}"))?;
-        if push_payload["overflow_reasons"] != serde_json::json!(["document_item_limit"])
-            || push_payload["continuation_or_inspect_route"] != serde_json::json!(route)
-        {
-            return Err(format!(
-                "push disclosure overflow state mismatch: {push_payload}"
-            ));
-        }
-
-        // Pull serves the same bounded set and discloses the same state and
-        // retrieval route.
-        let (result_id, pull_ids) = pulled_document(backend, runtime, &uri, None)?;
-        if pull_ids.len() != result.selected.len() {
-            return Err(format!(
-                "pull must serve the stored selected set: pull={} selected={}",
-                pull_ids.len(),
-                result.selected.len()
-            ));
-        }
-        let pull_disclosure = pull_delivery_disclosure(&snapshot)
-            .ok_or_else(|| "overflowed pull delivery must disclose".to_string())?;
-        for expected in ["partial", route.as_str(), "document_item_limit"] {
-            if !pull_disclosure.contains(expected) {
-                return Err(format!(
-                    "pull disclosure missing `{expected}`: {pull_disclosure}"
-                ));
-            }
-        }
-
-        // The workspace-status projection mirrors the same stored overflow
-        // state and retrieval route.
-        let status = backend
-            .collect_workspace_status()
-            .ok_or_else(|| "expected workspace status".to_string())?;
-        if status["diagnostic_budget"]["overflowed"] != serde_json::json!(true)
-            || status["diagnostic_budget"]["overflow_reasons"]
-                != serde_json::json!(["document_item_limit"])
-            || status["diagnostic_budget"]["continuation_or_inspect_route"]
-                != serde_json::json!(route)
-        {
-            return Err(format!(
-                "workspace-status budget projection diverged from the stored selection: {status}"
-            ));
-        }
-
-        // The overflow is never hidden by an unchanged report: a repeated
-        // equivalent pull returns `unchanged` against the served identity.
-        let second = runtime
-            .block_on(backend.diagnostic(DocumentDiagnosticParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
-                identifier: None,
-                previous_result_id: Some(result_id),
-                work_done_progress_params: Default::default(),
-                partial_result_params: PartialResultParams::default(),
-            }))
-            .map_err(|err| format!("second pull failed: {err}"))?;
-        let second_json = serde_json::to_value(second)
-            .map_err(|err| format!("serialize second report failed: {err}"))?;
-        if second_json.get("kind").and_then(serde_json::Value::as_str) != Some("unchanged") {
-            return Err(format!(
-                "expected unchanged report for the same selection: {second_json}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn zero_selection_snapshot_serves_nothing_on_both_transports_and_discloses()
-    -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let runtime = &harness.runtime;
-        let uri = parity_uri("zero.rs")?;
-        let snapshot = commit(
-            backend,
-            parity_workspace_diagnostics(vec![(
-                uri.clone(),
-                vec![
-                    parity_diagnostic("gap:advisory-1", false),
-                    parity_diagnostic("gap:advisory-2", false),
-                ],
-            )]),
-        )?;
-        let selection = stored_selection(&snapshot)?;
-        let result = applied_result(selection)?;
-        if !result.selected.is_empty() || result.total_canonical_items != 2 {
-            return Err(format!(
-                "expected a legitimately empty selection over two items, got {result:?}"
-            ));
-        }
-
-        // Pull serves nothing.
-        let (_, pull_ids) = pulled_document(backend, runtime, &uri, None)?;
-        if !pull_ids.is_empty() {
-            return Err(format!(
-                "zero-selection pull must serve nothing: {pull_ids:?}"
-            ));
-        }
-        // Push publishes nothing.
-        let push = push_projection(&snapshot)?;
-        let push_ids = push
-            .get(uri.as_str())
-            .ok_or_else(|| "push projection missing document".to_string())?;
-        if !push_ids.is_empty() {
-            return Err(format!(
-                "zero-selection push must publish nothing: {push_ids:?}"
-            ));
-        }
-        // Both transports disclose the collapsed selection with the retrieval
-        // route.
-        let pull_disclosure = pull_delivery_disclosure(&snapshot)
-            .ok_or_else(|| "zero-selection pull delivery must disclose".to_string())?;
-        for expected in [
-            "served zero of 2 items",
-            result.continuation_or_inspect_route.as_str(),
-        ] {
-            if !pull_disclosure.contains(expected) {
-                return Err(format!(
-                    "pull zero-selection disclosure missing `{expected}`: {pull_disclosure}"
-                ));
-            }
-        }
-        let push_message = push_budget_zero_selection_log_message(result);
-        if !push_message.contains("selected zero of 2 items") {
-            return Err(format!(
-                "push zero-selection disclosure mismatch: {push_message}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn pull_reads_the_stored_selection_without_reevaluating_the_budget() -> Result<(), String> {
-        let harness = parity_backend()?;
-        let backend = harness.service.inner();
-        let runtime = &harness.runtime;
-        let uri = parity_uri("stored.rs")?;
-        let mut workspace = parity_workspace_diagnostics(vec![(
-            uri.clone(),
-            vec![
-                parity_diagnostic("gap:stored-1", true),
-                parity_diagnostic("gap:stored-2", true),
-            ],
-        )]);
-        // A selection computed under a tighter budget than the default: one
-        // selected item instead of two. If the pull path re-evaluated the
-        // budget with the default limits it would serve both items.
-        let tight_budget = crate::lsp::diagnostic_budget::DiagnosticBudget {
-            max_items_per_document: 1,
-            ..crate::lsp::diagnostic_budget::DiagnosticBudget::default()
-        };
-        let injected = Arc::new(
-            crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-                &workspace.snapshot.diagnostics_by_uri,
-                &tight_budget,
-                "test-tight-profile",
-                "test-tight-evidence",
-            ),
-        );
-        let injected_result = applied_result(&injected)?;
-        if injected_result.selected.len() != 1 {
-            return Err(format!(
-                "tight budget must select exactly one item: {injected_result:?}"
-            ));
-        }
-        let expected_served = injected_result.selected[0].canonical_id.clone();
-        workspace.snapshot.delivery_selection = Some(Arc::clone(&injected));
-
-        let snapshot = commit(backend, workspace)?;
-        let committed = stored_selection(&snapshot)?;
-        // The committed selection is the injected one — stored, not recomputed.
-        let committed_arc = snapshot
-            .delivery_selection
-            .as_ref()
-            .ok_or_else(|| "committed snapshot lost its selection".to_string())?;
-        if !Arc::ptr_eq(committed_arc, &injected) {
-            return Err("commit replaced the stored selection instead of retaining it".to_string());
-        }
-        let committed_result = applied_result(committed)?;
-        if !committed_result
-            .snapshot_profile_budget_identity
-            .contains("test-tight-profile")
-        {
-            return Err(format!(
-                "committed selection identity is not the injected one: {}",
-                committed_result.snapshot_profile_budget_identity
-            ));
-        }
-
-        let (_, pull_ids) = pulled_document(backend, runtime, &uri, None)?;
-        if pull_ids != vec![expected_served.clone()] {
-            return Err(format!(
-                "pull must serve the stored selection, not a re-evaluated budget: pull={pull_ids:?} stored=[{expected_served}]"
-            ));
-        }
-
-        // Sanity: the default budget would have served both items, so serving
-        // exactly the stored one-item set is only possible by reading the
-        // stored selection.
-        let default_evaluation =
-            crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
-                &snapshot.diagnostics_by_uri,
-                &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
-                "test-default-profile",
-                "test-default-evidence",
-            );
-        if applied_result(&default_evaluation)?.selected.len() != 2 {
-            return Err("default budget must select both items in this fixture".to_string());
-        }
-        Ok(())
-    }
-}
+mod delivery_selection_parity_tests;
 
 #[cfg(test)]
-mod work_done_progress_guard_tests {
-    use super::*;
-    use crate::lsp::progress::ProgressEvent;
-    use tower_lsp_server::LspService;
-
-    /// Wrong-order control for #10033: the failure must be recorded (uncovered
-    /// save digests dropped) before the failure log is sent. The client
-    /// channel is bounded, so with an undrained socket the log send stays
-    /// pending; the digest must already be gone while it is pending. Under
-    /// the old order (log first) the digest would still match here.
-    #[test]
-    fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> Result<(), String>
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start test runtime: {err}"))?;
-        runtime.block_on(async {
-            let (service, _socket) =
-                LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-            let backend = service.inner();
-            let uri = "file:///workspace/src/lib.rs"
-                .parse::<Uri>()
-                .map_err(|err| format!("uri: {err}"))?;
-            backend.record_saved_content_digest_and_advance(&uri, "d".to_string());
-            if !backend.saved_content_digest_matches(&uri, "d") {
-                return Err("precondition: digest recorded".to_string());
-            }
-            let decision = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                backend.workspace_revision(),
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            let RefreshDecision::Start(request) = &decision else {
-                return Err(format!("expected Start decision, got {decision:?}"));
-            };
-            let request = request.as_ref().clone();
-
-            // Saturate the bounded client channel without draining it, until
-            // a send stays pending.
-            let pending = Duration::from_millis(50);
-            let mut saturated = false;
-            for _ in 0..64 {
-                let send = backend
-                    .client
-                    .log_message(tower_lsp_server::ls_types::MessageType::INFO, "fill");
-                if tokio::time::timeout(pending, send).await.is_err() {
-                    saturated = true;
-                    break;
-                }
-            }
-            if !saturated {
-                return Err("precondition: client channel never backed up".to_string());
-            }
-
-            // The failure log now cannot complete. The report must have
-            // dropped the digest before reaching it.
-            let report = backend.report_refresh_failure_after(
-                &request,
-                "forced failure".to_string(),
-                Duration::from_millis(1),
-                AnalysisFailureKind::AnalysisError,
-            );
-            if tokio::time::timeout(pending, report).await.is_ok() {
-                return Err("expected the failure log send to stay pending".to_string());
-            }
-            if backend.saved_content_digest_matches(&uri, "d") {
-                return Err(
-                    "uncovered save digest remained while the failure log was pending".to_string(),
-                );
-            }
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(), String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start test runtime: {err}"))?;
-        runtime.block_on(async {
-            let (service, _socket) =
-                LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-            let backend = service.inner();
-            let uri_of = |name: &str| {
-                format!("file:///workspace/src/{name}.rs")
-                    .parse::<Uri>()
-                    .map_err(|err| format!("uri: {err}"))
-            };
-            let (covered_uri, uncovered_uri) = (uri_of("covered")?, uri_of("uncovered")?);
-
-            // `covered` is saved and then covered by a published snapshot.
-            backend.record_saved_content_digest_and_advance(&covered_uri, "c".to_string());
-            let first = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                backend.workspace_revision(),
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            let RefreshDecision::Start(first) = &first else {
-                return Err(format!("expected Start decision, got {first:?}"));
-            };
-            let first = first.as_ref().clone();
-            backend.record_health_outcome(&first, RefreshAttemptOutcome::Published);
-            // `uncovered` is saved afterwards; the still-active refresh is aborted.
-            backend.record_saved_content_digest_and_advance(&uncovered_uri, "u".to_string());
-            let held =
-                |backend: &Backend| -> Vec<Uri> { backend.quarantine.saved_content_digest_uris() };
-            if held(backend).len() != 2 {
-                return Err("precondition: both digests recorded".to_string());
-            }
-            {
-                let _guard = RefreshCancellationGuard::new(
-                    backend,
-                    &backend.refresh_scheduler,
-                    &backend.refresh_idle,
-                    first,
-                );
-            }
-            let remaining = held(backend);
-            if remaining != vec![covered_uri] {
-                return Err(format!(
-                    "aborted refresh must drop only the uncovered digest: {remaining:?}"
-                ));
-            }
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Result<(), String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start test runtime: {err}"))?;
-        runtime.block_on(async {
-            let (service, _socket) =
-                LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-            let backend = service.inner();
-            let sink = backend.install_progress_recorder();
-
-            let first = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                1,
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            let RefreshDecision::Start(first) = &first else {
-                return Err(format!("expected Start decision, got {first:?}"));
-            };
-            let first = first.as_ref().clone();
-            backend
-                .emit_recorded_progress_for_decision(&RefreshDecision::Start(Box::new(
-                    first.clone(),
-                )))
-                .await?;
-            let second = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                2,
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            if !matches!(second, RefreshDecision::Queued { .. }) {
-                return Err(format!("expected Queued decision, got {second:?}"));
-            }
-            backend.emit_recorded_progress_for_decision(&second).await?;
-
-            // Dropping the armed guard simulates the refresh future being
-            // cancelled mid-flight: it cancels the active and queued work and
-            // must terminate both progress tokens.
-            {
-                let _guard = RefreshCancellationGuard::new(
-                    backend,
-                    &backend.refresh_scheduler,
-                    &backend.refresh_idle,
-                    first.clone(),
-                );
-            }
-            // The end sends are spawned from Drop; let them run.
-            for _ in 0..20 {
-                tokio::task::yield_now().await;
-                let ends = sink
-                    .events()
-                    .iter()
-                    .filter(|event| matches!(event, ProgressEvent::End { .. }))
-                    .count();
-                if ends == 2 {
-                    break;
-                }
-            }
-
-            let events = sink.events();
-            let ends: Vec<(String, String)> = events
-                .iter()
-                .filter_map(|event| match event {
-                    ProgressEvent::End { token, message } => Some((token.clone(), message.clone())),
-                    _ => None,
-                })
-                .collect();
-            let expected = vec![
-                (
-                    "ripr-analysis-1".to_string(),
-                    "analysis cancelled".to_string(),
-                ),
-                (
-                    "ripr-analysis-2".to_string(),
-                    "analysis cancelled".to_string(),
-                ),
-            ];
-            if ends != expected {
-                return Err(format!(
-                    "guard drop must cancel both tokens exactly once: {ends:?} in {events:?}"
-                ));
-            }
-            // The guard cancellation path is terminal: a later loop-style end
-            // for the same generations must be a no-op.
-            backend
-                .end_progress_for_attempt(&first, RefreshAttemptOutcome::Cancelled)
-                .await;
-            let ends_after: usize = sink
-                .events()
-                .iter()
-                .filter(|event| matches!(event, ProgressEvent::End { .. }))
-                .count();
-            if ends_after != 2 {
-                return Err("terminal end must stay exactly-once after guard drop".to_string());
-            }
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Result<(), String>
-    {
-        // #1972: a test-armed token stands in for the physical deadline timer
-        // (a real millisecond-overrun through the full loop needs a selected
-        // workspace-root authority, which no backend test drives today). The
-        // terminal chain is pinned end to end: named outcome, distinct
-        // progress-end message, exactly-once end, idle scheduler.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start test runtime: {err}"))?;
-        runtime.block_on(async {
-            let (service, _socket) =
-                LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-            let backend = service.inner();
-            let sink = backend.install_progress_recorder();
-
-            let decision = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                1,
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            let RefreshDecision::Start(request) = &decision else {
-                return Err(format!("expected Start decision, got {decision:?}"));
-            };
-            let request = request.as_ref().clone();
-            backend
-                .emit_recorded_progress_for_decision(&decision)
-                .await?;
-
-            // The deadline timer fired: the attempt token carries the named
-            // DeadlineExceeded kind.
-            if !request
-                .cancellation
-                .cancel(AnalysisAbortKind::DeadlineExceeded)
-            {
-                return Err("deadline cancel must win on a fresh attempt token".to_string());
-            }
-            let outcome = cancellation_outcome(&request);
-            if outcome != RefreshAttemptOutcome::DeadlineExceeded {
-                return Err(format!(
-                    "expiry must produce the named DeadlineExceeded outcome, got {outcome:?}"
-                ));
-            }
-            if outcome.as_str() != "deadline_exceeded" {
-                return Err(format!(
-                    "the outcome must be named deadline_exceeded, got {}",
-                    outcome.as_str()
-                ));
-            }
-
-            backend.end_progress_for_attempt(&request, outcome).await;
-            for _ in 0..20 {
-                tokio::task::yield_now().await;
-                if sink
-                    .events()
-                    .iter()
-                    .any(|event| matches!(event, ProgressEvent::End { .. }))
-                {
-                    break;
-                }
-            }
-            let ends: Vec<String> = sink
-                .events()
-                .iter()
-                .filter_map(|event| match event {
-                    ProgressEvent::End { message, .. } => Some(message.clone()),
-                    _ => None,
-                })
-                .collect();
-            if ends != vec!["analysis deadline exceeded".to_string()] {
-                return Err(format!(
-                    "expiry must end progress exactly once with the deadline message: {ends:?}"
-                ));
-            }
-            // Exactly-once: a repeated terminal end for the same attempt is a no-op.
-            backend.end_progress_for_attempt(&request, outcome).await;
-            let ends_after = sink
-                .events()
-                .iter()
-                .filter(|event| matches!(event, ProgressEvent::End { .. }))
-                .count();
-            if ends_after != 1 {
-                return Err("deadline end must stay exactly-once".to_string());
-            }
-
-            // Fail-closed drop: finishing the attempt frees the scheduler, so
-            // the next request starts instead of queueing behind the corpse.
-            if backend.refresh_scheduler.finish(&request, false).is_some() {
-                return Err("no pending request should follow the dropped attempt".to_string());
-            }
-            let next = backend.refresh_scheduler.request(
-                PathBuf::from("/workspace"),
-                LspAnalysisConfig::default(),
-                2,
-                0,
-                RefreshScope::Interactive,
-                RefreshReason::DidSave,
-            );
-            if !matches!(next, RefreshDecision::Start(_)) {
-                return Err(format!(
-                    "scheduler must be idle after the dropped attempt, got {next:?}"
-                ));
-            }
-            Ok(())
-        })
-    }
-}
+mod work_done_progress_guard_tests;
 
 #[cfg(test)]
-mod empty_scope_retry_route_tests {
-    use super::*;
-
-    /// The route must name only base settings the server accepts: the
-    /// `baseRef` session option (VS Code `ripr.baseRef`). Following a route
-    /// to a `ripr.toml` key the config owner rejects would pause analysis.
-    #[test]
-    fn empty_scope_retry_route_names_only_accepted_base_settings() -> Result<(), String> {
-        let rejected = crate::config::parse_config_diagnostic("[lsp]\nbase_ref = \"main\"\n");
-        if rejected.is_ok() {
-            return Err("ripr.toml now accepts [lsp] base_ref; revisit the route".to_string());
-        }
-        let route = EMPTY_SCOPE_LSP_RETRY_ROUTE;
-        if route.contains("base_ref") || route.contains("ripr.toml") {
-            return Err(format!("route names a rejected ripr.toml key: {route}"));
-        }
-        if !route.contains("`baseRef`") || !route.contains("`ripr.baseRef`") {
-            return Err(format!(
-                "route must name the accepted base settings: {route}"
-            ));
-        }
-        let mut options = serde_json::Map::new();
-        options.insert("baseRef".to_string(), serde_json::json!("origin/release"));
-        let mut config = LspAnalysisConfig::default();
-        super::super::config::apply_session_options(&mut config, &options)?;
-        if config.base_ref.as_deref() != Some("origin/release") {
-            return Err(format!("baseRef must set the base: {:?}", config.base_ref));
-        }
-        Ok(())
-    }
-}
+mod empty_scope_retry_route_tests;
 
 #[cfg(test)]
-mod quarantine_message_tests {
-    use super::*;
-
-    #[test]
-    fn quarantined_document_result_id_stays_distinct() {
-        let diverges = quarantined_document_result_id(
-            "doc:1",
-            DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent,
-        );
-        let unanalyzed = quarantined_document_result_id(
-            "doc:1",
-            DocumentStalenessReason::NoAnalyzedSavedContent,
-        );
-        assert_eq!(
-            diverges,
-            "doc:1:buffer_diverges_from_analyzed_saved_content:quarantined"
-        );
-        assert_ne!(diverges, "doc:1");
-        assert_ne!(diverges, unanalyzed);
-        assert!(diverges.ends_with(":quarantined"));
-        assert!(unanalyzed.ends_with(":quarantined"));
-    }
-
-    #[test]
-    fn quarantine_withdrawal_log_message_names_path_reason_and_route() {
-        let message = quarantine_withdrawal_log_message(
-            Path::new("/workspace/src/lib.rs"),
-            DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent,
-        );
-        assert!(message.contains("/workspace/src/lib.rs"));
-        assert!(message.contains("buffer_diverges_from_analyzed_saved_content"));
-        assert!(message.contains("save the file"));
-    }
-
-    #[test]
-    fn quarantine_withdrawal_log_message_route_follows_reason() {
-        let path = Path::new("/workspace/src/lib.rs");
-        let unanalyzed = quarantine_withdrawal_log_message(
-            path,
-            DocumentStalenessReason::NoAnalyzedSavedContent,
-        );
-        assert!(unanalyzed.contains("save the file"));
-        let invalid = quarantine_withdrawal_log_message(
-            path,
-            DocumentStalenessReason::InvalidIncrementalChange,
-        );
-        assert!(invalid.contains("close and reopen"));
-        assert!(!invalid.contains("save the file"));
-    }
-
-    #[test]
-    fn quarantine_messages_name_the_open_document_limit_not_an_edit_failure() {
-        let reason = DocumentStalenessReason::DocumentStoreLimitReached;
-        let log = quarantine_withdrawal_log_message(Path::new("/workspace/src/lib.rs"), reason);
-        assert!(log.contains("document_store_limit_reached"));
-        assert!(log.contains("open-document limit was reached"));
-        assert!(log.contains("close other open files"));
-        assert!(!log.contains("incremental"));
-        assert!(!log.contains("save the file"));
-        let marker = crate::lsp::diagnostics::quarantine_withdrawal_diagnostic(reason);
-        assert!(marker.message.contains("open-document limit was reached"));
-        assert!(!marker.message.contains("incremental"));
-    }
-
-    #[test]
-    fn quarantine_restored_log_message_names_path() {
-        let message = quarantine_restored_log_message(Path::new("/workspace/src/lib.rs"));
-        assert!(message.contains("/workspace/src/lib.rs"));
-        assert!(message.contains("restored"));
-    }
-}
+mod quarantine_message_tests;
 
 #[cfg(test)]
-mod list_actionable_items_tests {
-    use super::*;
-    use crate::lsp::diagnostic_budget::{
-        DiagnosticBudget, DiagnosticDeliverySelection, DiagnosticDeliveryUnavailableReason,
-    };
-    use crate::lsp::state::RefreshMetadata;
-    use tower_lsp_server::LspService;
-    use tower_lsp_server::ls_types::{Diagnostic, Uri};
-
-    /// #5994: a worktree-diff session's `ripr.collectContext` must ship an
-    /// explain command that re-selects its own finding. The LSP analyzes
-    /// staged and unstaged tracked edits, so the witness command carries
-    /// `--worktree` with the session root — the same diff-source-aware
-    /// override the CLI context route applies (#4909). The previously
-    /// hardcoded domain command (`ripr explain --root . <id>`) exited 2 with
-    /// "no finding matched" because the committed default-branch diff never
-    /// saw the finding.
-    #[test]
-    fn collect_context_packet_witness_command_replays_the_worktree_session() -> Result<(), String> {
-        let harness = handler_harness()?;
-        let mut snapshot = snapshot_with_selection(None);
-        let mut finding = crate::lsp::tests::sample_finding();
-        finding.probe.location.file = PathBuf::from("/workspace/src/main.rs");
-        snapshot.findings = vec![finding];
-        install_snapshot(&harness, snapshot)?;
-
-        let args_value = serde_json::json!({ "finding_id": "probe:pricing:88:predicate" });
-        let packet = harness
-            .runtime
-            .block_on(
-                harness
-                    .service
-                    .inner()
-                    .collect_context_packet(&[args_value]),
-            )
-            .ok_or_else(|| "expected context packet for the session finding".to_string())?;
-
-        let command = packet["witness"]["explain_command"]
-            .as_str()
-            .ok_or_else(|| format!("packet must embed a witness command: {packet}"))?;
-        // `/workspace` binds through the shared root rule (#3948); on Windows
-        // it is not absolute and gains the current drive.
-        let root = loop_commands::shell_arg(&loop_commands::bound_root("/workspace"));
-        assert_eq!(
-            command,
-            format!("ripr explain --root {root} --worktree probe:pricing:88:predicate"),
-            "the packet's own command must replay the session's worktree diff source"
-        );
-        // The packet location renders through the shared finding-location
-        // owner (#5996): the same string the check/context/MCP surfaces emit.
-        assert_eq!(packet["probe"]["file"], "./src/main.rs");
-        Ok(())
-    }
-
-    struct HandlerHarness {
-        service: LspService<Backend>,
-        // Keep the socket alive for the whole test, mirroring the other LSP
-        // handler test harnesses in this crate.
-        _socket: tower_lsp_server::ClientSocket,
-        runtime: tokio::runtime::Runtime,
-    }
-
-    fn handler_harness() -> Result<HandlerHarness, String> {
-        let (service, socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("failed to start test runtime: {error}"))?;
-        Ok(HandlerHarness {
-            service,
-            _socket: socket,
-            runtime,
-        })
-    }
-
-    fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> AnalysisSnapshot {
-        AnalysisSnapshot {
-            root: PathBuf::from("/workspace"),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: Some("main".to_string()),
-            mode: crate::app::Mode::Draft,
-            refresh: RefreshMetadata {
-                snapshot_id: Some("snapshot:test-handler".to_string()),
-                ..RefreshMetadata::default()
-            },
-            findings: Vec::new(),
-            analysis_outcome: None,
-            diagnostic_profile: LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: crate::lsp::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: BTreeMap::new().into(),
-            diagnostic_uri_index: None,
-            delivery_selection: selection.map(Arc::new),
-            seams_deferred: false,
-            seam_inventory_on_full_refresh: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            owner_opt_out_findings: 0,
-            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        }
-    }
-
-    fn install_snapshot(
-        harness: &HandlerHarness,
-        snapshot: AnalysisSnapshot,
-    ) -> Result<(), String> {
-        *harness
-            .service
-            .inner()
-            .latest_analysis
-            .lock()
-            .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
-            Some(Arc::new(snapshot));
-        Ok(())
-    }
-
-    /// #14099: the related-test set that routes a watched-file event comes
-    /// from the committed snapshot's findings. Without that wiring a rewrite
-    /// of a test the snapshot never captured schedules nothing, however
-    /// correct the classifier is on its own.
-    #[test]
-    fn watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot()
-    -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-related-test-drift-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        std::fs::create_dir_all(root.join("tests")).map_err(|err| err.to_string())?;
-        for name in ["tests/listed.rs", "tests/unlisted.rs"] {
-            std::fs::write(root.join(name), "fn t() {}\n").map_err(|err| err.to_string())?;
-        }
-        let harness = handler_harness()?;
-        let mut finding = crate::lsp::tests::sample_finding();
-        finding.related_tests = vec![crate::domain::RelatedTest {
-            name: "discount_applies".to_string(),
-            file: PathBuf::from("tests/listed.rs"),
-            line: 1,
-            oracle: None,
-            oracle_kind: crate::domain::OracleKind::Unknown,
-            oracle_strength: crate::domain::OracleStrength::Weak,
-            relation_reason: None,
-            relation_confidence: None,
-            miss: None,
-            miss_support: None,
-            role: crate::domain::RelatedTestRole::Contributing,
-        }];
-        let mut snapshot = snapshot_with_selection(None);
-        snapshot.root = root.clone();
-        snapshot.findings = vec![finding];
-        install_snapshot(&harness, snapshot)?;
-
-        let changed = |name: &str| -> Result<Vec<FileEvent>, String> {
-            Ok(vec![FileEvent {
-                uri: crate::lsp::uri::file_uri_for_path(&root.join(name))?,
-                typ: tower_lsp_server::ls_types::FileChangeType::CHANGED,
-            }])
-        };
-        let backend = harness.service.inner();
-        let refreshed = |name: &str| -> Result<bool, String> {
-            Ok(backend
-                .watched_file_change_kinds(&changed(name)?)
-                .diagnostics_input_changed)
-        };
-        let listed = refreshed("tests/listed.rs");
-        let unlisted = refreshed("tests/unlisted.rs");
-        let _removed = std::fs::remove_dir_all(&root);
-        assert!(listed?, "a related test the snapshot lists must refresh");
-        assert!(!unlisted?, "a test no committed finding lists must not");
-        Ok(())
-    }
-
-    /// The negotiated client profile reaches the real `codeLens` handler:
-    /// a client advertising `ripr.openRelatedTest` gets a navigating lens, a
-    /// client that advertised nothing keeps the refresh lens.
-    #[test]
-    fn code_lens_handler_uses_the_negotiated_client_profile() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!("ripr-lens-handler-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("tests")).map_err(|err| err.to_string())?;
-        std::fs::write(root.join("tests/lib.rs"), "fn t() {}\n").map_err(|err| err.to_string())?;
-        let lens_command = |commands: &[&str]| -> Result<String, String> {
-            let harness = handler_harness()?;
-            let params: InitializeParams = serde_json::from_value(serde_json::json!({
-                "capabilities": { "experimental": { "riprEditor": {
-                    "version": "0.10.0", "commands": commands, "guardedTestEdit": false
-                } } }
-            }))
-            .map_err(|err| err.to_string())?;
-            harness
-                .runtime
-                .block_on(harness.service.inner().initialize(params))
-                .map_err(|err| format!("initialize failed: {err}"))?;
-            let mut finding = crate::lsp::tests::sample_finding();
-            finding.probe.location.file = PathBuf::from("src/pricing.rs");
-            finding.related_tests = vec![crate::domain::RelatedTest {
-                name: "discount_applies".to_string(),
-                file: PathBuf::from("tests/lib.rs"),
-                line: 3,
-                oracle: None,
-                oracle_kind: crate::domain::OracleKind::Unknown,
-                oracle_strength: crate::domain::OracleStrength::Weak,
-                relation_reason: None,
-                relation_confidence: None,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }];
-            let mut snapshot = snapshot_with_selection(None);
-            snapshot.root = root.clone();
-            snapshot.findings = vec![finding];
-            install_snapshot(&harness, snapshot)?;
-            let uri = crate::lsp::uri::file_uri_for_path(&root.join("src/pricing.rs"))
-                .map_err(|err| err.to_string())?;
-            let lenses = harness
-                .runtime
-                .block_on(harness.service.inner().code_lens(CodeLensParams {
-                    text_document: tower_lsp_server::ls_types::TextDocumentIdentifier { uri },
-                    work_done_progress_params: Default::default(),
-                    partial_result_params: Default::default(),
-                }))
-                .map_err(|err| format!("codeLens failed: {err}"))?
-                .ok_or("codeLens returned null")?;
-            let [lens] = lenses.as_slice() else {
-                return Err(format!("expected one lens, got {lenses:?}"));
-            };
-            lens.command
-                .as_ref()
-                .map(|command| command.command.clone())
-                .ok_or_else(|| "lens has no command".to_string())
-        };
-        let navigating = lens_command(&["ripr.openRelatedTest"])?;
-        if navigating != "ripr.openRelatedTest" {
-            return Err(format!(
-                "negotiated profile must reach the lens: {navigating}"
-            ));
-        }
-        let generic = lens_command(&[])?;
-        if generic != REFRESH_COMMAND {
-            return Err(format!("a generic client must keep refresh: {generic}"));
-        }
-        Ok(())
-    }
-
-    fn call_handler(harness: &HandlerHarness) -> Result<serde_json::Value, String> {
-        harness
-            .runtime
-            .block_on(
-                harness
-                    .service
-                    .inner()
-                    .ripr_list_actionable_items(serde_json::Value::Null),
-            )
-            .map_err(|error| format!("handler returned an LSP error: {error}"))?
-            .ok_or_else(|| "handler returned no payload".to_string())
-    }
-
-    /// A gap-ledger diagnostic whose budget eligibility is explicit, matching
-    /// the delivery-selection parity fixtures.
-    fn actionable_diagnostic(id: &str) -> Diagnostic {
-        Diagnostic {
-            message: format!("diagnostic {id}"),
-            data: Some(serde_json::json!({
-                "diagnostic_id": id,
-                "gap_id": id,
-                "headline_eligible": true,
-            })),
-            ..Default::default()
-        }
-    }
-
-    /// A real `Applied` selection produced by the shared budget evaluator
-    /// over one actionable diagnostic — no fabricated budget result.
-    fn applied_selection() -> Result<DiagnosticDeliverySelection, String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<Uri>()
-            .map_err(|error| format!("parse test URI: {error}"))?;
-        let mut diagnostics_by_uri = BTreeMap::new();
-        diagnostics_by_uri.insert(uri, vec![actionable_diagnostic("gap:1")]);
-        Ok(DiagnosticDeliverySelection::evaluate(
-            &diagnostics_by_uri,
-            &DiagnosticBudget::default(),
-            "snapshot:test-profile",
-            "evidence:test",
-        ))
-    }
-
-    /// A real `Applied` selection over no diagnostics at all: the shape a
-    /// zero-finding (or empty-scope) snapshot commits with.
-    fn zero_item_applied_selection() -> DiagnosticDeliverySelection {
-        DiagnosticDeliverySelection::evaluate(
-            &BTreeMap::new(),
-            &DiagnosticBudget::default(),
-            "snapshot:test-empty",
-            "evidence:test-empty",
-        )
-    }
-
-    /// A validated `no_scope` outcome fixture: every count zero by contract.
-    fn no_scope_outcome() -> Result<crate::analysis_outcome::AnalysisOutcome, String> {
-        crate::analysis_outcome::AnalysisOutcome::new(
-            crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
-            crate::analysis_outcome::AnalysisIdentity::default(),
-            crate::analysis_outcome::AnalysisOutcomeCounts::default(),
-            Vec::new(),
-        )
-        .map_err(|error| format!("no_scope fixture: {error}"))
-    }
-
-    /// A session configuration that names a requested base, for the
-    /// requested-base disclosure control.
-    fn requested_base_config() -> crate::lsp::config::LspAnalysisConfig {
-        crate::lsp::config::LspAnalysisConfig {
-            base_ref: Some("origin/main".to_string()),
-            ..crate::lsp::config::LspAnalysisConfig::default()
-        }
-    }
-
-    #[test]
-    fn list_actionable_items_without_snapshot_fails_closed() -> Result<(), String> {
-        let harness = handler_harness()?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["error"]["kind"], "no_snapshot");
-        assert_eq!(response["error"]["recovery_route"], "refresh");
-        assert!(response["error"]["message"].is_string());
-        // An error response must not present a snapshot identity.
-        assert!(response.get("snapshot_id").is_none());
-        assert!(response.get("kind").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn list_actionable_items_analysis_in_flight_fails_closed() -> Result<(), String> {
-        let harness = handler_harness()?;
-        install_snapshot(&harness, snapshot_with_selection(None))?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["error"]["kind"], "analysis_in_flight");
-        assert_eq!(response["error"]["recovery_route"], "refresh");
-        assert!(response["error"]["message"].is_string());
-        assert!(response.get("snapshot_id").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn list_actionable_items_unavailable_delivery_fails_closed() -> Result<(), String> {
-        let selection = DiagnosticDeliverySelection {
-            budget: DiagnosticBudget::default(),
-            outcome: DiagnosticDeliveryOutcome::Unavailable {
-                reason: DiagnosticDeliveryUnavailableReason::Evaluation,
-                detail: "test fixture: budget evaluation rejected".to_string(),
-            },
-        };
-        let harness = handler_harness()?;
-        install_snapshot(&harness, snapshot_with_selection(Some(selection)))?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["error"]["kind"], "analysis_in_flight");
-        assert_eq!(response["error"]["recovery_route"], "refresh");
-        assert!(
-            response["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("unavailable"))
-        );
-        assert!(response.get("snapshot_id").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn list_actionable_items_applied_returns_bounded_envelope() -> Result<(), String> {
-        let harness = handler_harness()?;
-        install_snapshot(
-            &harness,
-            snapshot_with_selection(Some(applied_selection()?)),
-        )?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["kind"], "actionable_items");
-        assert_eq!(response["status"], "ok");
-        // The interim generation identity propagates from the committed
-        // snapshot (see the handler's interim-binding comment; the immutable
-        // #1602 handle contract is a later slice).
-        assert_eq!(response["snapshot_id"], "snapshot:test-handler");
-        // The seam continuation identity (#6848 review): exactly the value
-        // `seam_command_stale_reason` compares a cited `evidence_identity`
-        // against, so a listed seam id plus this field resolves through the
-        // collectContext seam route.
-        assert_eq!(
-            response["seam_evidence_identity"],
-            serde_json::json!({ "snapshot_id": "snapshot:test-handler" })
-        );
-        assert_eq!(response["selected_count"], 1);
-        assert_eq!(response["omitted_count"], 0);
-        assert_eq!(response["total_count"], 1);
-        assert_eq!(
-            response["selected"],
-            serde_json::json!([{
-                "canonical_id": "gap:1",
-                "document": "file:///workspace/src/lib.rs",
-            }])
-        );
-        assert_eq!(response["omitted"], serde_json::json!([]));
-        assert_eq!(response["omitted_truncated"], false);
-        assert!(
-            response["budget_identity"]
-                .as_str()
-                .is_some_and(|identity| identity.contains("snapshot:test-profile"))
-        );
-        assert_eq!(response["complete_evidence_identity"], "evidence:test");
-        assert_eq!(
-            response["continuation_or_inspect_route"],
-            "ripr/listActionableItems"
-        );
-        // Read-only invariants are part of every success envelope.
-        assert_eq!(response["allowed_edit_surface"], "read_only");
-        assert_eq!(
-            response["must_not_change"],
-            serde_json::json!(["source_edits", "workspace_edit", "autonomous_repair"])
-        );
-        assert!(response.get("error").is_none());
-        Ok(())
-    }
-
-    /// Omitted items are listed with their reason and capped; the count
-    /// still reports every omitted item.
-    #[test]
-    fn list_actionable_items_lists_omitted_items_up_to_the_cap() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<Uri>()
-            .map_err(|error| format!("parse test URI: {error}"))?;
-        let total = LIST_ACTIONABLE_OMITTED_MAX + 2;
-        let diagnostics = (0..total)
-            .map(|index| actionable_diagnostic(&format!("gap:{index:04}")))
-            .collect::<Vec<_>>();
-        let mut diagnostics_by_uri = BTreeMap::new();
-        diagnostics_by_uri.insert(uri, diagnostics);
-        let budget = DiagnosticBudget {
-            max_items_per_document: 1,
-            max_items_per_workspace_response: 1,
-            ..DiagnosticBudget::default()
-        };
-        let selection = DiagnosticDeliverySelection::evaluate(
-            &diagnostics_by_uri,
-            &budget,
-            "snapshot:test-profile",
-            "evidence:test",
-        );
-        let harness = handler_harness()?;
-        install_snapshot(&harness, snapshot_with_selection(Some(selection)))?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["selected_count"], 1);
-        assert_eq!(response["omitted_count"], total - 1);
-        let omitted = response["omitted"]
-            .as_array()
-            .ok_or("omitted must be an array")?;
-        assert_eq!(omitted.len(), LIST_ACTIONABLE_OMITTED_MAX);
-        assert_eq!(response["omitted_truncated"], true);
-        assert!(
-            omitted
-                .iter()
-                .all(|item| item["reason"] == "document_item_limit"
-                    && item["canonical_id"]
-                        .as_str()
-                        .is_some_and(|id| id.starts_with("gap:"))),
-            "every omitted item names its id and reason: {omitted:?}"
-        );
-        Ok(())
-    }
-
-    /// The actionable profile hides a candidate gap with no repair route (an
-    /// new function no test calls is the common case); the list names it with an
-    /// id `ripr.collectContext` takes. Exposed and base-side findings, and
-    /// every finding under the full profile, are not listed.
-    #[test]
-    fn list_actionable_items_names_gaps_the_actionable_profile_hides() -> Result<(), String> {
-        let hidden = crate::lsp::tests::sample_finding();
-        let mut exposed = hidden.clone();
-        exposed.id = "probe:pricing:90:predicate".to_string();
-        exposed.class = crate::domain::ExposureClass::Exposed;
-        let mut base_side = hidden.clone();
-        base_side.id = "probe:pricing:92:predicate".to_string();
-        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
-        let mut unknown = hidden.clone();
-        unknown.id = "probe:pricing:94:predicate".to_string();
-        unknown.class = crate::domain::ExposureClass::StaticUnknown;
-        // Two members of one canonical gap count once, as one diagnostic would.
-        let mut grouped_first = hidden.clone();
-        grouped_first.id = "probe:pricing:96:predicate".to_string();
-        grouped_first.probe.location.line = 96;
-        grouped_first.canonical_gap = Some(crate::lsp::tests::sample_canonical_gap());
-        let mut grouped_second = grouped_first.clone();
-        grouped_second.id = "probe:pricing:97:predicate".to_string();
-        grouped_second.probe.location.line = 97;
-        // An unknown-class member inside the same unpublished canonical
-        // group: it is represented by no published diagnostic (the group is
-        // not visible), so it must be disclosed as withheld too (PR #5452
-        // review).
-        let mut mixed_unknown = grouped_first.clone();
-        mixed_unknown.id = "probe:pricing:98:predicate".to_string();
-        mixed_unknown.probe.location.line = 98;
-        mixed_unknown.class = crate::domain::ExposureClass::StaticUnknown;
-        let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
-        snapshot.findings = vec![
-            hidden,
-            exposed,
-            base_side,
-            unknown,
-            grouped_first,
-            grouped_second,
-            mixed_unknown,
-        ];
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-        let harness = handler_harness()?;
-        install_snapshot(&harness, snapshot.clone())?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(response["hidden_gap_count"], 2, "{response:#}");
-        let listed = response["hidden_gaps"]
-            .as_array()
-            .ok_or("hidden_gaps is not an array")?
-            .iter()
-            .map(|gap| gap["finding_id"].as_str().unwrap_or_default().to_string())
-            .collect::<Vec<_>>();
-        assert!(
-            listed.contains(&"probe:pricing:88:predicate".to_string()),
-            "{response:#}"
-        );
-        assert!(
-            !listed.iter().any(|id| id.ends_with(":94:predicate")),
-            "a static_unknown finding is not a gap: {response:#}"
-        );
-        assert_eq!(
-            listed
-                .iter()
-                .filter(|id| id.ends_with(":96:predicate") || id.ends_with(":97:predicate"))
-                .count(),
-            1,
-            "one canonical gap is listed once: {response:#}"
-        );
-        let first = response["hidden_gaps"]
-            .as_array()
-            .and_then(|gaps| {
-                gaps.iter()
-                    .find(|gap| gap["finding_id"] == "probe:pricing:88:predicate")
-            })
-            .ok_or("probe 88 missing")?;
-        assert_eq!(
-            first,
-            &serde_json::json!({
-                "finding_id": "probe:pricing:88:predicate",
-                "file": "src/pricing.rs",
-                "line": 88,
-                "class": "weakly_exposed",
-            })
-        );
-        // #5276: the withheld static_unknown findings are disclosed in their
-        // own additive list with the full-profile escape hatch — still never
-        // as a gap, and never as a diagnostic. The withheld set counts group
-        // members too: the raw `:94` finding plus the `:98` member of the
-        // unpublished canonical group (PR #5452 review).
-        assert_eq!(response["withheld_unknown_count"], 2, "{response:#}");
-        assert_eq!(
-            response["withheld_unknown_truncated"], false,
-            "{response:#}"
-        );
-        // Group order follows the canonical-group key order: the mixed
-        // canonical group sorts before the raw finding's own group.
-        let withheld_ids: Vec<&str> = response["withheld_unknown_findings"]
-            .as_array()
-            .ok_or("withheld_unknown_findings is not an array")?
-            .iter()
-            .map(|item| item["finding_id"].as_str().unwrap_or_default())
-            .collect();
-        assert_eq!(
-            withheld_ids,
-            vec!["probe:pricing:98:predicate", "probe:pricing:94:predicate"],
-            "{response:#}"
-        );
-        assert!(
-            response["suppression_disclosure"]
-                .as_str()
-                .is_some_and(|text| {
-                    text.contains("withheld") && text.contains("diagnosticProfile")
-                }),
-            "the listing must name the full-profile escape hatch: {response:#}"
-        );
-
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Full;
-        let full_harness = handler_harness()?;
-        install_snapshot(&full_harness, snapshot)?;
-        let full = call_handler(&full_harness)?;
-        assert_eq!(full["hidden_gap_count"], 0);
-        assert_eq!(full["hidden_gaps"], serde_json::json!([]));
-        // The full profile withholds nothing: the disclosure stays silent.
-        assert_eq!(full["withheld_unknown_count"], 0);
-        assert_eq!(full["withheld_unknown_findings"], serde_json::json!([]));
-        assert_eq!(full["suppression_disclosure"], serde_json::Value::Null);
-        Ok(())
-    }
-
-    /// #12416: a committed no-scope snapshot must not read as an all-clear
-    /// through a clean zero-item envelope. The typed outcome rides an
-    /// additive field (the same Serialize the status payload emits) beside
-    /// a scope sentence that names the cause and the recovery route — the
-    /// fact MCP's `empty_scope_hint` carries for the identical state.
-    #[test]
-    fn list_actionable_items_discloses_an_empty_scope() -> Result<(), String> {
-        let zero_item_selection = zero_item_applied_selection();
-        let mut snapshot = snapshot_with_selection(Some(zero_item_selection));
-        snapshot.analysis_outcome = Some(no_scope_outcome()?);
-        let harness = handler_harness()?;
-        install_snapshot(&harness, snapshot)?;
-        let response = call_handler(&harness)?;
-
-        // The run did complete: `status` stays `ok`; the disclosure names the
-        // scope, it does not downgrade the verdict.
-        assert_eq!(response["status"], "ok", "{response:#}");
-        assert_eq!(response["total_count"], 0);
-        assert_eq!(
-            response["analysis_outcome"]["kind"],
-            crate::analysis_outcome::AnalysisOutcomeKind::NoScope.as_str(),
-            "the typed outcome must ride the response: {response:#}"
-        );
-        let disclosure = response["scope_disclosure"]
-            .as_str()
-            .ok_or_else(|| format!("an empty scope must disclose: {response:#}"))?;
-        assert!(
-            disclosure.contains("not an all-clear"),
-            "the sentence must carry the MCP not-all-clear fact: {disclosure}"
-        );
-        assert!(
-            disclosure.contains("default base"),
-            "the sentence must name the default-base cause: {disclosure}"
-        );
-        assert!(
-            disclosure.contains("baseRef") && disclosure.contains("ripr.refresh"),
-            "the sentence must name the editor recovery route: {disclosure}"
-        );
-        // The suppression contract ("the profile withheld live findings") is
-        // a different fact and stays null on an empty finding set.
-        assert_eq!(response["suppression_disclosure"], serde_json::Value::Null);
-        Ok(())
-    }
-
-    /// #12416 anti-over-disclosure controls: a complete-clean or
-    /// finding-bearing snapshot invents no scope sentence, and a
-    /// no-changed-lines snapshot with a requested base names that base
-    /// (matching the MCP `Some(base)` arm).
-    #[test]
-    fn list_actionable_items_scope_disclosure_controls() -> Result<(), String> {
-        let kinds = [
-            (
-                crate::analysis_outcome::AnalysisOutcomeKind::CompleteNoFindings,
-                crate::analysis_outcome::AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 1,
-                    candidate_line_count: 1,
-                    probe_count: 1,
-                    finding_count: 0,
-                },
-            ),
-            (
-                crate::analysis_outcome::AnalysisOutcomeKind::CompleteWithFindings,
-                crate::analysis_outcome::AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 1,
-                    candidate_line_count: 1,
-                    probe_count: 1,
-                    finding_count: 1,
-                },
-            ),
-        ];
-        for (kind, counts) in kinds {
-            let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
-            snapshot.analysis_outcome = Some(
-                crate::analysis_outcome::AnalysisOutcome::new(
-                    kind,
-                    crate::analysis_outcome::AnalysisIdentity::default(),
-                    counts,
-                    Vec::new(),
-                )
-                .map_err(|error| format!("{kind:?} fixture: {error}"))?,
-            );
-            let harness = handler_harness()?;
-            install_snapshot(&harness, snapshot)?;
-            let response = call_handler(&harness)?;
-            assert_eq!(
-                response["scope_disclosure"],
-                serde_json::Value::Null,
-                "{kind:?} must not disclose a scope: {response:#}"
-            );
-            assert_eq!(response["analysis_outcome"]["kind"], kind.as_str());
-        }
-
-        // A `no_changed_lines` snapshot under a requested base names it.
-        let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
-        snapshot.analysis_outcome = Some(
-            crate::analysis_outcome::AnalysisOutcome::new(
-                crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines,
-                crate::analysis_outcome::AnalysisIdentity::default(),
-                crate::analysis_outcome::AnalysisOutcomeCounts::default(),
-                Vec::new(),
-            )
-            .map_err(|error| format!("no_changed_lines fixture: {error}"))?,
-        );
-        let harness = handler_harness()?;
-        harness
-            .service
-            .inner()
-            .set_analysis_config(requested_base_config());
-        install_snapshot(&harness, snapshot)?;
-        let response = call_handler(&harness)?;
-        let disclosure = response["scope_disclosure"]
-            .as_str()
-            .ok_or_else(|| format!("empty scope must disclose: {response:#}"))?;
-        assert!(
-            disclosure.contains("origin/main"),
-            "a requested base must be named: {disclosure}"
-        );
-        assert!(
-            disclosure.contains("saved diff"),
-            "LSP scope disclosure must name saved worktree bytes, not a committed diff: {disclosure}"
-        );
-        assert!(disclosure.contains("not an all-clear"), "{disclosure}");
-        Ok(())
-    }
-
-    /// #5276: the pull channel names profile-withheld `*_unknown` findings
-    /// with the same escape hatch the status and listing surfaces carry, so
-    /// a zero-item pull never reads as "no findings" while one is withheld.
-    #[test]
-    fn profile_withholding_pull_disclosure_names_the_escape_hatch_only_when_withheld()
-    -> Result<(), String> {
-        let mut unknown = crate::lsp::tests::sample_finding();
-        unknown.class = crate::domain::ExposureClass::StaticUnknown;
-        let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
-        snapshot.findings = vec![unknown];
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-        let disclosure = super::profile_withholding_pull_disclosure(&snapshot)
-            .ok_or("a withheld finding must disclose on the pull channel")?;
-        assert!(
-            disclosure.contains("1 finding(s)") && !disclosure.contains("static_unknown"),
-            "the pull disclosure names the count and the profile: {disclosure}"
-        );
-        assert!(
-            disclosure.contains("diagnosticProfile"),
-            "the pull disclosure names the escape hatch: {disclosure}"
-        );
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Full;
-        assert_eq!(
-            super::profile_withholding_pull_disclosure(&snapshot),
-            None,
-            "the full profile withholds nothing"
-        );
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-        snapshot.findings.clear();
-        assert_eq!(
-            super::profile_withholding_pull_disclosure(&snapshot),
-            None,
-            "no findings means nothing to disclose"
-        );
-        Ok(())
-    }
-
-    fn preview_finding(language: crate::domain::LanguageId, file: &str) -> crate::domain::Finding {
-        let mut finding = crate::lsp::tests::sample_finding();
-        finding.probe.location.file = PathBuf::from(file);
-        finding.language = Some(language);
-        finding.language_status = Some(crate::domain::LanguageStatus::Preview);
-        finding
-    }
-
-    /// #11296: Python and TypeScript preview findings withheld by the
-    /// actionable profile (no producer-backed fix route) must be disclosed
-    /// on the pull channel, never silently reading as a clean file. The
-    /// actionable eligibility predicate stays unchanged: nothing is
-    /// promoted to a diagnostic here.
-    #[test]
-    fn actionable_profile_discloses_withheld_python_and_typescript_preview_findings()
-    -> Result<(), String> {
-        for (language, file) in [
-            (crate::domain::LanguageId::Python, "src/click/core.py"),
-            (crate::domain::LanguageId::TypeScript, "src/v4/core/util.ts"),
-        ] {
-            let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
-            snapshot.findings = vec![preview_finding(language, file)];
-            snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-
-            // Fail-closed: the finding is still not an eligible diagnostic.
-            assert_eq!(snapshot.actionable_diagnostic_count(), 0, "{file}");
-            let disclosure = super::profile_withholding_pull_disclosure(&snapshot)
-                .ok_or_else(|| format!("{file}: withheld preview finding must disclose"))?;
-            assert!(
-                disclosure.contains("1 preview-language finding(s)")
-                    && disclosure.contains("diagnosticProfile"),
-                "{file}: {disclosure}"
-            );
-            let summary =
-                super::withheld_findings_summary(&snapshot).ok_or("a snapshot yields a summary")?;
-            assert_eq!(
-                (summary.count, summary.preview, summary.gap),
-                (1, 1, 0),
-                "{file}"
-            );
-            assert_eq!(summary.classes, vec!["weakly_exposed"], "{file}");
-            let status = super::withheld_findings_status_payload(Some(summary));
-            assert_eq!(status["count"], 1, "{status}");
-            assert_eq!(status["preview_count"], 1, "{status}");
-            assert!(status["recovery_route"].is_string(), "{status}");
-
-            // Negative control: the full profile publishes it instead, so
-            // there is nothing withheld to disclose.
-            snapshot.diagnostic_profile = LspDiagnosticProfile::Full;
-            assert_eq!(super::profile_withholding_pull_disclosure(&snapshot), None);
-        }
-        Ok(())
-    }
-
-    /// #13636: an `exposed` preview finding is not withheld: there is no gap
-    /// to repair, so it must not read as a preview finding "not shown in the
-    /// editor". The same finding as `weakly_exposed` is still disclosed.
-    #[test]
-    fn exposed_preview_findings_are_not_disclosed_as_withheld() -> Result<(), String> {
-        for (language, file) in [
-            (crate::domain::LanguageId::Python, "src/click/core.py"),
-            (crate::domain::LanguageId::TypeScript, "src/v4/core/util.ts"),
-        ] {
-            let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
-            let mut finding = preview_finding(language, file);
-            finding.class = crate::domain::ExposureClass::Exposed;
-            snapshot.findings = vec![finding];
-            snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-            assert_eq!(super::withheld_preview_summary(&snapshot).0, 0, "{file}");
-            let disclosure = super::profile_withholding_pull_disclosure(&snapshot);
-            assert!(
-                !disclosure
-                    .as_deref()
-                    .is_some_and(|text| text.contains("preview-language")),
-                "{file}: {disclosure:?}"
-            );
-
-            // Discriminator: the same finding as a gap is still disclosed.
-            snapshot.findings[0].class = crate::domain::ExposureClass::WeaklyExposed;
-            assert_eq!(super::withheld_preview_summary(&snapshot).0, 1, "{file}");
-        }
-        Ok(())
-    }
-
-    /// #11798: a withheld non-preview (Rust) gap-class finding is counted as
-    /// a static-gap withholding, never as a preview one, and the pull
-    /// disclosure names the count, static vocabulary and the `full` route. A
-    /// finding that is not candidate-current stays silent.
-    #[test]
-    fn static_gap_withholding_is_counted_apart_from_preview() -> Result<(), String> {
-        let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
-        let mut rust = crate::lsp::tests::sample_finding();
-        rust.class = crate::domain::ExposureClass::NoStaticPath;
-        rust.language_status = None;
-        snapshot.findings = vec![rust];
-        assert_eq!(super::withheld_preview_summary(&snapshot).0, 0);
-        let summary =
-            super::withheld_findings_summary(&snapshot).ok_or("a snapshot yields a summary")?;
-        assert_eq!((summary.count, summary.preview, summary.gap), (1, 0, 1));
-        assert_eq!(summary.classes, vec!["no_static_path"]);
-        let disclosure = super::profile_withholding_pull_disclosure(&snapshot)
-            .ok_or("a withheld static gap must disclose")?;
-        assert!(
-            disclosure.contains("1 finding(s) with no static test path found")
-                && disclosure.contains("diagnosticProfile"),
-            "{disclosure}"
-        );
-        let status = super::withheld_findings_status_payload(Some(summary));
-        assert_eq!(status["count"], 1, "{status}");
-        assert_eq!(status["gap_count"], 1, "{status}");
-        assert_eq!(status["preview_count"], 0, "{status}");
-
-        // Mixed unknown + static gap keeps both shares named.
-        let mut unknown = crate::lsp::tests::sample_finding();
-        unknown.id = "probe:unknown".to_string();
-        unknown.class = crate::domain::ExposureClass::StaticUnknown;
-        snapshot.findings.push(unknown);
-        let disclosure = super::profile_withholding_pull_disclosure(&snapshot)
-            .ok_or("mixed withholding must disclose")?;
-        assert!(
-            disclosure.contains("2 finding(s) (1 of the *_unknown classes, 1 with no static"),
-            "{disclosure}"
-        );
-
-        // Negative controls: full profile withholds nothing.
-        snapshot.diagnostic_profile = LspDiagnosticProfile::Full;
-        assert_eq!(super::profile_withholding_pull_disclosure(&snapshot), None);
-        Ok(())
-    }
-
-    /// Sort a JSON object's keys for a closed-shape comparison.
-    fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
-        let mut keys: Vec<String> = value
-            .as_object()
-            .map(|object| object.keys().cloned().collect())
-            .unwrap_or_default();
-        keys.sort();
-        keys
-    }
-
-    /// Pin the CURRENT interim response shape of `ripr/listActionableItems`
-    /// as a closed key set — the same shape recorded in
-    /// `docs/OUTPUT_SCHEMA.md`. This is the #1603 interim transform, NOT the
-    /// full `ripr-agent-success.schema.json` envelope reserved for #3009;
-    /// any field addition or removal is a deliberate wire change that must
-    /// update the doc and this test together.
-    #[test]
-    fn list_actionable_items_interim_response_shape_is_closed() -> Result<(), String> {
-        let harness = handler_harness()?;
-        install_snapshot(
-            &harness,
-            snapshot_with_selection(Some(applied_selection()?)),
-        )?;
-        let response = call_handler(&harness)?;
-
-        assert_eq!(
-            sorted_keys(&response),
-            vec![
-                "allowed_edit_surface",
-                // #12416: the typed producer outcome and the empty-scope
-                // disclosure joined the interim shape; the doc section and
-                // this pin moved together.
-                "analysis_outcome",
-                "budget_identity",
-                "complete_evidence_identity",
-                "continuation_or_inspect_route",
-                "hidden_gap_count",
-                "hidden_gaps",
-                "kind",
-                "must_not_change",
-                "omitted",
-                "omitted_count",
-                "omitted_truncated",
-                "scope_disclosure",
-                "seam_evidence_identity",
-                "selected",
-                "selected_count",
-                "snapshot_id",
-                "status",
-                "suppression_disclosure",
-                "total_count",
-                "withheld_unknown_count",
-                "withheld_unknown_findings",
-                "withheld_unknown_truncated",
-            ]
-        );
-
-        // Error fast paths carry only the closed `error` object; every
-        // variant shares the same three-field error shape.
-        let expected_error_keys = vec![
-            "kind".to_string(),
-            "message".to_string(),
-            "recovery_route".to_string(),
-        ];
-        let cases = [(false, "no_snapshot"), (true, "analysis_in_flight")];
-        for (install_empty_selection, expected_kind) in cases {
-            let empty_harness = handler_harness()?;
-            if install_empty_selection {
-                install_snapshot(&empty_harness, snapshot_with_selection(None))?;
-            }
-            let response = call_handler(&empty_harness)?;
-            assert_eq!(
-                sorted_keys(&response),
-                vec!["error".to_string()],
-                "top-level shape for {expected_kind}"
-            );
-            assert_eq!(response["error"]["kind"], expected_kind);
-            assert_eq!(
-                sorted_keys(&response["error"]),
-                expected_error_keys,
-                "error shape for {expected_kind}"
-            );
-        }
-        Ok(())
-    }
-
-    /// The #2034 ingress bound runs before any snapshot access or
-    /// early-return fast path: an over-budget params blob is rejected with a
-    /// bounded `-32602` even when a fully usable snapshot is installed.
-    #[test]
-    fn list_actionable_items_oversized_params_are_rejected_before_handler_work()
-    -> Result<(), String> {
-        let harness = handler_harness()?;
-        install_snapshot(
-            &harness,
-            snapshot_with_selection(Some(applied_selection()?)),
-        )?;
-        let limit = super::super::payload_bounds::MAX_LIST_ACTIONABLE_ITEMS_PARAMS_BYTES;
-        let oversized = serde_json::Value::String("x".repeat(limit + 1));
-        let result = harness.runtime.block_on(
-            harness
-                .service
-                .inner()
-                .ripr_list_actionable_items(oversized),
-        );
-        let error = result
-            .err()
-            .ok_or("over-budget params must be rejected with an LSP error")?;
-        assert_eq!(
-            error.code,
-            tower_lsp_server::jsonrpc::ErrorCode::InvalidParams
-        );
-        assert!(
-            error
-                .message
-                .contains("ripr/listActionableItems params exceed 16384 bytes"),
-            "rejection must name the bound, got: {}",
-            error.message
-        );
-        Ok(())
-    }
-}
+mod list_actionable_items_tests;
 
 #[cfg(test)]
-mod analysis_error_cancellation_tests {
-    use super::analysis_error_was_cancellation;
-    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken};
-
-    #[test]
-    fn refresh_error_is_a_cancellation_only_when_the_token_handed_the_abort_to_the_work() {
-        // #4860: the backend's decision reads the attempt's token, never the
-        // error text. A live token is a failure whatever the error says.
-        let live = AnalysisCancellationToken::new();
-        assert!(!analysis_error_was_cancellation(&live));
-
-        // A recorded deadline that no checkpoint handed to the work is not the
-        // attempt's outcome: the work failed on its own first.
-        let unobserved = AnalysisCancellationToken::new();
-        assert!(unobserved.cancel(AnalysisAbortKind::DeadlineExceeded));
-        assert!(!analysis_error_was_cancellation(&unobserved));
-
-        // Once a checkpoint hands the deadline to the work, the (possibly
-        // wrapped) error is that abort for every kind.
-        for kind in [
-            AnalysisAbortKind::DeadlineExceeded,
-            AnalysisAbortKind::Superseded,
-            AnalysisAbortKind::Cancelled,
-        ] {
-            let token = AnalysisCancellationToken::new();
-            assert!(token.cancel(kind));
-            assert!(token.checkpoint().is_err());
-            assert!(
-                analysis_error_was_cancellation(&token),
-                "{kind:?} observed at a checkpoint must classify as cancellation"
-            );
-        }
-    }
-}
+mod analysis_error_cancellation_tests;
 
 #[cfg(test)]
-mod pull_disclosure_dedup_tests {
-    use super::*;
-    use crate::analysis_outcome::{
-        AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind,
-    };
-    use crate::lsp::hover::{NoEvidenceState, hover_response_without_evidence};
-    use std::path::PathBuf;
-    use tower_lsp_server::LspService;
-    use tower_lsp_server::ls_types::{Hover, HoverContents};
-
-    #[test]
-    fn pull_delivery_disclosure_logs_once_per_snapshot_identity() {
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        assert!(
-            backend.mark_pull_delivery_disclosed("identity-a"),
-            "first pull of a selection discloses"
-        );
-        assert!(
-            !backend.mark_pull_delivery_disclosed("identity-a"),
-            "repeated pulls of the same committed selection stay silent (#9604 finding 35)"
-        );
-        assert!(
-            backend.mark_pull_delivery_disclosed("identity-b"),
-            "a new snapshot identity discloses again"
-        );
-        assert!(
-            !backend.mark_pull_delivery_disclosed("identity-b"),
-            "the new identity dedups too"
-        );
-    }
-
-    /// #12416: the empty-scope disclosure dedups per sentence — a
-    /// byte-identical repeated empty scope discloses once, a changed
-    /// sentence (new outcome kind or base) discloses again, and a populated
-    /// scope clears the state so a later empty scope discloses again. The
-    /// decision seam mirrors `log_component_degradations` (#1997).
-    #[test]
-    fn scope_disclosure_dedups_per_sentence_and_recovers_after_a_populated_scope() {
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        let empty = Some("no base was passed, so the default base was used; nothing was analyzed. Set the analysis base".to_string());
-        let renamed = Some("the committed diff against requested base `origin/main` holds no analyzable behavior change. Set the analysis base".to_string());
-        assert!(
-            backend.scope_disclosure_should_log(&empty),
-            "the first empty scope discloses"
-        );
-        assert!(
-            !backend.scope_disclosure_should_log(&empty),
-            "an identical repeated empty scope stays silent"
-        );
-        assert!(
-            backend.scope_disclosure_should_log(&renamed),
-            "a changed scope sentence discloses again"
-        );
-        assert!(
-            !backend.scope_disclosure_should_log(&None),
-            "a populated scope discloses nothing"
-        );
-        assert!(
-            backend.scope_disclosure_should_log(&empty),
-            "a later empty scope discloses again after the scope recovered"
-        );
-    }
-
-    #[test]
-    fn committed_selection_identity_comes_from_the_snapshot() -> Result<(), String> {
-        // The dedup key is the committed selection's input identity, so two
-        // snapshots over different inputs disclose independently even when
-        // their budget outcomes are identical.
-        let first = crate::lsp::state::AnalysisSnapshot {
-            input_identity: Some(
-                crate::lsp::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
-                    PathBuf::from("/workspace"),
-                    1,
-                    &crate::lsp::config::LspAnalysisConfig::default(),
-                ),
-            ),
-            ..snapshot_fixture()?
-        };
-        let second = crate::lsp::state::AnalysisSnapshot {
-            input_identity: Some(
-                crate::lsp::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
-                    PathBuf::from("/workspace"),
-                    2,
-                    &crate::lsp::config::LspAnalysisConfig::default(),
-                ),
-            ),
-            ..snapshot_fixture()?
-        };
-        let first_identity = first
-            .input_identity_id()
-            .ok_or_else(|| "fixture snapshot must carry an input identity".to_string())?;
-        let second_identity = second
-            .input_identity_id()
-            .ok_or_else(|| "fixture snapshot must carry an input identity".to_string())?;
-        assert_ne!(
-            first_identity, second_identity,
-            "distinct refresh inputs must produce distinct dedup identities"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn hover_state_helpers_reflect_the_session() -> Result<(), String> {
-        // #9604 finding 32: the no-evidence hover's state and language
-        // inputs track the session — nothing committed yet, then a committed
-        // snapshot; the configured default analyzes Rust.
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        assert_eq!(
-            backend.no_evidence_state(),
-            NoEvidenceState::NotAnalyzed,
-            "a fresh session has no committed analysis"
-        );
-        assert_eq!(
-            backend.configured_language_labels(),
-            vec!["Rust".to_string()],
-            "the default session configuration analyzes Rust"
-        );
-        backend
-            .refresh_plan(crate::lsp::diagnostics::WorkspaceDiagnostics {
-                snapshot: snapshot_fixture()?,
-                batches: Vec::new(),
-            })
-            .ok_or_else(|| "expected committed snapshot".to_string())?;
-        assert_eq!(
-            backend.no_evidence_state(),
-            NoEvidenceState::Analyzed,
-            "a committed snapshot flips the analyzed state"
-        );
-        Ok(())
-    }
-
-    fn hover_text_of(hover: &Hover) -> Result<String, String> {
-        match &hover.contents {
-            HoverContents::Markup(markup) => Ok(markup.value.clone()),
-            other => Err(format!("expected markup hover, got {other:?}")),
-        }
-    }
-
-    fn no_changes_snapshot() -> Result<crate::lsp::state::AnalysisSnapshot, String> {
-        let mut snapshot = snapshot_fixture()?;
-        snapshot.analysis_outcome = Some(AnalysisOutcome::new(
-            AnalysisOutcomeKind::NoChangedLines,
-            AnalysisIdentity::default(),
-            AnalysisOutcomeCounts::default(),
-            Vec::new(),
-        )?);
-        Ok(snapshot)
-    }
-
-    fn no_scope_snapshot(
-        kind: AnalysisOutcomeKind,
-        counts: AnalysisOutcomeCounts,
-    ) -> Result<crate::lsp::state::AnalysisSnapshot, String> {
-        let mut snapshot = snapshot_fixture()?;
-        snapshot.analysis_outcome = Some(
-            AnalysisOutcome::new(kind, AnalysisIdentity::default(), counts, Vec::new())
-                .map_err(|error| format!("{kind:?} fixture: {error}"))?,
-        );
-        Ok(snapshot)
-    }
-
-    fn commit(
-        backend: &Backend,
-        snapshot: crate::lsp::state::AnalysisSnapshot,
-    ) -> Result<(), String> {
-        backend
-            .refresh_plan(crate::lsp::diagnostics::WorkspaceDiagnostics {
-                snapshot,
-                batches: Vec::new(),
-            })
-            .map(|_| ())
-            .ok_or_else(|| "expected committed snapshot".to_string())
-    }
-
-    fn rendered(backend: &Backend) -> Result<String, String> {
-        hover_text_of(&hover_response_without_evidence(
-            backend.no_evidence_state(),
-            &backend.configured_language_labels(),
-        ))
-    }
-
-    #[test]
-    fn no_evidence_hover_says_analysis_is_in_progress_only_while_an_attempt_runs()
-    -> Result<(), String> {
-        // #11253: with no snapshot, a queued or running attempt means the
-        // result is on its way; an idle session keeps "not analyzed yet".
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        for state in [AnalysisAttemptState::Queued, AnalysisAttemptState::Running] {
-            backend.set_analysis_attempt_state_for_test(state);
-            assert_eq!(backend.no_evidence_state(), NoEvidenceState::Analyzing);
-            let text = rendered(backend)?;
-            assert!(text.contains("analysis is in progress"), "{text}");
-            assert!(text.contains("will appear"), "{text}");
-            assert!(!text.contains("has not analyzed"), "{text}");
-            assert!(
-                !text.contains("ripr.refresh"),
-                "no action is requested: {text}"
-            );
-        }
-        backend.set_analysis_attempt_state_for_test(AnalysisAttemptState::Failed);
-        assert_eq!(backend.no_evidence_state(), NoEvidenceState::NotAnalyzed);
-        let idle = rendered(backend)?;
-        assert!(
-            idle.contains("has not analyzed this workspace yet"),
-            "{idle}"
-        );
-        assert!(!idle.contains("in progress"), "{idle}");
-        Ok(())
-    }
-
-    #[test]
-    fn no_evidence_hover_reports_a_clean_workspace_only_for_no_changed_lines() -> Result<(), String>
-    {
-        // #11253: `no_changed_lines` names the base and says there is nothing
-        // to grade; a snapshot without that outcome keeps the generic text.
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        commit(backend, no_changes_snapshot()?)?;
-        let clean = rendered(backend)?;
-        assert!(
-            clean.contains(
-                "found no changed lines against the base ref `origin/main` at its last analysis"
-            ),
-            "{clean}"
-        );
-        assert!(clean.contains("nothing to grade"), "{clean}");
-        // A committed snapshot outranks an attempt in flight or a failed one;
-        // the statement is scoped to the last analysis.
-        for state in [
-            AnalysisAttemptState::Queued,
-            AnalysisAttemptState::Running,
-            AnalysisAttemptState::Failed,
-        ] {
-            backend.set_analysis_attempt_state_for_test(state);
-            let text = rendered(backend)?;
-            assert!(text.contains("at its last analysis"), "{text}");
-            assert!(!text.contains("in progress"), "{text}");
-        }
-
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        commit(backend, snapshot_fixture()?)?;
-        assert_eq!(backend.no_evidence_state(), NoEvidenceState::Analyzed);
-        assert_eq!(rendered(backend)?, crate::lsp::HOVER_TEXT);
-        Ok(())
-    }
-
-    /// #12416: the first hover a curious user tries must not dead-end in the
-    /// generic CLI advice when the committed analysis analyzed nothing. A
-    /// `no_scope` (or `no_behavioral_candidates`) session renders the
-    /// not-all-clear sentence with the set-a-base recovery; the genuinely
-    /// analyzed Rust-only arm above stays byte-identical `HOVER_TEXT`.
-    #[test]
-    fn no_evidence_hover_names_an_empty_scope_instead_of_generic_advice() -> Result<(), String> {
-        for (kind, counts) in [
-            (
-                AnalysisOutcomeKind::NoScope,
-                AnalysisOutcomeCounts::default(),
-            ),
-            (
-                AnalysisOutcomeKind::NoBehavioralCandidates,
-                AnalysisOutcomeCounts {
-                    changed_file_count: 1,
-                    changed_line_count: 2,
-                    ..AnalysisOutcomeCounts::default()
-                },
-            ),
-        ] {
-            let (service, _socket) =
-                LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-            let backend = service.inner();
-            commit(backend, no_scope_snapshot(kind, counts)?)?;
-            let text = rendered(backend)?;
-            assert!(
-                text.contains("not an all-clear"),
-                "{kind:?} hover must say this is not an all-clear: {text}"
-            );
-            assert!(
-                text.contains("baseRef"),
-                "{kind:?} hover must name the base recovery route: {text}"
-            );
-            assert_ne!(
-                text,
-                crate::lsp::HOVER_TEXT,
-                "{kind:?} hover must not fall back to the generic advice"
-            );
-        }
-
-        // The default session requests no base, so the sentence names the
-        // default-base cause; a configured base is named instead.
-        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
-        let backend = service.inner();
-        backend.set_analysis_config(requested_base_config());
-        commit(
-            backend,
-            no_scope_snapshot(
-                AnalysisOutcomeKind::NoScope,
-                AnalysisOutcomeCounts::default(),
-            )?,
-        )?;
-        let text = rendered(backend)?;
-        assert!(
-            text.contains("origin/main"),
-            "a requested base must be named: {text}"
-        );
-        Ok(())
-    }
-
-    fn snapshot_fixture() -> Result<crate::lsp::state::AnalysisSnapshot, String> {
-        // Empty evidence keeps the fixture consistent (`is_consistent` ties
-        // the diagnostic count to findings, seams, gaps, and scope guards);
-        // these tests only need a committed snapshot identity.
-        let diagnostics_by_uri = std::collections::BTreeMap::new();
-        Ok(crate::lsp::state::AnalysisSnapshot {
-            root: PathBuf::from("/workspace"),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: Some("origin/main".to_string()),
-            mode: crate::app::Mode::Draft,
-            refresh: crate::lsp::state::RefreshMetadata::generated_now(),
-            findings: Vec::new(),
-            analysis_outcome: None,
-            diagnostic_profile: crate::config::LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: crate::lsp::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: diagnostics_by_uri.into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            seam_inventory_on_full_refresh: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            owner_opt_out_findings: 0,
-            unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        })
-    }
-
-    /// A session configuration that names a requested base, for the
-    /// requested-base hover control.
-    fn requested_base_config() -> crate::lsp::config::LspAnalysisConfig {
-        crate::lsp::config::LspAnalysisConfig {
-            base_ref: Some("origin/main".to_string()),
-            ..crate::lsp::config::LspAnalysisConfig::default()
-        }
-    }
-}
+mod pull_disclosure_dedup_tests;
 
 /// Stat identity for on-disk bytes used by [`disk_bytes_equal_text`]. When it
 /// is unchanged, the bounded read and digest are reused.
@@ -15940,290 +10808,7 @@ fn disk_bytes_equal_text(path: &Path, text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod disk_bytes_equal_text_tests {
-    use super::{
-        DISK_EQUALITY_READS, cached_disk_content_digest, cached_disk_content_digest_with,
-        disk_bytes_equal_text, disk_content_stat_key, reset_disk_equality_read_cache_for_tests,
-    };
-
-    fn temp_disk_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "ripr-disk-equal-{}-{}-{:?}.txt",
-            label,
-            std::process::id(),
-            std::thread::current().id()
-        ))
-    }
-
-    /// Lets the change time (which no writer can set) age out of the racy window.
-    fn past_racy_window() {
-        std::thread::sleep(super::DISK_EQUALITY_RACY_WINDOW * 2);
-    }
-
-    /// Moves the mtime well outside the racy window so the digest is cacheable.
-    fn backdate(path: &std::path::Path) -> Result<(), String> {
-        set_mtime(
-            path,
-            std::time::SystemTime::now() - std::time::Duration::from_mins(1),
-        )
-    }
-
-    fn set_mtime(path: &std::path::Path, when: std::time::SystemTime) -> Result<(), String> {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|file| file.set_modified(when))
-            .map_err(|err| format!("set mtime failed: {err}"))
-    }
-
-    #[test]
-    fn mountinfo_classifies_remote_mounts_by_longest_prefix() {
-        let table = "\
-24 1 8:1 / / rw - ext4 /dev/sda1 rw
-40 24 0:35 / /mnt/share rw - nfs4 srv:/x rw
-41 40 8:2 / /mnt/share/local\\040disk rw - ext4 /dev/sdb rw
-";
-        let fstype = |p: &str| super::mountinfo_fstype_for(table, std::path::Path::new(p));
-        assert_eq!(fstype("/work/u/a.rs").as_deref(), Some("ext4"));
-        assert_eq!(fstype("/mnt/share/a.rs").as_deref(), Some("nfs4"));
-        assert_eq!(
-            fstype("/mnt/share/local disk/a.rs").as_deref(),
-            Some("ext4")
-        );
-        assert!(super::fstype_is_remote("nfs4"));
-        assert!(super::fstype_is_remote("cifs"));
-        assert!(!super::fstype_is_remote("ext4"));
-        assert!(!super::fstype_is_remote("tmpfs"));
-        assert!(super::fstype_is_remote("fuse.ftpfs"));
-        assert!(super::fstype_is_remote("fuse.gvfsd-fuse"));
-        assert!(super::fstype_is_remote("fuse"));
-        assert!(!super::fstype_is_remote("fuseblk"));
-    }
-
-    #[test]
-    fn nfs_mount_table_marks_workspace_paths_remote() {
-        assert!(super::fstype_is_remote("nfs"));
-        let table = "1 0 0:1 / / rw - nfs srv:/ rw\n";
-        let fstype = super::mountinfo_fstype_for(table, std::path::Path::new("/w/f.rs"));
-        assert!(fstype.is_some_and(|t| super::fstype_is_remote(&t)));
-    }
-
-    #[test]
-    fn remote_path_digest_is_never_cached_but_local_is() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("remote-admission");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        backdate(&path)?;
-        past_racy_window();
-        let meta = std::fs::metadata(&path).map_err(|err| format!("stat failed: {err}"))?;
-        let key = disk_content_stat_key(&meta);
-        let _ = cached_disk_content_digest_with(&path, &key, false, |_| true);
-        let _ = cached_disk_content_digest_with(&path, &key, false, |_| true);
-        let remote_reads = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        reset_disk_equality_read_cache_for_tests();
-        let _ = cached_disk_content_digest_with(&path, &key, false, |_| false);
-        let _ = cached_disk_content_digest_with(&path, &key, false, |_| false);
-        let local_reads = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        let _ = std::fs::remove_file(&path);
-        if remote_reads != 2 || local_reads != 1 {
-            return Err(format!(
-                "remote_reads={remote_reads} local_reads={local_reads}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_mountinfo_line_does_not_hide_later_mounts() {
-        let table = "garbage\n40 24 0:35 / /mnt/share rw - nfs4 srv:/x rw\n";
-        let fstype = super::mountinfo_fstype_for(table, std::path::Path::new("/mnt/share/a"));
-        assert_eq!(fstype.as_deref(), Some("nfs4"));
-    }
-
-    #[test]
-    fn device_and_directory_paths_never_equal_empty_text() {
-        reset_disk_equality_read_cache_for_tests();
-        // `/dev/zero` stats as length 0, so an empty buffer passes the length
-        // check; the unbounded read that followed grew RSS past 5 GB.
-        #[cfg(target_os = "linux")]
-        assert!(!disk_bytes_equal_text(
-            std::path::Path::new("/dev/zero"),
-            ""
-        ));
-        assert!(!disk_bytes_equal_text(&std::env::temp_dir(), ""));
-    }
-
-    #[test]
-    fn regular_file_equality_is_exact() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("exact");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        let equal = disk_bytes_equal_text(&path, "abc");
-        let same_len_different = disk_bytes_equal_text(&path, "abd");
-        let shorter = disk_bytes_equal_text(&path, "ab");
-        let _ = std::fs::remove_file(&path);
-        if !equal || same_len_different || shorter {
-            return Err(format!(
-                "equal={equal} same_len_different={same_len_different} shorter={shorter}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn same_length_buffer_checks_read_unchanged_disk_once() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("read-once");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        backdate(&path)?;
-        past_racy_window();
-        assert!(!disk_bytes_equal_text(&path, "abd"));
-        assert!(!disk_bytes_equal_text(&path, "abe"));
-        assert!(!disk_bytes_equal_text(&path, "abx"));
-        let reads = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        let _ = std::fs::remove_file(&path);
-        // Off Unix the cache is bypassed, so each of the three checks rereads.
-        let expected = if cfg!(unix) { 1 } else { 3 };
-        if reads != expected {
-            return Err(format!("expected {expected} disk reads, got {reads}"));
-        }
-        Ok(())
-    }
-
-    /// #13839: libtest runs this module's tests as threads of one process and
-    /// the digest cache is process-wide. A reset that cleared the cache evicted
-    /// a peer test's entry between its lookups, and that peer then counted a
-    /// second disk read. The reset here stands in for the peer: a cached
-    /// digest must survive it and be served without another read.
-    #[test]
-    fn peer_reset_keeps_a_cached_disk_digest() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("peer-reset");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        backdate(&path)?;
-        past_racy_window();
-        let meta = std::fs::metadata(&path).map_err(|err| format!("stat failed: {err}"))?;
-        let key = disk_content_stat_key(&meta);
-        let first = cached_disk_content_digest_with(&path, &key, false, |_| false);
-        let first_reads = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        reset_disk_equality_read_cache_for_tests();
-        let second = cached_disk_content_digest_with(&path, &key, false, |_| false);
-        let reads_after_reset = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        let _ = std::fs::remove_file(&path);
-        if first.is_none() || first != second || first_reads != 1 || reads_after_reset != 0 {
-            return Err(format!(
-                "first_reads={first_reads} reads_after_reset={reads_after_reset} digests_equal={}",
-                first == second
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn disk_rewrite_rereads_and_finds_equality() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("rewrite");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        if !disk_bytes_equal_text(&path, "abc") {
-            return Err("initial equality check failed".to_string());
-        }
-        std::fs::write(&path, "abd").map_err(|err| format!("rewrite failed: {err}"))?;
-        // The cache key is (len, mtime, ino). A same-length rewrite inside one
-        // filesystem timestamp tick (coarse on Windows and some Linux
-        // filesystems) keeps the key, so move the mtime explicitly: the test
-        // asserts that a changed key rereads, not how fine the clock is.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .and_then(|file| {
-                file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
-            })
-            .map_err(|err| format!("mtime bump failed: {err}"))?;
-        if !disk_bytes_equal_text(&path, "abd") {
-            return Err("post-rewrite equality check failed".to_string());
-        }
-        let reads = DISK_EQUALITY_READS.with(std::cell::Cell::get);
-        let _ = std::fs::remove_file(&path);
-        if reads != 2 {
-            return Err(format!(
-                "expected two disk reads after rewrite, got {reads}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #12046: a writer that rewrites in place with the same length and puts the
-    /// old mtime back leaves (len, mtime, ino) unchanged and the mtime outside the
-    /// racy window. Unix keys include the inode change time; off Unix the cache
-    /// is bypassed. Runs on every platform, including the Windows lane.
-    #[test]
-    fn same_length_rewrite_with_restored_old_mtime_is_reread() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("restored-mtime");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_mins(1);
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        set_mtime(&path, old)?;
-        past_racy_window();
-        let first = disk_bytes_equal_text(&path, "abc");
-        std::fs::write(&path, "abd").map_err(|err| format!("rewrite failed: {err}"))?;
-        set_mtime(&path, old)?;
-        let second = disk_bytes_equal_text(&path, "abd");
-        let stale = disk_bytes_equal_text(&path, "abc");
-        let _ = std::fs::remove_file(&path);
-        if !first || !second || stale {
-            return Err(format!(
-                "first={first} second={second} stale_abc_still_equal={stale}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #12046: two same-length writes inside one timestamp tick leave the stat
-    /// key unchanged. The rewrite must still be seen. Fails without the racy
-    /// window: the second call would hit the digest cached for the first write.
-    #[test]
-    fn same_length_rewrite_with_unchanged_stat_key_is_reread() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("same-tick");
-        let tick = std::time::SystemTime::now();
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        set_mtime(&path, tick)?;
-        let first = disk_bytes_equal_text(&path, "abc");
-        std::fs::write(&path, "abd").map_err(|err| format!("rewrite failed: {err}"))?;
-        set_mtime(&path, tick)?;
-        let second = disk_bytes_equal_text(&path, "abd");
-        let stale = disk_bytes_equal_text(&path, "abc");
-        let _ = std::fs::remove_file(&path);
-        if !first || !second || stale {
-            return Err(format!(
-                "first={first} second={second} stale_abc_still_equal={stale}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// A key cached by an earlier cacheable lookup must not answer a later
-    /// bypass lookup: the cache check comes after the bypass decision.
-    #[test]
-    fn bypass_lookup_ignores_previously_cached_key() -> Result<(), String> {
-        reset_disk_equality_read_cache_for_tests();
-        let path = temp_disk_path("bypass-after-cached");
-        std::fs::write(&path, "abc").map_err(|err| format!("write failed: {err}"))?;
-        backdate(&path)?;
-        let meta = std::fs::metadata(&path).map_err(|err| format!("stat failed: {err}"))?;
-        let key = disk_content_stat_key(&meta);
-        let cached = cached_disk_content_digest(&path, &key, false);
-        // Same-length rewrite; the key handed in is the old one, as a coarse
-        // timestamp collision would produce.
-        std::fs::write(&path, "abd").map_err(|err| format!("rewrite failed: {err}"))?;
-        let bypassed = cached_disk_content_digest(&path, &key, true);
-        let _ = std::fs::remove_file(&path);
-        if cached.is_none() || bypassed.is_none() || cached == bypassed {
-            return Err(format!("cached={cached:?} bypassed={bypassed:?}"));
-        }
-        Ok(())
-    }
-}
+mod disk_bytes_equal_text_tests;
 
 /// The staleness reason a surface discloses (#15462): a never-saved document
 /// outside the analyzed root can never gain analyzed saved content in this
