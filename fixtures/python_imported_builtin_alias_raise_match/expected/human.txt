@@ -23,10 +23,12 @@ Start here:
   Changed behavior: raise InvalidVersion("invalid version")
   Missing check (1 of 2): A strong Python oracle reaches `parse_release`, but the raised class
     changed from `ValueError` to `InvalidVersion` and a strong related error assertion expects
-    `InvalidVersion` exactly, though its defining module does not bind `InvalidVersion` by a class
-    statement of its own, so static evidence cannot show that the old raise fails that assertion (an
-    alias such as `InvalidVersion = ValueError` accepts both). Make the new class a class of its
-    own; an alias of the old class raises the same class before and after
+    `InvalidVersion` exactly, though static evidence cannot show that its defining module binds
+    `InvalidVersion` as a class of its own over builtin exceptions (the module was not read, the
+    name is not bound by one class statement, or a base is imported or unread), so it cannot show
+    that the old raise fails that assertion (an alias such as `InvalidVersion = ValueError` accepts
+    both). Check that the new class is a class of its own; an alias of the old class raises the same
+    class before and after, and no test can tell those raises apart
   Related test (1 of 2 matched rows): tests/test_version.py:12 test_parses_digits
   Suggested test file: tests/test_version.py
   Suggested test: test_parses_digits

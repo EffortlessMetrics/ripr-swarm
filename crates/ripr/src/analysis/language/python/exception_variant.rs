@@ -275,8 +275,8 @@ fn imported_class_module<'a>(
 /// class of its own, never an alias of a builtin (#15356 residual): the
 /// defining module ([`imported_class_module`]) holds the unshadowed-import
 /// fact through `admitted` and binds `Name` once, by an undecorated
-/// `class Name(...)` without keywords whose bases are `Exception`, untouched
-/// builtin exceptions, or same-module classes of the same shape. No instance
+/// `class Name(...)` without keywords whose bases are untouched builtin
+/// exceptions or same-module classes of the same shape. No instance
 /// of a builtin exception is then an instance of `Name`, so a context that
 /// expects exactly `Name` fails against an old builtin raise. Unlike the
 /// sole-site fact, other sources may name or raise the class, and the class
@@ -315,8 +315,8 @@ pub(super) fn imported_raise_class_distinct(
 }
 
 /// Whether `name` is bound once in the module, by an undecorated keyword-free
-/// class statement whose every base is `Exception`, an untouched builtin
-/// exception, or (at most eight levels deep) another such class.
+/// class statement whose every base is an untouched builtin exception or (at
+/// most eight levels deep) another such class.
 fn distinct_class_statement(
     body: &[Stmt],
     facts: &ModuleBindingFacts,
@@ -346,7 +346,9 @@ fn distinct_class_statement(
             if base == name {
                 return false;
             }
-            if base == "Exception" || builtin_exception_ancestors(base).is_some() {
+            // Any builtin exception base will do: a builtin instance is never
+            // an instance of a subclass, whatever the base's constructor does.
+            if base == "BaseException" || builtin_exception_parent(base).is_some() {
                 facts.unbound(base) && !foreign.may_rebind(base, file)
             } else {
                 distinct_class_statement(body, facts, base, file, foreign, depth + 1)

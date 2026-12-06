@@ -274,7 +274,13 @@ fn a_match_context_on_an_imported_alias_of_a_builtin_stays_a_gap() -> Result<(),
 /// source, passes on the new).
 #[test]
 fn a_match_context_on_an_imported_class_of_its_own_is_exposed() -> Result<(), String> {
-    for extra in [vec![], vec![SECOND_USE]] {
+    // Any builtin exception base makes a class of its own, including the
+    // `OSError` family whose constructors can pick a subclass.
+    let os_error: (&str, &str) = (
+        "src/verlib/errors.py",
+        "class InvalidVersion(OSError):\n    pass\n",
+    );
+    for extra in [vec![], vec![SECOND_USE], vec![os_error, SECOND_USE]] {
         let class = Repo::create(MATCH_TEST, &extra)?.classification()?;
         if class != "exposed" {
             return Err(format!(

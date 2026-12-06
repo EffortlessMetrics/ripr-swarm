@@ -522,7 +522,8 @@ fn an_imported_class_not_known_to_be_its_own_class_credits_nothing() -> Check {
     // missing.
     let text = format!("{finding:?}");
     assert!(
-        text.contains("by a class statement of its own") && !text.contains("no strong related"),
+        text.contains("as a class of its own over builtin exceptions")
+            && !text.contains("no strong related"),
         "{text}"
     );
     // Control: the same test with the fact reads exposed.
@@ -791,6 +792,9 @@ fn distinct_fact_reads_a_class_statement_and_never_a_builtin_alias() {
         "class InvalidVersion(ValueError):\n    pass\n\n\ndef fail():\n    raise InvalidVersion(\"x\")\n",
         "class InvalidVersion(ValueError):\n    def __str__(self):\n        return \"bad\"\n",
         "class VerlibError(Exception):\n    pass\n\n\nclass InvalidVersion(VerlibError, ValueError):\n    pass\n",
+        "class InvalidVersion(OSError):\n    pass\n",
+        "class InvalidVersion(FileNotFoundError):\n    pass\n",
+        "class InvalidVersion(BaseException):\n    pass\n",
     ] {
         assert!(
             distinct_fact(&[version, ("src/verlib/errors.py", errors)], true),

@@ -650,14 +650,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    class does not need the sole construction site, but it credits the swap
    only when the class's one defining module holds the same per-file
    admission and binds the name once by an undecorated, keyword-free class
-   statement whose bases are `Exception`, builtin exceptions the module
-   leaves unbound, or same-module classes of that shape. A builtin instance
+   statement whose bases are builtin exceptions the module leaves unbound
+   (`BaseException` and every builtin subclass), or same-module classes of
+   that shape. A builtin instance
    is then never an instance of the new class. An alias of a builtin
    (`InvalidVersion = ValueError`, `from builtins import ValueError as
    InvalidVersion`), a decorator, a metaclass keyword, a base imported from
    another module or an unread module keeps the finding `weakly_exposed`,
-   and the gap says the module does not bind the class by a class statement
-   of its own (#15356 residual).
+   and the gap says static evidence cannot show the class is one of its own
+   (#15356 residual).
    Module identity needs a separate positive per-file admission, defaulting
    to false and computed from the raw foreign-module view before legacy path
    refusal flags. Every supported dotted spelling is checked at all known

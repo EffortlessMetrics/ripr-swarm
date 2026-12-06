@@ -526,10 +526,10 @@ pub(super) fn python_raised_type_pin_gap(
     }
     if seen && unproven_import {
         return Some(MessagePinGap {
-            action: "Make the new class a class of its own; an alias of the old class raises the same class before and after.",
+            action: "Check that the new class is a class of its own; an alias of the old class raises the same class before and after, and no test can tell those raises apart.",
             discriminator: format!("pytest.raises({new_type}) on a class distinct from {old_type}"),
             reason: format!(
-                "the raised class changed from `{old_type}` to `{new_type}` and a strong related error assertion expects `{new_type}` exactly, though its defining module does not bind `{new_type}` by a class statement of its own, so static evidence cannot show that the old raise fails that assertion (an alias such as `{new_type} = {old_type}` accepts both)"
+                "the raised class changed from `{old_type}` to `{new_type}` and a strong related error assertion expects `{new_type}` exactly, though static evidence cannot show that its defining module binds `{new_type}` as a class of its own over builtin exceptions (the module was not read, the name is not bound by one class statement, or a base is imported or unread), so it cannot show that the old raise fails that assertion (an alias such as `{new_type} = {old_type}` accepts both)"
             ),
         });
     }
