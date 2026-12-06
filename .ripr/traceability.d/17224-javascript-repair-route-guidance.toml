@@ -1,0 +1,15 @@
+# Registers the JavaScript TypeScript-family repair-route proof (#17224)
+# under RIPR-SPEC-0311.
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/src/app/task_first/tests.rs::terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages",
+  "crates/ripr/src/app/task_first/tests.rs::gap_bound_start_pointer_includes_javascript_and_excludes_perl",
+  "crates/ripr/src/app/task_first/tests.rs::non_rust_item_language_names_gap_and_preview_probe_ids",
+  "crates/ripr/src/app/task_first/tests.rs::non_rust_language_preserves_javascript_output_label",
+  "crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs::javascript_preview_scope_names_the_working_route",
+  "crates/ripr/tests/task_first_facade.rs::repair_with_changed_javascript_names_javascript_gap_start",
+]
+code = [
+  "crates/ripr/src/app/task_first.rs",
+]
