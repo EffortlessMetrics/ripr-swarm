@@ -2961,6 +2961,7 @@ fn push_packet_json(
                 Some(seam.required_discriminator()),
                 evidence,
                 crate::analysis::field_write_read(seam),
+                seam.expression(),
             )
         } else {
             Vec::new()
@@ -3650,6 +3651,7 @@ pub(crate) fn assertion_shape_for_entry(entry: &ClassifiedSeam) -> AssertionShap
             Some(entry.seam.required_discriminator()),
             &entry.evidence,
             crate::analysis::field_write_read(&entry.seam),
+            entry.seam.expression(),
         )
     };
     assertion_shape_from_guidance(guidance)
@@ -3677,6 +3679,7 @@ fn assertion_guidance_for(
     required: Option<&RequiredDiscriminator>,
     evidence: &TestGripEvidence,
     field_write: Option<crate::analysis::FieldWriteRead>,
+    expression: &str,
 ) -> AssertionGuidance {
     let assertion_kind = assertion_kind_for(kind);
     let observer_required = match kind {
@@ -3684,13 +3687,20 @@ fn assertion_guidance_for(
         SeamKind::CallPresence => Some(ObserverKind::CallSite),
         _ => None,
     };
-    let derived_example =
-        suggested_assertions_for(kind, owner, owner_call, required, evidence, field_write)
-            .into_iter()
-            .find(|suggestion| {
-                let trimmed = suggestion.trim_start();
-                !trimmed.starts_with("//") && trimmed.contains("assert")
-            });
+    let derived_example = suggested_assertions_for(
+        kind,
+        owner,
+        owner_call,
+        required,
+        evidence,
+        field_write,
+        expression,
+    )
+    .into_iter()
+    .find(|suggestion| {
+        let trimmed = suggestion.trim_start();
+        !trimmed.starts_with("//") && trimmed.contains("assert")
+    });
     let basis = if drafted_boundary_from_evidence(evidence).is_some() {
         Some(AssertionBasis::DraftedStaticFold)
     } else if assertion_template_uses_required_discriminator(kind, required)
@@ -4025,6 +4035,7 @@ fn suggested_assertions_for(
     required: Option<&RequiredDiscriminator>,
     evidence: &TestGripEvidence,
     field_write: Option<crate::analysis::FieldWriteRead>,
+    expression: &str,
 ) -> Vec<String> {
     let owner_short = owner.rsplit("::").next().unwrap_or(owner);
     // #5357: the owner's parser facts decide the call syntax, so a method
@@ -4056,7 +4067,7 @@ fn suggested_assertions_for(
             )]
         }
         SeamKind::ErrorVariant => {
-            let hint = error_variant_assertion_hint(required);
+            let hint = error_variant_assertion_hint(required, expression);
             match hint.pattern_hint {
                 Some(pattern_hint) => {
                     let expected_label = hint.expected_label;
@@ -4134,6 +4145,7 @@ struct ErrorVariantAssertionHint {
 
 fn error_variant_assertion_hint(
     required: Option<&RequiredDiscriminator>,
+    expression: &str,
 ) -> ErrorVariantAssertionHint {
     if let Some(RequiredDiscriminator::ErrorVariant { variant }) = required
         && !variant.trim().is_empty()
@@ -4142,7 +4154,7 @@ fn error_variant_assertion_hint(
         return ErrorVariantAssertionHint {
             trigger_hint: variant.to_string(),
             expected_label: escape_assertion_label(variant),
-            pattern_hint: error_variant_payload_pattern(variant),
+            pattern_hint: error_variant_pattern_for(variant, expression),
         };
     }
     ErrorVariantAssertionHint {
@@ -4179,7 +4191,57 @@ fn error_variant_payload_pattern(variant: &str) -> Option<String> {
     if let Some(literal) = owned_string_literal_payload(payload) {
         return Some(format!("message if message == {literal}"));
     }
+    // A variant identity that spells its own payload (`Path(expr)` or
+    // `Path { field }`) is a tuple or struct variant: the payload pattern
+    // is always spellable as `(..)` / `{ .. }`, whatever the payload
+    // expression is. Emitting the bare path would be invalid Rust for
+    // those shapes (the #17116 review defect).
+    if let Some(delim_at) = payload.find(['(', '{']) {
+        let path = payload[..delim_at].trim();
+        if is_nameable_variant_path(path) {
+            return Some(match payload[delim_at..].chars().next() {
+                Some('{') => format!("{path} {{ .. }}"),
+                _ => format!("{path}(..)"),
+            });
+        }
+    }
     None
+}
+
+/// The `matches!` pattern for an error-variant seam, refined by the shape
+/// the changed expression actually constructs. The stored variant identity
+/// is the bare path (`CartError::TooManyItems`), which does not say whether
+/// the variant is unit, tuple or struct; the seam expression does
+/// (`Err(CartError::TooManyItems(self.items.len()))`). A bare path emitted
+/// for a tuple or struct variant is not valid Rust, so the pattern gains
+/// `(..)` or `{ .. }` from the construction shape (#17116).
+fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> {
+    let pattern = error_variant_payload_pattern(variant)?;
+    if !is_nameable_variant_path(&pattern) {
+        return Some(pattern);
+    }
+    let last_segment = pattern.rsplit("::").next().unwrap_or(&pattern);
+    for (at, _) in expression.match_indices(last_segment) {
+        let end = at + last_segment.len();
+        let before_ok = !expression[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = expression[end..].trim_start();
+        let after_ok = !expression[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        return Some(match after.chars().next() {
+            Some('(') => format!("{pattern}(..)"),
+            Some('{') => format!("{pattern} {{ .. }}"),
+            _ => pattern.clone(),
+        });
+    }
+    Some(pattern)
 }
 
 /// Whether the whole payload is a nameable variant path

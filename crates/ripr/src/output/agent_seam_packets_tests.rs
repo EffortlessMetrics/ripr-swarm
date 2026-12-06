@@ -3230,6 +3230,40 @@ fn packet_v2_carries_exact_error_variant_guidance_for_error_seams() -> Result<()
 }
 
 #[test]
+fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
+    // Tuple: the bare path alone is not a valid pattern (#17116).
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "return Err(CartError::TooManyItems(self.items.len()))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // Unit: the bare path is the complete pattern.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(CartError::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // Struct: the pattern needs the field wildcard.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "return Err(CartError::BadLine { line: 3 })"
+        ),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+    // An identity that spells its own payload carries the shape itself.
+    assert_eq!(
+        error_variant_payload_pattern("CartError::TooManyItems(self.items.len())"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_payload_pattern("CartError::BadLine { line }"),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+}
+
+#[test]
 fn error_variant_assertion_shape_fallback_names_exact_variant_without_nested_comments() {
     let seam = seam_with(
         "auth::authenticate",
@@ -5092,6 +5126,7 @@ fn field_write_assertion_templates(borrows: Option<bool>) -> Vec<String> {
             new_test_target: None,
         },
         crate::analysis::field_write_read(&seam),
+        seam.expression(),
     )
 }
 
@@ -5146,6 +5181,7 @@ fn struct_field_construction_suggested_assertion_unchanged_without_field_write()
         Some(entry.seam.required_discriminator()),
         &entry.evidence,
         crate::analysis::field_write_read(&entry.seam),
+        entry.seam.expression(),
     );
     assert_eq!(
         templates,
