@@ -7380,6 +7380,30 @@
       ]
     },
     {
+      "id": "py_match_or_mixed_sequence",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_match_or_mixed_sequence",
+      "vector": "a_row_on_the_retained_sequence_cannot_observe_removal_of_the_scalar_alternative",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "py_unreached_match_arm_no_exposed_credit",
       "language": "python",
       "tier": "pure",
@@ -24851,6 +24875,55 @@
           "expression": "return Ordering::Greater",
           "grip_class": "strongly_gripped",
           "reach": "yes"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_exact_pin_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_exact_pin",
+      "vector": "call_free_tuple_variant_error_payload_pinned_by_owner_assert_eq",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_call_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_call_control",
+      "vector": "tuple_variant_error_payload_that_calls_keeps_the_candidate_witness",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
         }
       ]
     }

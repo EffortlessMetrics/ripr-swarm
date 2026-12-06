@@ -971,8 +971,8 @@ pub(crate) fn is_rust_excluded_by_config_detail(detail: &str) -> bool {
 /// only when the diff changed no analyzable source (see
 /// [`is_script_language`]). Shared by the typed limitation and the
 /// per-language `unsupported` outcomes so the two cannot drift.
-fn unanalyzed_source_files(
-    changed_files: &[diff::ChangedFile],
+fn unanalyzed_source_files<'a>(
+    changed_files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
 ) -> (std::collections::BTreeMap<&'static str, usize>, Vec<String>) {
     let mut by_language = std::collections::BTreeMap::<&'static str, usize>::new();
     let mut paths = Vec::new();
@@ -980,7 +980,9 @@ fn unanalyzed_source_files(
     // named by `unanalyzed_script_disclosure_message` instead. A diff with no
     // analyzable source keeps them as a limitation, so a script-only run is
     // never reported complete.
-    let analyzed_other_source = changed_files.iter().any(|file| route(&file.path).is_some());
+    let analyzed_other_source = changed_files
+        .clone()
+        .any(|file| route(&file.path).is_some());
     for file in changed_files {
         if let Some(language) = unanalyzed_source_language(&file.path)
             .filter(|language| !(analyzed_other_source && is_script_language(language)))
@@ -992,6 +994,18 @@ fn unanalyzed_source_files(
     (by_language, paths)
 }
 
+/// Canonical diff outcomes for changed languages without an adapter.
+pub(crate) fn unsupported_diff_outcomes<'a>(
+    files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
+    scope: &str,
+) -> Vec<LanguageAnalysisOutcomeV1> {
+    unanalyzed_source_files(files)
+        .0
+        .into_iter()
+        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
+        .collect()
+}
+
 /// The typed limitation for changed source files in languages no ripr adapter
 /// reads (Go, Java, C, ...). `None` when the diff has none. Without it
 /// a Go-only diff read as `no_behavioral_candidates (analysis complete)` and a
@@ -1000,7 +1014,7 @@ fn unanalyzed_source_language_limitation(
     changed_files: &[diff::ChangedFile],
 ) -> Result<Option<AnalysisLimitation>, String> {
     const MAX_NAMED_PATHS: usize = 3;
-    let (by_language, paths) = unanalyzed_source_files(changed_files);
+    let (by_language, paths) = unanalyzed_source_files(changed_files.iter());
     if paths.is_empty() {
         return Ok(None);
     }
@@ -1845,13 +1859,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        for (label, count) in unanalyzed_source_files(&analysis_changed_files).0 {
-            diff_outcomes.push(LanguageAnalysisOutcomeV1::unsupported(
-                label,
-                count,
-                &scope_label,
-            ));
-        }
+        diff_outcomes.extend(unsupported_diff_outcomes(
+            analysis_changed_files.iter(),
+            &scope_label,
+        ));
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =

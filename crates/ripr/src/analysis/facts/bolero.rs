@@ -2,7 +2,6 @@
 
 use super::{RustIndex, TestFact};
 use crate::analysis::syntax::bolero_profiles;
-use crate::analysis::workspace::verified_bolero_identity;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoleroReceipt {
@@ -13,17 +12,34 @@ pub(super) struct BoleroReceipt {
 
 pub(super) fn register_bolero_tests(
     index: &mut RustIndex,
-    root: &std::path::Path,
+    providers: &crate::analysis::workspace::ProviderPass,
 ) -> Result<(), String> {
+    let root = providers.root();
     index.bolero_receipts.clear();
-    let Some(identity) = verified_bolero_identity(root) else {
+    let Some(identity) = providers.bolero().result().ok().flatten() else {
         return Ok(());
     };
     let files = index
         .files()
         .iter()
         .filter(|(_, file)| !file.used_lexical_fallback && file.source.contains("bolero"))
-        .map(|(path, file)| (path.clone(), bolero_profiles(&file.source)))
+        .map(|(path, file)| {
+            let mut profiles = bolero_profiles(&file.source);
+            // Test normalization can collapse declarations with the same line
+            // and name. Check the file's declarations before using that key.
+            profiles.retain(|profile| {
+                file.functions
+                    .iter()
+                    .filter(|function| {
+                        function.start_line == profile.function_line
+                            && function.name == profile.function_name
+                    })
+                    .take(2)
+                    .count()
+                    == 1
+            });
+            (path.clone(), profiles)
+        })
         .filter(|(_, profiles)| !profiles.is_empty())
         .collect::<Vec<_>>();
     for (path, profiles) in files {
@@ -35,11 +51,12 @@ pub(super) fn register_bolero_tests(
             if !profile.complete {
                 continue;
             }
-            let Some(test) = index.tests().iter().find(|test| {
+            let mut matches = index.tests().iter().filter(|test| {
                 test.file == path
                     && test.start_line == profile.function_line
                     && test.name == profile.function_name
-            }) else {
+            });
+            let (Some(test), None) = (matches.next(), matches.next()) else {
                 continue;
             };
             index.bolero_receipts.insert(

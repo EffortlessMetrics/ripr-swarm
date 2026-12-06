@@ -26,6 +26,7 @@ use super::release_authorization_tag::{
 use super::{DEFAULT_OUT, Flags, parse_plain_u64, read_bounded};
 
 mod workflow_admission;
+pub(crate) use workflow_admission::StartedCratesIoExecution;
 pub(super) use workflow_admission::VerifiedWorkflowEvent;
 
 const RECORD_FLAGS: [&str; 7] = [
@@ -74,6 +75,10 @@ pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
 
 pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
     workflow_admission::publish_github(args)
+}
+
+pub(super) fn publish_crates_io(args: &[String]) -> Result<(), String> {
+    workflow_admission::publish_crates_io(args)
 }
 
 #[derive(Clone)]

@@ -19,9 +19,12 @@ use super::{
 };
 
 mod bootstrap;
+mod crates_io;
 mod github_publish;
 mod journal;
 mod route;
+
+pub(crate) use crates_io::StartedCratesIoExecution;
 
 pub(super) fn bootstrap_workflow(args: &[String]) -> Result<(), String> {
     bootstrap::run(args)
@@ -402,12 +405,17 @@ pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
     run_with_inputs(args, InputAction::PublishGithub)
 }
 
+pub(super) fn publish_crates_io(args: &[String]) -> Result<(), String> {
+    run_with_inputs(args, InputAction::PublishCratesIo)
+}
+
 enum InputAction {
     Metadata,
     RetainedBytes,
     PublicationRoute,
     RecordStart,
     PublishGithub,
+    PublishCratesIo,
 }
 
 fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
@@ -425,6 +433,7 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
         InputAction::PublicationRoute => PUBLICATION_ROUTE_RECEIPT,
         InputAction::RecordStart => "publication-start-receipt.json",
         InputAction::PublishGithub => github_publish::RECEIPT,
+        InputAction::PublishCratesIo => "crates-io-publication-receipt.json",
     };
     with_current_receipt(&out, receipt_name, || {
         use super::super::publication_inputs::{VerifiedShipInputs, read_input};
@@ -442,7 +451,8 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
             InputAction::RetainedBytes
             | InputAction::PublicationRoute
             | InputAction::RecordStart
-            | InputAction::PublishGithub => {
+            | InputAction::PublishGithub
+            | InputAction::PublishCratesIo => {
                 let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
                 admitted.revalidate()?;
                 inputs.revalidate(&admitted, &git)?;
@@ -482,6 +492,29 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
                     } else {
                         None
                     };
+                    if matches!(action, InputAction::PublishCratesIo) {
+                        let (receipt, complete) = crates_io::publish(
+                            &mut admitted,
+                            route,
+                            &inputs,
+                            &captured,
+                            &request,
+                            &git,
+                        )?;
+                        let mut text = serde_json::to_string_pretty(&receipt)
+                            .map_err(|error| error.to_string())?;
+                        text.push('\n');
+                        crate::write_report_in(&out, receipt_name, &text)?;
+                        println!("Wrote {}/{receipt_name}", out.display());
+                        return if complete {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "crates.io publication did not complete: {}",
+                                receipt["outcome"].as_str().unwrap_or_default()
+                            ))
+                        };
+                    }
                     if matches!(action, InputAction::RecordStart) {
                         let start = journal::record(&mut admitted, route, &inputs, &git)?;
                         return finish(&out, receipt_name, &start, Outcome::Admitted, true, false);

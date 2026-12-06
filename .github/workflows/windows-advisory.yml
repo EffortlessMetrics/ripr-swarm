@@ -1855,6 +1855,7 @@ jobs:
                   "Genuine fixture producer process boundary timeout-after-primary-exit terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary cancel-active-tree terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary validates the deadline instead of silently disabling or overflowing it",
+                  "Developer setup capability boundary a teardown kill of a process reaped after the liveness probe is not an error",
                   "Developer setup capability boundary reads changed source requirements and leaves execution capabilities unclaimed",
                   "Developer setup capability boundary human guidance preserves every instruction alongside its command",
                   "Developer setup capability boundary reports Cargo target paths relative to the invoking directory",
@@ -1896,9 +1897,9 @@ jobs:
                   missing = sorted(expected_pending - set(pending))
                   unexpected = sorted(set(pending) - expected_pending)
                   raise SystemExit(f'fixture producer PASS skipped an unexpected set of POSIX-only controls; not pending: {missing}; newly pending: {unexpected}; observed {len(pending)} for {len(expected_pending)} expected')
-              if any(stats.get(key) != value for key, value in {'tests': 39, 'passes': 31, 'failures': 0, 'pending': 8}.items()):
+              if any(stats.get(key) != value for key, value in {'tests': 40, 'passes': 32, 'failures': 0, 'pending': 8}.items()):
                   raise SystemExit('fixture producer PASS has an unexpected Windows denominator')
-              print('Verified 31 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
+              print('Verified 32 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
           PY
 
       - name: Require selector consumer receipt, log and native status
