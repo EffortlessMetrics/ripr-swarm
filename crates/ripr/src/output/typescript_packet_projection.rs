@@ -1672,17 +1672,21 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let owner_name = typescript_owner_name(finding).map(str::to_owned);
     // The declaration proof describes the oracle's own test registration.
     // Another file never shares it. Another row of the same file (an
-    // equal-strength test the shared selector kept first, #11228) shares the
-    // file's imports, so the owner's own name carries over; an alias may be a
-    // test-local binding there, so it needs the target row's own proof.
+    // equal-strength test the shared selector kept first, #11228) shares it
+    // only for the owner's own name, and only when the producer proved that
+    // name's import is the file's sole binding; any other spelling may be
+    // rebound in the target test, so it needs the target row's own proof.
     let proof_ref = single_evidence_value(finding, "typescript_oracle_evidence_ref: ");
     let proof_in_target = proof_ref
         .and_then(|reference| proof_row(finding, reference))
         .is_some_and(|row| {
             std::ptr::eq(row, related_test)
                 || (row.file == related_test.file
-                    && repair_callable(finding)
-                        .is_some_and(|name| Some(name) == typescript_owner_name(finding)))
+                    && repair_callable(finding).is_some_and(|name| {
+                        Some(name) == typescript_owner_name(finding)
+                            && single_evidence_value(finding, "typescript_repair_file_binding: ")
+                                == Some(name)
+                    }))
         });
     let callable = if proof_in_target {
         repair_callable(finding)

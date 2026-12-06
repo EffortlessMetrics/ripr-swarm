@@ -4479,7 +4479,12 @@ fn repair_callable_evidence(
             related_tests::sole_repair_binding(&test.file, source, &owner.name)
         })
     {
-        return repair_witness_lines(&owner.name, &owner.name, observed, selected);
+        // The only binding of this name in the whole file is the import, so
+        // the proof also holds for any other test of the file (the packet's
+        // row can be an equal-strength sibling, #11228).
+        let mut proof = repair_witness_lines(&owner.name, &owner.name, observed, selected);
+        proof.push(format!("typescript_repair_file_binding: {}", owner.name));
+        return proof;
     }
     if !needs_binding
         && !imports.iter().any(|import| {
@@ -4556,7 +4561,14 @@ fn repair_callable_evidence(
     let Some(bound) = bound else {
         return vec!["typescript_repair_owner_identity: unresolved".to_string()];
     };
-    repair_witness_lines(&bound, &owner.name, original, selected)
+    let mut proof = repair_witness_lines(&bound, &owner.name, original, selected);
+    if bound == owner.name
+        && test_source
+            .is_some_and(|source| related_tests::sole_repair_binding(&test.file, source, &bound))
+    {
+        proof.push(format!("typescript_repair_file_binding: {bound}"));
+    }
+    proof
 }
 
 fn repair_witness_lines(

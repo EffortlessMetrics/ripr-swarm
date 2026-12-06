@@ -668,6 +668,67 @@ fn wrapped_alias_call_projects_the_owner_result_not_the_wrapper_literal()
     Ok(())
 }
 
+/// The owner's own name carries a sibling test's proof to the packet's row
+/// only when the import is that name's sole binding in the file: any other
+/// declaration could be the one the target test sees.
+#[test]
+fn owner_name_proof_reaches_a_sibling_row_only_with_a_sole_file_binding()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-sibling-binding", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    let tests = "import { it, expect } from 'vitest';\nimport { discount } from '../src/price';\n\nit('first', () => {\n  expect(discount(200)).toBe(180);\n});\n\nit('second', () => {\n  expect(discount(300)).toBe(270);\n});\n";
+    for (extra, ready) in [
+        ("", true),
+        (
+            "function unrelated() { const discount = 1; return discount; }\n",
+            false,
+        ),
+    ] {
+        fs::write(root.join("test/price.test.ts"), format!("{tests}{extra}"))?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let finding = &report["findings"][0];
+        let proof = finding["evidence"]
+            .as_array()
+            .ok_or("missing evidence")?
+            .iter()
+            .find_map(|line| {
+                line.as_str()?
+                    .strip_prefix("typescript_oracle_evidence_ref: ")
+            });
+        assert_eq!(proof, Some("test/price.test.ts:9"), "{finding:#}");
+        let packet = &finding["typescript_repair_packet"];
+        if ready {
+            assert_eq!(
+                packet["target_test"], "test/price.test.ts::first",
+                "{finding:#}"
+            );
+            assert_eq!(
+                packet["assertion_shape"],
+                "expect(discount(100)).toBe(expected)"
+            );
+        } else {
+            assert!(packet.is_null(), "{finding:#}");
+        }
+    }
+    Ok(())
+}
+
 fn check_declaration_case(
     root: &std::path::Path,
     name: &str,

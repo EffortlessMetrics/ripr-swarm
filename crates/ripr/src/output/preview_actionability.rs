@@ -260,10 +260,11 @@ pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec
     // The public report already names the verified callable and prints the
     // original oracle expression. Keep a distinct projected call visible.
     let witness = super::typescript_packet_projection::selected_call_witness(finding);
-    let public_lines = finding
-        .evidence
-        .iter()
-        .filter(|line| Some(line.as_str()) != witness);
+    let public_lines = finding.evidence.iter().filter(|line| {
+        Some(line.as_str()) != witness
+                // Producer-internal binding proof for packet projection.
+                && !line.starts_with("typescript_repair_file_binding: ")
+    });
     let Some(actionability) =
         preview_actionability_for(finding).filter(|row| row.repair_packet_ready)
     else {
