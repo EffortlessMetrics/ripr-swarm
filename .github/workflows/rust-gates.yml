@@ -578,37 +578,9 @@ jobs:
             echo "::warning::could not enable swap; the lint builds run without extra headroom (#15935)"
           fi
           free -m
-          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_before_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
 
-      # Lint optional-feature code as well as type-checking it (#13152).
-      # Keep the default-feature workspace pass below: cfg(not(feature = ...))
-      # branches are absent from this all-features build.
-      - name: Check native queue group before Clippy
+      - name: Check native queue group before goldens
         uses: ./.github/actions/queue-group-current
-
-      - name: Strict all-features ripr Clippy
-        id: all_features_check
-        run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
-
-      - name: Strict workspace Clippy
-        id: clippy
-        # #14589: bound simultaneous large lint units on the 16-GiB hosted route.
-        # Keep the scratch runner's configured capacity and every lint target.
-        env:
-          CARGO_BUILD_JOBS: ${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      # #15935: retain what the lint builds cost in memory. The counters are
-      # host totals since boot, so read them against the `lint_memory_before_`
-      # lines printed by the swap step: the difference is what the two lint
-      # passes swapped out and whether the kernel ended a process. A lost
-      # runner never reaches this step, so it reports surviving runs only.
-      - name: Report lint memory pressure
-        if: ${{ always() && !inputs.use-scratch }}
-        run: |
-          free -m
-          swapon --show || true
-          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_after_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
 
       # PR-side `actions/checkout` checks out `refs/pull/N/merge`, whose base can
       # lag `origin/$BASE_REF` by hours. Re-merge `HEAD^2` onto current
@@ -732,6 +704,43 @@ jobs:
             target/ripr/fixtures/guarded_result_match_owner_observation/human*.txt
           if-no-files-found: error
           retention-days: 5
+
+      # Lint optional-feature code as well as type-checking it (#13152).
+      # Keep the default-feature workspace pass below: cfg(not(feature = ...))
+      # branches are absent from this all-features build.
+      - name: Record lint memory baseline
+        id: lint_memory_baseline
+        if: ${{ !inputs.use-scratch }}
+        run: |
+          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_before_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
+
+      - name: Check native queue group before Clippy
+        uses: ./.github/actions/queue-group-current
+
+      - name: Strict all-features ripr Clippy
+        id: all_features_check
+        run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
+
+      - name: Strict workspace Clippy
+        id: clippy
+        # #14589: bound simultaneous large lint units on the 16-GiB hosted route.
+        # Keep the scratch runner's configured capacity and every lint target.
+        env:
+          CARGO_BUILD_JOBS: ${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # #15935: retain what the lint builds cost in memory. The counters are
+      # host totals since boot, so read them against the `lint_memory_before_`
+      # lines from the lint baseline: the difference is what the two lint
+      # passes swapped out and whether the kernel ended a process. These are
+      # host counters and include the short guard interval. An unstarted lint
+      # or a lost runner emits no after sample.
+      - name: Report lint memory pressure
+        if: ${{ always() && !inputs.use-scratch && steps.lint_memory_baseline.outcome == 'success' && (steps.all_features_check.outcome == 'success' || steps.all_features_check.outcome == 'failure') }}
+        run: |
+          free -m
+          swapon --show || true
+          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_after_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
 
       # Hosted wiring for #5531. Both commands build/run `ripr` (the fixture step
       # above just built it, so this reuses the artifacts) and compare the

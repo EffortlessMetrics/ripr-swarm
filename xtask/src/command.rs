@@ -108,7 +108,6 @@ pub(crate) enum XtaskCommand {
     ReleaseServerArchive(Vec<String>),
     ReleaseServerManifest(Vec<String>),
     ReleaseBindServerDescriptor(Vec<String>),
-    ReleaseUploadAssets(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
     ReleaseGithubTransactionRehearse(Vec<String>),
@@ -360,7 +359,6 @@ impl XtaskCommand {
             "release-server-archive" => Self::ReleaseServerArchive(rest),
             "release-server-manifest" => Self::ReleaseServerManifest(rest),
             "release-bind-server-descriptor" => Self::ReleaseBindServerDescriptor(rest),
-            "release-upload-assets" => Self::ReleaseUploadAssets(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
             "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
@@ -760,7 +758,6 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-server-archive --version <version> --target <triple> --executable <name> --archive <zip|tar.gz>",
         "release-server-manifest --version <version> --repository <owner/repo>",
         "release-bind-server-descriptor --version <version> --manifest <path> --manifest-sha256 <hex>",
-        "release-upload-assets --version <version>",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
         "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
@@ -2096,14 +2093,6 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Verifies a published server manifest against its receipted digest and writes the editor descriptor at package time.",
         ),
         command_entry(
-            "release-upload-assets --version <version>",
-            "external_state_mutating",
-            "GitHub release assets",
-            true,
-            false,
-            "Source-repo release command; uploads assets only with explicit release approval.",
-        ),
-        command_entry(
             "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
             "non_mutating_check",
             "stdout",
@@ -3284,7 +3273,30 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
+
+    #[test]
+    fn legacy_release_upload_has_no_dispatch_or_catalog_entry() {
+        let legacy = "release-upload-assets";
+        let args = [legacy, "--version", "0.11.0"].map(String::from);
+        assert_eq!(
+            XtaskCommand::parse(args),
+            XtaskCommand::Unknown(legacy.into())
+        );
+        assert!(
+            known_commands()
+                .iter()
+                .all(|command| known_command_root(command) != legacy)
+        );
+        assert!(
+            command_catalog()
+                .iter()
+                .all(|entry| known_command_root(entry.command) != legacy)
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {
