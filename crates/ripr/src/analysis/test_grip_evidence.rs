@@ -1443,21 +1443,11 @@ fn evidence_for_seam_with_context<'a>(
         .count();
 
     // For a changed match arm: which related tests run the arm through their
-    // one call of the owner, passing the arm's own literal in the argument
-    // the arm's match reads (aligned with `related_tests`). Empty when the arm
-    // is not a plain literal arm of the owner's top-level match on a bare
-    // parameter, so the start withholds.
+    // one call of the owner (aligned with `related_tests`). Empty when
+    // neither reading below can say so, so the start withholds.
     let arm_literal_tests: Vec<bool> = owner_fn
         .filter(|_| seam.kind() == SeamKind::MatchArm)
-        .and_then(|owner| arm_scrutinee_argument(seam, owner).map(|arm| (owner, arm)))
-        .map(|(owner, (parameter, literal))| {
-            related_with_reason
-                .iter()
-                .map(|(indexed, _)| {
-                    test_runs_arm_in_its_one_owner_call(indexed.test, owner, parameter, &literal)
-                })
-                .collect()
-        })
+        .map(|owner| arm_selecting_one_call_tests(seam, owner, &related, context.index))
         .unwrap_or_default();
     if activate.state == StageState::Yes {
         let reaching: Vec<&TestSummary> = related_with_reason
@@ -1548,7 +1538,9 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// A changed match arm under the same gates, and only when a related test
 /// passes the arm's own literal pattern, so the test is known to select the
 /// changed arm rather than a sibling one.
-const MATCH_ARM_START_REASON: &str =
+/// The packet's match-arm assertion template reads this reason to name the
+/// arm only for a started repair (`agent_seam_packets`).
+pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
 
 /// The related tests of one seam, aligned by position: each test's grip, its
@@ -2253,6 +2245,55 @@ fn same_literal_value(left: &str, right: &str) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => true,
     }
+}
+
+/// For each related test, whether it runs the changed match arm through its
+/// one call of `owner`. Empty when the arm cannot be read, so the start
+/// withholds.
+///
+/// A plain literal arm of the owner's whole-body `match` on a bare parameter
+/// is answered by the arm table ([`arm_scrutinee_argument`]): the call must
+/// pass that literal in the parameter. That read is linear in the arm count,
+/// so a generated lookup of thousands of literal arms stays inside the check
+/// budget. Any other arm (a qualified enum variant such as `Tier::Gold =>`,
+/// or a literal arm after an arm the table cannot read) is answered by the
+/// shared arm reading `check` uses
+/// ([`super::classify::repo_seam_arm_direct_selections`]), for a tail
+/// `match` on a named parameter whose result is the owner's return value.
+/// The call must still be the test's one owner call in a shape
+/// [`arm_owner_call_argument`] admits, so the result an assertion reads can
+/// only be that call's.
+fn arm_selecting_one_call_tests(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    related: &[&TestSummary],
+    index: &RustIndex,
+) -> Vec<bool> {
+    if let Some((parameter, literal)) = arm_scrutinee_argument(seam, owner) {
+        return related
+            .iter()
+            .map(|test| test_runs_arm_in_its_one_owner_call(test, owner, parameter, &literal))
+            .collect();
+    }
+    let Some((scrutinee, selections)) = super::classify::repo_seam_arm_direct_selections(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) else {
+        return Vec::new();
+    };
+    let Some(parameter) = arm_owner_signature(owner)
+        .and_then(|(_, parameters)| parameters.iter().position(|name| *name == scrutinee))
+    else {
+        return Vec::new();
+    };
+    related
+        .iter()
+        .zip(selections)
+        .map(|(test, selects)| selects && arm_owner_call_argument(test, owner, parameter).is_some())
+        .collect()
 }
 
 /// Whether `test` runs the changed arm through its one call of `owner`: the
