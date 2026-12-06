@@ -635,13 +635,23 @@ fn rust_check_explain_stub_run_recheck_reaches_noticed() -> Result<(), String> {
         "stub preview",
     )?;
     let write_line = need_printed(&preview, "Write it:", "stub preview")?;
+    let lib = root.join("src/lib.rs");
+    let production_before = fs::read(&lib).map_err(|e| e.to_string())?;
     let written = stdout(&follow(&write_line, &scratch)?);
+    need(
+        &written,
+        "to tests/pricing.rs (end of existing integration test file).",
+        "stub write",
+    )?;
+    if fs::read(&lib).map_err(|e| e.to_string())? != production_before {
+        return Err("integration stub write changed production source".into());
+    }
     let run_line = need_printed(&written, "Run it:", "stub write")?;
 
-    // Fill the one value the stub asks for, and drop the allow its comment
-    // says to delete with the last todo!().
-    let lib = root.join("src/lib.rs");
-    let body = fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    // Fill the written integration test, not the production file used for
+    // the wrong-behavior control below.
+    let test_file = root.join("tests/pricing.rs");
+    let body = fs::read_to_string(&test_file).map_err(|e| e.to_string())?;
     let todo_start = body
         .find("todo!(\"")
         .ok_or_else(|| format!("stub wrote no todo!() to fill\n{body}"))?;
@@ -657,7 +667,7 @@ fn rust_check_explain_stub_run_recheck_reaches_noticed() -> Result<(), String> {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    fs::write(&lib, filled).map_err(|e| e.to_string())?;
+    fs::write(&test_file, filled).map_err(|e| e.to_string())?;
 
     // The printed run command selects exactly the new test, and it passes.
     let run = run_printed(&run_line, &scratch)?;
