@@ -210,3 +210,69 @@ fn a_shadowed_round_is_not_read_as_the_builtin() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The row reader reads only direct owner calls, so a test that reaches the
+/// owner any other way may pass a separating input no row shows (#17164
+/// review). Each shape here reaches `months` with `137`, which `/30.5` and
+/// `/30.4` round differently, and keeps the exposed verdict.
+#[test]
+fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(), String> {
+    let shapes = [
+        // A file-local helper in the same test.
+        "def twice(d):\n    return 2 * months(d)\n\n\ndef test_months():\n    assert months(31) == 1\n    assert twice(137) == 10\n",
+        // The owner passed to `map` as a value.
+        "def test_months():\n    assert months(31) == 1\n    assert list(map(months, [137])) == [5]\n",
+        // The owner as a sort key.
+        "def test_months():\n    assert months(31) == 1\n    assert sorted([137], key=months) == [137]\n",
+        // A helper with a branch, called from another test in the file.
+        "def twice(n):\n    if n > 0:\n        return 2 * months(n)\n    return 0\n\n\ndef test_months():\n    assert months(31) == 1\n\n\ndef test_twice():\n    assert twice(137) == 10\n",
+        // A lambda wrapping the owner.
+        "def test_months():\n    assert months(31) == 1\n    f = lambda d: months(d)\n    assert f(137) == 5\n",
+    ];
+    for shape in shapes {
+        let finding = classify_months_file(shape)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{shape}");
+        assert!(
+            !finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value.contains("evaluate differently")),
+            "{shape}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    // A source-module caller tested from another test file.
+    let source = "def months(days):\n    return round(days / 30.5)\n\n\ndef twice(d):\n    return 2 * months(d)\n";
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_twice.py"),
+        "from src.lib import twice\n\n\ndef test_twice():\n    assert twice(137) == 10\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+fn classify_months_file(test_source: &str) -> Result<Finding, String> {
+    classify_edit(
+        MONTHS,
+        2,
+        "    return round(days / 30.4)",
+        &format!("from src.lib import months\n\n\n{test_source}"),
+    )
+}

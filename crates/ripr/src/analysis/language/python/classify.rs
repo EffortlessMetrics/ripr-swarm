@@ -1338,6 +1338,17 @@ fn classify_change_for_owner_inner<'a>(
                     &focus,
                 )
             })
+        })
+        // The rows read only direct owner calls: a helper, the owner passed
+        // as a value, or another call may reach it with an input no row
+        // shows, so either gate holds only when every path is a direct call
+        // (#16973 review). Checked last: it scans the run's tests.
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                &related_candidates,
+                (owners, all_tests),
+            )
         });
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only

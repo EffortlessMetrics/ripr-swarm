@@ -23,16 +23,18 @@
 //! so the assigned name holds the same value under both versions wherever
 //! the line runs, and everything after it computes the same.
 
-use super::PythonOwner;
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::module_value::{Scope, Value, evaluate};
-use super::related_tests::PythonRelatedCandidate;
+use super::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+};
+use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Tok, parse};
+use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 
 /// The largest non-negative integer the discriminator search tries.
 const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
@@ -117,6 +119,147 @@ pub(super) fn python_constant_arithmetic_evidence(
         old_call: old_text,
         new_call: new_text,
     })
+}
+
+/// Builtins a test body may call without the call reaching the owner.
+const INERT_BUILTINS: [&str; 20] = [
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "max",
+    "min",
+    "print",
+    "range",
+    "repr",
+    "round",
+    "set",
+    "str",
+    "tuple",
+];
+
+/// The run's owners and tests, for the caller scan.
+pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
+
+/// Whether every way a test can reach the owner is a direct call the row
+/// reader enumerates (#16973 review). The rows (`boundary.rs`) read only
+/// direct owner calls; a test that also reaches the owner through a helper
+/// (`twice(137)` with `def twice(d): return 2 * months(d)`), passes it as a
+/// value (`map(months, [137])`, `partial(months, ...)`), or calls any other
+/// function or method may pass it a separating input no row shows. Such a
+/// test keeps the other rules' verdict, so the gate never names a missing
+/// input a test already supplies.
+///
+/// - Every related test, and every other test in a related test's file,
+///   holds only direct calls of the owner (`months(...)`, or
+///   `obj.<owner>(...)` for a method), calls of a few builtins that take no
+///   callable here, `self.assert*(...)` and `pytest.*(...)`; no `lambda`, no
+///   user fixture or value helper, no other mention of the owner's name, and
+///   no relation the reader reaches through another callable.
+/// - No test anywhere in the run calls a source caller of the owner, same
+///   module or one cross-module hop (`helper_owner_call_candidates`).
+///
+/// Not seen: a test in another file that reaches the owner only through a
+/// helper defined in a test-support module beyond those hops.
+pub(super) fn owner_paths_enumerated(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    (owners, all_tests): RunOwnersAndTests<'_>,
+) -> bool {
+    let plain = |test: &PythonTest| {
+        test.fixture_defs.is_empty()
+            && test.value_helpers.is_empty()
+            && body_calls_enumerated(&test.body_text, &owner.name)
+    };
+    let related_plain = related_candidates.iter().all(|candidate| {
+        matches!(
+            candidate.relation,
+            PythonRelationKind::SyntacticCall
+                | PythonRelationKind::SameStem
+                | PythonRelationKind::TestNameSimilarity
+                | PythonRelationKind::FixtureName
+        ) && plain(candidate.test)
+    });
+    related_plain
+        && all_tests
+            .iter()
+            .filter(|test| {
+                related_candidates
+                    .iter()
+                    .any(|candidate| candidate.test.file == test.file)
+            })
+            .all(plain)
+        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+}
+
+/// Whether a test's text names the owner only in direct calls and calls
+/// nothing else that could reach it; false when the text does not lex.
+fn body_calls_enumerated(body: &str, owner: &str) -> bool {
+    let mut tokens = Vec::new();
+    for result in lex(body, Mode::Module) {
+        let Ok((tok, _)) = result else {
+            return false;
+        };
+        if !matches!(tok, Tok::Newline | Tok::Indent | Tok::Dedent) {
+            tokens.push(tok);
+        }
+    }
+    let name = |index: Option<usize>| -> Option<&str> {
+        match tokens.get(index?) {
+            Some(Tok::Name { name }) => Some(name.as_str()),
+            _ => None,
+        }
+    };
+    let is = |index: Option<usize>, want: &Tok| index.and_then(|i| tokens.get(i)) == Some(want);
+    for (i, tok) in tokens.iter().enumerate() {
+        if matches!(tok, Tok::Lambda) {
+            return false;
+        }
+        let Tok::Name { name: spelled } = tok else {
+            continue;
+        };
+        let before = i.checked_sub(1);
+        let attribute = is(before, &Tok::Dot);
+        let called = is(Some(i + 1), &Tok::Lpar);
+        if is(before, &Tok::Def) || is(before, &Tok::Class) {
+            continue;
+        }
+        if spelled.as_str() == owner {
+            // The owner as a value, an alias or a decorator argument is a
+            // path no row reads.
+            if !called {
+                return false;
+            }
+            continue;
+        }
+        if !called {
+            continue;
+        }
+        let allowed = if attribute {
+            let receiver = name(i.checked_sub(2));
+            let root_is_pytest = receiver == Some("pytest")
+                || (receiver.is_some()
+                    && is(i.checked_sub(3), &Tok::Dot)
+                    && name(i.checked_sub(4)) == Some("pytest"));
+            root_is_pytest
+                || (receiver == Some("self")
+                    && !is(i.checked_sub(3), &Tok::Dot)
+                    && spelled.starts_with("assert"))
+        } else {
+            INERT_BUILTINS.contains(&spelled.as_str())
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 /// The old and new expression of a `return <expr>` or `<name> = <expr>`
