@@ -4486,6 +4486,24 @@ fn repair_callable_evidence(
         proof.push(format!("typescript_repair_file_binding: {}", owner.name));
         return proof;
     }
+    // A value-only oracle (`expect(result)`) has no call to witness. A route
+    // that introduces the owner's own name into a new call still needs that
+    // name to be the validated import wherever it appears in the file.
+    if !needs_binding
+        && direct_callable
+        && selected.is_none()
+        && super::value_hiding_guard::is_plain_identifier(observed)
+        && imports
+            .iter()
+            .any(|import| import.local == owner.name && valid_import(import))
+        && stable()
+        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && test_source.is_some_and(|source| {
+            related_tests::sole_repair_binding(&test.file, source, &owner.name)
+        })
+    {
+        return vec![format!("typescript_repair_file_binding: {}", owner.name)];
+    }
     if !needs_binding
         && !imports.iter().any(|import| {
             import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())

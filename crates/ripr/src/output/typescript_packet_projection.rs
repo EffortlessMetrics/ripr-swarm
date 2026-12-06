@@ -1880,11 +1880,21 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the
     // declaration proof for this precise oracle and callable.
+    // A shape that introduces a new call of the owner's own name, after a
+    // value-only oracle, is covered by the producer's proof that the name's
+    // import is its sole binding in the oracle's file, when the packet
+    // targets that same file.
+    let file_bound_owner = callable.is_some()
+        && callable == typescript_owner_name(finding)
+        && single_evidence_value(finding, "typescript_repair_file_binding: ") == callable
+        && proof_ref
+            .and_then(|reference| proof_row(finding, reference))
+            .is_some_and(|row| row.file == related_test.file);
     if target_ineligibility.is_none()
         && !witnessed
         && !(is_plain_identifier(original)
             && finding.probe.family != ProbeFamily::ErrorPath
-            && matches!(target_shape, TargetAssertionShape::Observed { .. }))
+            && (file_bound_owner || matches!(target_shape, TargetAssertionShape::Observed { .. })))
     {
         return None;
     }
