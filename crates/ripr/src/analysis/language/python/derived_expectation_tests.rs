@@ -218,3 +218,44 @@ fn a_literal_pair_beside_a_named_pair_leaves_each_with_its_own_verdict() {
         [OracleStrength::Strong, OracleStrength::Weak]
     );
 }
+
+/// Forwarders relate the two sides up to `MAX_FORWARD_DEPTH` calls and no
+/// further, in either direction, and a side naming several owners relates
+/// through any one of them. Pins the per-owner reach memo to the walk it
+/// replaced (one breadth-first walk from each side's whole owner set).
+#[test]
+fn forwarders_relate_the_sides_within_the_forward_depth_only() {
+    let owners_source = "def h0(x):\n    return x\n\ndef h1(x):\n    return h0(x)\n\ndef h2(x):\n    return h1(x)\n\ndef h3(x):\n    return h2(x)\n\ndef h4(x):\n    return h3(x)\n\ndef h5(x):\n    return h4(x)\n\ndef k(x):\n    return x\n";
+    let verdict = |tests_source: &str| {
+        let owners = extract_owners(Path::new(OWNERS), owners_source);
+        let mut tests = extract_tests(Path::new(TESTS), tests_source);
+        derived_expectation::demote_derived_expectations(&mut tests, &owners, |path| {
+            Some(if path == Path::new(TESTS) {
+                tests_source
+            } else {
+                owners_source
+            })
+        });
+        let strengths: Vec<OracleStrength> = tests
+            .iter()
+            .flat_map(|test| test.assertions.iter())
+            .map(|assertion| assertion.oracle_strength.clone())
+            .collect();
+        assert_eq!(strengths.len(), 1, "one assertion: {tests_source}");
+        strengths[0] == OracleStrength::Weak
+    };
+    let case = |left: &str, right: &str| {
+        format!(
+            "from src.m import h0, h1, h2, h3, h4, h5, k\n\ndef test_a():\n    assert {left} == {right}\n"
+        )
+    };
+    // Four calls from h4 down to h0: related, from either side.
+    assert!(verdict(&case("h0(2)", "h4(2)")));
+    assert!(verdict(&case("h4(2)", "h0(2)")));
+    // Five calls from h5 down to h0: beyond the depth, the credit stays.
+    assert!(!verdict(&case("h0(2)", "h5(2)")));
+    assert!(!verdict(&case("h5(2)", "h0(2)")));
+    // A side with several owners relates through the one that reaches.
+    assert!(verdict(&case("h0(2)", "k(h5(2)) + h1(2)")));
+    assert!(!verdict(&case("h0(2)", "k(2) + h5(2)")));
+}
