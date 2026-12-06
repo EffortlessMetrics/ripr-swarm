@@ -828,10 +828,9 @@ before-evidence identity, an empty `command_routes` list with the typed
 limitation (concrete typed `CommandSpec` routes are published only by the
 durable CLI before phase), the shared non-claims, and the resource links. A
 ready packet's `next` (`kind: edit_focused_test`) names the route that closes
-the item: `test_goal` carries the finding's `missing` and
-`recommended_next_step` plus `missing_discriminator` and `suggested_assertion`,
-the same goal `ripr_get_repair_card` projects as `exact_blocker` and
-`assertion_goal_detail` (null when the producer names none; `discriminator`
+the item: `test_goal` carries `missing_discriminator` and
+`suggested_assertion`, the same goal `ripr_get_repair_card` projects as
+`exact_blocker` and `assertion_goal_detail` (null when the producer names none; `discriminator`
 stays the normalized causal token); `after_editing_tests` names `ripr_refresh`
 with `source: worktree` and the snapshot's base; and `close_out` names
 `ripr_get_gap` on the same `canonical_id`, whose class shows whether the edit

@@ -1020,34 +1020,22 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
     })
 }
 
-/// The one route a ready packet's agent follows to close the item. The test
-/// goal is the plain-language discriminator the card names (the packet's
-/// `discriminator` is the normalized causal token), and the close-out reads
-/// the gap after the re-check: the refresh commits a new snapshot, so this
-/// session attempt then reads `superseded` by design and preparing again
-/// only starts a new transaction, it does not judge the edit.
+/// The one route a ready packet's agent follows to close the item: the card's
+/// plain test goal (the packet's `discriminator` is the normalized causal
+/// token), the worktree re-check on the snapshot's base, and the gap read that
+/// judges the edit. Kept terse: the packet rides in every attempt read, and
+/// the stop conditions already say the re-check supersedes this attempt.
 fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
-    let goal = super::repair_card::prepared_test_goal(snapshot, item);
+    let mut recheck = json!({ "source": "worktree" });
+    if let Some(base) = snapshot.base.as_deref() {
+        recheck["base"] = json!(base);
+    }
     json!({
         "kind": "edit_focused_test",
-        "detail": "add a test at fix_site that fails if the changed behavior is wrong (test_goal), run the tests yourself, then follow after_editing_tests and close_out",
-        "test_goal": {
-            "missing": item.evidence_core.get("missing").cloned().unwrap_or(Value::Null),
-            "missing_discriminator": goal["missing_discriminator"],
-            "suggested_assertion": goal["suggested_assertion"],
-            "recommended_next_step": item
-                .evidence_core
-                .get("recommended_next_step")
-                .cloned()
-                .unwrap_or(Value::Null),
-        },
-        "after_editing_tests": verify_after_editing_tests(snapshot.base.as_deref()),
+        "test_goal": super::repair_card::prepared_test_goal(snapshot, item),
+        "after_editing_tests": { "mcp": { "tool": "ripr_refresh", "arguments": recheck } },
         "close_out": {
-            "mcp": {
-                "tool": "ripr_get_gap",
-                "arguments": { "canonical_id": item.canonical_id },
-            },
-            "note": "after that refresh, read this canonical_id: its class and missing show whether the edit moved the gap (item_not_found means it is no longer listed). This session attempt then reads superseded by design; do not prepare again to check the edit",
+            "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": item.canonical_id } },
         },
     })
 }
@@ -1729,7 +1717,7 @@ impl WorkspaceSession {
             "must_not_change": must_not_change(&fix_site),
             "stop_conditions": [
                 "stop if the focused test edit requires changing any file outside allowed_edit_surface",
-                "stop if the repository moves away from the prepared snapshot for any reason other than your test edit. The after_editing_tests refresh supersedes this session attempt by design; judge the edit with next.close_out, not by preparing again",
+                "stop if the repository moves away from the prepared snapshot other than by your test edit; next.close_out judges that edit",
             ],
             "before_evidence": {
                 "snapshot_id": snapshot_id,
