@@ -5668,7 +5668,7 @@ fn discriminate_evidence(
             // `Weak` — the disagreement this PR exists to remove.
             let branch_withheld = branch_gate_withholds(seam, oracle, test, owner_fn, index);
             let owner_value_masked =
-                owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index);
+                owner_value_is_masked(oracle, test, seam, owner_fn, boolean_pin.is_some(), index);
             let graded = if (branch_withheld || owner_value_masked)
                 && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             {
@@ -6257,11 +6257,13 @@ pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
 fn owner_value_is_masked(
     oracle: &OracleFact,
     test: &TestSummary,
+    seam: &RepoSeam,
     owner: Option<&FunctionSummary>,
     boolean_tail: bool,
     index: &RustIndex,
 ) -> bool {
-    let Some(owner) = owner.filter(|_| boolean_tail) else {
+    let Some(owner) = owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner))
+    else {
         return false;
     };
     crate::analysis::classify::owner_field_value_flow(
@@ -6270,7 +6272,106 @@ fn owner_value_is_masked(
         &owner.name,
         None,
         Some(index),
+        &|name| {
+            index.files().get(&test.file).is_some_and(|facts| {
+                crate::analysis::classify::helper_ignores_its_argument(
+                    facts.data().source.as_ref(),
+                    name,
+                )
+            })
+        },
     ) == crate::analysis::classify::OwnerValueFlow::Masked
+}
+
+/// #17066: `seam` is a predicate of `owner`, a `bool` function whose whole
+/// body is one `if` / `else if` / `else` chain, every branch a statement-free
+/// block, and no call, method call, macro or assignment anywhere in the
+/// chain (`if qty > 10 { true } else { false }`,
+/// `if qty > 10 { qty % 2 == 0 } else { false }`). The changed condition then
+/// only selects which side-effect-free branch value is returned, so the
+/// returned value is the one place a test can observe it, as for the
+/// unconditional boolean tail the boundary pin reads.
+///
+/// Read from the owner's own syntax only; any statement, call or macro, a
+/// missing `else`, or a `mut` anywhere in the parameter list (`&mut self`,
+/// `x: &mut T`: a channel besides the returned value) answers `false`, and
+/// the seam keeps its existing oracle admission. The gate only lets the
+/// masked reading lower credit; it never raises it.
+fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    if seam.kind() != SeamKind::PredicateBoundary
+        || owner.file != seam.file()
+        || owner.id.0.replace('\\', "/") != seam.owner()
+    {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut items = tree.syntax().descendants().filter_map(ast::Fn::cast);
+    let (Some(item), None) = (items.next(), items.next()) else {
+        return false;
+    };
+    if item
+        .name()
+        .is_none_or(|name| name.text() != owner.name.as_str())
+        || item
+            .ret_type()
+            .and_then(|returned| returned.ty())
+            .is_none_or(|ty| ty.syntax().text() != "bool")
+    {
+        return false;
+    }
+    let Some(params) = item.param_list() else {
+        return false;
+    };
+    // Any `mut` in the parameter list (`&mut self`, `x: &mut T`, even a
+    // by-value `mut` binding) refuses: the gate stays on the plain shape.
+    if params
+        .syntax()
+        .descendants_with_tokens()
+        .any(|token| token.kind() == ra_ap_syntax::SyntaxKind::MUT_KW)
+    {
+        return false;
+    }
+    let Some(body) = item.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    if body.statements().next().is_some() {
+        return false;
+    }
+    let Some(ast::Expr::IfExpr(mut branch)) = body.tail_expr() else {
+        return false;
+    };
+    let effectful = branch.syntax().descendants().any(|node| {
+        ast::CallExpr::can_cast(node.kind())
+            || ast::MethodCallExpr::can_cast(node.kind())
+            || ast::MacroExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+            || ast::AwaitExpr::can_cast(node.kind())
+            || ast::BinExpr::cast(node).is_some_and(|binary| {
+                matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+            })
+    });
+    if effectful {
+        return false;
+    }
+    let value_block = |block: Option<ast::BlockExpr>| {
+        block
+            .and_then(|block| block.stmt_list())
+            .is_some_and(|list| list.statements().next().is_none() && list.tail_expr().is_some())
+    };
+    loop {
+        if !value_block(branch.then_branch()) {
+            return false;
+        }
+        match branch.else_branch() {
+            Some(ast::ElseBranch::IfExpr(next)) => branch = next,
+            Some(ast::ElseBranch::Block(block)) => return value_block(Some(block)),
+            None => return false,
+        }
+    }
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {
@@ -7206,8 +7307,14 @@ fn best_oracle(
         // agree when the call misses this branch or masks the owner value.
         let strength = if matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             && (branch_gate_withholds(seam, oracle, test, owner_fn, index)
-                || owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index))
-        {
+                || owner_value_is_masked(
+                    oracle,
+                    test,
+                    seam,
+                    owner_fn,
+                    boolean_pin.is_some(),
+                    index,
+                )) {
             OracleStrength::Weak
         } else {
             strength

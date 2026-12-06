@@ -750,6 +750,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_s
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_uncalled_sibling_not_promoted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_unselected_match_arm_not_promoted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_wrapper_fed_error_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_owner_value_if_condition_masked
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_owner_value_ignoring_helper
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_async_reader
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_cfg_reader
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_opaque_glob

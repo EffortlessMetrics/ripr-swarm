@@ -221,7 +221,7 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
+    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
     owner_record_read_masked_anywhere, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
