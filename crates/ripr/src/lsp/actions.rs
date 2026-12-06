@@ -2746,6 +2746,12 @@ fn open_related_test_action(
                 (OPEN_RELATED_TEST_COMMAND, "open_related_test", target)
             }
             None => {
+                // The inert form is only for clients that advertised
+                // disabled-code-action support; other clients keep the
+                // fail-closed omission, matching the #1892 pattern.
+                if !client_features.code_action_disabled {
+                    return None;
+                }
                 let mut action = CodeAction {
                     title: OPEN_RELATED_TEST_TITLE.to_string(),
                     kind: Some(CodeActionKind::new("quickfix.ripr.navigate")),

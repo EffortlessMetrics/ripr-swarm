@@ -815,10 +815,16 @@ fn navigation_route_capability_matrix() {
             .is_none()
     );
 
-    // The unbindable showDocument case keeps a visible inert action rather
-    // than silently dropping the navigation route.
+    // The unbindable showDocument case keeps a visible inert action for a
+    // disabled-capable client, and the compatible omission otherwise.
     let diagnostic = Diagnostic::default();
-    let action = open_related_test_action(target(), &diagnostic, None, &show_document)
+    assert!(
+        open_related_test_action(target(), &diagnostic, None, &show_document).is_none(),
+        "no disabled support keeps the omission"
+    );
+    let mut show_document_disabled = show_document.clone();
+    show_document_disabled.code_action_disabled = true;
+    let action = open_related_test_action(target(), &diagnostic, None, &show_document_disabled)
         .expect("unbindable showDocument still offers guidance");
     let CodeActionOrCommand::CodeAction(action) = action else {
         panic!("expected a code action");
