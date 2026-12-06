@@ -28,11 +28,9 @@ ripr reads your diff and says which changed lines no test would notice. It never
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
-Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below: pass `--worktree` and one fixed
-`--base` (a branch, or `<sha of HEAD~N>` for a committed base) to every check, so each run reads
-the same saved source against the same base. Untracked files are invisible to the analysis until
-`git add -N PATH` records intent-to-add for them; `/target/` must be in .gitignore.
+Only edit tests; never change production code to make a gap go away. Pass `--worktree` and one
+fixed `--base` (branch or `<sha of HEAD~N>`) to every check; untracked files are invisible until
+`git add -N PATH`, and `/target/` must be in .gitignore.
 
 Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <branch-or-sha>`.
@@ -46,7 +44,7 @@ Loop (max 3 rounds per gap):
            equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
 4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
            once more with the same root, `--base` and `--worktree` on the saved source (new files
-           need `git add -N PATH`). Check its exit status before reading it; do not change inputs before DONE.
+           need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
            `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
@@ -59,8 +57,7 @@ STOP and report instead of looping when:
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file; this durable route starts
-from committed production code, so commit the production change first — tests stay editable):
+Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
@@ -212,8 +209,7 @@ Loop (max 3 rounds per gap):
            (an input whose behavior did not change keeps its value). Assert exact values: every
            changed field, branch and boundary (below, equal, above). {advice}
 4. VERIFY  Run {verify}; it must pass.
-           Then run `ripr check --quiet --format agent` once with the same root, `--base` and
-           `--worktree` on the saved source (new files need `git add -N PATH`). The new test must
+           Then run `ripr check --quiet --format agent` once with the same root, `--base` and `--worktree` on the saved source (new files need `git add -N PATH`). The new test must
            be in the analyzed source, which the saved `--worktree` source is. Check that
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
