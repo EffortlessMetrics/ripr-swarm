@@ -395,6 +395,7 @@ fn committed_source_capped(
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
     String::from_utf8(bytes)
+        .map(crate::analysis::source_text::lf_string)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
 }
 
@@ -406,7 +407,10 @@ fn committed_source_capped(
 /// grow between that check and this read, and an unclamped read would cache
 /// an over-budget source as a success.
 pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
-    read_source_capped(path, expected.len() as u64, None).is_ok_and(|actual| actual == expected)
+    // `expected` is in the LF reading; a CRLF file holding the same text is
+    // one byte longer per line on disk (#14230).
+    let limit = expected.len() + expected.matches('\n').count();
+    read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
 fn read_source_capped(
@@ -456,7 +460,8 @@ fn read_source_capped(
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(text.len() as u64);
     }
-    Ok(text)
+    // A CRLF checkout reads as its LF checkout and the LF diff (#14230).
+    Ok(crate::analysis::source_text::lf_string(text))
 }
 
 /// Open `path` for reading without following symlinks and without blocking on

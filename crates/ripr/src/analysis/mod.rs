@@ -15,6 +15,7 @@ mod facts;
 pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
+pub(crate) use facts::{rust_source_raw_offset, rust_source_text};
 mod generated_rust_corpus;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
@@ -81,6 +82,7 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+pub(crate) mod source_text;
 pub(crate) mod stale_raised_type_pin;
 pub(crate) mod summary;
 mod sync_memo;

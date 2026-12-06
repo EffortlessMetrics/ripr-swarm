@@ -1,0 +1,1 @@
+crates/ripr/tests/crlf_checkout_parity.rs|Command::new|1|cli-tests|#14230: runs the built `ripr` binary (CARGO_BIN_EXE_ripr) on temp fixture copies for `check --format json` and `agent stub --write`, comparing LF and CRLF checkouts; no network, writes only inside its temp copy.
