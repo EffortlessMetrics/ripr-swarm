@@ -968,6 +968,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "issue_lifecycle_intake"
                     | "issue_lifecycle_real_rows"
                     | "incomplete_diff_corpus"
+                    | "go-judged-corpus"
                     | "github_unanalyzed_states"
                     | "orchestration_attempt_receipts"
                     | "packaged_repair_parity"
