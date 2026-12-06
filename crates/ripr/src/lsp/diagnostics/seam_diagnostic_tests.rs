@@ -1697,7 +1697,7 @@ fn nested_python_gap_clipboard_runs_from_the_project_directory() -> Result<(), S
             .ok_or_else(|| format!("nested record carried no clipboard: {nested}"))?;
         if nested["verify_cwd"] != "py"
             || !clipboard.contains(project.to_string_lossy().as_ref())
-            || !clipboard.ends_with(command)
+            || !clipboard.ends_with(&format!("&& {command})"))
         {
             return Err(format!("clipboard does not run from py: {nested}"));
         }

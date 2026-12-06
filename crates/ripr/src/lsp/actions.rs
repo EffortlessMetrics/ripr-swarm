@@ -1337,7 +1337,9 @@ fn push_gap_repair_ready_actions(
         .map(str::to_string)
         .or_else(|| {
             if string_at(context.data, &["typescript_package_root"]).is_some()
-                || string_at(context.data, &["verify_cwd"]).is_some()
+                // A present `verify_cwd`, even blank, means the command is
+                // spelled relative to a nested project: never copy it bare.
+                || context.data.get("verify_cwd").is_some()
             {
                 None
             } else {

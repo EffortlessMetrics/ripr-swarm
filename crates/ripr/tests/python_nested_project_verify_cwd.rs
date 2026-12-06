@@ -391,41 +391,41 @@ const UNITTEST: &str = "import unittest\n\nfrom pkg.price import discount\n\n\nc
 #[cfg(not(windows))]
 #[test]
 fn nested_project_unittest_route_runs_from_the_project_directory() -> Result<(), String> {
-    let (_guard, root) = materialize(
-        "py",
-        &[
-            ("py/tests/__init__.py", ""),
-            ("py/tests/test_price.py", UNITTEST),
-        ],
-    )?;
-    let json = check(&root, "json")?;
-    let finding = weak_python_finding(&json)?;
-    let command = "python -m unittest tests.test_price.TestPrice.test_discount";
-    assert_eq!(
-        evidence_line(&finding, "suggested_verify_command: "),
-        Some(command),
-        "{json}"
-    );
-    assert_eq!(
-        evidence_line(&finding, "suggested_verify_cwd: "),
-        Some("py")
-    );
-    assert_eq!(finding["python_repair_card"]["verify"]["command"], command);
-    assert_eq!(finding["python_repair_card"]["verify"]["cwd"], "py");
-
-    for format in ["human", "human-full"] {
-        let human = check(&root, format)?;
-        let suggested = human
-            .lines()
-            .find(|line| {
-                line.to_lowercase()
-                    .contains("suggested command (unverified")
-            })
-            .ok_or_else(|| format!("no suggested command line in {format}:\n{human}"))?;
-        assert!(
-            suggested.ends_with(&format!("(cd -- py && {command})")),
-            "{format}: {suggested}"
+    // `py work` needs shell quoting for the directory but not for the
+    // module below it, so the moved command is the plain one either way.
+    for (project, shown) in [("py", "py"), ("py work", "'py work'")] {
+        let init = format!("{project}/tests/__init__.py");
+        let test = format!("{project}/tests/test_price.py");
+        let (_guard, root) = materialize(project, &[(&init, ""), (&test, UNITTEST)])?;
+        let json = check(&root, "json")?;
+        let finding = weak_python_finding(&json)?;
+        let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_command: "),
+            Some(command),
+            "{json}"
         );
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_cwd: "),
+            Some(project)
+        );
+        assert_eq!(finding["python_repair_card"]["verify"]["command"], command);
+        assert_eq!(finding["python_repair_card"]["verify"]["cwd"], project);
+
+        for format in ["human", "human-full"] {
+            let human = check(&root, format)?;
+            let suggested = human
+                .lines()
+                .find(|line| {
+                    line.to_lowercase()
+                        .contains("suggested command (unverified")
+                })
+                .ok_or_else(|| format!("no suggested command line in {format}:\n{human}"))?;
+            assert!(
+                suggested.ends_with(&format!("(cd -- {shown} && {command})")),
+                "{format}: {suggested}"
+            );
+        }
     }
     Ok(())
 }
