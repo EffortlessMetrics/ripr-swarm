@@ -72,7 +72,6 @@ pub(crate) fn preview_actionability_for(finding: &Finding) -> Option<PreviewActi
     // is wired so `perl_gap_record_for` is exercised by production code (not
     // dead), but it only ever produces `Some(record)` for synthetic test
     // findings. PR 16 (ripr-swarm#1409) lands the real Perl evidence path +
-    // decommissions the bespoke gap_record_from_perl_preview_finding.
     let packet = if finding.language == Some(LanguageId::Perl) {
         perl_gap_record_for(finding)
     } else {

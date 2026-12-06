@@ -1,15 +1,16 @@
 //! Declared Perl tuple composition, not producer extraction or packet readiness.
 
 use crate::domain::{DiagnosticWitness, ExposureClass, Finding, OracleKind, OracleStrength};
-use crate::output::perl_gap_record_projection::perl_gap_record_for;
-use crate::output::perl_preview_card::{perl_preview_card, tests::sample_perl_finding};
+use crate::output::perl_gap_record_projection::{
+    perl_gap_record_for, perl_preview_projection_for, tests::complete_perl_finding,
+};
 
 const GAP: &str =
     "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value";
 
 /// Complete synthetic consumer contract; real sparse packets stay separate.
 fn declared_tuple(advisory_a: bool) -> Finding {
-    let mut finding = sample_perl_finding();
+    let mut finding = complete_perl_finding();
     let row = finding.related_tests[0].clone();
     let mut a = row.clone();
     a.file = "t/a.t".into();
@@ -121,7 +122,8 @@ fn perl_composition_preview_keeps_declared_current_oracle() -> Result<(), String
         if reversed {
             finding.related_tests.reverse();
         }
-        let card = perl_preview_card(&finding).ok_or("missing synthetic preview card")?;
+        let (card, _) =
+            perl_preview_projection_for(&finding).ok_or("missing synthetic preview card")?;
         assert_eq!(card.suggested_test_location, "t/a.t::a_exact");
         assert_eq!(card.suggested_assertion, "is($got, 11, 'A exact')");
         assert_eq!(card.verify_command, "prove t/a.t");
@@ -157,7 +159,7 @@ fn perl_composition_unresolved_or_ambiguous_tuple_does_not_rank_another_test() -
         let witness = DiagnosticWitness::from_finding(&finding).ok_or("missing limited witness")?;
         assert!(witness.fix_site.is_none(), "{mode}");
         assert!(perl_gap_record_for(&finding).is_none(), "{mode}");
-        assert!(perl_preview_card(&finding).is_none(), "{mode}");
+        assert!(perl_preview_projection_for(&finding).is_none(), "{mode}");
     }
     Ok(())
 }
@@ -203,7 +205,7 @@ fn assert_exact_name_tuple(mut finding: Finding, file: &str, name: &str) -> Resu
             route.assertion_shape.as_deref(),
             Some("is($got, 11, 'A exact')")
         );
-        let card = perl_preview_card(&finding).ok_or("missing exact-name card")?;
+        let (card, _) = perl_preview_projection_for(&finding).ok_or("missing exact-name card")?;
         assert_eq!(card.suggested_test_location, format!("{file}::{name}"));
         assert_eq!(card.verify_command, format!("prove {file}"));
         assert!(
@@ -248,7 +250,7 @@ fn perl_composition_test_name_whitespace_is_identity() -> Result<(), String> {
     let mut finding = exact_name_tuple("t/same.t", "t/same.t", "price ");
     finding.related_tests[1].name = "price".to_string();
     assert_exact_name_tuple(finding.clone(), "t/same.t", "price ")?;
-    let card = perl_preview_card(&finding).ok_or("missing whitespace-name card")?;
+    let (card, _) = perl_preview_projection_for(&finding).ok_or("missing whitespace-name card")?;
     assert_eq!(card.suggested_test_location, "t/same.t::price ");
     Ok(())
 }
@@ -264,6 +266,6 @@ fn perl_composition_real_sparse_packet_stays_advisory() -> Result<(), String> {
     assert!(!finding.related_tests.is_empty());
     assert!(DiagnosticWitness::from_finding(&finding).is_some());
     assert!(perl_gap_record_for(&finding).is_none());
-    assert!(perl_preview_card(&finding).is_none());
+    assert!(perl_preview_projection_for(&finding).is_none());
     Ok(())
 }
