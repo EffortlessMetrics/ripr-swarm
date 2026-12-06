@@ -427,15 +427,38 @@ pub(in crate::analysis) fn early_return_literal_witness(
         return None;
     }
     let changed_line = probe.location.line.checked_sub(owner.start_line)?;
-    let literal =
-        super::owner_pin::scalar_early_return_exit(&owner.body, &probe.expression, changed_line)?;
     let identity = normalize_semantic_text(&probe.expression);
     // `direct_return_identity` strips the syntactic `return ` wrapper: the
     // flow producer names this sink by the payload (`100` for `return 100;`).
     let payload = direct_return_identity(&probe.expression)?;
-    if !super::boundary_pairing::same_scalar_literal(&payload, &literal) {
-        return None;
-    }
+    let limitation = match super::owner_pin::scalar_early_return_exit(
+        &owner.body,
+        &probe.expression,
+        changed_line,
+    ) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
+            "early_return_scalar_literal_owner_exit"
+        }
+        Some(_) => return None,
+        // #15274: beside a parameter or computed exit the literal is not the
+        // owner's only source of its value, but the changed guard `return
+        // <lit>;` still leaves the owner directly when the closed subset
+        // reads the owner as only `if COND { return RET; }` guards and a
+        // tail in both versions (no closure, loop or nested exit). Which
+        // exit a test's call takes is the closed pin's per-call question.
+        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
+            && super::owner_pin::closed_guard_return_reads(
+                &owner.body,
+                &owner.name,
+                changed_line,
+                &probe.expression,
+                probe.before.as_deref(),
+            ) =>
+        {
+            "closed_guard_return_owner_exit"
+        }
+        None => return None,
+    };
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
             && sink.kind == FlowSinkKind::ReturnValue
@@ -470,10 +493,7 @@ pub(in crate::analysis) fn early_return_literal_witness(
             line: sink.line,
         },
         completeness: PathCompleteness::Complete,
-        limitations: vec![
-            "early_return_scalar_literal_owner_exit".into(),
-            "static_local_flow_only".into(),
-        ],
+        limitations: vec![limitation.into(), "static_local_flow_only".into()],
         semantic_digest: String::new(),
     };
     witness.semantic_digest = witness.compute_semantic_digest();
@@ -1125,7 +1145,8 @@ fn constructs_its_error_on_its_line(
         && (!inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
-            || call_free_tuple_variant(inner));
+            || call_free_tuple_variant(inner))
+        || offset_payload_change(inner, probe.before.as_deref());
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
@@ -1155,6 +1176,96 @@ fn call_free_tuple_variant(inner: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
         && !arguments.trim().is_empty()
         && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
+}
+
+/// #15274: a one-field tuple-variant payload the diff changed only by a
+/// trailing `+ <lit>` / `- <lit>` around the same core expression
+/// (`Full(self.items.len() + 1)` to `Full(self.items.len())`). The offset is
+/// the payload's outermost operation, so every evaluation of the unchanged
+/// core moves the payload by a nonzero constant: no call can drop the change,
+/// unlike a change inside a call's argument (`Full(code(n + 1))`). `before`
+/// is the diff's old line; anything else, including an offset whose core has
+/// an operator that binds looser than `+`/`-`, is refused.
+fn offset_payload_change(inner: &str, before: Option<&str>) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    let before = normalize_semantic_text(before);
+    let before = before.trim().trim_end_matches(';').trim_end();
+    let before = before.strip_prefix("return ").unwrap_or(before).trim();
+    let Some(before) = before
+        .strip_prefix("Err(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let before = super::text::unboxed_error_expression(before);
+    let (Some((path, after_core, after_offset)), Some((before_path, before_core, before_offset))) =
+        (offset_tuple_payload(inner), offset_tuple_payload(before))
+    else {
+        return false;
+    };
+    path == before_path && after_core == before_core && after_offset != before_offset
+}
+
+/// `Path(core ± lit)` read as `(path, core, signed offset)`; a payload with no
+/// trailing literal offset reads with offset `0`.
+fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
+    let text = text.trim();
+    let open = text.find('(')?;
+    let path = text[..open].trim_end();
+    let argument = text[open + 1..].strip_suffix(')')?;
+    if path.is_empty()
+        || !path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+    {
+        return None;
+    }
+    // Only the argument's own top level is read: nested calls and indexing
+    // belong to the unchanged core.
+    let mut depth = 0usize;
+    let mut operator = None;
+    let bytes = argument.as_bytes();
+    for (offset, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.checked_sub(1)?,
+            // A quote may hide a bracket from this byte reading.
+            b'"' | b'\'' => return None,
+            b',' | b'{' | b'}' | b';' | b'!' | b'?' | b'|' | b'&' | b'^' | b'<' | b'>' | b'='
+                if depth == 0 =>
+            {
+                return None;
+            }
+            b'.' if depth == 0 && bytes.get(offset + 1) == Some(&b'.') => return None,
+            b'+' | b'-' if depth == 0 => {
+                // A binary operator has an operand before it.
+                let left = argument[..offset].trim_end();
+                if !left.is_empty() && !left.ends_with(['+', '-', '*', '/', '%']) {
+                    operator = Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let whole = |core: &str| core.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(at) = operator {
+        let literal = argument[at + 1..].trim();
+        if super::boundary_pairing::is_whole_decimal_literal(literal) {
+            let value: i128 = super::boundary_pairing::decimal_integer_value(literal)?
+                .parse()
+                .ok()?;
+            let value = if bytes[at] == b'-' { -value } else { value };
+            let core = whole(&argument[..at]);
+            return (!core.is_empty()).then(|| (path.to_string(), core, value));
+        }
+    }
+    let core = whole(argument);
+    (!core.is_empty()).then(|| (path.to_string(), core, 0))
 }
 
 fn canonical_error_identity(text: &str) -> String {

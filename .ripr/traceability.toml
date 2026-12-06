@@ -16434,6 +16434,12 @@ tests = [
 fixtures = [
   "fixtures/err_tuple_payload_exact_pin",
   "fixtures/err_tuple_payload_call_control",
+  "fixtures/guard_return_literal_parameter_tail_exact_pin",
+  "fixtures/guard_return_literal_parameter_tail_input_control",
+  "fixtures/err_tail_if_arm_exact_pin",
+  "fixtures/err_tail_if_arm_same_variant_control",
+  "fixtures/err_offset_payload_exact_pin",
+  "fixtures/err_offset_payload_method_control",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
   "fixtures/rust_polling_helper_primitive_shadow",

@@ -2306,3 +2306,74 @@ fn self_field_event_and_helper_effects_stay_partial() {
             )
     }));
 }
+
+/// #15274: a tuple payload whose diff moves only a trailing `+ <lit>` /
+/// `- <lit>` around the same core completes the witness even when the core
+/// calls; an offset a call or method may absorb does not.
+#[test]
+fn an_outermost_literal_offset_payload_change_completes_the_witness() {
+    for (after, before) in [
+        (
+            "CartError::Full(self.items.len())",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(self.items.len() + 2)",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(len(x) - 1)",
+            "Err(CartError::Full(len(x) + 1))",
+        ),
+        (
+            "CartError::Full(self.items.len() * 2)",
+            "return Err(CartError::Full(self.items.len() * 2 + 1));",
+        ),
+        (
+            "CartError::Full(-x + 1)",
+            "return Err(CartError::Full(-x));",
+        ),
+    ] {
+        assert!(
+            offset_payload_change(after, Some(before)),
+            "{after} <- {before}"
+        );
+    }
+    for (after, before) in [
+        // Inside a call or a method receiver.
+        (
+            "CartError::Full(cap(self.items.len()))",
+            "return Err(CartError::Full(cap(self.items.len() + 1)));",
+        ),
+        (
+            "CartError::Full((self.items.len()).min(9))",
+            "return Err(CartError::Full((self.items.len() + 1).min(9)));",
+        ),
+        // The same offset spelled differently, a changed core, another
+        // variant, a looser-binding operator, a second argument.
+        (
+            "CartError::Full(n + 1000)",
+            "return Err(CartError::Full(n + 1_000));",
+        ),
+        (
+            "CartError::Full(m + 1)",
+            "return Err(CartError::Full(n + 1));",
+        ),
+        ("CartError::Over(n)", "return Err(CartError::Full(n + 1));"),
+        (
+            "CartError::Full(n << 1 + 1)",
+            "return Err(CartError::Full(n << 1));",
+        ),
+        (
+            "CartError::Full(n, 1)",
+            "return Err(CartError::Full(n, 2));",
+        ),
+        ("CartError::Full(n + x)", "return Err(CartError::Full(n));"),
+    ] {
+        assert!(
+            !offset_payload_change(after, Some(before)),
+            "{after} <- {before}"
+        );
+    }
+    assert!(!offset_payload_change("CartError::Full(n)", None));
+}
