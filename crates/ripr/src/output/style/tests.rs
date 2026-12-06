@@ -44,3 +44,10 @@ fn styling_wraps_only_structural_tokens() {
     assert!(styled.contains("let warning = user_text();"), "{styled:?}");
     assert!(!styled.contains("let \u{1b}"), "{styled:?}");
 }
+
+#[test]
+fn severity_words_in_repository_lines_are_never_painted() {
+    let report = "  Changed behavior: log(\"severity: warning\");\n  Test: asserts severity: error on the owner\n";
+    let styled = style_human_report(report, true);
+    assert_eq!(styled, report);
+}

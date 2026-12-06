@@ -103,7 +103,12 @@ fn style_line(line: &str) -> String {
             return format!("{}{}", paint(true, Style::Heading, prefix), rest);
         }
     }
-    if let Some(at) = line.find("severity: ") {
+    // Severity styling is restricted to the ripr-owned `Static exposure:`
+    // structural line. A repository line that merely contains the same
+    // words (a changed-behavior or test line) is never painted.
+    if line.starts_with("  Static exposure:")
+        && let Some(at) = line.find("severity: ")
+    {
         let after = &line[at + "severity: ".len()..];
         let word_end = after
             .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
