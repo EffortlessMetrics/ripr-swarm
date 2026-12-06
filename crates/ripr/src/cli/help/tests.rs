@@ -17,7 +17,8 @@ use super::{
     AGENT_BRIEF_HELP, AGENT_CARD_HELP, AGENT_HELP, AGENT_PACKET_HELP, AGENT_RECEIPT_HELP,
     AGENT_REPAIR_HELP, AGENT_REVIEW_SUMMARY_HELP, AGENT_START_HELP, AGENT_STATUS_HELP,
     AGENT_VERIFY_HELP, ANNOTATIONS_HELP, ASSISTANT_LOOP_HELP, BASELINE_HELP, CACHE_CLEAR_HELP,
-    CACHE_STATUS_HELP, CALIBRATE_HELP, CAPABILITIES_HELP, CHECK_HELP, CONFIG_HELP, CONTEXT_HELP,
+    CACHE_STATUS_HELP, CALIBRATE_HELP, CAPABILITIES_HELP, CHECK_HELP, CONFIG_HELP,
+    CONFIG_SHOW_HELP, CONTEXT_HELP,
     COVERAGE_GRIP_HELP, DIFF_HELP, DOCTOR_HELP, EVIDENCE_HEALTH_HELP, EXPLAIN_HELP,
     FEEDBACK_EXPORT_HELP, FEEDBACK_RECORD_HELP, FIRST_ACTION_HELP, FIRST_PR_HELP, GATE_HELP, HELP,
     HELP_ALL, IMPACTED_EVIDENCE_HELP, INIT_HELP, LSP_HELP, OUTCOME_HELP, PILOT_HELP, PLUS_HELP,
@@ -43,6 +44,7 @@ use crate::cli::command::known_commands;
 #[test]
 fn help_all_mentions_supported_commands() {
     assert!(HELP_ALL.contains("ripr init"));
+    assert!(HELP_ALL.contains("ripr config show"));
     assert!(HELP_ALL.contains("ripr config validate"));
     assert!(HELP_ALL.contains("ripr pilot"));
     assert!(HELP_ALL.contains("ripr outcome"));
@@ -1048,6 +1050,11 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ("completions", COMPLETIONS_PARSER_RS, &["completions"]),
     ("check", CHECK_PARSER_RS, &["check_inner"]),
     (
+        "config show",
+        CONFIG_PARSER_RS,
+        &["config", "parse_show_options"],
+    ),
+    (
         "config validate",
         CONFIG_PARSER_RS,
         &["config", "parse_validate_root"],
@@ -1871,6 +1878,7 @@ fn help_flags_are_consistent_for_key_commands() {
             CAPABILITIES_HELP,
             &["--language", "--json", "--markdown"],
         ),
+        ("config show", CONFIG_SHOW_HELP, &["--root", "--json"]),
         ("config validate", CONFIG_HELP, &["--root"]),
         (
             "pilot",
