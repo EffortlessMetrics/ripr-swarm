@@ -4560,6 +4560,7 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
 - `basis` — present only when the finding's `confidence_basis` names that
   stage, in the shared `{code, summary}` shape. The mapping is owned by
   `ConfidenceCap::capped_stage` (RIPR-SPEC-0429): `no_related_test`→`reach`,
+  `heuristic_related_test_only`→`reach`,
   `infection_not_established`→`infect`,
   `propagation_not_established`→`propagate`,
   `observation_not_confirmed`→`observe`,
@@ -4594,7 +4595,7 @@ carry a per-class constant `confidence` that is not on the same scale as
 Rust's. `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
-`infection_not_established`, `propagation_not_established`, `no_related_test`, `oracle_below_strong`, `boundary_input_not_matched`,
+`infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,
 `observation_not_confirmed`, `discriminator_not_established`), and
 `confidence_why_capped` is the one-line English form. Both are omitted for Rust
 findings and when empty. The same fields appear on `ripr context` packets and
