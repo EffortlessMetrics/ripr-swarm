@@ -280,6 +280,58 @@ fn proof_row<'a>(finding: &'a Finding, reference: &str) -> Option<&'a crate::dom
         .max_by_key(|row| row.line)
 }
 
+/// True when `expression` names no identifier other than `callable` (and
+/// literal keywords). Arguments copied from a sibling test's call are only
+/// carried into another test when nothing in them could be a binding local
+/// to the sibling.
+fn names_only(expression: &str, callable: &str) -> bool {
+    let mut chars = expression.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '\'' | '"' | '`') {
+            // Skip the literal; a template's `${...}` is refused below.
+            let mut escaped = false;
+            for inner in chars.by_ref() {
+                if ch == '`' && inner == '$' && !escaped {
+                    return false;
+                }
+                if escaped {
+                    escaped = false;
+                } else if inner == '\\' {
+                    escaped = true;
+                } else if inner == ch {
+                    break;
+                }
+            }
+        } else if ch.is_ascii_digit() {
+            // A numeric literal with its suffix or exponent (`1e5`, `10n`).
+            while chars
+                .peek()
+                .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '.'))
+            {
+                chars.next();
+            }
+        } else if ch.is_alphabetic() || matches!(ch, '_' | '$') {
+            let mut word = String::from(ch);
+            while let Some(next) = chars.peek().copied() {
+                if !(next.is_alphanumeric() || matches!(next, '_' | '$')) {
+                    break;
+                }
+                word.push(next);
+                chars.next();
+            }
+            if word != callable
+                && !matches!(
+                    word.as_str(),
+                    "true" | "false" | "null" | "undefined" | "NaN" | "Infinity"
+                )
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The proof is retained in persisted findings. Its callable and original
 /// oracle are also the public owner (or alias) and oracle evidence fields.
 pub(super) fn selected_call_witness(finding: &Finding) -> Option<&str> {
@@ -1686,6 +1738,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                         Some(name) == typescript_owner_name(finding)
                             && single_evidence_value(finding, "typescript_repair_file_binding: ")
                                 == Some(name)
+                            && single_evidence_value(finding, "typescript_oracle_observed: ")
+                                .is_some_and(|observed| names_only(observed, name))
                     }))
         });
     let callable = if proof_in_target {

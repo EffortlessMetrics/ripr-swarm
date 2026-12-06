@@ -8,7 +8,12 @@ use std::fs;
 fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = workspace_root().join("fixtures/typescript_vitest_wrapped_owner_call_boundary");
     let source = fs::read_to_string(fixture.join("input/src/price.ts"))?;
-    let tests = fs::read_to_string(fixture.join("input/test/price.test.ts"))?;
+    // The boundary test stays beside the nested one but asserts weakly, so the
+    // nested test is the unique strongest row: the packet's target and the
+    // producer's proof are one registration, and the arguments in each case
+    // are judged in the test that holds them.
+    let tests = fs::read_to_string(fixture.join("input/test/price.test.ts"))?
+        .replace("100), 100)).toBe(100)", "100), 100)).toBeDefined()");
     let diff = fs::read_to_string(fixture.join("diff.patch"))?;
     let original = "discount(90, discount(100))";
     assert_eq!(tests.matches(original).count(), 1);
@@ -79,13 +84,11 @@ fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::err
             "",
             Err(Refusal::NestedCall),
         ),
-        // The alias proof comes from the nested test's row while the packet
-        // targets the boundary test; an alias needs its own row's proof.
         (
             "price(90)",
             "discount(total: number)",
             "",
-            Err(Refusal::NoDeclarationProof),
+            Ok("expect(price(100)).toBe(expected)"),
         ),
         (
             "Math.max(discount(90), 90)",

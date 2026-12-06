@@ -726,6 +726,62 @@ fn owner_name_proof_reaches_a_sibling_row_only_with_a_sole_file_binding()
             assert!(packet.is_null(), "{finding:#}");
         }
     }
+    // The sibling's other arguments are copied too: a binding local to the
+    // proof's test must not reach the target test's edit.
+    for (file, from, to) in [
+        (
+            "src/price.ts",
+            "discount(total: number)",
+            "discount(total: number, rate?: number)",
+        ),
+        (
+            "diff.patch",
+            "discount(total: number)",
+            "discount(total: number, rate?: number)",
+        ),
+    ] {
+        let path = root.join(file);
+        fs::write(&path, fs::read_to_string(&path)?.replace(from, to))?;
+    }
+    for (second, expected) in [
+        (
+            "const rate = 0;\n  expect(discount(300, rate)).toBe(270);",
+            None,
+        ),
+        (
+            "expect(discount(300, 0)).toBe(270);",
+            Some("expect(discount(100, 0)).toBe(expected)"),
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ discount }} from '../src/price';\n\nit('first', () => {{\n  expect(discount(200, 0)).toBe(180);\n}});\n\nit('second', () => {{\n  {second}\n}});\n"
+            ),
+        )?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let packet = &report["findings"][0]["typescript_repair_packet"];
+        match expected {
+            None => assert!(packet.is_null(), "{report:#}"),
+            Some(shape) => {
+                assert_eq!(packet["assertion_shape"], shape, "{report:#}");
+                assert_eq!(packet["target_test"], "test/price.test.ts::first");
+            }
+        }
+    }
     Ok(())
 }
 
