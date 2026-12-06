@@ -228,6 +228,12 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
         "def twice(n):\n    if n > 0:\n        return 2 * months(n)\n    return 0\n\n\ndef test_months():\n    assert months(31) == 1\n\n\ndef test_twice():\n    assert twice(137) == 10\n",
         // A lambda wrapping the owner.
         "def test_months():\n    assert months(31) == 1\n    f = lambda d: months(d)\n    assert f(137) == 5\n",
+        // A module-level call a test asserts.
+        "EXPECTED = months(137)\n\n\ndef test_months():\n    assert months(31) == 1\n    assert EXPECTED == 5\n",
+        // A unittest `setUp` that stores the owner's result.
+        "import unittest\n\n\nclass TestMonths(unittest.TestCase):\n    def setUp(self):\n        self.big = months(137)\n\n    def test_months(self):\n        self.assertEqual(months(31), 1)\n        self.assertEqual(self.big, 5)\n",
+        // A class attribute.
+        "class TestMonths:\n    BIG = months(137)\n\n    def test_months(self):\n        assert months(31) == 1\n        assert self.BIG == 5\n",
     ];
     for shape in shapes {
         let finding = classify_months_file(shape)?;

@@ -15,4 +15,6 @@ fixtures = [
   "fixtures/python_constant_arithmetic_discriminating_control",
   "fixtures/python_constant_arithmetic_helper_path_control",
   "fixtures/python_constant_arithmetic_map_path_control",
+  "fixtures/python_constant_arithmetic_module_level_path_control",
+  "fixtures/python_constant_arithmetic_setup_path_control",
 ]

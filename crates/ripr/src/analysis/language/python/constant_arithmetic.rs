@@ -163,6 +163,9 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   callable here, `self.assert*(...)` and `pytest.*(...)`; no `lambda`, no
 ///   user fixture or value helper, no other mention of the owner's name, and
 ///   no relation the reader reaches through another callable.
+/// - The code of those files outside their test functions (module scope,
+///   class bodies, `setUp`, helpers) names neither the owner nor any other
+///   function of the run (`outside_test_names`).
 /// - No test anywhere in the run calls a source caller of the owner, same
 ///   module or one cross-module hop (`helper_owner_call_candidates`).
 ///
@@ -173,9 +176,24 @@ pub(super) fn owner_paths_enumerated(
     related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
 ) -> bool {
+    // Code outside the test functions runs too: a module-level
+    // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
+    // a class attribute or a helper. A file whose code there names the owner
+    // or any of the run's functions keeps the other rules' verdict.
+    let outside_clear = |test: &PythonTest| {
+        test.constant_rebinding
+            .outside_test_names
+            .as_deref()
+            .is_some_and(|names| {
+                !names.iter().any(|name| {
+                    name == &owner.name || owners.iter().any(|other| &other.name == name)
+                })
+            })
+    };
     let plain = |test: &PythonTest| {
         test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
+            && outside_clear(test)
             && body_calls_enumerated(&test.body_text, &owner.name)
     };
     let related_plain = related_candidates.iter().all(|candidate| {
@@ -197,6 +215,56 @@ pub(super) fn owner_paths_enumerated(
             })
             .all(plain)
         && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+}
+
+/// Every name a test file spells outside its test functions and import
+/// statements, sorted and unique; None when the file does not lex.
+pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
+    let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
+    let span =
+        |range: ast::text_size::TextRange| usize::from(range.start())..usize::from(range.end());
+    for statement in module {
+        match statement {
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {
+                skipped.push(span(ast::Ranged::range(statement)))
+            }
+            Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
+                skipped.push(span(function.range));
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
+                skipped.push(span(function.range));
+            }
+            Stmt::ClassDef(class) => {
+                for inner in &class.body {
+                    match inner {
+                        Stmt::FunctionDef(function)
+                            if function.name.as_str().starts_with("test") =>
+                        {
+                            skipped.push(span(function.range));
+                        }
+                        Stmt::AsyncFunctionDef(function)
+                            if function.name.as_str().starts_with("test") =>
+                        {
+                            skipped.push(span(function.range));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for result in lex(source, Mode::Module) {
+        let (tok, range) = result.ok()?;
+        let at = usize::from(range.start());
+        if let Tok::Name { name } = tok
+            && !skipped.iter().any(|span| span.contains(&at))
+        {
+            names.insert(name);
+        }
+    }
+    Some(names.into_iter().collect())
 }
 
 /// Whether a test's text names the owner only in direct calls and calls
