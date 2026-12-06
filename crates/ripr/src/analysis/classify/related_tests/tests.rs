@@ -480,8 +480,12 @@ fn candidate_index_bounds_large_unrelated_test_set() {
     let probe = probe("src/lib.rs", "target_owner(value)");
     let candidate_index = RelatedTestCandidateIndex::new(&index);
     let seam_callee = wrapper_seam_callee(&probe);
-    let candidate_indices =
-        candidate_index.candidate_indices(&probe, Some(&owner), None, seam_callee.as_deref());
+    let candidate_indices = candidate_index.candidate_indices(
+        &probe,
+        Some(&owner),
+        None,
+        seam_callee.as_ref().map(|(name, _)| name.as_str()),
+    );
 
     assert_eq!(
         candidate_indices.len(),
@@ -7631,6 +7635,11 @@ let r = try_parse_summary();",
     summary
 }
 
+/// The callee name only, for assertions that predate the qualifier.
+fn seam_callee_name(probe: &Probe) -> Option<String> {
+    wrapper_seam_callee(probe).map(|(name, _)| name)
+}
+
 fn wrapper_error_probe(file: &str, expression: &str) -> Probe {
     Probe {
         before_condition: None,
@@ -7669,6 +7678,286 @@ fn given_generic_named_test_calling_seam_callee_when_wrapper_probe_then_related_
 
     assert_eq!(related.len(), 1);
     assert_eq!(related[0].1, RelationReason::SeamCalleeCall);
+}
+
+#[test]
+fn given_owner_named_same_file_test_calling_seam_callee_when_wrapper_probe_then_name_relation_stays()
+ {
+    // RIPR-SPEC-0108 honesty cases `rust_wrapper_callee_only_pin_non_promotion`
+    // and `rust_wrapper_foreign_pin_non_promotion`: a test named after the
+    // owner in the owner's file that only calls the seam's converted callee
+    // keeps its proximity relation. Labelling it `seam_callee_call` moves it
+    // onto the callee-only reach path (`weak`) and reports the uncalled
+    // wrapper as `weakly_exposed` instead of `no_static_path` (#5335).
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "try_parse_summary"),
+        ],
+        tests: vec![test_with_call(
+            "src/lib.rs",
+            "parse_summary_rejects_bad_input",
+            "let result = try_parse_summary(\"@bad;\");",
+            "try_parse_summary",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe("src/lib.rs", "try_parse_summary(raw).map_err(Into::into)");
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert_eq!(related.len(), 1, "{related:?}");
+    assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
+    assert!(!related[0].1.establishes_reach(true), "{related:?}");
+}
+
+#[test]
+fn given_a_namesake_qualified_call_when_wrapper_probe_then_no_seam_callee_call() {
+    // The wrapper converts `strict::decode`; the test calls
+    // `lenient::decode`, a different function with the same terminal
+    // name. The captured call must not relate as the seam's callee
+    // (#5335).
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "strict::decode"),
+        ],
+        tests: vec![test_with_call(
+            "tests/utils.rs",
+            "misc_edge_case",
+            "let result = lenient::decode(raw);",
+            "decode",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe("src/lib.rs", "strict::decode(raw).map_err(Into::into)");
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
+}
+
+#[test]
+fn given_a_matching_qualified_call_when_wrapper_probe_then_seam_callee_call() {
+    // The same qualifier as the wrapper's callee is the matching path and
+    // keeps the callee-call relation.
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "strict::decode"),
+        ],
+        tests: vec![test_with_call(
+            "tests/utils.rs",
+            "misc_edge_case",
+            "let result = strict::decode(raw);",
+            "decode",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe("src/lib.rs", "strict::decode(raw).map_err(Into::into)");
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert_eq!(related.len(), 1, "{related:?}");
+    assert_eq!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
+}
+
+#[test]
+fn given_a_multi_segment_qualified_call_when_wrapper_probe_then_seam_callee_call() {
+    // The wrapper's qualifier is a multi-segment path; the call's
+    // qualifier is the same path. The comparison must reduce both to the
+    // same terminal segment, not treat `crate::strict` and `strict` as
+    // different (#5335).
+    for (wrapper, call) in [
+        (
+            "crate::strict::decode(raw).map_err(Into::into)",
+            "crate::strict::decode(raw)",
+        ),
+        (
+            "super::strict::decode(raw).map_err(Into::into)",
+            "super::strict::decode(raw)",
+        ),
+    ] {
+        let owner = function("src/lib.rs", "parse_summary");
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: vec![
+                function("src/lib.rs", "parse_summary"),
+                function("src/lib.rs", "strict::decode"),
+            ],
+            tests: vec![test_with_call(
+                "tests/utils.rs",
+                "misc_edge_case",
+                &format!("let result = {call};"),
+                "decode",
+            )],
+            ..Default::default()
+        });
+        let probe = wrapper_error_probe("src/lib.rs", wrapper);
+
+        let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+        assert_eq!(related.len(), 1, "{wrapper}: {related:?}");
+        assert_eq!(
+            related[0].1,
+            RelationReason::SeamCalleeCall,
+            "{wrapper}: {related:?}"
+        );
+    }
+}
+
+#[test]
+fn given_a_multi_segment_wrapper_and_a_different_qualifier_when_wrapper_probe_then_no_seam_callee_call()
+ {
+    // A different qualifier still conflicts even when the wrapper's path
+    // has multiple segments.
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "strict::decode"),
+        ],
+        tests: vec![test_with_call(
+            "tests/utils.rs",
+            "misc_edge_case",
+            "let result = other::decode(raw);",
+            "decode",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe(
+        "src/lib.rs",
+        "crate::strict::decode(raw).map_err(Into::into)",
+    );
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
+}
+
+#[test]
+fn given_a_relative_path_wrapper_and_a_concrete_call_when_wrapper_probe_then_seam_callee_call() {
+    // A relative path keyword does not name a specific module, so it
+    // cannot distinguish the wrapper from a concrete-qualified call
+    // (#5335).
+    for (wrapper, call) in [
+        ("Self::decode(raw).map_err(Into::into)", "Foo::decode(raw)"),
+        (
+            "crate::decode(raw).map_err(Into::into)",
+            "mymod::decode(raw)",
+        ),
+        (
+            "self::decode(raw).map_err(Into::into)",
+            "mymod::decode(raw)",
+        ),
+        // A child-module test spells the same module `super`; the
+        // wrapper's concrete `strict` must not conflict with it.
+        (
+            "crate::strict::decode(raw).map_err(Into::into)",
+            "super::decode(raw)",
+        ),
+        // A leading `::` path must still yield a callee name.
+        (
+            "::krate::decode(raw).map_err(Into::into)",
+            "::krate::decode(raw)",
+        ),
+    ] {
+        let owner = function("src/lib.rs", "parse_summary");
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: vec![
+                function("src/lib.rs", "parse_summary"),
+                function("src/lib.rs", "decode"),
+            ],
+            tests: vec![test_with_call(
+                "tests/utils.rs",
+                "misc_edge_case",
+                &format!("let result = {call};"),
+                "decode",
+            )],
+            ..Default::default()
+        });
+        let probe = wrapper_error_probe("src/lib.rs", wrapper);
+
+        let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+        assert_eq!(related.len(), 1, "{wrapper}: {related:?}");
+        assert_eq!(
+            related[0].1,
+            RelationReason::SeamCalleeCall,
+            "{wrapper}: {related:?}"
+        );
+    }
+}
+
+#[test]
+fn given_a_concrete_wrapper_and_a_different_concrete_call_when_wrapper_probe_then_no_seam_callee_call()
+ {
+    // A concrete qualifier that really differs still conflicts.
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "strict::decode"),
+        ],
+        tests: vec![test_with_call(
+            "tests/utils.rs",
+            "misc_edge_case",
+            "let result = other::decode(raw);",
+            "decode",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe("src/lib.rs", "strict::decode(raw).map_err(Into::into)");
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert!(
+        related
+            .iter()
+            .all(|(_, reason)| *reason != RelationReason::SeamCalleeCall),
+        "{related:?}"
+    );
+}
+
+#[test]
+fn given_owner_named_same_file_test_calling_nothing_relevant_when_wrapper_probe_then_name_relation_stays()
+ {
+    // Should-stay-negative control for #5335: the same owner-shaped name
+    // and shared file without a seam-callee call keep their proximity
+    // relation and gain no callee-call relation.
+    let owner = function("src/lib.rs", "parse_summary");
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            function("src/lib.rs", "parse_summary"),
+            function("src/lib.rs", "try_parse_summary"),
+        ],
+        tests: vec![test_with_call(
+            "src/lib.rs",
+            "parse_summary_rejects_bad_input",
+            "other_helper();",
+            "other_helper",
+        )],
+        ..Default::default()
+    });
+    let probe = wrapper_error_probe("src/lib.rs", "try_parse_summary(raw).map_err(Into::into)");
+
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+    assert_eq!(related.len(), 1, "{related:?}");
+    assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
+    assert!(!related[0].1.establishes_reach(true), "{related:?}");
 }
 
 #[test]
@@ -8924,7 +9213,7 @@ fn given_near_name_binding_when_wrapper_probe_then_relation_survives() {
 #[test]
 fn given_parenthesized_wrapper_when_expecting_callee_then_extracts_callee() {
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "(try_parse_summary(raw)).map_err(Into::into)"
         ))
@@ -8932,7 +9221,7 @@ fn given_parenthesized_wrapper_when_expecting_callee_then_extracts_callee() {
         Some("try_parse_summary")
     );
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "return (try_parse_summary(raw).map_err(Into::into));"
         ))
@@ -8940,7 +9229,7 @@ fn given_parenthesized_wrapper_when_expecting_callee_then_extracts_callee() {
         Some("try_parse_summary")
     );
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "{ try_parse_summary(raw).map_err(Into::into) }"
         ))
@@ -8949,7 +9238,7 @@ fn given_parenthesized_wrapper_when_expecting_callee_then_extracts_callee() {
     );
     // Grouping that does not span the whole expression stays fail-closed.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "(a) + (try_parse_summary(raw).map_err(Into::into))"
         ))
@@ -8986,7 +9275,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     // A parseable `Err(V)` construction IS the variant identity; the
     // pre-existing variant-bound paths own attribution there.
     assert!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "return Err(ParseSummaryError::MalformedSource);"
         ))
@@ -8994,7 +9283,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     );
     // The wrapper seam itself yields the converted callee.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "try_parse_summary(raw).map_err(Into::into)"
         ))
@@ -9004,7 +9293,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     // Chained receivers resolve to the last segment; non-call shapes fail
     // closed; `return ` prefixes are stripped.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "self.client().try_parse_summary(raw) .map_err (Into::into)"
         ))
@@ -9012,7 +9301,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
         Some("try_parse_summary")
     );
     assert!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "value.map_err(Into::into)"
         ))
@@ -9021,7 +9310,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     // #3714 round-1 review (devin f2 / coderabbit glUM-f0): the
     // return-form display recovers the callee.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "return try_parse_summary(raw).map_err(Into::into)"
         ))
@@ -9032,7 +9321,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     // conversion must not be mistaken for the seam conversion — the LAST
     // top-level conversion's receiver is the callee.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "validate(raw.map_err(wrap)?, other).map_err(Into::into)"
         ))
@@ -9041,7 +9330,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     );
     // A conversion mentioned inside a string literal is not top-level.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "report(\"use .map_err(x) here\").map_err(Into::into)"
         ))
@@ -9052,7 +9341,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
     // character literals — the scanner must not swallow the conversion
     // behind them.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "parse::<View<'_>>(raw).map_err(Into::into)"
         ))
@@ -9060,7 +9349,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
         Some("parse")
     );
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "try_parse_summary::<'a>(raw).map_err(Into::into)"
         ))
@@ -9068,7 +9357,7 @@ fn given_parseable_variant_seam_when_probe_then_no_seam_callee_attribution() {
         Some("try_parse_summary")
     );
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "'outer: loop { break 'outer; }
 try_parse_summary(raw).map_err(Into::into)"
@@ -9078,7 +9367,7 @@ try_parse_summary(raw).map_err(Into::into)"
     );
     // An escaped-quote character literal is still a char literal.
     assert_eq!(
-        wrapper_seam_callee(&wrapper_error_probe(
+        seam_callee_name(&wrapper_error_probe(
             "src/lib.rs",
             "skip('\'');
 try_parse_summary(raw).map_err(Into::into)"
