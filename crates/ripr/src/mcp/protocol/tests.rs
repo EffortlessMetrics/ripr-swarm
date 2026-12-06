@@ -1874,7 +1874,8 @@ fn pre_call_scope_routes_untracked_files_through_staging_or_explicit_diff() -> R
 
 #[test]
 fn instructions_name_the_progressive_flow_and_the_cli_route() -> Result<(), String> {
-    assert!(INSTRUCTIONS.starts_with("Flow: call `ripr_workspace_status`"));
+    assert!(INSTRUCTIONS.starts_with("Flow: for a known workspace start with `ripr_refresh`"));
+    assert!(INSTRUCTIONS.contains("not a prerequisite"));
     for required in [
         "ripr_workspace_status",
         "ripr_refresh",
