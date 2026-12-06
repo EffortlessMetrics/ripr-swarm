@@ -10,7 +10,9 @@ surface.
 
 The records are advisory evidence only. They do not edit the accepted judged
 panel, execute live repository materialization, promote Python support, or
-emit a tier/gate claim.
+emit a tier/gate claim. The independent adjudicator judged the retained
+source/test evidence without executing `ripr`; its admitted error-axis labels
+must be read together with the cited replay record's candidate classification.
 
 Verify the retained report against the retained inputs with:
 
