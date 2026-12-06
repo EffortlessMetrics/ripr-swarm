@@ -2800,6 +2800,8 @@ fn writable_path_components_are_safe_in(
     relative: &str,
     explicit_store_scopes: &[&CagePathRule],
 ) -> Result<bool, String> {
+    #[cfg(not(unix))]
+    let _ = explicit_store_scopes;
     let mut current = root.to_path_buf();
     for component in relative.split('/') {
         current.push(component);

@@ -58,11 +58,11 @@ class SourceFixture(unittest.TestCase):
         ]}
         self.hash = "1234567890abcdef"
         self.files = {
-            f"debug/deps/libdependency-{self.hash}.rlib": b"registry-library",
-            f"debug/deps/libdependency-{self.hash}.rmeta": b"registry-metadata",
-            f"debug/deps/dependency-{self.hash}.d": b"registry-dep-info",
-            f"debug/.fingerprint/dependency-{self.hash}/lib-dependency": b"fingerprint",
-            f"debug/.fingerprint/dependency-{self.hash}/dep-lib-dependency": b"dep-info",
+            f"debug/build/dependency/{self.hash}/out/libdependency-{self.hash}.rlib": b"registry-library",
+            f"debug/build/dependency/{self.hash}/out/libdependency-{self.hash}.rmeta": b"registry-metadata",
+            f"debug/build/dependency/{self.hash}/out/dependency-{self.hash}.d": b"registry-dep-info",
+            f"debug/build/dependency/{self.hash}/fingerprint/lib-dependency": b"fingerprint",
+            f"debug/build/dependency/{self.hash}/fingerprint/dep-lib-dependency": b"dep-info",
         }
         for name, data in self.files.items():
             path = self.target / name
@@ -70,7 +70,12 @@ class SourceFixture(unittest.TestCase):
             path.write_bytes(data)
             os.utime(path, ns=(1700000000123456789, 1700000000123456789))
         (self.target / "debug" / "product").write_bytes(b"must-not-cache-workspace-executable")
-        (self.target / "debug" / "deps" / "product-deadbeefdeadbeef.d").write_bytes(b"workspace")
+        workspace_unit = self.target / "debug" / "build" / "product" / "deadbeefdeadbeef" / "fingerprint"
+        workspace_unit.mkdir(parents=True)
+        (workspace_unit / "bin-product").write_bytes(b"workspace")
+        # Cargo 1.100 records workspace executables inside their unit's out directory.
+        self.executables = workspace_unit.parent / "out"
+        self.executables.mkdir()
         (self.target / "credentials").write_bytes(b"must-not-cache-unrelated-state")
         self.messages = [{"reason": "compiler-artifact", "package_id": PACKAGE,
                           "manifest_path": str(self.registry / "Cargo.toml"), "target": self.library,
@@ -179,22 +184,39 @@ class SourceControls(SourceFixture):
             mutate(rows[0])
             with self.assertRaises(ValueError):
                 self.selection(messages=rows)
-        linked = self.target / f"debug/deps/libdependency-{self.hash}.rmeta"
+        linked = self.target / f"debug/build/dependency/{self.hash}/out/libdependency-{self.hash}.rmeta"
         linked.unlink()
         linked.symlink_to(self.target / "credentials")
         with self.assertRaisesRegex(ValueError, "linked"):
             self.selection()
 
 
+    def test_legacy_or_mismatched_unit_layout_refuses(self):
+        # The selector reads only Cargo 1.100 unit directories. A pre-1.100
+        # deps/ output, a unit under another package or a library hash naming
+        # another unit cannot be credited to this registry package.
+        other = "fedcba0987654321"
+        (self.target / f"debug/build/dependency/{other}/out").mkdir(parents=True)
+        (self.target / f"debug/build/elsewhere/{self.hash}/out").mkdir(parents=True)
+        for filename, reason in (
+            (f"debug/deps/libdependency-{self.hash}.rlib", "unsupported_unit_output"),
+            (f"debug/build/elsewhere/{self.hash}/out/libdependency-{self.hash}.rlib", "outside_build_units"),
+            (f"debug/build/dependency/{other}/out/libdependency-{self.hash}.rlib", "library_hash_outside_unit"),
+        ):
+            rows = copy.deepcopy(self.messages)
+            rows[0].update(filenames=[str(self.target / filename)])
+            with self.assertRaisesRegex(ValueError, reason):
+                self.selection(messages=rows)
+
     def test_build_script_compilation_and_output_have_explicit_external_owners(self):
         build = {"name": "build-script-build", "kind": ["custom-build"], "src_path": str(self.registry / "build.rs")}
         self.metadata["packages"][0]["targets"].append(build)
         expected = set(self.files)
-        for value, contents in (("a" * 16, {"build-script-build": b"compiler-owned-build-script"}),
-                                ("b" * 16, {"output": b"cargo:rerun-if-changed=build.rs", "out/generated.rs": b"generated"})):
-            unit = f"dependency-{value}"
+        for value, contents in (("a" * 16, {"out/build_script_build": b"compiler-owned-build-script"}),
+                                ("b" * 16, {"run/stdout": b"cargo:rerun-if-changed=build.rs", "out/generated.rs": b"generated"})):
+            unit = f"dependency/{value}"
             for name, data in {**{f"debug/build/{unit}/{key}": data for key, data in contents.items()},
-                               f"debug/.fingerprint/{unit}/build-script": b"fingerprint"}.items():
+                               f"debug/build/{unit}/fingerprint/build-script": b"fingerprint"}.items():
                 path = self.target / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
@@ -202,9 +224,9 @@ class SourceControls(SourceFixture):
         self.messages.extend([
             {"reason": "compiler-artifact", "package_id": PACKAGE, "manifest_path": str(self.registry / "Cargo.toml"),
              "target": build, "profile": {"test": False},
-             "filenames": [str(self.target / "debug/build" / ("dependency-" + "a" * 16) / "build-script-build")], "executable": None},
+             "filenames": [str(self.target / "debug/build/dependency" / ("a" * 16) / "out/build_script_build")], "executable": None},
             {"reason": "build-script-executed", "package_id": PACKAGE,
-             "out_dir": str(self.target / "debug/build" / ("dependency-" + "b" * 16) / "out")},
+             "out_dir": str(self.target / "debug/build/dependency" / ("b" * 16) / "out")},
         ])
         selected = self.selection()
         self.assertEqual(set(selected), expected)
@@ -267,7 +289,7 @@ class SourceControls(SourceFixture):
         for name, data, is_test in [("product-tests", b"1234567", True),
                                     ("product-helper", b"12345678901", False),
                                     ("xtask-tests", b"1234567890123", True)]:
-            path = self.target / "debug" / "deps" / name
+            path = self.executables / name
             path.write_bytes(data)
             path.chmod(0o755)
             records.append({"reason": "compiler-artifact", "package_id": self.local_id,
@@ -286,7 +308,7 @@ class SourceControls(SourceFixture):
     def test_report_retains_exact_executable_sizes_without_running_or_reading_binaries(self):
         paths, _phases, records = self.executable_captures()
         # A large unrelated target member must not become a reported executable.
-        (self.target / "debug" / "deps" / "unreported").write_bytes(b"x" * 1000)
+        (self.executables / "unreported").write_bytes(b"x" * 1000)
         before = {path: path.read_bytes() for path in self.target.rglob("*") if path.is_file()}
         receipt = self.root / "report.json"
         argv = [sys.executable, "-I", str(Path(SEED.__file__)), "report", "--root", str(self.root),
@@ -339,7 +361,7 @@ class SourceControls(SourceFixture):
             "unknown-record": lambda rows: rows.insert(-1, {"reason": "future-output"}),
             "unlisted-executable": lambda rows: rows[1].update(filenames=[]),
             "external-executable": lambda rows: rows[1].update(executable=str(external), filenames=[str(external)]),
-            "relative-executable": lambda rows: rows[1].update(executable="target/debug/deps/product-tests"),
+            "relative-executable": lambda rows: rows[1].update(executable="target/debug/build/product/deadbeefdeadbeef/out/product-tests"),
             "wrong-path-type": lambda rows: rows[1].update(executable=True),
             "changed-identity": lambda rows: rows[1]["profile"].update(debuginfo=2),
             "failed-build": lambda rows: rows[-1].update(success=False),
@@ -397,7 +419,7 @@ class SourceControls(SourceFixture):
 
     def test_executable_census_counts_distinct_paths_even_when_contents_and_inodes_match(self):
         paths, phases, records = self.executable_captures()
-        alias = self.target / "debug" / "deps" / "helper-alias"
+        alias = self.executables / "helper-alias"
         alias.hardlink_to(Path(records[1]["executable"]))
         record = copy.deepcopy(records[1])
         record.update(executable=str(alias), filenames=[str(alias)])
@@ -442,8 +464,8 @@ class CompatibilityControls(unittest.TestCase):
                 path.write_text("# " + name + "\n")
             env = {"RUNNER_OS": "Linux", "ImageOS": "ubuntu24", "ImageVersion": "fixture",
                    "CARGO_HOME": str(home), "CARGO_BUILD_JOBS": "3", "CARGO_PROFILE_DEV_DEBUG": "0"}
-            rustc = b"rustc 1.95.0 (fixture)\nhost: x86_64-unknown-linux-gnu\nrelease: 1.95.0\n"
-            outputs = {("rustc", "-vV"): rustc, ("cargo", "-vV"): b"cargo 1.95.0 (fixture)\n"}
+            rustc = b"rustc 1.100.0 (fixture)\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\n"
+            outputs = {("rustc", "-vV"): rustc, ("cargo", "-vV"): b"cargo 1.100.0 (fixture)\n"}
             def probe(argv, _cwd, **_kwargs):
                 return ("\0".join(inputs) + "\0").encode() if argv[0] == "git" else outputs[tuple(argv)]
             with mock.patch.object(SEED, "command", side_effect=probe):
@@ -484,7 +506,7 @@ class CompatibilityControls(unittest.TestCase):
                         config.unlink()
                     else:
                         config.write_bytes(original)
-                outputs[("cargo", "-vV")] = b"cargo 1.100.0 (different-layout)\n"
+                outputs[("cargo", "-vV")] = b"cargo 1.95.0 (different-layout)\n"
                 with self.assertRaisesRegex(ValueError, "compiler_layout"):
                     SEED.compatibility(root, env)
 
@@ -857,7 +879,7 @@ class ArchiveControls(SourceFixture):
             lambda value: value.update(compatibility="2" * 64),
             lambda value: value["producer"].update(run_attempt=2),
             lambda value: value["members"].append(copy.deepcopy(value["members"][0])),
-            lambda value: value["members"][0].update(path="debug/deps/../../credential"),
+            lambda value: value["members"][0].update(path="debug/build/../../credential"),
             lambda value: value["members"][0].update(path="/outside"),
             lambda value: value["members"][0].update(path="debug/product"),
             lambda value: value["members"][0].update(owner="path+file:///workspace#product@1.0.0"),
@@ -892,7 +914,7 @@ class ArchiveControls(SourceFixture):
                         info.linkname, info.size = "/outside", 0
                     output.addfile(info, io.BytesIO(data))
                 if mutation == "extra":
-                    output.addfile(tarfile.TarInfo("debug/deps/unlisted"), io.BytesIO())
+                    output.addfile(tarfile.TarInfo("debug/build/dependency/unlisted"), io.BytesIO())
             destination = self.root / "rejected"
             with self.assertRaises(ValueError):
                 SEED.extract_payload(archive, (payload / "manifest.json").read_bytes(), KEY, PRODUCER, destination)
@@ -1426,7 +1448,7 @@ class NativeCargoFreshness(unittest.TestCase):
                 self.assertFalse((home / "registry/src").exists())
             fresh_home()
             environment["CARGO_HOME"] = str(home)
-            self.assertTrue(cargo("--version").startswith(b"cargo 1.95.0 "))
+            self.assertTrue(cargo("--version").startswith(b"cargo 1.100.0 "))
             cargo("generate-lockfile", "--offline")
             first = root / "first.jsonl"
             first.write_bytes(cargo("build", "--locked", "--offline", "--message-format=json-render-diagnostics"))
@@ -1436,7 +1458,7 @@ class NativeCargoFreshness(unittest.TestCase):
             self.assertFalse(any("ripr_dependency_probe" in name for name in selected))
             payload = root / "payload"
             manifest = SEED.snapshot(target, selected, KEY, PRODUCER, payload)
-            outputs = {row["path"]: row["mtime_ns"] for row in manifest["members"] if row["path"].endswith("/output")}
+            outputs = {row["path"]: row["mtime_ns"] for row in manifest["members"] if row["path"].endswith("/run/stdout")}
             self.assertTrue(outputs, "native build-script output timestamps must be observed")
             shutil.rmtree(target)
             staging = root / "restored"
