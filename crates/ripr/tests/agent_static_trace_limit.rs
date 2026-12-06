@@ -14,7 +14,7 @@ const MANIFEST: &str =
     "[package]\nname = \"tracefixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
 
 const SOURCE: &str = r#"fn is_bulk(qty: u32) -> bool {
-    let bulk = 10 <= qty;
+    let bulk = 10 < qty;
     bulk
 }
 
@@ -45,7 +45,7 @@ const DIFF: &str = r#"--- a/src/lib.rs
 @@ -1,4 +1,4 @@
  fn is_bulk(qty: u32) -> bool {
 -    let bulk = qty >= 10;
-+    let bulk = 10 <= qty;
++    let bulk = 10 < qty;
      bulk
  }
 "#;
