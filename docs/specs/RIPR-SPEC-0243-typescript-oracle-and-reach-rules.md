@@ -3598,6 +3598,23 @@ keys); do not take the next number.
   or `!==` reads the single literal own data property of an object argument.
   Earlier writes, dynamic values and other receivers provide no such evidence.
   `first_guard_reads_its_input_before_later_writes` exercises both forms.
+- #15261: a braced first-level guard also reads after any number of inert
+  declarations: `const`/`let` declarators whose value is a literal, an
+  identifier, `p.key`, `p && p.key` or `{ key, key: local } = p`, with no new
+  binding for a parameter name. At that guard every parameter still holds the
+  call's argument, so the condition reads `p.key`, a local derived from it,
+  `typeof` either and `Array.isArray` of either, against one explicit own data
+  property of an object-literal argument (a primitive, array, object or
+  arrow-function literal value). Any other statement before the guard (a
+  write, a call, an `if`, a `var`), a destructured options parameter, a
+  default that could run, a hoisted `function p`, and a missing, inherited,
+  computed, spread, duplicated, accessor or `undefined` property leave the
+  existing verdict in place.
+  `first_level_guard_reads_members_and_derived_locals_after_inert_declarations`
+  and `entry_member_guards_keep_exposed_when_anything_could_run_first` are the
+  production-path positive and negative, and the honesty-corpus fixture
+  `typescript_derived_member_guard_skipped_input` refuses promotion
+  independently.
 - #16435: a test registered through a renamed root
   (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
   outer registration callee is read as `test`, since extraction already proved
