@@ -104,6 +104,7 @@ fn changed_message_reads_multiline_raise_literal_with_and_without_trailing_comma
             "ValueError".to_string(),
             "negative value: must be at least zero".to_string(),
             "negative value: must be at most zero".to_string(),
+            3,
         ))
     );
     let source_comma = MULTILINE_RAISE_SUBJECT_COMMA;
@@ -116,6 +117,7 @@ fn changed_message_reads_multiline_raise_literal_with_and_without_trailing_comma
             "ValueError".to_string(),
             "negative value: must be at least zero".to_string(),
             "negative value: must be at most zero".to_string(),
+            3,
         ))
     );
 }
@@ -289,7 +291,7 @@ fn raised_through_local_resolves_only_a_single_raise_of_the_name() {
     };
     assert_eq!(
         resolve("def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg)\n"),
-        Some("KeyError".to_string())
+        Some(("KeyError".to_string(), 4))
     );
     for source in [
         "def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg)\n        raise KeyError(msg)\n",

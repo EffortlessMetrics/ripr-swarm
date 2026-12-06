@@ -2126,7 +2126,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (44, 37, 51, 4) {
+    // #17016: `python_sibling_raise_same_message_no_credit` downgrades a
+    // message edit whose stale pattern can pass on an unchanged same-message
+    // sibling; the assertion still observes the owner directly, one more
+    // direct-aligned card.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 4) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
