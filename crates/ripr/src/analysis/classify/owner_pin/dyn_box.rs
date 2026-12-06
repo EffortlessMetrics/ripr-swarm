@@ -147,8 +147,8 @@ pub(in crate::analysis::classify) fn boxed_receiver_calls_impl(
 /// whose name starts at byte `at` of `masked_body` (the test body, comments
 /// and strings masked), for the override refusal of a trait default.
 ///
-/// `None` when the call's receiver is not a plain local or test parameter
-/// that some binding spells as a `dyn trait_name` object (by any path, in
+/// `None` when the call's receiver is not a plain local, test parameter,
+/// indexed element or field that the test spells as a `dyn trait_name` object (by any path, in
 /// an annotation, a cast or a generic argument): the caller's other
 /// readings decide that call. Otherwise one entry per binding: the boxed
 /// value's own type name for an exact immutable `let r: Box<dyn trait_name>
@@ -173,6 +173,18 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
         .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
+    // #15752 residual: an indexed (`v[0].area()`) or field (`h.s.area()`)
+    // receiver in a test that spells the trait object may hold any value
+    // the test boxes as `dyn trait_name`, so its type is unknown. A method
+    // chain (`make().area()`) and a path stay with the caller's readings.
+    let indexed = receiver.is_empty() && masked_body[..dot].trim_end().ends_with(']');
+    // `0..s.area()` is a range over a plain local, not a field access.
+    let field = is_plain_identifier(receiver)
+        && masked_body[..start].ends_with('.')
+        && !masked_body[..start].ends_with("..");
+    if indexed || field {
+        return spells_trait_object(&test.body, trait_name).then(|| vec![None]);
+    }
     if !is_plain_identifier(receiver) || masked_body[..start].trim_end().ends_with(['.', ':']) {
         return None;
     }

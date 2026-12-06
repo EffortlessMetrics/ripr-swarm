@@ -159,3 +159,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_table_reexport_reflection (14)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_table_reexport_reflection --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

@@ -71,6 +71,12 @@ pub(super) struct PythonSourceFacts {
     /// non-test file that parses, the files whose owners the workspace keeps
     /// (#10914).
     pub(super) star_facts: Option<super::reexports::PrimedStarFacts>,
+    /// The bindings the derived-expectation pass reads, from this parse of
+    /// the file as written; set only by [`extract_workspace_source_facts`] on
+    /// a test file that parses, so a warm run does not parse every test file
+    /// again for them.
+    #[serde(default)]
+    pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -680,6 +686,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         foreign_lexes: None,
         star_facts: None,
         module_attribute_writes: Vec::new(),
+        derived_bindings: None,
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -729,6 +736,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.tests,
             );
+            rewritten.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read(&module.body));
         }
         return rewritten;
     }
@@ -890,6 +899,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut snapshot.tests,
             );
+            snapshot.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read(&module.body));
         } else {
             snapshot.star_facts = Some(super::reexports::primed_star_facts_of(
                 written,

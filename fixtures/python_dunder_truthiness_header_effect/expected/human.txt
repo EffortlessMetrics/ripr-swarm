@@ -45,7 +45,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dunder_truthiness_header_effect/input --diff <cwd>/fixtures/python_dunder_truthiness_header_effect/diff.patch --mode fast probe:src_shapes_money.py:python_preview:aacb327b
   ripr context --root <cwd>/fixtures/python_dunder_truthiness_header_effect/input --diff <cwd>/fixtures/python_dunder_truthiness_header_effect/diff.patch --mode fast --at probe:src_shapes_money.py:python_preview:aacb327b
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `dynamic_dispatch`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
