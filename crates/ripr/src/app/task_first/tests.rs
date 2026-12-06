@@ -3068,6 +3068,27 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
+#[test]
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
 /// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
 /// route; Python keeps the plain manual route of #9102.
 #[test]

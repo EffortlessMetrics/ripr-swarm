@@ -3450,7 +3450,9 @@ fn gap_bound_record<'a>(
     }
     let base = output.base.as_deref()?;
     let record = match non_rust_language(&finding.probe.location.file)? {
-        "TypeScript" => super::gap_bound_repair::startable_typescript_gap_record(finding)?,
+        "TypeScript" | "JavaScript" => {
+            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+        }
         "Python" => {
             super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
         }
@@ -3930,13 +3932,15 @@ fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) 
     )
 }
 
-/// Display name of the routed non-Rust language a file belongs to, or
+/// Output label of the routed non-Rust language a file belongs to, or
 /// `None` for Rust and for files no adapter routes. Reads the language
-/// router, the same authority the pipeline dispatches on.
+/// router, the same authority the pipeline dispatches on, then keeps the
+/// JavaScript output label the TypeScript-family adapter preserves for JS
+/// suffixes.
 fn non_rust_language(file: &Path) -> Option<&'static str> {
     match crate::analysis::route(file)? {
         crate::domain::LanguageId::Rust => None,
-        language => Some(language.display_name()),
+        language => Some(routed_output_language(language, file)),
     }
 }
 
@@ -4077,7 +4081,7 @@ pub(crate) fn changed_non_rust_languages(
         if id == crate::domain::LanguageId::Rust {
             continue;
         }
-        let language = id.display_name();
+        let language = routed_output_language(id, &file.path);
         let enabled = enabled_languages.as_ref().is_none_or(|set| {
             set.contains(&id)
                 // The TypeScript adapter also analyzes JavaScript files.
@@ -4099,12 +4103,31 @@ pub(crate) fn changed_non_rust_languages(
     found
 }
 
+/// The output label a routed file's own language carries. Routing returns the
+/// TypeScript-family adapter for every TS/JS suffix, while RIPR-SPEC-0026
+/// keeps JavaScript as its own output label; derive that label through the
+/// shared extension identity instead of letting each repair surface re-derive
+/// it from path text.
+fn routed_output_language(id: crate::domain::LanguageId, path: &Path) -> &'static str {
+    if id == crate::domain::LanguageId::TypeScript
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(|ext| crate::analysis::ts_js_source_kind(&ext.to_ascii_lowercase()))
+            == Some(crate::analysis::TsJsSourceKind::JavaScript)
+    {
+        "JavaScript"
+    } else {
+        id.display_name()
+    }
+}
+
 /// The `ripr repair` zero-seam message when the changed code is non-Rust
 /// (#10682): the seam inventory behind `ripr repair` covers Rust only, so
 /// "analyze the workspace" would loop through `ripr pilot` and `ripr check`.
-/// Names the gap-bound start for TypeScript and Python (#10373) and the
-/// manual route otherwise. A deletion-only change gets no `check` finding,
-/// so it is not promised one.
+/// Names the gap-bound start for TypeScript-family languages and Python
+/// (#10373) and the manual route otherwise. A deletion-only change gets no
+/// `check` finding, so it is not promised one.
 pub(crate) fn non_rust_repair_guidance(
     root: &Path,
     root_display: &str,
@@ -4267,23 +4290,7 @@ pub(crate) fn preview_only_scope_languages(
         if !matches!(id, LanguageId::TypeScript | LanguageId::Python) || !enabled.contains(&id) {
             return Vec::new();
         }
-        // The TypeScript adapter also analyzes JavaScript; name the files'
-        // own language so a JavaScript-only scope is not called TypeScript.
-        let javascript = id == LanguageId::TypeScript
-            && file
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "js" | "mjs" | "cjs" | "jsx"
-                    )
-                });
-        let name = if javascript {
-            "JavaScript"
-        } else {
-            id.display_name()
-        };
+        let name = routed_output_language(id, file);
         if !languages.contains(&name) {
             languages.push(name);
         }
