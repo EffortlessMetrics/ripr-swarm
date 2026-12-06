@@ -6,7 +6,7 @@
 
 use super::{RustIndex, TestFact};
 use crate::analysis::syntax::{proptest_expansions, ra::summarize_file_with_parser};
-use crate::analysis::workspace::{MetadataProbeFailure, verified_proptest_identity_result};
+use crate::analysis::workspace::MetadataProbeFailure;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -49,8 +49,9 @@ impl RustIndex {
 
 pub(super) fn register_proptest_tests(
     index: &mut RustIndex,
-    root: &std::path::Path,
+    providers: &crate::analysis::workspace::ProviderPass,
 ) -> Result<(), String> {
+    let root = providers.root();
     index.proptest_receipts.clear();
     index.proptest_metadata_failures.clear();
     // Each candidate file's parse is independent; the indexed collect keeps
@@ -72,7 +73,7 @@ pub(super) fn register_proptest_tests(
     if files.is_empty() {
         return Ok(());
     }
-    let identity = match verified_proptest_identity_result(root) {
+    let identity = match providers.proptest().result() {
         Ok(Some(identity)) => identity,
         Ok(None) => return Ok(()),
         Err(failure) => {
