@@ -895,13 +895,14 @@ fn calls_that_are_not_the_owner_do_not_observe_it() -> Result<(), String> {
         "X::dbl(2)",
         "u32::dbl(2)",
     ];
-    for call in calls {
-        for shape in ["assert!(@ > 0);", "let r = @;\n    assert!(r > 0);"] {
-            for (fx, real) in [(DBL, "ar::dbl(2)"), (W, "ar::W::dbl(2)")] {
-                let test =
-                    format!("{RIVALS}\n#[test]\nfn t() {{\n    let _ = {real};\n    {shape}\n}}\n");
-                refuses_unless_genuine(fx, &test, call, real)?;
+    for shape in ["assert!(@ > 0);", "let r = @;\n    assert!(r > 0);"] {
+        for (fx, real) in [(DBL, "ar::dbl(2)"), (W, "ar::W::dbl(2)")] {
+            let test =
+                format!("{RIVALS}\n#[test]\nfn t() {{\n    let _ = {real};\n    {shape}\n}}\n");
+            for call in calls {
+                assert_no_start(call, fx.0, fx.1, &test.replace("@", call))?;
             }
+            assert_repair_ready(real, fx.0, fx.1, &test.replace("@", real))?;
         }
     }
     let frame = "#[test]\nfn t() {\n    let _ = ar::dbl(2);\n    @\n}\n";
