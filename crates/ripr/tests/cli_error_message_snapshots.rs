@@ -579,7 +579,15 @@ fn a_real_help_topic_still_prints_its_help() -> Result<(), String> {
 /// `unknown_argument`; an unknown command word keeps `unknown_command`.
 #[test]
 fn a_stray_top_level_option_is_an_unknown_argument_not_a_command() -> Result<(), String> {
+    /// Removes the scratch directory on every exit, including an early `?`.
+    struct ScratchGuard(std::path::PathBuf);
+    impl Drop for ScratchGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let dir = std::env::temp_dir().join(format!("ripr-error-codes-{}", std::process::id()));
+    let guard = ScratchGuard(dir.clone());
     std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch: {error}"))?;
     let cases: [(&[&str], &str, &str); 3] = [
         (&["--bogus", "--json"], "unknown_argument", "--bogus"),
@@ -611,7 +619,7 @@ fn a_stray_top_level_option_is_an_unknown_argument_not_a_command() -> Result<(),
             ));
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(guard);
     if failures.is_empty() {
         Ok(())
     } else {
