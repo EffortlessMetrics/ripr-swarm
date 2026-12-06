@@ -922,6 +922,7 @@ fn check_inner(
     // or `--worktree`, a dirty tree is analyzed as a working tree.
     let mut committed_explicitly_provided = false;
     let mut legend_requested = false;
+    let mut color_choice: Option<crate::output::style::ColorChoice> = None;
     // #4535: the output selection that argv made, spelled as the user wrote
     // it, so a second selection that disagrees is refused by name instead of
     // silently winning.
@@ -997,6 +998,22 @@ fn check_inner(
             }
             // #10481: print the Evidence legend even after the first run.
             "--legend" => legend_requested = true,
+            "--color" => {
+                i += 1;
+                let value = expect_value(args, i, "--color")?;
+                color_choice = Some(match value {
+                    "auto" => crate::output::style::ColorChoice::Auto,
+                    "always" => crate::output::style::ColorChoice::Always,
+                    "never" => crate::output::style::ColorChoice::Never,
+                    other => {
+                        return Err(crate::cli::suggest::unknown_value(
+                            "color",
+                            other,
+                            &["auto", "always", "never"],
+                        ));
+                    }
+                });
+            }
             "--committed" => {
                 // Not a scope provider: it picks how the default or explicit
                 // base is diffed, not what the base is.
@@ -2483,7 +2500,30 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered).map_err(|err| {
+    // Presentation-only styling for the human surface, applied after the
+    // report's terminal escaping so trusted structural tokens can carry
+    // ANSI while repository text stays escaped. Machine formats and the
+    // first-run legend accounting below read the unstylized render.
+    let rendered_for_write;
+    let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
+        use std::io::IsTerminal as _;
+        // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
+        // suppresses styling under every choice (ADR 0029).
+        let choice = color_choice.unwrap_or_else(|| {
+            std::env::var("RIPR_COLOR")
+                .map(|value| crate::output::style::ColorChoice::parse(&value))
+                .unwrap_or_default()
+        });
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
+        rendered_for_write.as_str()
+    } else {
+        rendered.as_str()
+    };
+    write_stdout_chunked(rendered).map_err(|err| {
         super::check_fanout::refuse(
             super::check_fanout::refusal_destination(
                 fanout_custody.as_ref(),

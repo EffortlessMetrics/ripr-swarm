@@ -96,6 +96,7 @@ pub(crate) mod ripr_zero_status;
 pub(crate) mod sarif;
 pub(crate) mod schemas;
 pub(crate) mod stage_rows;
+pub(crate) mod style;
 pub mod start_here_state;
 pub(crate) mod suppression_health;
 #[path = "suppressions_confined.rs"]
