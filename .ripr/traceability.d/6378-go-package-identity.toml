@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/go_package.rs",
+  "crates/ripr/src/analysis/go_package/manifest.rs",
+]
+tests = [
+  "crates/ripr/tests/go_package_identity.rs::equal_names_in_relocated_modules_and_distinct_packages",
+  "crates/ripr/tests/go_package_identity.rs::nearest_unavailable_or_invalid_manifest_blocks_ancestor_and_moduleless_is_explicit",
+  "crates/ripr/tests/go_package_identity.rs::conflicting_package_and_duplicate_module_paths_are_limited",
+  "crates/ripr/tests/go_package_identity.rs::equal_import_paths_and_names_can_belong_to_different_modules",
+  "crates/ripr/tests/go_package_identity.rs::the_cache_key_binds_the_unselected_count",
+  "crates/ripr/tests/go_package_identity.rs::ordinary_package_suffix_is_evidence_from_source_and_never_guessed",
+  "crates/ripr/tests/go_package_identity.rs::refuse_incomplete_or_nonportable_snapshot_and_bind_parser_generation",
+]
