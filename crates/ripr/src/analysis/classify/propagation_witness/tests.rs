@@ -2369,6 +2369,20 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
             "return Err(CartError::Full(n, 2));",
         ),
         ("CartError::Full(n + x)", "return Err(CartError::Full(n));"),
+        // A float exponent's sign is part of its literal, not an offset.
+        (
+            "CartError::Full(value() + 1e-21)",
+            "return Err(CartError::Full(value() + 1e-20));",
+        ),
+        (
+            "CartError::Full(value() + 2.5E-3)",
+            "return Err(CartError::Full(value() + 2.5E-4));",
+        ),
+        // An offset whose negation does not fit is refused, not overflowed.
+        (
+            "CartError::Full(value())",
+            "return Err(CartError::Full(value() - -170141183460469231731687303715884105728i128));",
+        ),
     ] {
         assert!(
             !offset_payload_change(after, Some(before)),
@@ -2376,4 +2390,31 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         );
     }
     assert!(!offset_payload_change("CartError::Full(n)", None));
+    // A hex literal ending in `e` is a whole literal; its `-` is subtraction.
+    assert!(offset_payload_change(
+        "CartError::Full(0x1e - 2)",
+        Some("return Err(CartError::Full(0x1e - 1));")
+    ));
+    // The witness completes an offset only when the caller establishes that
+    // `+`/`-` are built-in: the default reading keeps it a candidate.
+    let mut changed = probe(
+        ProbeFamily::ErrorPath,
+        "return Err(CartError::Full(self.items.len()));",
+    );
+    changed.before = Some("return Err(CartError::Full(self.items.len() + 1));".to_string());
+    let sinks = [sink(
+        FlowSinkKind::ErrorVariant,
+        "Result::Err(CartError::Full)",
+        10,
+    )];
+    let completes = |builtin: bool| {
+        current_path_witness_with_operators(&changed, &sinks, &|_| true, &|| builtin)
+            .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    };
+    assert!(completes(true));
+    assert!(!completes(false));
+    assert!(
+        !current_path_witness_with(&changed, &sinks, &|_| true)
+            .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    );
 }

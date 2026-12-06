@@ -152,11 +152,27 @@ pub(in crate::analysis) fn current_path_witness(
 /// resolves, in the owner's file, to a declared workspace enum that declares
 /// that variant. Only such a construction completes the #7063 on-line error
 /// witness ([`constructs_its_error_on_its_line`]); an alias, a `type` alias,
-/// `Self::` or a module path keeps the candidate witness.
+/// `Self::` or a module path keeps the candidate witness. Production reads
+/// [`current_path_witness_with_operators`]; this form keeps every payload
+/// offset a candidate.
+#[cfg(test)]
 pub(in crate::analysis) fn current_path_witness_with(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
     declared_error_variant: &dyn Fn(&str) -> bool,
+) -> Option<PropagationWitnessV1> {
+    current_path_witness_with_operators(probe, flow_sinks, declared_error_variant, &|| false)
+}
+
+/// [`current_path_witness_with`] with `builtin_offset_operators`: whether no
+/// workspace type may overload `+` or `-`, so a payload offset
+/// ([`offset_payload_change`]) is built-in integer arithmetic. Unknown reads
+/// as `false`, which keeps such an offset a candidate (#15274 review).
+pub(in crate::analysis) fn current_path_witness_with_operators(
+    probe: &Probe,
+    flow_sinks: &[FlowSinkFact],
+    declared_error_variant: &dyn Fn(&str) -> bool,
+    builtin_offset_operators: &dyn Fn() -> bool,
 ) -> Option<PropagationWitnessV1> {
     let owner = probe.owner.clone()?;
     // #6695: a statement-level `.ok_or(Type::Variant)?` returns exactly
@@ -201,7 +217,7 @@ pub(in crate::analysis) fn current_path_witness_with(
                         && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
-                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant)))
+                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant, builtin_offset_operators)))
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
@@ -210,8 +226,12 @@ pub(in crate::analysis) fn current_path_witness_with(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
-        || constructs_its_error_on_its_line(probe, sink, declared_error_variant)
-    {
+        || constructs_its_error_on_its_line(
+            probe,
+            sink,
+            declared_error_variant,
+            builtin_offset_operators,
+        ) {
         EdgeStatus::Established
     } else {
         edge_status_for_kind(&edge_kind, &source_identity, &sink_identity)
@@ -1125,6 +1145,7 @@ fn constructs_its_error_on_its_line(
     probe: &Probe,
     sink: &FlowSinkFact,
     declared_error_variant: &dyn Fn(&str) -> bool,
+    builtin_offset_operators: &dyn Fn() -> bool,
 ) -> bool {
     if sink.kind != FlowSinkKind::ErrorVariant || sink.line != probe.location.line {
         return false;
@@ -1146,7 +1167,7 @@ fn constructs_its_error_on_its_line(
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
             || call_free_tuple_variant(inner))
-        || offset_payload_change(inner, probe.before.as_deref());
+        || (offset_payload_change(inner, probe.before.as_deref()) && builtin_offset_operators());
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
@@ -1240,8 +1261,13 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
             }
             b'.' if depth == 0 && bytes.get(offset + 1) == Some(&b'.') => return None,
             b'+' | b'-' if depth == 0 => {
-                // A binary operator has an operand before it.
+                // A binary operator has an operand before it. The sign of a
+                // float exponent (`1e-20`) belongs to its literal, so the
+                // whole offset reading refuses it (#15274 review).
                 let left = argument[..offset].trim_end();
+                if left.len() == argument[..offset].len() && float_exponent_ends(left) {
+                    return None;
+                }
                 if !left.is_empty() && !left.ends_with(['+', '-', '*', '/', '%']) {
                     operator = Some(offset);
                 }
@@ -1259,13 +1285,29 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
             let value: i128 = super::boundary_pairing::decimal_integer_value(literal)?
                 .parse()
                 .ok()?;
-            let value = if bytes[at] == b'-' { -value } else { value };
+            let value = if bytes[at] == b'-' {
+                value.checked_neg()?
+            } else {
+                value
+            };
             let core = whole(&argument[..at]);
             return (!core.is_empty()).then(|| (path.to_string(), core, value));
         }
     }
     let core = whole(argument);
     (!core.is_empty()).then(|| (path.to_string(), core, 0))
+}
+
+/// Whether `left` ends in a numeric literal's exponent marker (`1e`, `2.5E`,
+/// `0x` excluded), so a sign right after it is part of that literal.
+fn float_exponent_ends(left: &str) -> bool {
+    let token_start = left
+        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .map_or(0, |at| at + 1);
+    let token = &left[token_start..];
+    token.starts_with(|ch: char| ch.is_ascii_digit())
+        && !token.starts_with("0x")
+        && token.ends_with(['e', 'E'])
 }
 
 fn canonical_error_identity(text: &str) -> String {

@@ -2467,7 +2467,13 @@ idx + 1 });` got no pin and read as a gap although
    offset is the payload's outermost operation, so every value of the core
    moves by a nonzero constant. An offset inside a call or a method
    receiver (`(len + 1).min(9)`) stays a candidate
-   (`fixtures/err_offset_payload_method_control`). The variant
+   (`fixtures/err_offset_payload_method_control`), as does any offset in a
+   workspace where a whole word `Add` or `Sub` appears in code or a file
+   fell back to lexical reading, since a workspace `impl Add<usize>` may
+   clamp both versions to one value
+   (`fixtures/err_offset_payload_overloaded_add_control`). The sign of a
+   float exponent (`1e-20`) is part of its literal, and an offset whose
+   negation does not fit in `i128` is refused. The variant
    path, `Type::Variant` bare or after `crate::` (no other prefix), must name, in the owner's file, a declared
    workspace enum that declares that variant, under a name no import or
    alias in that file rebinds (rule 2's owner-file condition). An import

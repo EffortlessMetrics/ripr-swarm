@@ -11747,6 +11747,23 @@ pub(in crate::analysis) fn owner_builds_declared_error_variant(
         && workspace_enum_declares_variant(&qualifier, &variant, index)
 }
 
+/// #15274 review: whether no indexed file may give `+` or `-` a workspace
+/// implementation, read conservatively as any whole word `Add` or `Sub`
+/// (an `impl Add<u32> for Score`, a `std::ops::Sub` import, a
+/// `#[derive(Add)]`) in comment- and string-masked source, or a lexical
+/// fallback file the index could not parse. Then an integer literal offset
+/// `core + 1` builds on a primitive integer core, the only type here whose
+/// `+ <int>` the workspace cannot redefine.
+pub(in crate::analysis) fn workspace_keeps_builtin_add_sub(index: &RustIndex) -> bool {
+    index.files().values().all(|facts| {
+        !facts.used_lexical_fallback && {
+            let masked = mask_comments_and_strings(&facts.source);
+            whole_word_offsets(&masked, "Add").is_empty()
+                && whole_word_offsets(&masked, "Sub").is_empty()
+        }
+    })
+}
+
 /// #7063: whether an indexed file declares an enum `qualifier` with a
 /// variant `variant`, whatever its `==`.
 fn workspace_enum_declares_variant(qualifier: &str, variant: &str, index: &RustIndex) -> bool {

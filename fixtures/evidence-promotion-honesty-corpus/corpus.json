@@ -25049,6 +25049,31 @@
           "class": "weakly_exposed"
         }
       ]
+    },
+    {
+      "id": "rust_err_offset_payload_overloaded_add_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_offset_payload_overloaded_add_control",
+      "vector": "error_payload_offset_through_a_workspace_add_overload",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
     }
   ]
 }
