@@ -30,9 +30,10 @@ named one seam through the canonical-id resolver used by `ripr repair` and
    unknown, ambiguous and ineligible refusals. No Rust finding enters the
    TypeScript/Python check-findings snapshot loop.
 2. `--base` is optional for a Rust gap id. When present it is retained as
-   the comparison the seam admission check reads. TypeScript and Python gap
-   ids still require `--base` and keep their RIPR-SPEC-0311 gap-bound
-   before/after semantics.
+   the comparison the seam admission check reads, and an unresolvable base
+   refuses before an attempt is written. TypeScript and Python gap ids still
+   require `--base` and keep their RIPR-SPEC-0311 gap-bound before/after
+   semantics.
 3. `--gap-id` remains exclusive with `--seam-id` and belongs only to the
    before phase. Unknown or malformed non-Rust prefixes keep their usage
    refusal; a well-formed but stale or ambiguous Rust id fails through the
@@ -70,6 +71,7 @@ named one seam through the canonical-id resolver used by `ripr repair` and
 ## Test Mapping
 
 - `crates/ripr/tests/check_repair_agree.rs::rust_gap_id_printed_by_check_is_accepted_by_agent_repair_gap_id`
+- `crates/ripr/tests/check_repair_agree.rs::rust_gap_id_repair_with_an_unresolvable_base_refuses_before_starting`
 - `crates/ripr/src/cli/agent/tests.rs::agent_repair_rust_gap_id_parses_as_the_seam_repair_route`
 - `crates/ripr/src/cli/agent/tests.rs::agent_repair_gap_id_is_exclusive_and_typescript_or_python_only`
 

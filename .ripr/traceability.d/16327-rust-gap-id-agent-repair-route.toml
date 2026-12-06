@@ -4,6 +4,7 @@ name = "Rust gap ids in agent repair"
 spec = "docs/specs/RIPR-SPEC-0458-rust-gap-id-agent-repair-route.md"
 tests = [
   "crates/ripr/tests/check_repair_agree.rs::rust_gap_id_printed_by_check_is_accepted_by_agent_repair_gap_id",
+  "crates/ripr/tests/check_repair_agree.rs::rust_gap_id_repair_with_an_unresolvable_base_refuses_before_starting",
   "crates/ripr/src/cli/agent/tests.rs::agent_repair_rust_gap_id_parses_as_the_seam_repair_route",
   "crates/ripr/src/cli/agent/tests.rs::agent_repair_gap_id_is_exclusive_and_typescript_or_python_only",
 ]

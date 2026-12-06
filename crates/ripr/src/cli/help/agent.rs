@@ -469,7 +469,8 @@ Options:
   --base REF           The Git base the diff-scoped check compares against;
                        valid only with `--gap-id`, and required for a Python
                        or TypeScript gap. For a Rust gap it is optional and
-                       feeds the seam admission check for the same comparison.
+                       feeds the seam admission check for the same comparison;
+                       an unresolvable ref refuses before an attempt starts.
   --attempt ID         Select one durable repair attempt; valid for `after`
                        and `verify` (verify accepts only `--attempt`).
   --phase before|after|verify
