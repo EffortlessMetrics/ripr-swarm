@@ -595,7 +595,8 @@ fn is_bare_value_mention(text: &str, at: usize, name: &str) -> bool {
     }
     let after = text[at + name.len()..].trim_start();
     // `area!(..)` is a macro, but `area != 7` compares the local.
-    !after.starts_with('(') && !(after.starts_with('!') && !after.starts_with("!="))
+    let macro_call = after.starts_with('!') && !after.starts_with("!=");
+    !after.starts_with('(') && !macro_call
 }
 
 /// The kind of a method's `self` receiver read from its `fn` text: by value
