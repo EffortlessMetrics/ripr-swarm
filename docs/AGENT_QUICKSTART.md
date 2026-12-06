@@ -72,12 +72,12 @@ ripr reads your diff and says which changed lines no test would notice. It never
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
-Only edit tests; never change production code to make a gap go away. Pass `--worktree` and one
-fixed `--base` (branch or `<sha of HEAD~N>`) to every check; untracked files are invisible until
-`git add -N PATH`, and `/target/` must be in .gitignore.
+Only edit tests; never change production code to make a gap go away. Resolve the intended base
+to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent --worktree --base <branch-or-sha>`.
+1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
