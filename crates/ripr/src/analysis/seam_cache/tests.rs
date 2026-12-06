@@ -418,7 +418,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.68 -> 1.69: item macros naming `serde_json` (#16388).
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.71");
+    // 1.71 -> 1.72: method `.expect` in macro args not an `expect!` binding (#7901).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.72");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes
