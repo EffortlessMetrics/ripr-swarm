@@ -2144,46 +2144,31 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
-        let mut entry_tests = BTreeMap::<PathBuf, Vec<usize>>::new();
-        if import_path_admission.admitted()
+        let entry_tests = if options.diff_file.is_some()
+            && crate::analysis::committed_source::current_overlay().is_none()
+            && import_path_admission.admitted()
             && all_tests
                 .iter()
                 .any(|test| test.body_text.contains("run_module"))
-            && ["runpy.py", "io.py", "contextlib.py"].iter().all(|module| {
-                import_identity::external_module_unshadowed(
-                    &options.root,
-                    &import_roots,
-                    extension_names.as_ref(),
-                    Path::new(module),
-                )
-            })
-        {
-            for (index, test) in all_tests.iter().enumerate() {
-                if let Some(module) = module_entry::test_target(test) {
-                    let path = PathBuf::from(module.replace('.', "/")).with_extension("py");
-                    // Only accept the complete root-relative module spelling. Paths,
-                    // package initializers and suffix-only matches cannot identify it.
-                    if !module.split('.').all(|part| {
-                        !part.is_empty()
-                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    }) || module.ends_with(".__init__")
-                        || module == "__init__"
-                        || !unshadowed_modules.contains(&path)
-                    {
-                        continue;
-                    }
-                    let writes = foreign_index.excluding(&test.file);
-                    if !writes.reflection_elsewhere()
-                        && !writes.may_replace_reader_code()
-                        && !["run_module", "runpy", "StringIO", "redirect_stdout"]
-                            .iter()
-                            .any(|name| writes.may_rebind(name, Path::new("runpy.py")))
-                    {
-                        entry_tests.entry(path).or_default().push(index);
-                    }
-                }
-            }
-        }
+            && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
+                .iter()
+                .all(|module| {
+                    import_identity::external_module_unshadowed(
+                        &options.root,
+                        &import_roots,
+                        extension_names.as_ref(),
+                        Path::new(module),
+                    )
+                }) {
+            module_entry::target_tests(
+                &all_tests,
+                &workspace_read.sources,
+                &unshadowed_modules,
+                &foreign_index,
+            )
+        } else {
+            BTreeMap::new()
+        };
         let mut findings: Vec<Finding> = Vec::new();
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();

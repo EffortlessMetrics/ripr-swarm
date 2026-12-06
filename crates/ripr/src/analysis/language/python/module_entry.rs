@@ -4,7 +4,8 @@ use super::module_constants::ModuleBindingFacts;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, test_body};
 use rustpython_parser::ast::{CmpOp, Constant, Expr, Mod, Ranged, Stmt};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 fn literal(expr: &Expr) -> Option<&str> {
     match expr {
@@ -108,9 +109,10 @@ fn imported(test: &PythonTest, module: &str, name: &str) -> bool {
 
 /// The runner is the first statement, or the first statement in the witness's
 /// stdout capture. Do not search dead branches or nested function bodies.
-pub(super) fn test_target(test: &PythonTest) -> Option<String> {
+fn test_target(test: &PythonTest) -> Option<String> {
     let bindings = &test.constant_rebinding;
     if !test.body_text.contains("run_module")
+        || super::mentions_python_name(&test.body_text, "yield")
         || !test.activation_controls.is_empty()
         || !test.decorators.is_empty()
         || !test.fixtures.is_empty()
@@ -160,4 +162,49 @@ pub(super) fn test_target(test: &PythonTest) -> Option<String> {
         return None;
     }
     runner_target(capture.body.first()?).map(str::to_owned)
+}
+
+/// Use only whole dotted names and module-scope absolute imports. Legacy
+/// import facts can represent an unresolved relative import with an empty
+/// source module too, so they cannot establish this provenance alone.
+pub(super) fn target_tests(
+    tests: &[PythonTest],
+    sources: &HashMap<PathBuf, String>,
+    unshadowed: &BTreeSet<PathBuf>,
+    writes: &super::module_value::ForeignIndex<'_>,
+) -> BTreeMap<PathBuf, Vec<usize>> {
+    let mut targets = BTreeMap::<PathBuf, Vec<usize>>::new();
+    let mut files = HashMap::new();
+    for (index, test) in tests.iter().enumerate() {
+        let Some(module) = test_target(test) else {
+            continue;
+        };
+        if !module.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }) || module.rsplit('.').next() == Some("__init__")
+        {
+            continue;
+        }
+        let path = PathBuf::from(module.replace('.', "/")).with_extension("py");
+        if !unshadowed.contains(&path) {
+            continue;
+        }
+        let trusted = files.entry(&test.file).or_insert_with(|| {
+            let Some(source) = sources.get(&test.file) else { return false };
+            let Ok(Mod::Module(ast)) = parse_module_result(&test.file, source) else { return false };
+            let absolute = ast.body.iter().any(|stmt| matches!(stmt, Stmt::Import(import)
+                if import.names.iter().any(|alias| alias.name.as_str() == "runpy" && alias.asname.is_none())));
+            let relative = ast.body.iter().any(|stmt| matches!(stmt, Stmt::ImportFrom(import)
+                if import.level.is_some_and(|level| level.to_usize() > 0)));
+            let foreign = writes.excluding(&test.file);
+            absolute && !relative && !super::module_value::mentions_reflection(source)
+                && !foreign.reflection_elsewhere() && !foreign.may_replace_reader_code()
+                && !["run_module", "runpy", "StringIO", "redirect_stdout"].iter()
+                    .any(|name| foreign.may_rebind(name, Path::new("runpy.py")))
+        });
+        if *trusted {
+            targets.entry(path).or_default().push(index);
+        }
+    }
+    targets
 }
