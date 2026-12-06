@@ -854,6 +854,10 @@ pub(crate) struct DoctorCacheStatus {
     pub(crate) relocated_by_env: bool,
     /// Total bytes under the cache directory.
     pub(crate) size_bytes: u64,
+    /// The size walk stopped at its entry budget, so `size_bytes` is a
+    /// lower bound (#16387). Absent from the JSON document when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) size_partial: bool,
     /// The human display of `size_bytes` (`B`, `KB`, `MB`, or `GB`).
     pub(crate) size_display: String,
     /// Whether git ignore rules cover ripr's own artifact root
@@ -978,6 +982,10 @@ pub(crate) struct DoctorPerlPreview {
     pub(crate) pm_files: usize,
     pub(crate) pl_files: usize,
     pub(crate) t_files: usize,
+    /// The file-count walk stopped at its entry budget, so the counts are a
+    /// lower bound (#16387). Absent from the JSON document when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) counts_partial: bool,
     /// Whether this binary was built with `lang-perl`.
     pub(crate) adapter_compiled: bool,
     /// The configured `[perl].producer` name, or `None` when managed mode is

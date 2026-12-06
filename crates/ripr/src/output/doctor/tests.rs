@@ -371,6 +371,7 @@ fn segments_serialize_when_present_and_are_absent_when_empty() -> Result<(), Str
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2572,6 +2573,7 @@ fn the_dead_sections_array_is_gone_from_the_serialized_report() -> Result<(), St
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2635,6 +2637,7 @@ fn typed_environment_fields_serialize_the_human_values() -> Result<(), String> {
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: true,
             size_bytes: 1024,
+            size_partial: false,
             size_display: "1.00 KB".to_string(),
             artifact_ignore: DoctorArtifactIgnore::Ignored,
             artifact_tracking: DoctorArtifactTracking::Tracked {
