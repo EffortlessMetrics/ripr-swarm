@@ -4116,7 +4116,7 @@ fn routed_output_language(id: crate::domain::LanguageId, path: &Path) -> &'stati
             .and_then(|ext| crate::analysis::ts_js_source_kind(&ext.to_ascii_lowercase()))
             == Some(crate::analysis::TsJsSourceKind::JavaScript)
     {
-        "JavaScript"
+        crate::domain::LanguageId::JavaScript.display_name()
     } else {
         id.display_name()
     }
