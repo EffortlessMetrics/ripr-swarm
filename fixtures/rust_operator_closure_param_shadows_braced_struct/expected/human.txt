@@ -11,21 +11,20 @@ Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
   Safe next action: look at the reason below before adding a test
   File: ./src/lib.rs:13
-  Static exposure: unknown (severity: note, confidence 0.56)
+  Static exposure: unknown (severity: note, confidence 0.66)
   Why unknown: the analysis could not determine a static exposure state
-  Not credited: `assert_eq!` in adds at src/lib.rs:32: the assertion is inside a closure ripr cannot see invoked exactly once
   Changed behavior: d: self.d + other.d
   Analyzer limit: A Rust test names the type of the changed trait-impl method and may run that
     method through an operator, scope exit, loop, index or a method call on a receiver whose type
     ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that
     call to the changed method. ripr does not claim a gap; this is a named limitation, not a
     coverage claim
-  Related test: src/lib.rs:30 adds (assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once)
+  Related test: src/lib.rs:30 adds (no assertion pins `d: self.d + other.d`)
   Next step: `adds` (src/lib.rs:30) names `Celsius` and uses it, and the language may call `add`
     from an operator, a scope exit, a loop or an index, and ripr does not follow that call to `add`,
     so it does not report a gap. Check that an assertion in that test would fail if `add` returned
     the wrong value; add a test only if none does
-  Evidence: reach weak · infection yes · propagation yes · observation no · assertion no
+  Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -39,7 +38,7 @@ Start here:
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
     - reach weak: No test is seen calling add; tests share only its file or a name token: adds
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 9 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
