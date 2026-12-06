@@ -795,6 +795,48 @@
           "type": "integer",
           "minimum": 0
         },
+        "phase_timings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["phase", "elapsed_ms", "completed", "steps"],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "minLength": 1
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "completed": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step", "elapsed_ms", "completed"],
+                  "properties": {
+                    "step": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "elapsed_ms": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "completed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "completed_artifacts": {
           "type": "array",
           "items": {
