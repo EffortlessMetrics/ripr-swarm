@@ -691,6 +691,24 @@ pub(super) fn is_actionable_gap_class(class: &ExposureClass) -> bool {
     )
 }
 
+/// How many canonical findings the diagnostic profile withholds from
+/// publication. Zero under `full`; under `actionable`, every canonical
+/// finding without a producer-backed repair route. The backend uses this to
+/// disclose filtered findings once per completed refresh, so a quiet editor
+/// never reads as zero findings.
+pub(super) fn profile_filtered_finding_count(
+    findings: &[Finding],
+    profile: LspDiagnosticProfile,
+) -> usize {
+    if profile == LspDiagnosticProfile::Full {
+        return 0;
+    }
+    canonical_finding_groups(findings)
+        .into_iter()
+        .filter(|(primary, _)| !finding_is_visible_in_profile(profile, primary))
+        .count()
+}
+
 pub(super) fn finding_is_visible_in_profile(
     profile: LspDiagnosticProfile,
     finding: &Finding,
