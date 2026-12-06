@@ -1433,7 +1433,7 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
                 .or_else(|| gap_record_from_python_static_limit_finding(finding, index))
                 .or_else(|| gap_record_from_python_no_action_finding(finding, index))
                 .or_else(|| gap_record_from_python_no_repair_card_finding(finding, index))
-                .or_else(|| gap_record_from_perl_preview_finding(finding, index))
+                .or_else(|| gap_record_from_embedded_preview_projection(finding))
             else {
                 continue;
             };
@@ -1674,7 +1674,7 @@ fn repairability_from_evidence(gap_state: &str, actionability: &str) -> &'static
     }
 }
 
-fn gap_kind_from_evidence(gap_state: &str, seam_kind: &str) -> &'static str {
+pub(crate) fn gap_kind_from_evidence(gap_state: &str, seam_kind: &str) -> &'static str {
     match gap_state {
         "already_observed" => "NoActionAlreadyObserved",
         "internal_only" => "NoActionInternal",
@@ -2475,163 +2475,72 @@ fn first_missing_discriminator_value(finding: &Value) -> Option<&str> {
         .find(|value| !value.trim().is_empty())
 }
 
-fn gap_record_from_perl_preview_finding(finding: &Value, index: usize) -> Option<GapRecord> {
+/// Read the serialized advisory `GapRecord` embedded in a preview card. This
+/// is a mechanical rehydration plus boundary validation of producer-owned
+/// shared projection data: the ledger does not infer Perl repair semantics,
+/// route kinds, eligibility, or authority from renderer-facing card prose.
+fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRecord> {
     let card = finding.get("perl_preview_card")?;
-    if string_at(card, &["language"]) != Some("perl") {
+    if string_at(card, &["language"]) != Some("perl")
+        || string_at(card, &["language_status"]) != Some("preview")
+        || string_at(card, &["authority_boundary"]) != Some("preview_advisory_only")
+        || card.get("public_repair_packet").and_then(Value::as_bool) != Some(false)
+        || card.get("repair_packet_ready").and_then(Value::as_bool) != Some(false)
+        || card.get("agent_packet_ready").and_then(Value::as_bool) != Some(false)
+        || card.get("gate_candidate").and_then(Value::as_bool) != Some(false)
+        || card.get("badge_candidate").and_then(Value::as_bool) != Some(false)
+        || card.get("ripr_zero_candidate").and_then(Value::as_bool) != Some(false)
+        || string_at(card, &["verify", "status"])
+            != Some(crate::output::preview_card_projection::PREVIEW_VERIFY_STATUS)
+        || string_at(card, &["receipt", "status"])
+            != Some(crate::output::preview_card_projection::PREVIEW_RECEIPT_STATUS)
+        || !card
+            .get("receipt")
+            .and_then(|receipt| receipt.get("command"))
+            .is_some_and(Value::is_null)
+    {
         return None;
     }
-
-    let canonical_gap_id = string_at(card, &["canonical_gap_id"])
-        .or_else(|| string_at(finding, &["canonical_gap_id"]))
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("gap:perl:check-output:item_{index}"));
-    let behavior_kind = string_at(finding, &["canonical_gap", "behavior_kind"])
-        .or_else(|| string_at(finding, &["probe", "family"]))
-        .unwrap_or_else(|| string_at(card, &["repair_route"]).unwrap_or("perl_preview"));
-    let source_file = string_at(finding, &["probe", "file"])
-        .or_else(|| string_at(finding, &["canonical_gap", "file"]))
-        .map(ToString::to_string);
-    let source_line = u64_at(finding, &["probe", "line"]);
-    let changed_owner = string_at(card, &["changed_owner"])
-        .or_else(|| string_at(finding, &["canonical_gap", "owner"]))
-        .map(ToString::to_string);
-    let suggested_test_location = string_at(card, &["suggested_test_location"]);
-    let suggested_test_file = suggested_test_location
-        .and_then(|location| location.split_once("::").map(|(file, _)| file))
-        .or(suggested_test_location)
-        .and_then(non_empty)
-        .map(ToString::to_string);
-    let suggested_test_name = suggested_test_location
-        .and_then(|location| location.split_once("::").map(|(_, test)| test))
-        .and_then(non_empty)
-        .map(ToString::to_string);
-    let verify_command = string_at(card, &["verify", "command"]).map(ToString::to_string);
-    let has_local_anchor = source_file.is_some() && source_line.is_some();
-    let anchor = GapAnchor {
-        file: source_file,
-        line: source_line,
-        owner: changed_owner,
-        dedupe_fingerprint: Some(canonical_gap_id.clone()),
-    };
-    let mut evidence_ids = Vec::new();
-    if let Some(id) = string_at(finding, &["id"]) {
-        evidence_ids.push(id.to_string());
+    let record: GapRecord = serde_json::from_value(card.get("gap_record")?.clone()).ok()?;
+    if record.language != "perl"
+        || record.language_status != "preview"
+        || record.authority_boundary != "preview_advisory_only"
+        || record.gap_state != "actionable"
+        || record.policy_state != "not_policy_targeted"
+        || record.static_limit_kind.as_deref() != Some("perl_preview")
+        || record.receipt_command.is_some()
+        || record.command_specs.is_some()
+        || record.receipt.is_some()
+        || record.safe_gate_predicate.is_some()
+        || record.repair_route.is_none()
+        || !command_displays_are_complete(&record.verification_commands)
+    {
+        return None;
     }
-    if !evidence_ids.iter().any(|id| id == &canonical_gap_id) {
-        evidence_ids.push(canonical_gap_id.clone());
+    let anchor = record.anchor.as_ref()?;
+    if anchor.file.is_none() || anchor.line.is_none() {
+        return None;
     }
-
-    let repair_route = GapRepairRoute {
-        route_kind: perl_route_kind(string_at(card, &["repair_route"]).unwrap_or(behavior_kind))
-            .to_string(),
-        target_file: suggested_test_file,
-        target_line: first_related_test_line(finding),
-        related_test: suggested_test_name,
-        assertion_shape: string_at(card, &["suggested_assertion"]).map(ToString::to_string),
-        missing_discriminator: string_at(card, &["missing_discriminator"]).map(ToString::to_string),
-        changed_behavior: string_at(card, &["changed_owner"]).map(ToString::to_string),
-        inspection_command: string_at(card, &["inspection_command"]).map(ToString::to_string),
-        proposed_target: None,
-        stop_conditions: string_array_at(card, &["stop_if"]),
-    };
-    let verification_commands = verify_command.into_iter().collect::<Vec<_>>();
-    let projection_eligibility = BTreeMap::from([
-        (
-            "markdown_advisory".to_string(),
-            ProjectionEligibility {
-                eligible: true,
-                reason: "Perl preview cards may appear in gap-ledger Markdown planning only."
-                    .to_string(),
-            },
-        ),
-        (
-            "agent_packet".to_string(),
-            ProjectionEligibility {
-                eligible: false,
-                reason: "Perl preview cards are not public agent packets.".to_string(),
-            },
-        ),
-        (
-            "pr_comment".to_string(),
-            ProjectionEligibility {
-                eligible: false,
-                reason: "Perl preview cards are not PR comment routes yet.".to_string(),
-            },
-        ),
-        (
-            "gate_candidate".to_string(),
-            ProjectionEligibility {
-                eligible: false,
-                reason: "Preview Perl evidence has no gate authority.".to_string(),
-            },
-        ),
-        (
-            "ripr_zero_count".to_string(),
-            ProjectionEligibility {
-                eligible: false,
-                reason: "Preview Perl evidence does not contribute to RIPR Zero.".to_string(),
-            },
-        ),
-        (
-            "ripr_plus_count".to_string(),
-            ProjectionEligibility {
-                eligible: false,
-                reason: "Preview Perl evidence does not contribute to calibrated RIPR 0 or ripr+ badge gap counts.".to_string(),
-            },
-        ),
-    ]);
-
-    Some(GapRecord {
-        source_currentness: None,
-        gap_id: format!("gap:pr:{canonical_gap_id}"),
-        canonical_gap_id,
-        seam_id: None,
-        kind: gap_kind_from_evidence("actionable", behavior_kind).to_string(),
-        language: "perl".to_string(),
-        language_status: string_at(card, &["language_status"])
-            .unwrap_or("preview")
-            .to_string(),
-        scope: "pr_local".to_string(),
-        evidence_class: behavior_kind.to_string(),
-        gap_state: string_at(card, &["gap_state"])
-            .unwrap_or("actionable")
-            .to_string(),
-        policy_state: "not_policy_targeted".to_string(),
-        repairability: "repairable".to_string(),
-        repair_route: Some(repair_route),
-        static_limit_kind: Some("perl_preview".to_string()),
-        static_limit_detail: Some(
-            "Perl preview cards are advisory Markdown planning evidence only.".to_string(),
-        ),
-        static_limits: string_array_at(card, &["limits"])
-            .into_iter()
-            .map(|limit| {
-                serde_json::json!({
-                    "kind": "perl_preview_limit",
-                    "detail": limit,
-                })
-            })
-            .collect(),
-        anchor: Some(anchor),
-        evidence_ids,
-        projection_eligibility,
-        verification_commands,
-        command_specs: None,
-        receipt_command: None,
-        regeneration_commands: Vec::new(),
-        receipt: None,
-        safe_gate_predicate: None,
-        authority_boundary: string_at(card, &["authority_boundary"])
-            .unwrap_or("preview_advisory_only")
-            .to_string(),
-        typescript_package_root: None,
-        verify_cwd: None,
-    })
-    .filter(|record| {
-        record.repair_route.is_some()
-            && command_displays_are_complete(&record.verification_commands)
-            && has_local_anchor
-    })
+    let markdown = record.projection_eligibility.get("markdown_advisory")?;
+    if !markdown.eligible {
+        return None;
+    }
+    for projection in [
+        "agent_packet",
+        "pr_comment",
+        "gate_candidate",
+        "ripr_zero_count",
+        "ripr_plus_count",
+    ] {
+        if record
+            .projection_eligibility
+            .get(projection)
+            .is_none_or(|eligibility| eligibility.eligible)
+        {
+            return None;
+        }
+    }
+    Some(record)
 }
 
 fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) -> Option<GapRecord> {
@@ -3016,20 +2925,6 @@ fn python_static_limit_detail(finding: &Value, static_limit_kind: &str) -> Strin
                 "Python preview reported static limit `{static_limit_kind}` without a bounded repair route."
             )
         })
-}
-
-fn perl_route_kind(value: &str) -> &'static str {
-    match value {
-        "add_exact_return_assertion" | "exact_return_assertion" | "return_value" => {
-            "AddExactReturnAssertion"
-        }
-        "add_predicate_boundary_assertion" | "predicate_boundary" => "AddBoundaryAssertion",
-        "add_exception_observer" | "exception_path" | "error_path" => "AddExceptionObserver",
-        "add_field_assertion" | "hash_field" | "object_field" | "field" => "AddFieldAssertion",
-        "add_output_observer" | "output_log" | "warn_log" => "AddOutputObserver",
-        "strengthen_existing_test" | "upgrade_assertion" => "StrengthenExistingTest",
-        _ => "AddPerlPreviewAssertion",
-    }
 }
 
 fn attach_check_output_preview_receipt_routes(records: &mut [GapRecord], root: &str) {

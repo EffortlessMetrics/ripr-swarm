@@ -1756,7 +1756,7 @@ fn card_findings_on_one_line_never_fold() {
     let mut output = output_with_perl_preview_card();
     let first = output.findings[0].clone();
     assert!(
-        super::perl_preview_card(&first).is_some(),
+        crate::output::perl_gap_record_projection::perl_preview_projection_for(&first).is_some(),
         "fixture carries a card"
     );
     let mut second = first.clone();
