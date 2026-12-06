@@ -110,9 +110,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 
 /// Fails with the next step when a receipt has drifted from its canonical source.
 fn check_receipts(root: &Path) -> Result<(), String> {
+    check_receipts_inner(root, true)
+}
+
+fn check_receipts_inner(root: &Path, validate_provenance: bool) -> Result<(), String> {
     let drift = receipt_drift(root)?;
     if drift.is_empty() {
-        return Ok(());
+        return if validate_provenance {
+            check_verdict_analyzer_freshness(root)
+        } else {
+            Ok(())
+        };
     }
     let preview = match refresh_preview(root) {
         Ok(lines) if lines.is_empty() => {
@@ -252,6 +260,35 @@ fn receipt_drift(root: &Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(drift)
+}
+
+/// Every committed verdict corpus must carry analyzer provenance, and the
+/// analyzer inputs at that provenance's revision must still match HEAD. This
+/// is what makes a stale or hand-separated public verdict receipt detectable;
+/// byte equality with an equally unbound receipt is not evidence.
+fn check_verdict_analyzer_freshness(root: &Path) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for corpus in crate::reports::verdict_corpus_dirs(&root.join("fixtures"))? {
+        match corpus {
+            Ok(dir) => {
+                if let Err(err) = crate::reports::verdict_corpus_provenance::validate_freshness(
+                    root,
+                    &dir.join("expected"),
+                ) {
+                    failures.push(format!("{}: {err}", dir.display()));
+                }
+            }
+            Err(err) => failures.push(err),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join(
+            "
+",
+        ))
+    }
 }
 
 fn copy_lane_baselines(from: &Path, to: &Path) -> Result<(), String> {
@@ -1157,7 +1194,7 @@ fn render(root: &Path) -> Result<String, String> {
     scoreboard(&mut page, &bars);
     shortfalls(&mut page, &r, &bars)?;
     mutation_section(&mut page, &r.mutation)?;
-    verdict_section(&mut page, &r.verdicts)?;
+    verdict_section(&mut page, &r.verdicts, &r.dx)?;
     speed_section(&mut page, &r)?;
     first_run_section(&mut page, &r.first_previous, &r.first_current, &r.install)?;
     agent_section(&mut page, &r.agent)?;
@@ -1776,7 +1813,7 @@ fn mutation_section(page: &mut Page, mutation: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
+fn verdict_section(page: &mut Page, verdicts: &Value, dx: &Value) -> Result<(), String> {
     let ctx = "verdict-corpus";
     page.line("## Verdict corpus");
     page.blank();
@@ -1787,8 +1824,65 @@ fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
     ));
     page.blank();
     match field(verdicts, "analyzer_version").as_str() {
-        Some(version) => page.line(format!("Verdicts were produced by {version}.")),
+        Some(version) => page.line(format!("Rust verdicts were produced by {version}.")),
         None => page.line("This receipt does not record which ripr build produced the observed verdicts, only the corpus state. The rates below cannot be tied to a specific analyzer revision, and they may not describe the current build."),
+    }
+    page.blank();
+    let mut analyzers = std::collections::BTreeMap::new();
+    for metric in req_arr(dx, "metrics", "dx-scoreboard")? {
+        let Some(source) = field(metric, "source").as_str() else {
+            continue;
+        };
+        let Some(rest) = source.strip_prefix("verdict-corpus:fixtures/") else {
+            continue;
+        };
+        let Some((language, _)) = rest.split_once("-verdict-corpus#") else {
+            continue;
+        };
+        let Some(population) = field(metric, "samples")
+            .as_array()
+            .and_then(|samples| samples.first())
+            .and_then(|sample| sample.get("population"))
+        else {
+            continue;
+        };
+        let Some(version) = population.get("analyzer_version").and_then(Value::as_str) else {
+            continue;
+        };
+        let ctx = format!("dx-scoreboard verdict-corpus `{language}` analyzer");
+        let revision = req_str(population, "analyzer_revision", &ctx)?;
+        let rowset = req_str(population, "analyzer_rowset_sha256", &ctx)?;
+        let row = vec![
+            language.to_string(),
+            version.to_string(),
+            revision.chars().take(12).collect(),
+            rowset.chars().take(12).collect(),
+            req_str(population, "analyzer_feature_set", &ctx)?,
+        ];
+        if let Some(previous) = analyzers.insert(language.to_string(), row.clone())
+            && previous != row
+        {
+            return Err(format!(
+                "dx-scoreboard: conflicting analyzer bindings for verdict corpus `{language}`"
+            ));
+        }
+    }
+    let analyzer_rows: Vec<Vec<String>> = analyzers.into_values().collect();
+    if analyzer_rows.is_empty() {
+        page.line("No per-language analyzer binding is recorded for the verdict corpora.");
+    } else {
+        page.line("Analyzer bindings committed with each verdict corpus's row files:");
+        page.blank();
+        page.table(
+            &[
+                "Corpus",
+                "Analyzer build",
+                "Revision",
+                "Rows digest",
+                "Feature set",
+            ],
+            &analyzer_rows,
+        );
     }
     page.blank();
     let labels = [
@@ -2324,7 +2418,7 @@ fn reproduce(page: &mut Page, r: &Receipts) -> Result<(), String> {
         ],
     );
     page.blank();
-    page.line("Receipts live in `metrics/public-proof/`. `dx-scoreboard.json`, `verdict-corpus.json` and `corpus-manifest.json` are copies of `metrics/dx-scoreboard/baseline.json`, the report `fixtures/rust-verdict-corpus/expected/rows/` describes (its summary derived from the row files, then the rows in file-name order) and `benchmarks/rust_corpus/manifest.json`; `--check` fails when a source moves ahead of its copy, and `--refresh-receipts` re-copies them. Verdict corpus case PRs do not refresh this page, so its corpus section is a snapshot that can trail the committed rows until the next refresh. Corpus and ranking scoreboard rows are read from `metrics/dx-scoreboard/corpus-full-baseline.json` (falling back to `corpus-fast-baseline.json`) and `metrics/dx-scoreboard/pilot-ranking-baseline.json` when the copied scoreboard receipt did not ingest those boards. The mutation, first-run, agent and install receipts have no in-repo source to compare against: they are committed copies of harness output from the revisions named in their sections, and `--check` cannot detect a hand edit to them. The mutation spot-check receipt is harness output from `cargo xtask mutation-spot-check`.");
+    page.line("Receipts live in `metrics/public-proof/`. `dx-scoreboard.json`, `verdict-corpus.json` and `corpus-manifest.json` are copies of `metrics/dx-scoreboard/baseline.json`, the report `fixtures/rust-verdict-corpus/expected/rows/` describes (its summary derived from the row files, then the rows in file-name order, plus its committed analyzer binding) and `benchmarks/rust_corpus/manifest.json`; the scoreboard populations carry the other language corpora's analyzer bindings. `--check` fails when a source moves ahead of its copy or a verdict corpus analyzer binding is missing, row-mismatched or stale, and `--refresh-receipts` re-copies the canonical sources. Verdict corpus case PRs do not refresh this page, so its corpus section is a snapshot that can trail the committed rows until the next refresh. Corpus and ranking scoreboard rows are read from `metrics/dx-scoreboard/corpus-full-baseline.json` (falling back to `corpus-fast-baseline.json`) and `metrics/dx-scoreboard/pilot-ranking-baseline.json` when the copied scoreboard receipt did not ingest those boards. The mutation, first-run, agent and install receipts have no in-repo source to compare against: they are committed copies of harness output from the revisions named in their sections, and `--check` cannot detect a hand edit to them. The mutation spot-check receipt is harness output from `cargo xtask mutation-spot-check`.");
     Ok(())
 }
 
@@ -2580,23 +2674,28 @@ mod tests {
     #[test]
     fn verdict_section_says_when_the_analyzer_build_is_unrecorded() -> Result<(), String> {
         let receipts = load(&workspace_root())?;
+        let version = receipts
+            .verdicts
+            .get("analyzer_version")
+            .and_then(Value::as_str)
+            .ok_or("committed verdict corpus receipt must record analyzer_version")?
+            .to_string();
         let mut page = Page(String::new());
-        verdict_section(&mut page, &receipts.verdicts)?;
-        assert!(
-            page.0
-                .contains("does not record which ripr build produced the observed verdicts")
-        );
-        let mut recorded = receipts.verdicts.clone();
-        if let Some(object) = recorded.as_object_mut() {
-            object.insert(
-                "analyzer_version".to_string(),
-                Value::from("ripr 0.11.0 (abc1234)"),
-            );
-        }
-        let mut page = Page(String::new());
-        verdict_section(&mut page, &recorded)?;
-        assert!(page.0.contains("produced by ripr 0.11.0 (abc1234)"));
+        verdict_section(&mut page, &receipts.verdicts, &receipts.dx)?;
+        assert!(page.0.contains(&format!("were produced by {version}")));
         assert!(!page.0.contains("does not record which ripr build"));
+        assert!(page.0.contains("| typescript |"), "{}", page.0);
+        assert!(page.0.contains("| python |"), "{}", page.0);
+        assert!(page.0.contains("| perl |"), "{}", page.0);
+        let mut unrecorded = receipts.verdicts.clone();
+        let removed = unrecorded
+            .as_object_mut()
+            .and_then(|object| object.remove("analyzer_version"));
+        assert!(removed.is_some(), "fixture lost analyzer_version");
+        let mut page = Page(String::new());
+        verdict_section(&mut page, &unrecorded, &receipts.dx)?;
+        assert!(page.0.contains("does not record which ripr build produced"));
+        assert!(!page.0.contains("were produced by"));
         Ok(())
     }
 
@@ -2828,7 +2927,7 @@ mod tests {
             "upstream must be a subset of all cases"
         );
         let mut page = Page(String::new());
-        verdict_section(&mut page, &receipts.verdicts)?;
+        verdict_section(&mut page, &receipts.verdicts, &receipts.dx)?;
         assert!(page.0.contains("Upstream (real repositories)"));
         let mut broken = receipts.verdicts.clone();
         if let Some(object) = broken.as_object_mut() {
@@ -2852,7 +2951,7 @@ mod tests {
             serde_json::json!({"numerator": 276, "denominator": 830, "rate": "0.3325"});
 
         let mut table = Page(String::new());
-        verdict_section(&mut table, &receipts.verdicts)?;
+        verdict_section(&mut table, &receipts.verdicts, &receipts.dx)?;
         let row = table
             .0
             .lines()
@@ -2890,7 +2989,7 @@ mod tests {
             serde_json::json!({"numerator": 0, "denominator": 0, "rate": "n/a"});
 
         let mut page = Page(String::new());
-        let result = verdict_section(&mut page, &receipts.verdicts);
+        let result = verdict_section(&mut page, &receipts.verdicts, &receipts.dx);
         assert_eq!(
             result,
             Err("verdict-corpus: `abstention_rate` has no rate".to_string())
@@ -2898,7 +2997,7 @@ mod tests {
 
         receipts.verdicts["abstention_rate"]["rate"] = Value::from("0.0000");
         let mut page = Page(String::new());
-        verdict_section(&mut page, &receipts.verdicts)?;
+        verdict_section(&mut page, &receipts.verdicts, &receipts.dx)?;
         let row = page
             .0
             .lines()
@@ -2982,9 +3081,11 @@ mod tests {
         fs::create_dir_all(&subjects_dir).map_err(|e| e.to_string())?;
         for row in rows {
             let id = text(row, "case_id");
+            let typed: crate::reports::VerdictCaseRow =
+                serde_json::from_value(row.clone()).map_err(|e| e.to_string())?;
             fs::write(
                 rows_dir.join(format!("{id}.json")),
-                serde_json::to_vec_pretty(row).map_err(|e| e.to_string())?,
+                crate::reports::render_verdict_corpus_row(&typed)?,
             )
             .map_err(|e| e.to_string())?;
             let case_path = source.join("cases").join(format!("{id}.json"));
@@ -3018,7 +3119,22 @@ mod tests {
             &text(&report, "spec"),
             report["non_claims"].as_array().map_or(&[], Vec::as_slice),
             report["rows"].as_array().map_or(&[], Vec::as_slice),
-        )
+        )?;
+        if report.get("analyzer_version").is_some() {
+            let analyzer = serde_json::json!({
+                "schema_version": "ripr_verdict_corpus_analyzer.v1",
+                "analyzer_version": report["analyzer_version"],
+                "analyzer_revision": report["analyzer_revision"],
+                "rowset_sha256": report["analyzer_rowset_sha256"],
+                "feature_set": report["analyzer_feature_set"],
+            });
+            fs::write(
+                target.join("expected/analyzer.json"),
+                serde_json::to_vec_pretty(&analyzer).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -3123,7 +3239,7 @@ mod tests {
         // specs beside `fixtures/` (RIPR-SPEC-0219), so the copy carries them.
         crate::tests::copy_dir_recursive(&real.join("docs/specs"), &dir.join("docs/specs"))?;
         // In sync: the check passes before any source moves.
-        check_receipts(&dir)?;
+        check_receipts_inner(&dir, false)?;
         // Bump one bar's title in the dx source; a refresh must move that page line.
         let source = dir.join("metrics/dx-scoreboard/baseline.json");
         let mut dx = read_json(&source)?;
@@ -3138,7 +3254,7 @@ mod tests {
         }
         fs::write(&source, serde_json::to_vec(&dx).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        let result = check_receipts(&dir);
+        let result = check_receipts_inner(&dir, false);
         let untouched = fs::read(receipts.join("dx-scoreboard.json")).map_err(|e| e.to_string())?;
         let original =
             fs::read(real.join(RECEIPTS).join("dx-scoreboard.json")).map_err(|e| e.to_string())?;

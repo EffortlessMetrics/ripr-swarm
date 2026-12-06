@@ -677,6 +677,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus false_verdict_rate: 29/477; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -3578,6 +3582,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus false_actionable_rate: 26/236; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -6479,6 +6487,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus abstention_rate: 177/477; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -9380,6 +9392,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus avoidable_abstention_rate: 309/862; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -14584,6 +14600,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus false_silent_rate: 0/241; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -17485,6 +17505,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus false_exposed_rate: 3/241; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -20456,6 +20480,10 @@
         {
           "detail": "fixtures/typescript-verdict-corpus false_actionable_rate: 5/101; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "e4a57aa78bad5f05a010f994457d465f4dee1c57def62d1e539bacfd3fe26de2",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "jest-age-not-tobe",
@@ -21509,6 +21537,10 @@
         {
           "detail": "fixtures/typescript-verdict-corpus false_exposed_rate: 0/68; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "e4a57aa78bad5f05a010f994457d465f4dee1c57def62d1e539bacfd3fe26de2",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "jest-age-not-tobe",
@@ -22562,6 +22594,10 @@
         {
           "detail": "fixtures/typescript-verdict-corpus false_silent_rate: 0/68; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "e4a57aa78bad5f05a010f994457d465f4dee1c57def62d1e539bacfd3fe26de2",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "jest-age-not-tobe",
@@ -23615,6 +23651,10 @@
         {
           "detail": "fixtures/python-verdict-corpus false_actionable_rate: 0/35; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "150987ce9ba3c6d0dd6632b1c4a76ec3e2757cc0fb61adc4a1c3fc7807514be9",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "py-blocks-account-clamp-one-line",
@@ -24068,6 +24108,10 @@
         {
           "detail": "fixtures/python-verdict-corpus false_exposed_rate: 0/34; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "150987ce9ba3c6d0dd6632b1c4a76ec3e2757cc0fb61adc4a1c3fc7807514be9",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "py-blocks-account-clamp-one-line",
@@ -24521,6 +24565,10 @@
         {
           "detail": "fixtures/python-verdict-corpus false_silent_rate: 0/34; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "150987ce9ba3c6d0dd6632b1c4a76ec3e2757cc0fb61adc4a1c3fc7807514be9",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "py-blocks-account-clamp-one-line",
@@ -24974,6 +25022,10 @@
         {
           "detail": "fixtures/perl-verdict-corpus by_packet_provenance.producer.false_verdict_rate: 0/60; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "lang-perl",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "perl-0235-ex01-sink-unconfirmed",
@@ -25577,6 +25629,10 @@
         {
           "detail": "fixtures/perl-verdict-corpus by_packet_provenance.producer.false_actionable_rate: 0/30; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "lang-perl",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "perl-0235-ex01-sink-unconfirmed",
@@ -26180,6 +26236,10 @@
         {
           "detail": "fixtures/perl-verdict-corpus by_packet_provenance.producer.false_exposed_rate: 0/30; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "lang-perl",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "perl-0235-ex01-sink-unconfirmed",
@@ -26783,6 +26843,10 @@
         {
           "detail": "fixtures/perl-verdict-corpus by_packet_provenance.producer.false_silent_rate: 0/30; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "lang-perl",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "perl-0235-ex01-sink-unconfirmed",
@@ -27386,6 +27450,10 @@
         {
           "detail": "fixtures/perl-verdict-corpus by_packet_provenance.producer.abstention_rate: 43/60; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "lang-perl",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "perl-0235-ex01-sink-unconfirmed",
@@ -27989,6 +28057,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus oracle_accuracy.oracle_accuracy: 44/44; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",
@@ -30956,6 +31028,10 @@
         {
           "detail": "fixtures/rust-verdict-corpus oracle_accuracy.oracle_overclaim_rate: 0/44; committed expected records, not fresh analyzer execution",
           "population": {
+            "analyzer_feature_set": "default",
+            "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+            "analyzer_rowset_sha256": "99399d49318d1b8175932aa24d8b09e1c300e5556a9c39164f4fd09028fd68ef",
+            "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
             "cases": [
               {
                 "case_id": "accounts-balance-add",

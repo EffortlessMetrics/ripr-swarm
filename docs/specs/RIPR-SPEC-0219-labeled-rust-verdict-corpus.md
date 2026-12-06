@@ -192,9 +192,11 @@ a reaching row ranked below the window goes uncounted.
 - `check [--cases <id,...>] [--out <dir>]` does the same and fails, naming
   each case, when a row differs from
   `fixtures/rust-verdict-corpus/expected/rows/<case_id>.json`. A
-  whole-corpus run also fails when a row file is missing or `expected/`
-  holds any other file, including a `summary.json`: the summary is derived
-  from the rows, never committed. `--cases` compares only the named rows, for the inner loop
+  whole-corpus run also fails when a row file is missing, the
+  analyzer-provenance sidecar is missing or no longer digests the rows, or
+  `expected/` holds any other file except that sidecar, including a
+  `summary.json`: the summary is derived from the rows, never committed.
+  `--cases` compares only the named rows, for the inner loop
   while writing a case.
 - `check-all` runs `check` on every `fixtures/<language>-verdict-corpus`
   directory, found by name, and fails if any drifts or a corpus directory
@@ -207,7 +209,15 @@ a reaching row ranked below the window goes uncounted.
   `lang-perl` from the Rust fixture builder affects the Perl corpus. The
   protected Rust gate continues to run `check-all`.
 - `bless` runs the whole corpus and replaces `expected/` with one row file
-  per case.
+  per case plus `expected/analyzer.json`. The sidecar records the clean
+  analyzer version and full revision that produced the rows, the fixture
+  feature set, and a sha256 over the sorted row-file names and bytes. It is
+  written only by `bless`; editing rows or provenance separately makes the
+  digest disagree. The public-proof check refuses a missing, malformed,
+  row-mismatched, non-ancestral, or analyzer-input-stale binding. Unrelated
+  commits do not stale it; a change to the analyzer or contract crate source, manifest,
+  build script, vendored input, workspace Cargo input, lockfile or Rust
+  toolchain does, until the corpus is re-blessed.
 - `split` moves a one-file `corpus.json`'s subjects and cases into record
   files and drops its `corpus_version`, skipping records that already exist
   with the same content and naming any that differ.
@@ -290,7 +300,10 @@ missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
 use this same corpus-owned check. It establishes record consistency, not fresh
 analyzer execution, retained-byte validation or independent re-adjudication of
-jointly changed definitions and observations. The scoreboard retains its
+jointly changed definitions and observations. The analyzer sidecar separately
+binds the rows to the clean analyzer revision that produced them, and the
+public-proof check compares that revision's analyzer inputs with HEAD so a
+stale or unbound public receipt is detectable. The scoreboard retains its
 additional source-byte, oracle and comparison-identity validation.
 
 The report splits abstentions into abstention-expected and avoidable

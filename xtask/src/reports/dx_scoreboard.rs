@@ -4137,6 +4137,10 @@ mod eval_guard_tests {
                 outcome: SampleOutcome::Corpus(population::Population {
                     schema_version: population::SCHEMA.to_string(),
                     rate: "abstention_rate".to_string(),
+                    analyzer_version: None,
+                    analyzer_revision: None,
+                    analyzer_rowset_sha256: None,
+                    analyzer_feature_set: None,
                     cases: vec![population::Contribution {
                         case_id: "c1".to_string(),
                         definition_sha256: "a".repeat(64),
@@ -4163,6 +4167,10 @@ mod eval_guard_tests {
                 outcome: SampleOutcome::Corpus(population::Population {
                     schema_version: population::SCHEMA.to_string(),
                     rate: "abstention_rate".to_string(),
+                    analyzer_version: None,
+                    analyzer_revision: None,
+                    analyzer_rowset_sha256: None,
+                    analyzer_feature_set: None,
                     cases: vec![population::Contribution {
                         case_id: "c1".to_string(),
                         definition_sha256: "b".repeat(64),

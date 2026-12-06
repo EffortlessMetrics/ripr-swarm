@@ -1,0 +1,7 @@
+{
+  "schema_version": "ripr_verdict_corpus_analyzer.v1",
+  "analyzer_version": "ripr 0.11.0 (b1d89eb02dd1776b878104ff8497412e52fbc0fb)",
+  "analyzer_revision": "b1d89eb02dd1776b878104ff8497412e52fbc0fb",
+  "rowset_sha256": "81511b763c118faeacd182fe896897169ffc4f46b5fb1cd154fc67d41b8cbc7e",
+  "feature_set": "lang-perl"
+}
