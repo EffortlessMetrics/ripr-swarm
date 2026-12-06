@@ -2167,6 +2167,72 @@ fn normalize_components(path: &Path) -> Option<String> {
 /// `target` the effective cargo test target from [`integration_target_name`].
 /// `None` when an integration stub's target name is not established: a
 /// command naming the file stem could fail, so none is offered.
+/// The `[[test]]` entry that registers a stub's integration file when
+/// [`integration_target_lookup`] found it `NotRegistered` (#16061): test
+/// auto-discovery is off for the package (edition 2015 with an explicit
+/// `[[test]]`, or `autotests = false`), so Cargo never builds the file until
+/// it is declared. Offered only for a flat `tests/<name>.rs` file whose stem
+/// is a plain target name that no explicit entry already uses; anything else
+/// stays `None`, and the caller keeps its fail-closed line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestTargetRegistration {
+    /// The target name, the file's stem.
+    pub(crate) name: String,
+    /// The file relative to the package directory, as `path` is written.
+    pub(crate) path: String,
+}
+
+impl TestTargetRegistration {
+    /// The entry as TOML lines, ready to paste into the manifest.
+    pub(crate) fn toml_lines(&self) -> [String; 3] {
+        [
+            "[[test]]".to_string(),
+            format!("name = \"{}\"", self.name),
+            format!("path = \"{}\"", self.path),
+        ]
+    }
+}
+
+pub(crate) fn test_target_registration(
+    root: &Path,
+    manifest: &Path,
+    stub: &RustTestStub,
+) -> Option<TestTargetRegistration> {
+    if integration_target_lookup(root, manifest, stub) != TargetLookup::NotRegistered {
+        return None;
+    }
+    let (TestStubPlacement::NewIntegrationFile { file }
+    | TestStubPlacement::ExistingIntegrationFile { file }) = &stub.placement
+    else {
+        return None;
+    };
+    let package_dir = manifest.parent().unwrap_or(Path::new(""));
+    let relative = normalize_components(file.strip_prefix(package_dir).ok()?)?;
+    let name = relative.strip_prefix("tests/")?.strip_suffix(".rs")?;
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if !plain {
+        return None;
+    }
+    let parsed = std::fs::read_to_string(root.join(manifest))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let taken = parsed
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .any(|entry| entry.get("name").and_then(toml::Value::as_str) == Some(name));
+    (!taken).then(|| TestTargetRegistration {
+        name: name.to_string(),
+        path: relative.clone(),
+    })
+}
+
 pub(crate) fn run_command(
     manifest: &str,
     stub: &RustTestStub,

@@ -57,6 +57,7 @@ use crate::output::evidence_record::{
 use crate::output::first_pr::STATIC_EVIDENCE_BOUNDARY;
 use crate::output::gap_decision_ledger::{GapRecord, GapRepairRoute, projection_eligible};
 use crate::output::json::escape as json_escape;
+use crate::output::markdown::code_span;
 use crate::output::path::{display_path, display_path_text};
 use crate::output::receipt_lifecycle::{
     RECEIPT_GAP_MISMATCH, RECEIPT_MOVEMENT_IMPROVED, RECEIPT_MOVEMENT_UNCHANGED, RECEIPT_STALE,
@@ -2083,10 +2084,13 @@ fn gap_record_action_text(
     };
     if discriminator_gate(route, discriminator).allows_targeted_test() {
         if let Some(shape) = route.assertion_shape.as_deref() {
-            return format!("{action} Put this check in the new function: `{shape}`.");
+            return format!(
+                "{action} Put this check in the new function: {}.",
+                code_span(shape)
+            );
         }
         if let Some(behavior) = route.changed_behavior.as_deref() {
-            return format!("{action} Focus the new test on `{behavior}`.");
+            return format!("{action} Focus the new test on {}.", code_span(behavior));
         }
     }
     action.to_string()
@@ -2232,7 +2236,10 @@ fn gap_record_packet_context(
         }
     }
     if let Some(changed_behavior) = route.changed_behavior.as_deref() {
-        context.push(format!("Changed behavior: `{changed_behavior}`."));
+        context.push(format!(
+            "Changed behavior: {}.",
+            code_span(changed_behavior)
+        ));
     }
     context.push(discriminator_context_line(discriminator));
     if let Some(receipt_command) = record.receipt_command.as_deref() {
@@ -2289,7 +2296,7 @@ fn gap_record_packet_context(
 
 fn discriminator_context_line(discriminator: &DiscriminatorAvailability) -> String {
     if let Some(text) = discriminator.legacy_text() {
-        return format!("Missing discriminator: `{text}`.");
+        return format!("Missing discriminator: {}.", code_span(text));
     }
     let state = discriminator.state().as_str();
     let reason = discriminator
@@ -2348,20 +2355,27 @@ fn gap_record_packet_repair(
         repair.push(RUST_INSERTION_ACTION.to_string());
         if let Some(assertion_shape) = route.assertion_shape.as_deref() {
             repair.push(format!(
-                "Put this check in the new function: `{assertion_shape}`."
+                "Put this check in the new function: {}.",
+                code_span(assertion_shape)
             ));
         }
     } else if let Some(assertion_shape) = route.assertion_shape.as_deref() {
         repair.push(format!(
-            "Add or strengthen this check: `{assertion_shape}`."
+            "Add or strengthen this check: {}.",
+            code_span(assertion_shape)
         ));
         repair.push(format!(
-            "Focused proof intent: add one focused assertion or output proof for `{assertion_shape}`."
+            "Focused proof intent: add one focused assertion or output proof for {}.",
+            code_span(assertion_shape)
         ));
     } else if let Some(changed_behavior) = route.changed_behavior.as_deref() {
-        repair.push(format!("Add a focused check for `{changed_behavior}`."));
         repair.push(format!(
-            "Focused proof intent: add one focused assertion or output proof for `{changed_behavior}`."
+            "Add a focused check for {}.",
+            code_span(changed_behavior)
+        ));
+        repair.push(format!(
+            "Focused proof intent: add one focused assertion or output proof for {}.",
+            code_span(changed_behavior)
         ));
     } else {
         repair.push(repair_text_for_gap_route(route));
@@ -2403,50 +2417,77 @@ fn gap_record_packet_focused_proof_intent(
     let target = rust_target
         .or(route.target_file.as_deref())
         .or(route.related_test.as_deref())
-        .map(|target| format!(" in `{target}`"))
+        .map(|target| format!(" in {}", code_span(target)))
         .unwrap_or_default();
     match route.route_kind.as_str() {
         "AddOutputGolden" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add or update the output proof{target} so `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add or update the output proof{target} so {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add or update the output proof{target}.")),
         "AddBoundaryAssertion" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused boundary assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
         "StrengthenExistingTest" if rust_target.is_some() => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Put this check in a new test{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Put this check in a new test{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a new focused test{target}.")),
         "StrengthenExistingTest" => route
             .assertion_shape
             .as_deref()
             .map(|assertion| {
-                format!("Strengthen the existing related test{target}: `{assertion}`.")
+                format!(
+                    "Strengthen the existing related test{target}: {}.",
+                    code_span(assertion)
+                )
             })
             .unwrap_or_else(|| format!("Strengthen the existing related test{target}.")),
         "AddValueAssertion" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused value assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused value assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused value assertion{target}.")),
         "AddErrorDiscriminator" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused error-path assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused error-path assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused error-path assertion{target}.")),
         _ => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add the focused proof{target}: `{assertion}`."))
+            .map(|assertion| format!("Add the focused proof{target}: {}.", code_span(assertion)))
             .or_else(|| {
-                route
-                    .changed_behavior
-                    .as_deref()
-                    .map(|changed| format!("Add a focused check{target} for `{changed}`."))
+                route.changed_behavior.as_deref().map(|changed| {
+                    format!("Add a focused check{target} for {}.", code_span(changed))
+                })
             })
             .unwrap_or_else(|| format!("Add the focused proof{target}.")),
     }

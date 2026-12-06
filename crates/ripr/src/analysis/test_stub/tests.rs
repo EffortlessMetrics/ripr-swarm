@@ -4712,3 +4712,68 @@ fn copied_literal_must_fit_the_parameter_type() {
         assert!(!literal_fits(ty, literal), "{ty} refuses {literal}");
     }
 }
+
+/// #16061 review: the `extern crate` decision for a new integration file reads
+/// the package that owns the file (a workspace member, not the virtual root)
+/// and resolves an inherited `[workspace.package]` edition.
+#[test]
+fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Result<(), String> {
+    let base = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = base.path();
+    let write = |relative: &str, text: &str| -> Result<(), String> {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    let package = |name: &str, edition: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{edition}")
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"legacy\", \"modern\", \"bare\", \"up15\", \"up18\", \"odd\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+    )?;
+    write(
+        "legacy/Cargo.toml",
+        &package("legacy", "edition = \"2015\"\n"),
+    )?;
+    write(
+        "modern/Cargo.toml",
+        &package("modern", "edition = \"2021\"\n"),
+    )?;
+    write("bare/Cargo.toml", &package("bare", ""))?;
+    write(
+        "up15/Cargo.toml",
+        &package("up15", "edition.workspace = true\n"),
+    )?;
+    write("odd/Cargo.toml", &package("odd", "edition = 2015\n"))?;
+    for (file, expected) in [
+        ("legacy/tests/new.rs", true),
+        ("modern/tests/new.rs", false),
+        ("bare/tests/new.rs", true),
+        ("up15/tests/new.rs", true),
+        ("odd/tests/new.rs", false),
+        // The virtual root owns no package, so nothing above a member's
+        // directory decides for it.
+        ("tests/new.rs", false),
+    ] {
+        assert_eq!(
+            placed_file_is_edition_2015(root, Path::new(file)),
+            expected,
+            "{file}"
+        );
+    }
+    // A second workspace whose shared edition is 2018 is not 2015 when inherited.
+    let other = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        other.path().join("Cargo.toml"),
+        "[package]\nname = \"up18\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n\n[workspace.package]\nedition = \"2018\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        other.path(),
+        Path::new("tests/new.rs")
+    ));
+    Ok(())
+}
