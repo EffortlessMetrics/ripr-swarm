@@ -55,10 +55,13 @@ live authority. Captured bytes do not establish artifact creation-attempt
 origin, qualification or signed provenance. A later writer must consume this
 custody together with actual execution admission and fresh revalidation.
 
-The legacy `release-upload-assets` command still creates a release on any
-failed view and uploads with `--clobber`. Do not use it for a release; its
-retirement is tracked on
-[ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
+The legacy `release-upload-assets` command has been retired. Its version
+argument and the contents of a local `dist/` directory could previously
+trigger release creation and replacement of existing assets. The public
+`release-server-binaries.yml` must switch its upload job to the live
+transport below in the same public cutover that retires its legacy caller.
+The source workflow cutover is owned by
+[ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
 
 ## Live transport
 

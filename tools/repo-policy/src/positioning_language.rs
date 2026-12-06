@@ -17,7 +17,7 @@ const ALLOWLIST_PATH: &str = ".ripr/positioning-language-allowlist.txt";
 /// This check flags phrasing that frames `ripr` and mutation testing as
 /// parallel evidence lanes detecting different signals, or that claims
 /// `ripr` replaces mutation testing or produces runtime proof.
-pub(crate) fn check_positioning_language() -> Result<(), String> {
+pub fn check_positioning_language() -> Result<(), String> {
     let report_spec = PolicyReportSpec {
         report_file: "positioning-language.md",
         check: "check-positioning-language",

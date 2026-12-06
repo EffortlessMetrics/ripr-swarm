@@ -401,21 +401,17 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
     assert_eq!(value["working_set"]["files"][0], "./src/pricing.rs");
     assert_eq!(value["limits"]["requested"], 0);
     assert_eq!(value["warnings"][0], "configured-off seam omitted");
-    // Issue #3872: the redirect anchors at the resolved --root, so the
-    // expectation builds from the same builder the renderer uses (the
-    // anchor math itself is pinned in loop_commands tests).
-    assert_eq!(
-        value["next"]["inspect_packet"],
-        prepare_workflow_command(
-            &display_path(&root),
-            agent_seam_packets_command(
-                &display_path(&root),
-                Mode::Fast.as_str(),
-                WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-            ),
-        )
-        .as_str()
-    );
+    // #17072: with no seam selected there is no packet to inspect and no
+    // focused test to measure, so every `next` command is null. The #3872
+    // root anchoring stays pinned on the seam-selecting briefs above.
+    for field in [
+        "inspect_packet",
+        "before_snapshot_command",
+        "after_snapshot_command",
+        "verify_after_edit",
+    ] {
+        assert!(value["next"][field].is_null(), "next.{field}: {value}");
+    }
     Ok(())
 }
 

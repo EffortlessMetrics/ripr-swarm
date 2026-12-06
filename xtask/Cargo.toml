@@ -32,7 +32,7 @@ proptest = "1"
 # Ordinary xtask commands and workspace tests retain their complete graph.
 # The UB receipt reporter can disable it without changing its source or tests.
 default = ["automation"]
-automation = ["policy", "product"]
+automation = ["policy", "product", "resident-session"]
 # Policy commands (`xtask/src/policy/**`, `check-policy-all`,
 # `check-changelog-fragments`): repository policy without the RIPR product.
 # Shared parsers/serializers (`serde`, `sha2`, `toml`, `ra_ap_syntax`,
@@ -68,11 +68,18 @@ product = [
 # the dedicated Perl lane (`--features perl-identity`) so the shared workspace
 # test graph keeps the shipped `ripr` feature set.
 perl-identity = ["automation", "ripr/lang-perl"]
+# Standalone opt-in resident-session instrument; never builds the analyzer.
+resident-session = ["dep:sha2", "dep:rustix"]
 
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
 required-features = ["automation"]
+
+[[example]]
+name = "resident_session"
+test = true
+required-features = ["resident-session"]
 
 [[example]]
 name = "contabo_product_proof"
