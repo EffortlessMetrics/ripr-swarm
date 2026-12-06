@@ -28,7 +28,6 @@ use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasArgList, HasLoopBody, HasName},
 };
-use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -260,42 +259,6 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     module_declarations: Option<crate::analysis::diff::ModuleDeclarations>,
 }
 
-/// Pure per-test extraction for [`RelatedTestCandidateIndex::new`]. These
-/// scans read one immutable test body and no shared state, so they run on the
-/// rayon pool; merging below stays in test order, preserving the exact bucket
-/// order of the serial scan.
-#[cfg_attr(test, derive(Debug, PartialEq))]
-struct TestCandidateScan {
-    may_dispatch_fmt: bool,
-    equality_assert: bool,
-    property_only_calls: BTreeSet<String>,
-    lexical_call_names: BTreeSet<String>,
-}
-
-impl TestCandidateScan {
-    fn of(test: &TestSummary) -> Self {
-        Self {
-            may_dispatch_fmt: fmt_dispatch::body_may_dispatch_fmt(&test.body),
-            equality_assert: test.body.contains("assert_eq!") || test.body.contains("assert_ne!"),
-            property_only_calls:
-                crate::analysis::extract::property_macros::property_only_call_names(&test.body),
-            lexical_call_names: lexical_body_call_names(&test.body),
-        }
-    }
-}
-
-/// The pure scans in input test order. `fan_out` is refused on a rayon worker
-/// for the same nested-scan reason as the classification scans: a worker that
-/// may hold a memo lock never blocks on sibling work.
-fn scan_test_candidates(tests: &[&TestSummary], fan_out: bool) -> Vec<TestCandidateScan> {
-    let scan_test = |test: &&TestSummary| TestCandidateScan::of(test);
-    if fan_out {
-        tests.par_iter().map(scan_test).collect()
-    } else {
-        tests.iter().map(scan_test).collect()
-    }
-}
-
 impl RelatedTestCandidateIndex {
     pub(in crate::analysis) fn new(index: &RustIndex) -> Self {
         let mut candidates = Self::default();
@@ -308,20 +271,18 @@ impl RelatedTestCandidateIndex {
             );
         }
 
-        let tests: Vec<&TestSummary> = index.tests().iter().collect();
-        let scans = scan_test_candidates(&tests, rayon::current_thread_index().is_none());
-        for (test_index, (test, scan)) in tests.iter().copied().zip(scans).enumerate() {
+        for (test_index, test) in index.tests().iter().enumerate() {
             candidates.all_tests.push(test_index);
-            if scan.may_dispatch_fmt {
+            if fmt_dispatch::body_may_dispatch_fmt(&test.body) {
                 candidates.fmt_dispatch_tests.push(test_index);
             }
-            if scan.equality_assert {
+            if test.body.contains("assert_eq!") || test.body.contains("assert_ne!") {
                 candidates.by_equality_assert.push(test_index);
             }
-            if !scan.property_only_calls.is_empty() {
-                candidates
-                    .property_only_calls
-                    .insert(test_index, scan.property_only_calls);
+            let refused =
+                crate::analysis::extract::property_macros::property_only_call_names(&test.body);
+            if !refused.is_empty() {
+                candidates.property_only_calls.insert(test_index, refused);
             }
 
             for call in &test.calls {
@@ -330,7 +291,7 @@ impl RelatedTestCandidateIndex {
             // Preserve the existing body-text fallback without rescanning the
             // full body for every probe. The scanner intentionally sees raw
             // comments/strings exactly as body_contains_owner_call does.
-            for call_name in scan.lexical_call_names {
+            for call_name in lexical_body_call_names(&test.body) {
                 push_index(&mut candidates.by_call_name, call_name, test_index);
             }
 

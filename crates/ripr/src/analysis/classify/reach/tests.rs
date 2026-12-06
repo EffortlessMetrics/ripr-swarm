@@ -988,18 +988,25 @@ fn out_of_root_member_identity_follows_its_traits_and_manifest()
 }
 
 #[test]
-fn reach_imported_names_matches_the_separate_foreign_and_workspace_scans() {
+fn reach_imported_names_matches_the_filtered_foreign_and_workspace_scans() {
     let source = "use workspace::Add;
 use dep::Sub;
+use dep::Unrelated;
 use crate::Local;
                   mod inner { use workspace::inner::Mul; }
 ";
     let crates = BTreeSet::from(["workspace".to_string()]);
-    let (foreign, workspace) = reach_imported_names(source, &crates);
-    assert_eq!(foreign, foreign_imported_names(source));
+    let traits = HashSet::from(["Add".to_string(), "Sub".to_string(), "Mul".to_string()]);
+    let (foreign, workspace) = reach_imported_names(source, &crates, &traits);
+    let filtered_foreign: Vec<String> = foreign_imported_names(source)
+        .into_iter()
+        .filter(|name| traits.contains(name))
+        .collect();
+    assert_eq!(foreign, filtered_foreign);
     assert_eq!(workspace, workspace_imported_names(source, &crates));
     assert!(foreign.iter().any(|name| name == "Add"));
     assert!(foreign.iter().any(|name| name == "Sub"));
+    assert!(!foreign.iter().any(|name| name == "Unrelated"));
     assert!(!foreign.iter().any(|name| name == "Local"));
     assert!(workspace.iter().any(|name| name == "Add"));
     assert!(!workspace.iter().any(|name| name == "Sub"));
