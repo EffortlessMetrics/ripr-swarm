@@ -1,7 +1,6 @@
 //! Shared projection of the producer-owned canonical PR delta artifact.
 //!
-//! This module only reads the versioned artifact produced by `cargo xtask
-//! ripr-pr`. It never infers causality from a path, line, class, or message.
+//! This module only reads the versioned artifact produced by the canonical PR comparison. It never infers causality from a path, line, class, or message.
 
 use crate::domain::{CanonicalDelta, CanonicalEvidenceState, ComparisonCoverage};
 use serde_json::{Map, Value, json};
@@ -10,6 +9,10 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
+pub(crate) const DELTA_PRODUCER: &str =
+    "`ripr pr-evidence --canonical-delta` from the affected workspace";
+pub(crate) const DELTA_ALTERNATIVES: &str = "In the ripr source repository, `cargo xtask ripr-pr` also writes its delta. To omit the causal projection, remove `target/ripr/pr/canonical-delta.json`.";
+pub(crate) const CANONICAL_DELTA_RECOVERY: &str = "Run `ripr pr-evidence --canonical-delta` from the affected workspace, or remove `target/ripr/pr/canonical-delta.json` to omit the causal projection.";
 const SCHEMA_VERSION: &str = "0.1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,31 +42,39 @@ impl CausalDeltaArtifact {
     }
 
     pub(crate) fn load(root: &Path) -> Result<Option<Self>, String> {
+        Self::read(root).map_err(|error| format!("{error}. {DELTA_ALTERNATIVES}"))
+    }
+
+    // The LSP carries the recovery text in its own typed outcome field.
+    pub(crate) fn read(root: &Path) -> Result<Option<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(format!(
-                    "read canonical delta failed: {error}; check the file is readable or delete it"
+                    "read canonical delta failed: {error}. Check that the file is readable"
                 ));
             }
         };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("parse canonical delta failed: {error}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            format!("parse canonical delta failed: {error}. Run {DELTA_PRODUCER}")
+        })?;
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
-            .ok_or_else(|| "canonical delta missing schema_version; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?;
+            .ok_or_else(|| {
+                format!("canonical delta missing schema_version. Run {DELTA_PRODUCER}")
+            })?;
         if schema_version != SCHEMA_VERSION {
             return Err(format!(
-                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`; regenerate it with `cargo xtask ripr-pr` from the same build"
+                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`. Run {DELTA_PRODUCER}"
             ));
         }
 
         let coverage_value = value
             .get("coverage")
-            .ok_or_else(|| "canonical delta missing coverage; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?;
+            .ok_or_else(|| format!("canonical delta missing coverage. Run {DELTA_PRODUCER}"))?;
         let counts = ComparisonCoverage {
             base_items: required_count(coverage_value, "base_items")?,
             head_items: required_count(coverage_value, "head_items")?,
@@ -86,18 +97,23 @@ impl CausalDeltaArtifact {
         for value in value
             .get("deltas")
             .and_then(Value::as_array)
-            .ok_or_else(|| "canonical delta missing deltas array; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?
+            .ok_or_else(|| format!("canonical delta missing deltas array. Run {DELTA_PRODUCER}"))?
         {
-            let delta: CanonicalDelta = serde_json::from_value(value.clone())
-                .map_err(|error| format!("canonical delta contains invalid delta: {error}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))?;
+            let delta: CanonicalDelta = serde_json::from_value(value.clone()).map_err(|error| {
+                format!("canonical delta contains invalid delta: {error}. Run {DELTA_PRODUCER}")
+            })?;
             if delta.canonical_gap_id.trim().is_empty() {
-                return Err("canonical delta contains an empty canonical_gap_id".to_string());
+                return Err(format!(
+                    "canonical delta contains an empty canonical_gap_id. Run {DELTA_PRODUCER}"
+                ));
             }
             if deltas
                 .insert(delta.canonical_gap_id.clone(), delta)
                 .is_some()
             {
-                return Err("canonical delta contains duplicate canonical_gap_id".to_string());
+                return Err(format!(
+                    "canonical delta contains duplicate canonical_gap_id. Run {DELTA_PRODUCER}"
+                ));
             }
         }
 
@@ -185,7 +201,7 @@ fn required_count(value: &Value, field: &str) -> Result<usize, String> {
         .get(field)
         .and_then(Value::as_u64)
         .map(|value| value as usize)
-        .ok_or_else(|| format!("canonical delta coverage missing {field}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))
+        .ok_or_else(|| format!("canonical delta coverage missing {field}. Run {DELTA_PRODUCER}"))
 }
 
 fn evidence_state_json(state: Option<&CanonicalEvidenceState>) -> Value {
