@@ -747,7 +747,7 @@ jobs:
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
-    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -763,7 +763,7 @@ jobs:
   stop-group-after-test-failure:
     name: Stop the merge group after a hosted test failure
     needs: [rust-github-tests]
-    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
