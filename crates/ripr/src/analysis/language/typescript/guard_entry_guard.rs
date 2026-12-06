@@ -1059,6 +1059,15 @@ pub(super) const INHERITED_KEYS: [&str; 12] = [
 /// the key's value cannot be read (a spread, computed key, accessor, method,
 /// duplicate or non-literal value could set it).
 fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
+    match object_property_text(text, key)? {
+        Some(value) => parse_literal(value).map(Some),
+        None => Some(None),
+    }
+}
+
+/// The value text a plain object literal writes for `key`, with the same
+/// refusals as [`object_property`] but any value expression.
+fn object_property_text<'a>(text: &'a str, key: &str) -> Option<Option<&'a str>> {
     if INHERITED_KEYS.contains(&key) {
         return None;
     }
@@ -1088,7 +1097,7 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
         Some(entries) => entries,
         None => vec![inner],
     };
-    let mut found: Option<Option<Lit>> = None;
+    let mut found: Option<Option<&str>> = None;
     for entry in entries {
         let entry = entry.trim();
         if entry.is_empty() {
@@ -1135,25 +1144,149 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
         if found.is_some() {
             return None;
         }
-        let literal = parse_literal(value?)?;
-        found = Some(Some(literal));
+        found = Some(Some(value?));
     }
     Some(found.unwrap_or(None))
 }
 
-/// A single, explicit data property. Computed keys, accessors, spreads and
-/// an identifier named `undefined` cannot supply this call's literal value.
-fn single_own_literal(argument: &str, key: &str) -> Option<Lit> {
-    if !is_plain_identifier(key) || key == "__proto__" {
+/// The runtime shape of one explicit own data property of a plain object
+/// literal argument. An absent key (which an inherited property could
+/// answer), a computed key, accessor, spread or an identifier named
+/// `undefined` cannot supply this call's value.
+fn own_property_shape(argument: &str, key: &str) -> Option<Shape> {
+    if !is_plain_identifier(key) {
         return None;
     }
-    let object = argument.strip_prefix('{')?.strip_suffix('}')?;
-    let (name, value) = object.split_once(':')?;
-    if name.trim() != key {
-        return None;
+    let value = object_property_text(argument, key)??;
+    match parse_literal(value) {
+        Some(Lit::Undef) => None,
+        Some(literal) => Some(Shape::Prim(literal)),
+        None => argument_shape(value),
     }
-    let value = value.trim_end();
-    parse_literal(value.strip_suffix(',').unwrap_or(value)).filter(|value| *value != Lit::Undef)
+}
+
+/// Locals that the statements before a function body's first-level guard
+/// bind from a parameter's own property. Only built when every one of those
+/// statements is a `const`/`let` declaration that calls, writes and
+/// rebinds nothing, so at the guard each parameter still holds its argument.
+#[derive(Debug, Default)]
+struct EntryScope {
+    /// `(local, param, key)` for `const local = param.key`,
+    /// `const local = param && param.key` and `const { key: local } = param`.
+    derived: Vec<(String, String, String)>,
+    /// Every other name the statements declare.
+    other: Vec<String>,
+}
+
+impl EntryScope {
+    /// Read `prefix`, the statements before the guard; `None` when any
+    /// statement is not a declaration of that inert form.
+    fn read(prefix: &str, params: &[String]) -> Option<Self> {
+        let text = strip_comments(prefix);
+        let mut scope = Self::default();
+        let statements = split_top_level(&text, ";").unwrap_or_else(|| vec![text.as_str()]);
+        for statement in statements {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            let declarators = ["const", "let"]
+                .into_iter()
+                .find_map(|keyword| statement.strip_prefix(keyword))
+                .filter(|rest| rest.starts_with(char::is_whitespace))?;
+            for declarator in split_top_level(declarators, ",").unwrap_or_else(|| vec![declarators])
+            {
+                scope.declare(declarator.trim(), params)?;
+            }
+        }
+        Some(scope)
+    }
+
+    fn declare(&mut self, declarator: &str, params: &[String]) -> Option<()> {
+        let (binding, init) = match split_top_level(declarator, "=") {
+            Some(parts) => {
+                let binding = parts.first()?.trim();
+                let init = declarator[parts.first()?.len() + 1..].trim();
+                // `==`, `===` or `=>` mean the binding was not split here.
+                if init.starts_with(['=', '>']) {
+                    return None;
+                }
+                (binding, Some(init))
+            }
+            None => (declarator, None),
+        };
+        let is_param = |name: &str| params.iter().any(|param| param == name);
+        if let Some(pattern) = binding.strip_prefix('{') {
+            // `const { key, key: local } = param`, nothing nested or defaulted.
+            let pattern = pattern.strip_suffix('}')?;
+            let param = init.filter(|init| is_param(init))?;
+            for entry in split_top_level(pattern, ",").unwrap_or_else(|| vec![pattern]) {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                let (key, local) = entry.split_once(':').unwrap_or((entry, entry));
+                let (key, local) = (key.trim(), local.trim());
+                if !is_plain_identifier(key) {
+                    return None;
+                }
+                self.bind(local, Some((param, key)), params)?;
+            }
+            return Some(());
+        }
+        // A type annotation (`const n: string = ..`) runs nothing.
+        let name = binding
+            .split_once(':')
+            .map_or(binding, |(name, _)| name)
+            .trim();
+        let source = match init {
+            None => None,
+            Some(init) if parse_literal(init).is_some() || is_plain_identifier(init) => None,
+            Some(init) => {
+                let member = match split_top_level(init, "&&") {
+                    // A literal object is truthy, so `param && param.key`
+                    // reads the same property as `param.key`.
+                    Some(parts) => match parts.as_slice() {
+                        [base, member] if is_param(base.trim()) => {
+                            Some(member.trim()).filter(|member| {
+                                member
+                                    .split_once('.')
+                                    .is_some_and(|(receiver, _)| receiver.trim() == base.trim())
+                            })
+                        }
+                        _ => None,
+                    },
+                    None => Some(init),
+                }?;
+                let (receiver, key) = member.split_once('.')?;
+                let (receiver, key) = (receiver.trim(), key.trim());
+                if !is_param(receiver) || !is_plain_identifier(key) {
+                    return None;
+                }
+                Some((receiver, key))
+            }
+        };
+        self.bind(name, source, params)
+    }
+
+    fn bind(&mut self, local: &str, source: Option<(&str, &str)>, params: &[String]) -> Option<()> {
+        // A redeclared parameter or a repeated name is not read.
+        if !is_plain_identifier(local)
+            || params.iter().any(|param| param == local)
+            || self.other.iter().any(|name| name == local)
+            || self.derived.iter().any(|(name, _, _)| name == local)
+        {
+            return None;
+        }
+        match source {
+            Some((param, key)) => {
+                self.derived
+                    .push((local.to_string(), param.to_string(), key.to_string()))
+            }
+            None => self.other.push(local.to_string()),
+        }
+        Some(())
+    }
 }
 
 /// One owner call's argument bindings, read from literal arguments.
@@ -1188,9 +1321,7 @@ impl CallInputs<'_> {
     /// literal argument; `None` for anything computed or rebound.
     fn shape(&self, name: &str) -> Option<Shape> {
         // A shadowed `Array` would make `Array.isArray` something else.
-        if self.params.iter().any(|param| param == "Array")
-            || owner_may_shadow_array(self.owner_source)
-        {
+        if self.array_may_be_shadowed() {
             return None;
         }
         if let Some(literal) = self.lookup(name) {
@@ -1203,65 +1334,66 @@ impl CallInputs<'_> {
         argument_shape(self.arguments.get(index)?)
     }
 
-    /// Read only a strict comparison at entry, or immediately after a single
-    /// `const local = param && param.key;` projection. In both cases the
-    /// guard runs before writes in its body, even when it rebinds the parameter.
-    fn entry_comparison(&self, prefix: &str, condition: &str) -> Option<bool> {
-        let [param] = self.params else { return None };
-        if self.defaults != [false] {
+    /// Whether the global `Array` may not be the one `Array.isArray` names.
+    fn array_may_be_shadowed(&self) -> bool {
+        self.params.iter().any(|param| param == "Array")
+            || owner_may_shadow_array(self.owner_source)
+    }
+
+    /// The statements before `condition`'s guard, read when the guard is the
+    /// first-level `if` of a body whose parameters bind the call's arguments
+    /// as written: no destructured options parameter and no default that could
+    /// run, so nothing executes before the guard but those statements.
+    fn entry_scope(&self, condition: &GuardCondition) -> Option<EntryScope> {
+        let prefix = self.owner_source.get(condition.entry_prefix.clone()?)?;
+        if !self.options.is_empty() {
             return None;
         }
-        let (left, operator, right) = ["===", "!=="].into_iter().find_map(|op| {
-            let (left, right) = split_once_top_level(condition, op)?;
-            Some((left.trim(), op, parse_literal(right)?))
-        })?;
-        if right == Lit::Undef {
-            return None;
-        }
-        let argument = self.arguments.first()?.trim();
-        let left = if prefix.is_empty() {
-            if !is_typeof_expression(left) {
+        for (index, param) in self.params.iter().enumerate() {
+            // A hoisted `function param() {}` replaces the argument.
+            if owner_declares_function(self.owner_source, param) {
                 return None;
             }
-            let operand = left["typeof".len()..].trim();
-            let value = if operand == param {
-                // A literal primitive has the same type until the first guard.
-                parse_literal(argument)?
-            } else {
-                let (receiver, key) = operand.split_once('.')?;
-                if receiver.trim() != param || !ts_parameter_is_stable(self.owner_source, param) {
-                    return None;
-                }
-                single_own_literal(argument, key.trim())?
-            };
-            if value == Lit::Undef {
-                return None;
-            }
-            Lit::Str(Shape::Prim(value).typeof_name().to_owned())
-        } else {
-            // A literal object is truthy, so `param && param.key` reads the
-            // same own data property. Refuse intervening statements and calls.
-            let declaration = prefix
-                .trim()
-                .strip_suffix(';')?
-                .trim()
-                .strip_prefix("const")?;
-            if !declaration.starts_with(char::is_whitespace) {
-                return None;
-            }
-            let (local, value) = declaration.split_once('=')?;
-            let (base, member) = value.split_once("&&")?;
-            let (receiver, key) = member.split_once('.')?;
-            if local.trim() != left
-                || !is_plain_identifier(left)
-                || base.trim() != param
-                || receiver.trim() != param
+            if self.defaults.get(index).copied().unwrap_or(true)
+                && !self.arguments.get(index).is_some_and(|argument| {
+                    match parse_literal(argument) {
+                        Some(literal) => literal != Lit::Undef,
+                        None => argument_shape(argument).is_some(),
+                    }
+                })
             {
                 return None;
             }
-            single_own_literal(argument, key.trim())?
+        }
+        EntryScope::read(prefix, self.params)
+    }
+
+    /// The shape `text` (a parameter, a derived local or `param.key`) holds
+    /// at an entry guard for this call.
+    fn entry_value(&self, scope: &EntryScope, text: &str) -> Option<Shape> {
+        let text = text.trim();
+        let (param, key) = if is_plain_identifier(text) {
+            match scope.derived.iter().find(|(local, _, _)| local == text) {
+                Some((_, param, key)) => (param.as_str(), Some(key.as_str())),
+                None => (text, None),
+            }
+        } else {
+            let (receiver, key) = text.split_once('.')?;
+            (receiver.trim(), Some(key.trim()))
         };
-        compare(&left, operator, &right)
+        let index = self.params.iter().position(|name| name == param)?;
+        let argument = self.arguments.get(index);
+        match key {
+            Some(key) => own_property_shape(argument?, key),
+            // `entry_scope` refused any default that could apply.
+            None => match argument {
+                None => Some(Shape::Prim(Lit::Undef)),
+                Some(argument) => match parse_literal(argument) {
+                    Some(literal) => Some(Shape::Prim(literal)),
+                    None => argument_shape(argument),
+                },
+            },
+        }
     }
 
     /// The value a destructured options property takes for this call.
@@ -1284,18 +1416,22 @@ impl CallInputs<'_> {
     /// `Some(false)` when `condition` is provably false for this call and
     /// `Some(true)` when provably true; `None` when unreadable.
     fn evaluate(&self, condition: &GuardCondition) -> Option<bool> {
-        if let Some(prefix) = condition
-            .entry_prefix
-            .clone()
-            .and_then(|range| self.owner_source.get(range))
-            && let Some(value) = self.entry_comparison(prefix, &condition.text)
+        // At a first-level guard the inputs are still the call's arguments,
+        // whatever the body writes later, and member reads see the literal.
+        if let Some(scope) = self.entry_scope(condition)
+            && let Some(value) = self.evaluate_at(&condition.text, 0, Some(&scope))
         {
             return Some(value);
         }
-        self.evaluate_at(&condition.text, 0)
+        self.evaluate_at(&condition.text, 0, None)
     }
 
-    fn evaluate_at(&self, condition: &str, depth: usize) -> Option<bool> {
+    fn evaluate_at(
+        &self,
+        condition: &str,
+        depth: usize,
+        entry: Option<&EntryScope>,
+    ) -> Option<bool> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -1305,13 +1441,21 @@ impl CallInputs<'_> {
             return None;
         }
         if let Some(parts) = split_top_level(condition, "||") {
-            return or_of(parts.iter().map(|part| self.evaluate_at(part, depth + 1)));
+            return or_of(
+                parts
+                    .iter()
+                    .map(|part| self.evaluate_at(part, depth + 1, entry)),
+            );
         }
         if let Some(parts) = split_top_level(condition, "&&") {
-            return and_of(parts.iter().map(|part| self.evaluate_at(part, depth + 1)));
+            return and_of(
+                parts
+                    .iter()
+                    .map(|part| self.evaluate_at(part, depth + 1, entry)),
+            );
         }
         if let Some(inner) = strip_outer_parens(condition) {
-            return self.evaluate_at(inner, depth + 1);
+            return self.evaluate_at(inner, depth + 1, entry);
         }
         if let Some(rest) = condition.strip_prefix('!')
             && !rest.starts_with('=')
@@ -1320,27 +1464,45 @@ impl CallInputs<'_> {
             if has_top_level_comparison(rest) {
                 return None;
             }
-            return self.evaluate_at(rest, depth + 1).map(|value| !value);
+            return self.evaluate_at(rest, depth + 1, entry).map(|value| !value);
         }
         for operator in ["===", "!==", "==", "!=", "<=", ">=", "<", ">"] {
             if let Some((left, right)) = split_once_top_level(condition, operator) {
                 // Carry the strict-only policy through operand grouping.
                 let allow_typeof = !matches!(operator, "==" | "!=");
-                let left = self.operand(left, 0, allow_typeof)?;
-                let right = self.operand(right, 0, allow_typeof)?;
+                let left = self.operand(left, 0, allow_typeof, entry)?;
+                let right = self.operand(right, 0, allow_typeof, entry)?;
                 return compare(&left, operator, &right);
             }
         }
-        self.operand(condition, 0, true).map(|value| value.truthy())
+        self.operand(condition, 0, true, entry)
+            .map(|value| value.truthy())
     }
 
-    fn operand(&self, text: &str, depth: usize, allow_typeof: bool) -> Option<Lit> {
+    /// The shape of a guard operand: at entry a parameter, derived local or
+    /// `param.key`; elsewhere a stable plain parameter only.
+    fn operand_shape(&self, text: &str, entry: Option<&EntryScope>) -> Option<Shape> {
+        match entry {
+            Some(scope) => self.entry_value(scope, text),
+            None => is_plain_identifier(text)
+                .then(|| self.shape(text))
+                .flatten(),
+        }
+    }
+
+    fn operand(
+        &self,
+        text: &str,
+        depth: usize,
+        allow_typeof: bool,
+        entry: Option<&EntryScope>,
+    ) -> Option<Lit> {
         if depth > MAX_DEPTH {
             return None;
         }
         let text = text.trim();
         if let Some(inner) = strip_outer_parens(text) {
-            return self.operand(inner, depth + 1, allow_typeof);
+            return self.operand(inner, depth + 1, allow_typeof, entry);
         }
         if let Some(literal) = parse_literal(text) {
             return Some(literal);
@@ -1349,9 +1511,12 @@ impl CallInputs<'_> {
             .strip_prefix("Array.isArray(")
             .and_then(|rest| rest.strip_suffix(')'))
             .map(str::trim)
-            .filter(|name| is_plain_identifier(name))
         {
-            return match self.shape(name)? {
+            // A shadowed `Array` would make `Array.isArray` something else.
+            if self.array_may_be_shadowed() {
+                return None;
+            }
+            return match self.operand_shape(name, entry)? {
                 Shape::Array => Some(Lit::Bool(true)),
                 _ => Some(Lit::Bool(false)),
             };
@@ -1361,16 +1526,16 @@ impl CallInputs<'_> {
                 return None;
             }
             let name = text["typeof".len()..].trim();
-            if !is_plain_identifier(name) {
-                return None;
-            }
-            let kind = self.shape(name)?.typeof_name();
+            let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
-        if !text.is_empty()
-            && text.chars().all(is_identifier_char)
-            && !text.starts_with(|c: char| c.is_ascii_digit())
-        {
+        if let Some(scope) = entry {
+            return match self.entry_value(scope, text)? {
+                Shape::Prim(literal) => Some(literal),
+                Shape::Array | Shape::Object | Shape::Function => None,
+            };
+        }
+        if is_plain_identifier(text) {
             return self.lookup(text);
         }
         None
@@ -1683,6 +1848,20 @@ impl Shape {
             Shape::Function => "function",
         }
     }
+}
+
+/// Whether the owner declares `function name`, which a body hoists over the
+/// parameter of that name before its first statement runs.
+fn owner_declares_function(owner_source: &str, name: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(owner_source);
+    super::mock_payload_guard::identifier_offsets(&masked, "function")
+        .into_iter()
+        .any(|at| {
+            let rest = masked[at + "function".len()..].trim_start();
+            let rest = rest.strip_prefix('*').map_or(rest, str::trim_start);
+            rest.strip_prefix(name)
+                .is_some_and(|after| !after.starts_with(is_identifier_char))
+        })
 }
 
 /// Whether the owner mentions `Array` other than as a read `Array.member`

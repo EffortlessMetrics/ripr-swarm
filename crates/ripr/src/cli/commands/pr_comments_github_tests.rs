@@ -433,6 +433,67 @@ fn existing_reads_a_raw_file_and_writes_the_named_output() -> Result<(), String>
 }
 
 #[test]
+fn summary_refuses_a_guidance_head_mismatch_before_writing() -> Result<(), String> {
+    use std::fs;
+    let root = scratch("summary-head-mismatch");
+    fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    fs::write(
+        root.join("g.json"),
+        r#"{"head": "HEAD", "run_receipt": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "comments": [{"seam": {"file": "src/lib.rs", "line": 1}, "owner": "owner",
+                "kind": "exposed", "missing_discriminator": "assert the boundary"}],
+            "summary": {"summary_only": 0},
+            "analysis_outcome": {"analysis_complete": true}}"#,
+    )
+    .map_err(|err| err.to_string())?;
+    let root_arg = root.display().to_string();
+    let args = |head_sha: &str| {
+        strings(&[
+            "--root",
+            &root_arg,
+            "--pr-guidance",
+            "g.json",
+            "--pull-request",
+            "7",
+            "--head-sha",
+            head_sha,
+        ])
+    };
+    let mismatched = super::pr_comments_summary(&args("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    let wrote_after_mismatch = root.join("target/ripr/review/summary/summary.tsv").exists();
+    let matching = super::pr_comments_summary(&args("aaaaaaaa"));
+    let control_manifest = fs::read_to_string(root.join("target/ripr/review/summary/summary.tsv"));
+    let control_request =
+        fs::read_to_string(root.join("target/ripr/review/summary/summary-request.json"));
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        mismatched.err().is_some_and(|err| {
+            err.contains("pr identity mismatch")
+                && err.contains("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                && err.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        }),
+        "a guidance/head mismatch was accepted"
+    );
+    assert!(
+        !wrote_after_mismatch,
+        "a request was written for a mismatched head"
+    );
+    matching?;
+    assert!(
+        !control_manifest.map_err(|err| err.to_string())?.is_empty(),
+        "a finding should produce a summary request manifest"
+    );
+    assert!(
+        control_request
+            .map_err(|err| err.to_string())?
+            .contains("aaaaaaa"),
+        "the matching-head control lost its head attribution"
+    );
+    Ok(())
+}
+
+#[test]
 fn summary_refuses_a_malformed_raw_page_file() -> Result<(), String> {
     use std::fs;
     let root = scratch("summary-malformed");

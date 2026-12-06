@@ -305,6 +305,17 @@ Updated:
 ## Pending — javascript_awaited_registration (26)
 
 Reason:
+RIPR-SPEC-0085: #15624 a node:test JavaScript suite with no framework in package.json now verifies with node --test <file>
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — javascript_awaited_registration (27)
+
+Reason:
 RIPR-SPEC-0088 (#16710). The assertion reads nanoid().length. The assertion expects 21. The changed implementation returns 20, so the assertion detects the change. Record unresolved repair ownership because that property observation does not establish a directly callable repair target.
 
 Command:
