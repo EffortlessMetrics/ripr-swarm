@@ -169,7 +169,7 @@ Test admission:
 | `func TestXxx(t *testing.T)` in `*_test.go` | Ordinary test. Bare `Test` is valid. A nonempty suffix must begin with a rune that is not a lowercase letter, so `Test2` is valid and `Testlower` is excluded. The `testing` import is resolved through its local alias, for example `import tt "testing"` with a `*tt.T` parameter |
 | `t.Run("name", func(t *testing.T) {...})` | Subtest registration identity `Parent/name`; registration occurrence identity and runtime selector identity are separate facts. Substitution-free literal names only for an exact child selector. Go rewrites whitespace to `_` and non-printing runes to escaped forms in runtime names, then makes collisions unique with `#NN` suffixes. Emit an exact child selector only when that normalized runtime identity, including any collision suffix, is statically established. Otherwise retain the registered child and its distinct source occurrence identity, disclose why exact selection is unavailable, and use the narrowest established parent route. Empty, computed, slash-containing, repeated, normalized-collision or explicit `#NN`-collision names use that parent fallback under the bounded contract |
 | Table-driven loops | Rows are extracted only from a literal slice or map of struct literals. Each row is a distinct discriminator candidate. Computed or appended tables are `go_dynamic_table_or_subtest` |
-| `func ExampleXxx()` with `// Output:` or `// Unordered output:` | Executable example; the output comment is an exact-text oracle (unordered output compares lines as a multiset). An explicit empty output directive, written as the directive with no expected output lines, asserts empty output. Without either comment the example is compiled but not run and earns no oracle credit |
+| `func ExampleXxx()` with `// Output:` or `// Unordered output:` | Executable example; the output comment is an oracle over stdout after Go trims leading and trailing whitespace. Ordered output is exact after that normalization; unordered output compares lines as a multiset. An explicit empty output directive, written as the directive with no expected output lines, asserts no non-whitespace stdout. Without either comment the example is compiled but not run and earns no oracle credit |
 | `func FuzzXxx(f *testing.F)` | Fuzz target. Seed corpus entries from `f.Add` are rows. The fuzz engine itself is not modeled |
 | `func BenchmarkXxx(b *testing.B)` | Separate evidence kind, never an ordinary test |
 | `func TestMain(m *testing.M)` | Package-level harness state, typed separately from an ordinary test. The bounded transparent forms `func TestMain(m *testing.M) { m.Run() }` (natural return) and `os.Exit` called with exactly the result of `m.Run()` preserve ordinary test eligibility. Any other harness may skip, filter or repeat `m.Run`; it grants no reach or oracle credit itself, and every dependent test carries `go_testmain_gate`. Invalid or multiple declarations are explicit and no arbitrary setup or environment code is interpreted |
@@ -457,9 +457,10 @@ A test calls `var s Shape = Circle{}; s.Area()` and the changed owner is
 ### 8. Example with output (positive and negative)
 
 `func ExampleClamp()` with `// Output: 5` (or `// Unordered output:`) is an
-exact-text oracle. An explicit `// Output:` directive with no expected output
-lines is an empty-output oracle. The same example without either directive
-earns no credit.
+oracle over stdout after Go's leading/trailing whitespace normalization. An
+explicit `// Output:` directive with no expected output lines asserts no
+non-whitespace stdout. The same example without either directive earns no
+credit.
 
 ### 9. Focused command (positive and negative)
 
