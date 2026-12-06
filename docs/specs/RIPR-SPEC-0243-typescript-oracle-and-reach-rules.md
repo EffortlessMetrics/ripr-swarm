@@ -3638,14 +3638,16 @@ keys); do not take the next number.
   as an argument stays an unread input. `let`, several declarators, a template
   or call initializer, a missing `;`, trailing code or a comment, and a name
   shadowing `undefined`, `NaN`, `Infinity` or a runner call keep the existing
-  verdict. The file text is read from the analyzed snapshot (HEAD under a
-  committed-history diff), the same text as the parsed bodies. A test body
+  verdict. The test file text and the owner module text for the recursion
+  check are read from the analyzed snapshot (HEAD under a committed-history
+  diff), the same text as the parsed bodies and owner. A test body
   that binds `undefined`, `NaN` or `Infinity` keeps the existing verdict,
   since an argument with that spelling is then a local value.
   `literal_test_file_constants_do_not_block_an_unentered_guard`,
   `test_file_constants_keep_exposed_when_entered_or_unread`,
   `a_body_binding_of_a_literal_name_keeps_exposed` and
-  `the_constant_gate_reads_the_committed_test_file` are the production-path
+  `the_constant_gate_reads_the_committed_test_file` and
+  `the_recursion_check_reads_the_committed_owner` are the production-path
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.

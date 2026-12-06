@@ -5494,7 +5494,13 @@ fn is_test_framework_source(source: &str) -> bool {
 /// recursive or mutually recursive call, a self alias, or a re-export that
 /// lets another path re-enter the owner with a different input.
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
-    let Ok(source) = std::fs::read_to_string(root.join(&owner.file)) else {
+    // Read the analyzed snapshot (HEAD under a committed-history diff), the
+    // same text `owner.source_text` came from.
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
         return false;
     };
     word_occurrences(&source, &owner.name) == 1

@@ -1503,3 +1503,70 @@ fn the_constant_gate_reads_the_committed_test_file() -> Result<(), String> {
     );
     Ok(())
 }
+
+const COMMITTED_RECURSIVE_PRICE: &[u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  if (coupon === undefined) {\n    return price(qty, 'HALF');\n  }\n  return total;\n}\n";
+
+/// The class of the changed-arm finding when the committed overlay serves
+/// `committed_owner` for the owner module and the working tree holds the
+/// nonrecursive owner.
+fn committed_owner_then_arm(
+    label: &str,
+    committed_owner: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let test = test_with_prelude("const EXPECTED = 15;\n", &[("price(3)", "EXPECTED")]);
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), &test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("src/price.ts", Some(committed_owner))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// The recursion check reads the owner module from the analyzed snapshot:
+/// HEAD's `price(qty, 'HALF')` re-entry keeps `price(3)` `exposed` beside an
+/// inert test constant, though the working tree owner no longer recurses.
+/// The same owner without recursion at HEAD still withholds.
+#[test]
+fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
+    assert_eq!(
+        committed_owner_then_arm("committed-recursive-owner", COMMITTED_RECURSIVE_PRICE)?,
+        ExposureClass::Exposed
+    );
+    let plain: &'static [u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  return total;\n}\n";
+    assert_eq!(
+        committed_owner_then_arm("committed-plain-owner", plain)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}
