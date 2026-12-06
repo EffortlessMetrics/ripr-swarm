@@ -6088,9 +6088,7 @@ impl Backend {
         // (incomplete, failed, stale) must not clear it, or a flaky sequence
         // would disclose the same count again. A complete run with nothing
         // filtered is the one genuine clear.
-        let clears = profile == LspDiagnosticProfile::Actionable
-            && filtered_count == 0
-            && run_status == "full";
+        let clears = filtered_count == 0 && run_status == "full";
         if signature.is_none() && !clears {
             return;
         }
