@@ -38,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/snapshot_oracle/input --diff <cwd>/fixtures/snapshot_oracle/diff.patch --mode fast probe:src_lib.rs:predicate:7f019e84
   ripr context --root <cwd>/fixtures/snapshot_oracle/input --diff <cwd>/fixtures/snapshot_oracle/diff.patch --mode fast --at probe:src_lib.rs:predicate:7f019e84
-  (spot id, for repair)
-  ripr repair 832e8014674b0ece --root <cwd>/fixtures/snapshot_oracle/input
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 
 More:
   Full evidence: rerun with --format human-full

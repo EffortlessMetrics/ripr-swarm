@@ -199,3 +199,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_one_line_def_body_fixture (17)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_one_line_def_body_fixture --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

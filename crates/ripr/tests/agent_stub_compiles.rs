@@ -3130,7 +3130,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let lib = root.join("src/lib.rs");
     let source = |op: &str| {
         format!(
-            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n }}\n}}\n"
+            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n + 1 }}\n}}\n"
         )
     };
     std::fs::write(&lib, source(">")).map_err(|error| error.to_string())?;
@@ -3435,6 +3435,7 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
             .map_err(|error| error.to_string())?;
+        let mut registered_run = None;
         if !registered {
             let human = ripr_stub(root, "src/lib.rs:2");
             let out = run_bounded(human, root, "human-stub", Duration::from_mins(2))?;
@@ -3446,6 +3447,18 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
                     ),
                 "{edition}: {text}"
             );
+            // #16061: the line names the `[[test]]` entry that makes the
+            // placed file build and the command that runs it afterwards.
+            for expected in [
+                "\n  [[test]]\n  name = \"discount_boundary\"\n  path = \"tests/discount_boundary.rs\"\n",
+                "Then run it: cargo test --manifest-path ",
+            ] {
+                assert!(text.contains(expected), "{edition}: {expected:?} in {text}");
+            }
+            registered_run = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Then run it: "))
+                .map(ToString::to_string);
         }
         let document = stub_json(root, "src/lib.rs:2")?;
         let case = format!("{edition} {tail}: {document}");
@@ -3475,6 +3488,42 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             );
         } else {
             assert!(document["run_command"].is_null(), "{case}");
+            // #16061: a 2015 integration file is its own crate root and names
+            // the library only after `extern crate`.
+            assert!(
+                document["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("extern crate stub_existing;\n")),
+                "{case}"
+            );
+            // #16061: following the printed registration makes the placed
+            // stub build and run under the printed command.
+            let run = registered_run
+                .ok_or_else(|| format!("{case}: the human stub printed no registered run line"))?;
+            let manifest_text =
+                std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                format!(
+                    "{manifest_text}\n[[test]]\nname = \"discount_boundary\"\npath = \"tests/discount_boundary.rs\"\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let out = run_bounded(
+                cargo_from_run_command(&run, root)?,
+                root,
+                "cargo-test-registered",
+                Duration::from_mins(2),
+            )?;
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                text.contains("not yet implemented: ripr:"),
+                "{case}: {run}: {text}"
+            );
         }
         scratch.cleanup()?;
     }
