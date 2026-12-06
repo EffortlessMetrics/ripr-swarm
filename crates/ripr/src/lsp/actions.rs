@@ -1336,7 +1336,9 @@ fn push_gap_repair_ready_actions(
         .filter(|command| !command.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            if string_at(context.data, &["typescript_package_root"]).is_some() {
+            if string_at(context.data, &["typescript_package_root"]).is_some()
+                || string_at(context.data, &["verify_cwd"]).is_some()
+            {
                 None
             } else {
                 first_safe_command_at(

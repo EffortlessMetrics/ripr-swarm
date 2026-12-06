@@ -40,6 +40,7 @@ const SUGGESTED: &str = "suggested_verify_command: ";
 const CONFIDENCE: &str = "suggested_verify_command_confidence: ";
 const PER_TEST: &str = "test_verify_command: ";
 const PATH_PYTEST: &str = "python -m pytest ";
+const PATH_UNITTEST: &str = "python -m unittest ";
 const TEST_FILE: &str = "suggested_test_file: ";
 const TEST_NODE: &str = "suggested_test_node_id: ";
 /// Evidence line naming the static pytest fact behind a venv route.
@@ -287,7 +288,21 @@ fn relativize_to_project(dir: &str, evidence: &mut Vec<String>) -> Option<Vec<us
             .find_map(|line| line.strip_prefix(prefix))
             .map(str::to_string)
     };
-    let suggested = value(SUGGESTED).filter(|c| c.starts_with(PATH_PYTEST))?;
+    let suggested = value(SUGGESTED)?;
+    if let Some(selector) = suggested.strip_prefix(PATH_UNITTEST) {
+        // #15500: a nested project's unittest route runs from `dir` with the
+        // module path below it, exactly like the pytest route.
+        let rest = strip_dir_from_unittest_selector(selector, dir)?;
+        return Some(move_into_project(
+            dir,
+            evidence,
+            &suggested,
+            &format!("{PATH_UNITTEST}{rest}"),
+        ));
+    }
+    if !suggested.starts_with(PATH_PYTEST) {
+        return None;
+    }
     let relative_suggested = {
         let exact = value(TEST_FILE)
             .zip(value(TEST_NODE))
@@ -307,6 +322,24 @@ fn relativize_to_project(dir: &str, evidence: &mut Vec<String>) -> Option<Vec<us
             }
         }
     };
+    Some(move_into_project(
+        dir,
+        evidence,
+        &suggested,
+        &relative_suggested,
+    ))
+}
+
+/// Name `dir` as the verify cwd, replace the suggested command with its
+/// project-relative form and move every per-test pytest or unittest line
+/// under `dir` with it. Returns the indices of per-test lines left
+/// root-relative because their test lies outside `dir`.
+fn move_into_project(
+    dir: &str,
+    evidence: &mut Vec<String>,
+    suggested: &str,
+    relative_suggested: &str,
+) -> Vec<usize> {
     let at = evidence
         .iter()
         .position(|line| line.starts_with(CONFIDENCE))
@@ -318,17 +351,36 @@ fn relativize_to_project(dir: &str, evidence: &mut Vec<String>) -> Option<Vec<us
             if command == suggested {
                 *line = format!("{SUGGESTED}{relative_suggested}");
             }
-        } else if let Some(selector) = line
-            .strip_prefix(PER_TEST)
-            .and_then(|command| command.strip_prefix(PATH_PYTEST))
-        {
-            match strip_dir_from_selector(selector, dir) {
-                Some(rest) => *line = format!("{PER_TEST}{PATH_PYTEST}{rest}"),
+        } else if let Some(command) = line.strip_prefix(PER_TEST) {
+            let moved = if let Some(selector) = command.strip_prefix(PATH_PYTEST) {
+                strip_dir_from_selector(selector, dir).map(|rest| format!("{PATH_PYTEST}{rest}"))
+            } else if let Some(selector) = command.strip_prefix(PATH_UNITTEST) {
+                strip_dir_from_unittest_selector(selector, dir)
+                    .map(|rest| format!("{PATH_UNITTEST}{rest}"))
+            } else {
+                None
+            };
+            match moved {
+                Some(rest) => *line = format!("{PER_TEST}{rest}"),
                 None => foreign.push(index),
             }
         }
     }
-    Some(foreign)
+    foreign
+}
+
+/// `selector` (a shell-quoted dotted `module.Class.test` token) with the
+/// module prefix of `dir` (`py/sub` -> `py.sub.`) removed, or `None` when the
+/// module does not lie under `dir`.
+fn strip_dir_from_unittest_selector(selector: &str, dir: &str) -> Option<String> {
+    let dotted = dir.replace('/', ".");
+    for quote in ["", "'", "\""] {
+        let prefix = format!("{quote}{dotted}.");
+        if let Some(rest) = selector.strip_prefix(&prefix) {
+            return Some(format!("{quote}{rest}"));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

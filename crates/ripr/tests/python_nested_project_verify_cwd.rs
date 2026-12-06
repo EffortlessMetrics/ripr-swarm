@@ -381,3 +381,84 @@ fn tool_only_setup_cfg_in_tests_does_not_move_the_root_project_cwd() -> Result<(
     );
     Ok(())
 }
+
+const UNITTEST: &str = "import unittest\n\nfrom pkg.price import discount\n\n\nclass TestPrice(unittest.TestCase):\n    def test_discount(self):\n        self.assertTrue(discount(10, 10) > 0)\n";
+
+/// #15500: the unittest route of a nested project runs from the project
+/// directory too. Run from the root, `python -m unittest
+/// py.tests.test_price...` cannot import `pkg`; from `py/` the module path
+/// below the project does.
+#[cfg(not(windows))]
+#[test]
+fn nested_project_unittest_route_runs_from_the_project_directory() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "py",
+        &[
+            ("py/tests/__init__.py", ""),
+            ("py/tests/test_price.py", UNITTEST),
+        ],
+    )?;
+    let json = check(&root, "json")?;
+    let finding = weak_python_finding(&json)?;
+    let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_command: "),
+        Some(command),
+        "{json}"
+    );
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_cwd: "),
+        Some("py")
+    );
+    assert_eq!(finding["python_repair_card"]["verify"]["command"], command);
+    assert_eq!(finding["python_repair_card"]["verify"]["cwd"], "py");
+
+    for format in ["human", "human-full"] {
+        let human = check(&root, format)?;
+        let suggested = human
+            .lines()
+            .find(|line| {
+                line.to_lowercase()
+                    .contains("suggested command (unverified")
+            })
+            .ok_or_else(|| format!("no suggested command line in {format}:\n{human}"))?;
+        assert!(
+            suggested.ends_with(&format!("(cd -- py && {command})")),
+            "{format}: {suggested}"
+        );
+    }
+    Ok(())
+}
+
+/// Control: a root-level unittest project keeps its root-relative module
+/// path, no cwd and an unwrapped suggested command.
+#[cfg(not(windows))]
+#[test]
+fn root_level_unittest_route_stays_root_relative() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "",
+        &[("tests/__init__.py", ""), ("tests/test_price.py", UNITTEST)],
+    )?;
+    let json = check(&root, "json")?;
+    let finding = weak_python_finding(&json)?;
+    let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_command: "),
+        Some(command),
+        "{json}"
+    );
+    assert_eq!(evidence_line(&finding, "suggested_verify_cwd: "), None);
+    let human = check(&root, "human")?;
+    let suggested = human
+        .lines()
+        .find(|line| {
+            line.to_lowercase()
+                .contains("suggested command (unverified")
+        })
+        .ok_or_else(|| format!("no suggested command line:\n{human}"))?;
+    assert!(
+        suggested.ends_with(&format!("selected root): {command}")),
+        "{suggested}"
+    );
+    Ok(())
+}
