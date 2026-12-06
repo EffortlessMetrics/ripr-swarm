@@ -2483,7 +2483,26 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered).map_err(|err| {
+    // Presentation-only styling for the human surface, applied after the
+    // report's terminal escaping so trusted structural tokens can carry
+    // ANSI while repository text stays escaped. Machine formats and the
+    // first-run legend accounting below read the unstylized render.
+    let rendered_for_write;
+    let rendered = if matches!(format, OutputFormat::Human) {
+        use std::io::IsTerminal as _;
+        let choice = std::env::var("RIPR_COLOR")
+            .map(|value| crate::output::style::ColorChoice::parse(&value))
+            .unwrap_or_default();
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
+        rendered_for_write.as_str()
+    } else {
+        rendered.as_str()
+    };
+    write_stdout_chunked(rendered).map_err(|err| {
         super::check_fanout::refuse(
             super::check_fanout::refusal_destination(
                 fanout_custody.as_ref(),
