@@ -31430,11 +31430,6 @@ fn command_catalog_classifies_core_workflow_commands() -> Result<(), String> {
     assert_eq!(find("badges")?.mutability, "mutating");
     assert_eq!(find("badges --check")?.mutability, "non_mutating_check");
     assert!(find("goldens bless <name> --reason <reason>")?.judgment_required);
-    assert_eq!(
-        find("release-upload-assets --version <version>")?.mutability,
-        "external_state_mutating"
-    );
-    assert!(find("release-upload-assets --version <version>")?.judgment_required);
     Ok(())
 }
 
@@ -31488,7 +31483,9 @@ fn command_catalog_pins_ci_enforced_classification() -> Result<(), String> {
     assert!(ci_enforced("check-static-language")?);
     assert!(ci_enforced("goldens check")?);
     assert!(ci_enforced("check-doc-index")?);
-    assert!(!ci_enforced("release-upload-assets --version <version>")?);
+    assert!(!ci_enforced(
+        "release-github-transaction-observe --request <request.json>"
+    )?);
     assert!(ci_enforced("release-readiness --version <version>")?);
     // Issue #2258: the routed-rust lanes invoke `cargo xtask precommit` as the
     // shared required gate table, so precommit and every gate it runs are
@@ -49502,14 +49499,17 @@ fn packaged_license_txt(mit: &str, apache: &str) -> String {
 fn vsix_license_notices_accept_license_txt_containing_both_notices() -> Result<(), String> {
     with_temp_cwd("vsix-license-accept", |root| {
         let notices = complete_license_notices();
-        let vsix = root.join("licensed.vsix");
+        let vsix = root.join("ripr-0.11.0.vsix");
         let license_txt = packaged_license_txt(COMPLETE_MIT_NOTICE, COMPLETE_APACHE_NOTICE);
         write_packaging_test_vsix(
             &vsix,
             &[
                 ("[Content_Types].xml", "<Types/>"),
-                ("extension.vsixmanifest", "<PackageManifest/>"),
-                ("extension/package.json", "{}"),
+                (
+                    "extension.vsixmanifest",
+                    r#"<PackageManifest><Metadata><Identity Version="0.11.0"/></Metadata></PackageManifest>"#,
+                ),
+                ("extension/package.json", r#"{"version":"0.11.0"}"#),
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
@@ -49850,7 +49850,7 @@ fn verify_packaged_vsix_accepts_real_repository_notice_bytes() -> Result<(), Str
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
-        super::verify_packaged_vsix(&vsix, &notices)?;
+        super::verify_packaged_vsix_license_notices(&vsix, &notices)?;
         Ok(())
     })
 }
@@ -49934,6 +49934,9 @@ fn vscode_verify_vsix_reuses_sealed_archive_license_check() -> Result<(), String
             error.contains("named for version 0.10.0") && error.contains("0.8.0"),
             "{error}"
         );
+
+        // Fresh packaging and standalone verification must reject the same sealed archive.
+        assert_eq!(super::verify_packaged_vsix(&stale, &notices), Err(error));
 
         // A matching Identity inside a comment or CDATA must not mask the real, stale one.
         let masked = root.join("ripr-0.11.2.vsix");
