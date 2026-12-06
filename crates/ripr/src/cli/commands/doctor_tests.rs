@@ -230,6 +230,7 @@ fn empty_environment() -> DoctorEnvironment {
                 cache_dir: "target/ripr/cache".to_string(),
                 relocated_by_env: false,
                 size_bytes: 0,
+                size_partial: false,
                 size_display: "0 B".to_string(),
                 artifact_ignore: output::doctor::DoctorArtifactIgnore::Ignored,
                 artifact_tracking: output::doctor::DoctorArtifactTracking::Untracked,
@@ -239,6 +240,8 @@ fn empty_environment() -> DoctorEnvironment {
             segments: Vec::new(),
         },
         preview_enablement: None,
+        unanalyzed_partial: false,
+        cache_partial: false,
     }
 }
 
@@ -3428,6 +3431,43 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     assert!(perl_project_detected(&root));
     assert_eq!(count_perl_files(&root).pm, 1);
     assert_eq!(dir_size_bytes(&root), size_before + 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn cache_size_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("cache-size-budget");
+    std::fs::create_dir_all(root.join("sub")).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("f{index}.bin")), "x")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) = dir_size_bytes_bounded(&root, 100);
+    assert_eq!(complete, 6);
+    assert!(!complete_partial);
+    let (capped, capped_partial) = dir_size_bytes_bounded(&root, 3);
+    assert!(capped_partial);
+    assert!(capped <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("unanalyzed-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.go")), "package main\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 100);
+    assert!(!complete_partial, "{complete:?}");
+    assert!(complete.iter().map(|(_, n)| n).sum::<usize>() == 6, "{complete:?}");
+    let (_, capped_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 3);
+    assert!(capped_partial);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }

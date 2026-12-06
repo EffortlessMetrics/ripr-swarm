@@ -158,7 +158,10 @@ fn nested_python_packages_if_unclaimed(
 
 /// Detect which languages have concrete file markers in this workspace.
 /// Returns detected `LanguageId`s in a stable order (Rust first, then
-/// TypeScript, JavaScript, Python, Perl).
+/// TypeScript, JavaScript, Python, Perl). Test-only since #16387:
+/// production callers use [`detect_languages_with_outcome`] so a partial
+/// scan is never read as a complete one.
+#[cfg(test)]
 pub(crate) fn detect_languages(root: &Path) -> Vec<LanguageId> {
     detect_languages_with_outcome(root).languages
 }

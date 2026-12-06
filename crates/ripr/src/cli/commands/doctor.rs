@@ -31,6 +31,33 @@ use std::path::{Path, PathBuf};
 /// stay unchanged.
 const LANGUAGE_DETECTION_PARTIAL_CHECK: &str = "language_detection";
 
+/// Advisory check names added when a bounded discovery walk stopped at its
+/// entry budget (#16387).
+const UNANALYZED_SCAN_PARTIAL_CHECK: &str = "unanalyzed_source_scan";
+const CACHE_SIZE_PARTIAL_CHECK: &str = "cache_size";
+
+fn bounded_scan_advisories(environment: &DoctorEnvironment) -> Vec<(&'static str, String)> {
+    let budget = crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES;
+    let mut advisories = Vec::new();
+    if environment.unanalyzed_partial {
+        advisories.push((
+            UNANALYZED_SCAN_PARTIAL_CHECK,
+            format!(
+                "unanalyzed-source scan partial: workspace walk stopped at the entry budget ({budget}); unanalyzed language counts are a lower bound"
+            ),
+        ));
+    }
+    if environment.cache_partial {
+        advisories.push((
+            CACHE_SIZE_PARTIAL_CHECK,
+            format!(
+                "cache size partial: cache walk stopped at the entry budget ({budget}); the reported cache size is a lower bound"
+            ),
+        ));
+    }
+    advisories
+}
+
 fn language_detection_partial_advisory(outcome: &LanguageDetectionOutcome) -> Option<String> {
     if !outcome.partial {
         return None;
@@ -228,6 +255,9 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         language_detection_elapsed,
     );
     check_doctor_cancelled()?;
+    for (name, advisory) in bounded_scan_advisories(&environment) {
+        report.add_advisory_check(name, advisory);
+    }
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
     record_mcp_checks(&root, &binary, &mut report);
@@ -330,6 +360,9 @@ fn doctor_json(
         language_detection_elapsed,
     );
     check_doctor_cancelled()?;
+    for (name, advisory) in bounded_scan_advisories(&environment) {
+        report.add_advisory_check(name, advisory);
+    }
     report.apply_environment(environment.facts);
     if profile == output::doctor::DoctorProfile::SourceBuild
         && let Some(advisory) = linker_temp_redirect_advisory(root)
@@ -369,6 +402,11 @@ fn doctor_json(
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
+    /// The unanalyzed-source scan stopped at its entry budget, so its
+    /// counts are a lower bound (#16387).
+    unanalyzed_partial: bool,
+    /// The cache-size walk stopped at its entry budget (#16387).
+    cache_partial: bool,
 }
 
 impl DoctorEnvironment {
@@ -388,7 +426,7 @@ impl DoctorEnvironment {
             elapsed_ms: language_detection_elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
-        let unanalyzed_source_languages = unanalyzed_language_entries(root);
+        let (unanalyzed_source_languages, unanalyzed_partial) = unanalyzed_language_entries(root);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "unanalyzed_source_scan".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -412,6 +450,7 @@ impl DoctorEnvironment {
             name: "perl_preview".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
+        let cache_partial = cache.size_partial;
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
@@ -428,6 +467,8 @@ impl DoctorEnvironment {
                 segments,
             },
             preview_enablement,
+            unanalyzed_partial,
+            cache_partial,
         }
     }
 }
@@ -472,8 +513,14 @@ fn detected_language_entries(
         .collect()
 }
 
-fn unanalyzed_language_entries(root: &Path) -> Vec<output::doctor::DoctorUnanalyzedLanguage> {
-    crate::analysis::workspace_unanalyzed_source_languages(root)
+fn unanalyzed_language_entries(
+    root: &Path,
+) -> (Vec<output::doctor::DoctorUnanalyzedLanguage>, bool) {
+    let (counts, partial) = crate::analysis::workspace_unanalyzed_source_languages_bounded(
+        root,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    );
+    let entries = counts
         .into_iter()
         .map(
             |(language, file_count)| output::doctor::DoctorUnanalyzedLanguage {
@@ -481,7 +528,8 @@ fn unanalyzed_language_entries(root: &Path) -> Vec<output::doctor::DoctorUnanaly
                 file_count,
             },
         )
-        .collect()
+        .collect();
+    (entries, partial)
 }
 
 /// The enablement tip's payload as typed data: which `[languages] enabled`
@@ -545,13 +593,17 @@ fn cache_status(root: &Path, perl_cache_dir: Option<&Path>) -> output::doctor::D
     let cache_dir = analysis::seam_cache::cache_base_dir(root);
     let relocated =
         std::env::var(analysis::seam_cache::CACHE_DIR_ENV).is_ok_and(|v| !v.trim().is_empty());
-    let size_bytes = dir_size_bytes(&cache_dir);
+    let (size_bytes, size_partial) = dir_size_bytes_bounded(
+        &cache_dir,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    );
     let artifact_roots = analysis::ripr_artifact_roots(root, &cache_dir, perl_cache_dir);
     let artifact_ignore = artifact_ignore_verdict(root, &artifact_roots);
     output::doctor::DoctorCacheStatus {
         cache_dir: output::path::human_path(&cache_dir),
         relocated_by_env: relocated,
         size_bytes,
+        size_partial,
         size_display: format_bytes(size_bytes),
         artifact_ignore,
         artifact_tracking: ripr_artifact_tracking(root, &artifact_roots),
@@ -1018,9 +1070,14 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         lines.push(format!("- Cache check skipped: {reason}"));
     } else {
         lines.push(format!(
-            "✓ Cache: {} ({})",
+            "✓ Cache: {} ({}{})",
             display_text(&cache_loc),
-            cache.size_display
+            cache.size_display,
+            if cache.size_partial {
+                ", partial: walk stopped at entry budget"
+            } else {
+                ""
+            }
         ));
     }
     // Keep the historical `- Cache location:` / `- Cache size:` spellings on
@@ -4187,23 +4244,46 @@ fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
 
 /// Recursively sum file sizes under `dir`. Returns 0 when the directory
 /// does not exist or cannot be read — cache absence is not a problem.
+#[cfg(test)]
 fn dir_size_bytes(dir: &Path) -> u64 {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return 0,
-    };
-    let mut total: u64 = 0;
-    for entry in entries.flatten() {
-        if cancellation::checkpoint().is_err() {
-            return total;
+    dir_size_bytes_bounded(dir, usize::MAX).0
+}
+
+/// [`dir_size_bytes`] with a visited-entry budget; the second value reports
+/// whether the walk stopped at the budget, so the total is a lower bound.
+/// Measuring the cache is the one place doctor walks the tree it reports
+/// on, so the size itself stays bounded too (#16387).
+fn dir_size_bytes_bounded(dir: &Path, max_entries: usize) -> (u64, bool) {
+    fn visit(dir: &Path, visited: &mut usize, max_entries: usize, partial: &mut bool) -> u64 {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return 0,
+        };
+        let mut total: u64 = 0;
+        for entry in entries.flatten() {
+            if *partial {
+                return total;
+            }
+            if cancellation::checkpoint().is_err() {
+                return total;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                *partial = true;
+                return total;
+            }
+            if is_walkable_dir(&entry) {
+                total = total.saturating_add(visit(&entry.path(), visited, max_entries, partial));
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
         }
-        if is_walkable_dir(&entry) {
-            total = total.saturating_add(dir_size_bytes(&entry.path()));
-        } else if let Ok(meta) = entry.metadata() {
-            total = total.saturating_add(meta.len());
-        }
+        total
     }
-    total
+    let mut visited = 0usize;
+    let mut partial = false;
+    let total = visit(dir, &mut visited, max_entries, &mut partial);
+    (total, partial)
 }
 
 /// Format a byte count in human-readable form (B, KB, MB, GB).
