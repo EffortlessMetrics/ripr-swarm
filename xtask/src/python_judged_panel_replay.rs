@@ -1583,7 +1583,6 @@ fn summarize(
                 match &record.comparison {
                     ComparisonRecord::Available(data) => {
                         let has_mismatches = !data.mismatches.is_empty();
-                        let mismatches = describe_mismatches(&data.mismatches);
                         if has_mismatches {
                             mismatched += 1;
                         }
@@ -1597,7 +1596,7 @@ fn summarize(
                             outcome_kind(outcome),
                             analysis_kind(outcome),
                             if has_mismatches {
-                                format!(" mismatches={mismatches}")
+                                format!(" mismatches={}", describe_mismatches(&data.mismatches))
                             } else {
                                 String::new()
                             }
@@ -2158,7 +2157,7 @@ mod tests {
         if summary
             .case_lines
             .iter()
-            .any(|line| line.contains("mismatches"))
+            .any(|line| line.contains(" mismatches="))
         {
             return Err(format!(
                 "empty mismatch vectors must not render as mismatches: {:?}",
