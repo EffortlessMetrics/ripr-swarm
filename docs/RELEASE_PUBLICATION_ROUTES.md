@@ -137,3 +137,77 @@ use the release-identity concurrency group above before running the command.
 A subsequent channel writer must check that exclusion and obtain fresh
 authority, current transaction state and channel-specific intent before it
 writes. The start receipt alone cannot grant publication.
+
+## Publication workflow
+
+[`release-publication.yml`](../.github/workflows/release-publication.yml) is the
+source workflow that wires the commands above for
+[#1646](https://github.com/EffortlessMetrics/ripr/issues/1646). It is started
+only by a `workflow_dispatch` that carries the exact `release_authorization`
+continuation string; the packet names this file as its workflow path and binds
+its blob, so any edit to it needs a fresh authorization.
+
+1. `eligibility` builds xtask, runs `bootstrap-workflow` and
+   `verify-publication-route` with the read-only job token, refuses any
+   environment outside the three reviewed routes and emits only the route's
+   environment name and `concurrency_key`.
+2. One writer job per reviewed route (`github-prerelease`, `github-release`,
+   `crates-io`) runs only when that environment was selected. It holds the
+   `release-publication-<concurrency_key>` group with cancellation disabled,
+   builds the controller before any credential is present, repeats bootstrap
+   and route verification in its own process and requires the same key and
+   environment.
+3. It then runs `record-publication-start` with the control token
+   (`RIPR_RELEASE_CONTROL_TOKEN`, passed as `GH_TOKEN`), followed by its single
+   channel writer: `release-authority publish-github` for the two GitHub routes
+   (adding `RIPR_GITHUB_RELEASE_TOKEN`) or `release-authority publish-crates-io`
+   (adding `CARGO_REGISTRY_TOKEN`). Each writer takes the same arguments as the
+   start command. A writer exits 0 only on a complete publication; the GitHub
+   writer's receipt is `<out>/github-publication-receipt.json`.
+
+The workflow is a **no-publication canary**: the start and writer steps carry a
+literal `if: false`. A literal condition is fixed when GitHub parses the file,
+so no earlier step, environment file or job output can switch it. A canary run
+repeats admission and stops without recording a start, reading a credential or
+publishing. Removing the literals is a separate reviewed change. The route
+module's workflow tests check this file against `for_packet` (environments,
+credentials, job conditions, concurrency, step order and read-only token
+permissions). They walk the whole document and refuse any reference to the
+`secrets` context except a plain `${{ secrets.NAME }}` env value on a start or
+writer step: the control token on both, and the route's own credential on the
+writer only. Every other step must run unconditionally. Every start and writer
+step is gated, or none is, and none may be ungated until both writer commands
+exist in `release-authority`. The `secrets` match ignores case, as GitHub
+context names do. The only actions allowed are the two SHA-pinned ones (checkout
+and the Rust toolchain), and `continue-on-error`, `shell` and `defaults` are
+refused at every level, so a failed admission stops the job and no wrapper sees
+a later step's environment. The tests also refuse environment-file and
+indirect-expansion writes, the legacy `release-upload-assets` uploader,
+`gh release`, `cargo publish`, `--clobber` and a tag trigger.
+
+This change configures no environment, secret or ruleset. Those settings,
+GitHub's native concurrency behavior and a real reserved-event run remain
+[#1501](https://github.com/EffortlessMetrics/ripr/issues/1501) evidence.
+
+### Public cutover of the server-binary upload
+
+Public ripr's `release-server-binaries.yml` still runs on `v*` tags and its
+`upload` job calls `release-upload-assets` with `contents: write`. Swarm retires
+that command, so the public promotion must remove the writer in the same
+cutover:
+
+- carry swarm's read-only `release-server-binaries.yml` rehearsal (no tag
+  trigger, `contents: read`, no upload job) in place of the public file, so the
+  tag event no longer starts an uploader;
+- keep the public `attest` job's subjects available to the retained-origin
+  catalog instead of an upload job: the GitHub writer publishes the exact
+  captured bytes named by the authorization, never `dist/*`;
+- carry `release-publication.yml` with the writer steps still gated off, then
+  switch them on in a separate reviewed change once the writers have landed and the
+  environments and secrets exist;
+- check that no public workflow names `release-upload-assets`,
+  `gh release upload` or `--clobber` before the first real publication.
+
+The public file must not keep the old upload job for even one tag event after
+the command is gone: that event would fail midway rather than publish through
+the verified transaction.
