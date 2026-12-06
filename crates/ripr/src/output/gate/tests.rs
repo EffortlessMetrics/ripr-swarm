@@ -5891,6 +5891,7 @@ fn e2e_review_comments_doc_with_outcome(
         run_status: "limited_diff_scope",
         basis: "changed_production_files_plus_immediate_callers",
         changed_files: changed.iter().map(|f| f.to_string()).collect(),
+        excluded_languages: Vec::new(),
         changed_lines: 1,
         changed_owner_functions: 0,
         changed_production_files: changed.iter().map(|f| f.to_string()).collect(),

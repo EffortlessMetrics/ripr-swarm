@@ -635,18 +635,19 @@ jobs:
   # the job log, and target/windows-subset-verdict.md; missing evidence (a
   # command that never wrote its status file or its log, a failed log
   # capture, or a cargo run that exited 0 without executing a single test)
-  # does fail it. Steady state is ~5 minutes with a warm cache; the
-  # timeout ceiling is higher because the first run on a fresh dependency
-  # graph legitimately exceeds that budget and a stuck runner must still be
-  # bounded. `windows-ci`/`full-ci` remain unchanged: they opt into the full
-  # suite above and are not needed here. Not promoting this job to required
+  # does fail it. Nightly runs from 24 Nov to 5 Dec took 26 to 41 minutes,
+  # and the 5 Dec run hit the former 45-minute limit while its selector
+  # recovery step was still running; the 70-minute ceiling leaves room for a
+  # slow runner while a stuck runner stays bounded. `windows-ci`/`full-ci`
+  # remain unchanged: they opt into the full suite above and are not needed
+  # here. Not promoting this job to required
   # leaves native-Windows verification of new product behavior an author and
   # audit responsibility (docs/CI.md, Advisory Windows Lane).
   windows-advisory-subset:
     name: windows-advisory-subset
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       SELECTOR_CONSUMER_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
