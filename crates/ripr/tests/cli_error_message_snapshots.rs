@@ -345,6 +345,28 @@ const CASES: &[Case] = &[
         exit: 2,
         stderr: "ripr: unknown format \"yaml\". Accepted: human, json.\n",
     },
+    // The refusal names the gate spelling the caller typed: the explicit
+    // subcommand, the implicit `ripr gate --flag` form, or `gate check`.
+    Case {
+        args: &["gate", "evaluate", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate evaluate argument \"--bad\". Run `ripr gate evaluate --help`.\n",
+    },
+    Case {
+        args: &["gate", "evaluate", "--out", ""],
+        exit: 2,
+        stderr: "ripr: gate evaluate --out requires a non-empty value\n",
+    },
+    Case {
+        args: &["gate", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate argument \"--bad\". Run `ripr gate --help`.\n",
+    },
+    Case {
+        args: &["gate", "check", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate check argument \"--bad\". Run `ripr gate check --help`.\n",
+    },
     Case {
         args: &["-x", "check"],
         exit: 2,
@@ -550,4 +572,49 @@ fn a_real_help_topic_still_prints_its_help() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A stray option with no command (`ripr --bogus`, `ripr help --bogus`) is
+/// refused as an unknown option, so its `cli_refusal` code is
+/// `unknown_argument`; an unknown command word keeps `unknown_command`.
+#[test]
+fn a_stray_top_level_option_is_an_unknown_argument_not_a_command() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-error-codes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch: {error}"))?;
+    let cases: [(&[&str], &str, &str); 3] = [
+        (&["--bogus", "--json"], "unknown_argument", "--bogus"),
+        (
+            &["help", "--bogus", "--json"],
+            "unknown_argument",
+            "--bogus",
+        ),
+        (&["frobnicate", "--json"], "unknown_command", "frobnicate"),
+    ];
+    let mut failures = Vec::new();
+    for (args, code, token) in cases {
+        let output = ripr_in(&dir)
+            .args(args)
+            .output()
+            .map_err(|error| format!("run ripr {args:?}: {error}"))?;
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("ripr {args:?}: stdout is not JSON: {error}"))?;
+        if output.status.code() != Some(2)
+            || document["status"] != "refused"
+            || document["error"]["code"] != code
+            || document["error"]["token"] != token
+        {
+            failures.push(format!(
+                "ripr {}: exit {:?}, wanted code {code} token {token}, got {}",
+                args.join(" "),
+                output.status.code(),
+                document["error"]
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
