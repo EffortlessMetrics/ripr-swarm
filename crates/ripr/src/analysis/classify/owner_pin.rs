@@ -15468,32 +15468,6 @@ fn source_binds_type_name(source: &str, name: &str) -> bool {
     declared || imported
 }
 
-/// One file's entry in the rebound-integer memo: the builtin integer type
-/// names its source rebinds, and each owner's answer once computed.
-///
-/// #8664: callers ask once per (seam, test), and the answer needs a masked
-/// copy of the owner body plus a word search per rebound name. On a 12,820-line
-/// file that rebinds a name, that search was 30% of a PR-evidence run.
-#[derive(Default)]
-pub(crate) struct ReboundIntegerNames {
-    names: Vec<&'static str>,
-    /// Keyed by owner start line; the id, end line and body length then tell
-    /// apart two definitions that start on the same line.
-    owners: std::collections::HashMap<usize, Vec<(String, usize, usize, bool)>>,
-}
-
-impl ReboundIntegerNames {
-    fn answer_for(&self, owner: &FunctionSummary) -> Option<bool> {
-        self.owners
-            .get(&owner.start_line)?
-            .iter()
-            .find_map(|(id, end, len, uses)| {
-                (id == &owner.id.0 && *end == owner.end_line && *len == owner.body.len())
-                    .then_some(*uses)
-            })
-    }
-}
-
 /// The value fold reads builtin widths from type spellings in the owner.
 /// An explicit binding matters only if the folded function uses that name.
 pub(in crate::analysis) fn owner_uses_rebound_integer_name(
@@ -15501,52 +15475,27 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
     index: &RustIndex,
 ) -> bool {
     let memo = &index.call_identity_memos.bound_integer_names_by_file;
-    // Read under the lock, compute outside it: the body search must not
-    // serialize the classify workers.
-    let cached = memo
-        .borrow()
-        .get(&owner.file)
-        .map(|entry| match entry.answer_for(owner) {
-            Some(uses) => Ok(uses),
-            None => Err(entry.names.clone()),
-        });
-    let bound = match cached {
-        Some(Ok(uses)) => return uses,
-        Some(Err(names)) => names,
-        None => {
-            let Some(facts) = index.files().get(&owner.file) else {
-                return true;
-            };
-            let bindings =
-                crate::analysis::syntax::fn_signature::TypeNameBindings::from_source(&facts.source);
-            let names: Vec<_> = INTEGER_TYPES
-                .iter()
-                .copied()
-                .filter(|name| bindings.shadows(name))
-                .collect();
-            memo.borrow_mut()
-                .entry(owner.file.clone())
-                .or_insert_with(|| ReboundIntegerNames {
-                    names: names.clone(),
-                    owners: std::collections::HashMap::new(),
-                });
-            names
-        }
+    let cached = memo.borrow().get(&owner.file).cloned();
+    let bound = if let Some(names) = cached {
+        names
+    } else {
+        let Some(facts) = index.files().get(&owner.file) else {
+            return true;
+        };
+        let bindings =
+            crate::analysis::syntax::fn_signature::TypeNameBindings::from_source(&facts.source);
+        let names: Vec<_> = INTEGER_TYPES
+            .iter()
+            .copied()
+            .filter(|name| bindings.shadows(name))
+            .collect();
+        memo.borrow_mut().insert(owner.file.clone(), names.clone());
+        names
     };
-    if bound.is_empty() {
-        return false;
+    !bound.is_empty() && {
+        let body = mask_comments_and_strings(&owner.body);
+        bound.iter().any(|name| contains_as_whole_word(&body, name))
     }
-    let body = mask_comments_and_strings(&owner.body);
-    let uses = bound.iter().any(|name| contains_as_whole_word(&body, name));
-    if let Some(entry) = memo.borrow_mut().get_mut(&owner.file) {
-        let owners = entry.owners.entry(owner.start_line).or_default();
-        if !owners.iter().any(|(id, end, len, _)| {
-            id == &owner.id.0 && *end == owner.end_line && *len == owner.body.len()
-        }) {
-            owners.push((owner.id.0.clone(), owner.end_line, owner.body.len(), uses));
-        }
-    }
-    uses
 }
 
 /// #14387 (#14786 review): the closed subset checks arithmetic in the

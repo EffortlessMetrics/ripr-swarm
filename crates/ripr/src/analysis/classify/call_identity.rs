@@ -114,9 +114,8 @@ pub(crate) struct CallIdentityMemos {
     /// scope parses then serve every probe and every pin of the run instead
     /// of dying with each construction.
     identities: Mutex<SharedIdentities>,
-    pub(super) bound_integer_names_by_file: crate::analysis::sync_memo::SyncMemo<
-        BTreeMap<PathBuf, super::owner_pin::ReboundIntegerNames>,
-    >,
+    pub(super) bound_integer_names_by_file:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
