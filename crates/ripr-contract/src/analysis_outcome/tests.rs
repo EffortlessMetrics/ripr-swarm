@@ -393,8 +393,6 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
         assert_eq!(stage.as_str(), expected);
     }
 
-    const RECOVERY_KIND_COUNT: usize = 10;
-    assert_eq!(ALL_ANALYSIS_RECOVERY_KINDS.len(), RECOVERY_KIND_COUNT);
     let recovery_ordinals: Vec<usize> = ALL_ANALYSIS_RECOVERY_KINDS
         .iter()
         .copied()
@@ -455,7 +453,9 @@ fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
     }
 }
 
-const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; 10] = [
+const RECOVERY_KIND_COUNT: usize = 10;
+
+const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] = [
     AnalysisRecoveryKind::NarrowDiff,
     AnalysisRecoveryKind::UseTwoWayDiff,
     AnalysisRecoveryKind::ResolveConflicts,
