@@ -943,3 +943,268 @@ fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #15261: a first-level guard reads a parameter's own property and locals
+/// derived from it when only inert declarations precede it.
+fn member_guard(
+    label: &str,
+    params: &str,
+    prefix: &str,
+    guard: &str,
+    calls: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let source = format!(
+        "const M = 1;\nexport function price({params}): number {{\n{prefix}  if ({guard}) {{\n    return M + 1;\n  }}\n  return 2;\n}}\n"
+    );
+    let line = prefix.lines().count() + 4;
+    finding_at(
+        label,
+        &source,
+        line,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(calls),
+    )
+}
+
+#[test]
+fn first_level_guard_reads_members_and_derived_locals_after_inert_declarations()
+-> Result<(), String> {
+    let pre = "  const base = 2;\n";
+    for (label, params, prefix, guard, skip, enter) in [
+        (
+            "member-eq",
+            "opts: any",
+            "",
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-eq-after-const",
+            "opts: any",
+            pre,
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-typeof-after-const",
+            "opts: any",
+            pre,
+            "typeof opts.kind === 'string'",
+            "{ kind: 7 }",
+            "{ kind: 's' }",
+        ),
+        (
+            "member-is-array",
+            "opts: any",
+            "",
+            "Array.isArray(opts.items)",
+            "{ items: 7 }",
+            "{ items: [] }",
+        ),
+        (
+            "member-truthy",
+            "opts: any",
+            "",
+            "opts.flag",
+            "{ flag: false, other: 1 }",
+            "{ flag: true }",
+        ),
+        (
+            "derived-plain",
+            "x: any",
+            "  const n = x.kind;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-and-after-const",
+            "x: any",
+            "  const n = x && x.kind;\n  let m = 3;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-typeof",
+            "x: any",
+            "  const v: unknown = x.value;\n",
+            "typeof v === 'string'",
+            "{ value: 7 }",
+            "{ value: 's' }",
+        ),
+        (
+            "derived-destructure",
+            "x: any",
+            "  const { kind, size: n } = x;\n",
+            "kind === 'a' && n > 1",
+            "{ kind: 'a', size: 1 }",
+            "{ kind: 'a', size: 2 }",
+        ),
+        (
+            "rebound-later-after-let",
+            "x: any",
+            "  let flag = false;\n",
+            "typeof x === 'object'",
+            "7",
+            "{ kind: 'a' }",
+        ),
+    ] {
+        let skipped = member_guard(
+            &format!("{label}-skip"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({skip})"), "2")],
+        )?;
+        assert_eq!(
+            skipped.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            skipped.missing
+        );
+        let entered = member_guard(
+            &format!("{label}-enter"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({enter})"), "1")],
+        )?;
+        assert_eq!(
+            entered.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            entered.missing
+        );
+    }
+    // The second parameter's property decides; the first's does not.
+    let second = member_guard(
+        "second-param",
+        "a: any, b: any",
+        "  const n = b.kind;\n",
+        "n === 'a'",
+        &[("price({ kind: 'b' }, { kind: 'a' })", "1")],
+    )?;
+    assert_eq!(second.class, ExposureClass::Exposed, "{:?}", second.missing);
+    Ok(())
+}
+
+#[test]
+fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<(), String> {
+    let guard = "opts.kind === 'a'";
+    for (label, params, prefix, argument) in [
+        (
+            "prefix-write",
+            "opts: any",
+            "  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "prefix-call",
+            "opts: any",
+            "  Object.assign(opts, { kind: 'a' });\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "let-then-write",
+            "opts: any",
+            "  let n = opts.kind;\n  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-write",
+            "opts: any",
+            "  const n = opts.kind\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "var-redeclare",
+            "opts: any",
+            "  var opts = { kind: 'a' };\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "earlier-if",
+            "opts: any",
+            "  if (opts) {\n    opts.kind = 'a';\n  }\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-runs",
+            "opts: any, _: any = (opts.kind = 'a')",
+            "",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-undefined",
+            "opts: any = { kind: 'a' }",
+            "",
+            "undefined",
+        ),
+        ("getter", "opts: any", "", "{ get kind() { return 'a'; } }"),
+        ("spread", "opts: any", "", "{ kind: 'b', ...{ kind: 'a' } }"),
+        ("duplicate-key", "opts: any", "", "{ kind: 'b', kind: 'a' }"),
+        ("inherited", "opts: any", "", "{ __proto__: { kind: 'a' } }"),
+        ("absent", "opts: any", "", "{}"),
+        ("undefined-binding", "opts: any", "", "{ kind: undefined }"),
+    ] {
+        let finding = member_guard(
+            label,
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({argument})"), "1")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A local that is not a projection of a parameter, or is reassigned.
+    for (label, prefix, guard) in [
+        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
+        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+        (
+            "reassigned",
+            "  let n = opts.kind;\n  n = 'a';\n",
+            "n === 'a'",
+        ),
+        ("nested-member", "", "opts.inner.kind === 'a'"),
+    ] {
+        let finding = member_guard(
+            label,
+            "opts: any",
+            prefix,
+            guard,
+            &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A hoisted function replaces the parameter before the guard reads it.
+    let source = "const M = 1;\nexport function price(x: any): number {\n  if (typeof x === 'function') {\n    return M + 1;\n  }\n  return 2;\n  function x() {}\n}\n";
+    let hoisted = finding_at(
+        "hoisted",
+        source,
+        4,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(&[("price(5)", "1")]),
+    )?;
+    assert_eq!(
+        hoisted.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        hoisted.missing
+    );
+    Ok(())
+}

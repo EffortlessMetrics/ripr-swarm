@@ -111,7 +111,7 @@ fn leaf_note_openings(path: &str) -> &'static [&'static str] {
         "reports ci-packet" => &["The CI packet runs"],
         "reports ci-summary" => &["The CI summary prints"],
         "reports gap-ledger" => &["The gap decision ledger"],
-        "reports kani" => &["The Kani report imports"],
+        "reports kani" => &["The binding JSON requires", "The Kani report imports"],
         "reports ts-limitations" => &["The TypeScript limitation leaderboard"],
         "reports ts-false-actionable" => &["The TypeScript false-actionable audit report"],
         "policy readiness" => &["The policy readiness report", POLICY_LIMITS],

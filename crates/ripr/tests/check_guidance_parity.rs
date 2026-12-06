@@ -891,3 +891,95 @@ mod tests {
     }
     Ok(())
 }
+
+/// #6589: compare the actual check producer and the guidance that gate check
+/// consumes. The same Rust commit is used in both single- and mixed-language ranges.
+#[test]
+fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let capture = |base: &str, expect_go: bool| -> Result<Value, String> {
+        let check = run_ripr(
+            root,
+            &["check", "--base", base, "--committed", "--format", "json"],
+        )?;
+        if !check.status.success() {
+            return Err(diagnose("check", &check));
+        }
+        let check: Value = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
+        let gate = run_ripr(
+            root,
+            &[
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+            ],
+        )?;
+        if !gate.status.success() {
+            return Err(diagnose("gate check", &gate));
+        }
+        let guidance = read_json(&root.join(COMMENTS_JSON))?;
+        let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))
+            .map_err(|err| err.to_string())?;
+        let rows = check["language_completeness"]["languages"]
+            .as_array()
+            .ok_or("missing check language rows")?;
+        let go = rows.iter().find(|row| row["language"] == "go");
+        let excluded = guidance["analysis_scope"].get("excluded_languages");
+        if expect_go {
+            let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
+            assert_eq!(row["status"], "unsupported");
+            assert_eq!(row["findings"], 0);
+            assert_eq!(
+                row["limitations"],
+                serde_json::json!(["1 changed file(s) in a language with no ripr adapter"])
+            );
+            assert_eq!(excluded, Some(&serde_json::json!([row])));
+        } else {
+            assert!(go.is_none());
+            assert!(excluded.is_none());
+        }
+        assert_eq!(
+            markdown.contains("excluded language: go (unsupported)"),
+            expect_go
+        );
+        Ok(guidance)
+    };
+
+    let rust = capture("HEAD^", false)?;
+    assert_eq!(rust["summary"]["comments"], 2);
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    let go = capture("HEAD^", true)?;
+    for lane in ["comments", "summary_only", "suppressed"] {
+        assert_eq!(go[lane], serde_json::json!([]), "{lane}");
+    }
+    let mixed = capture("HEAD~2", true)?;
+    for lane in ["summary", "comments", "summary_only", "suppressed"] {
+        assert_eq!(mixed[lane], rust[lane], "{lane}");
+    }
+
+    let empty = capture("HEAD", false)?;
+    assert_eq!(
+        empty["analysis_scope"]["changed_files"],
+        serde_json::json!([])
+    );
+    assert_eq!(empty["summary"], go["summary"]);
+    Ok(())
+}

@@ -5778,6 +5778,26 @@ impl OwnerReturnPin {
         }
     }
 
+    /// #16968: whether this is a guard-return / tail-branch pin
+    /// ([`ReturnPathGate::ClosedGuardReturn`]) on a bare-callable owner whose
+    /// two versions provably return different values for the literal
+    /// arguments of `call` (a bare `owner(..)`), with `expected` one of them.
+    /// It reads only the closed subset's answer; the caller establishes the
+    /// call's identity and the assertion's admission. Every other gate
+    /// answers `false`.
+    pub(in crate::analysis) fn closed_guard_pin_discriminates(
+        &self,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        matches!(self.call, PinCall::Bare)
+            && matches!(
+                &self.path,
+                ReturnPathGate::ClosedGuardReturn { change, .. }
+                    if change.pin_discriminates(&self.name, call, expected)
+            )
+    }
+
     /// The owner-side gates: `None` when the probe is not a return value
     /// (or a changed `return Err(..)`, filed as `error_path`),
     /// the owner's declaration or return paths are not established, or

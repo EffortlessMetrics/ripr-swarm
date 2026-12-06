@@ -986,8 +986,13 @@ Candidates come from the first non-empty tier:
    of a nested `function`, parameter defaults included (a call the method makes
    outside it still counts; a
    function whose parameters are followed by a return type annotation, or a
-   nested `class`, drops the method), a generator method (neither caller nor
-   callee), a class name the file declares more than once, and static methods
+   nested `class`, drops the method), a generator function or method (neither
+   caller nor callee; calling it advances no body code, #16249; a factory's
+   returned generator gives its product no edge either and its body
+   counts as none of the factory's own calls, and a named CommonJS
+   export binds its module binding, never the inline whole-export function that
+   shares its name), a class name
+   the file declares more than once, and static methods
    contribute no edge. A test that replaces the changed method or a method on
    the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
    a prototype, `defineProperty`; the gate does not track which object a
@@ -3606,6 +3611,23 @@ keys); do not take the next number.
   or `!==` reads the single literal own data property of an object argument.
   Earlier writes, dynamic values and other receivers provide no such evidence.
   `first_guard_reads_its_input_before_later_writes` exercises both forms.
+- #15261: a braced first-level guard also reads after any number of inert
+  declarations: `const`/`let` declarators whose value is a literal, an
+  identifier, `p.key`, `p && p.key` or `{ key, key: local } = p`, with no new
+  binding for a parameter name. At that guard every parameter still holds the
+  call's argument, so the condition reads `p.key`, a local derived from it,
+  `typeof` either and `Array.isArray` of either, against one explicit own data
+  property of an object-literal argument (a primitive, array, object or
+  arrow-function literal value). Any other statement before the guard (a
+  write, a call, an `if`, a `var`), a destructured options parameter, a
+  default that could run, a hoisted `function p`, and a missing, inherited,
+  computed, spread, duplicated, accessor or `undefined` property leave the
+  existing verdict in place.
+  `first_level_guard_reads_members_and_derived_locals_after_inert_declarations`
+  and `entry_member_guards_keep_exposed_when_anything_could_run_first` are the
+  production-path positive and negative, and the honesty-corpus fixture
+  `typescript_derived_member_guard_skipped_input` refuses promotion
+  independently.
 - #16435: a test registered through a renamed root
   (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
   outer registration callee is read as `test`, since extraction already proved
@@ -3696,6 +3718,53 @@ keys); do not take the next number.
   `a_barrel_import_under_the_owner_name_is_followed`,
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
+  promotion independently.
+  #16970: an ordinary class method reads the same way. Its calls go through
+  a receiver (`c.inc(1)`, `this.inc()`), so every member call of the method's
+  name, on any receiver, in the related tests, the related test files and
+  the owner's module counts as a call whose arguments must fill the
+  position; a reference that is not a call (`arr.map(c.inc)`,
+  `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
+  workspace file naming the method. A string literal that is exactly the
+  owner's name (`this['inc']()`, `this[ 'inc' ]()`, `const { 'inc': f } = c`,
+  `const k = 'inc'; c[k]()`) in a related test body, a related test file or
+  the owner's module keeps the verdict, for functions and methods alike
+  (#17019); a test or suite title (`describe('pick', ...)`) is not a key.
+  The related-test part of this refusal sits in the call intake both default
+  rules share, so it keeps #14817's `default_applied` reading off as well;
+  method calls are read only by this rule, not by `default_applied`.
+  In a related test, each method call's receiver must be the class
+  (`Counter.inc(1)`), a fresh `new Counter(...)`,
+  or a local declared once as exactly `new Counter(...)` whose every other
+  mention reads a member or is `expect(c)`; any other receiver
+  (`[new Cursor()].at(0)` calls `Array.at`; a reassigned, destructured,
+  chained or factory-built local; a shadowing callback parameter) keeps the
+  verdict, since its filled call is no witness for the owner. Every mention
+  of the class name in the test body must construct it, read a static
+  member (`Counter.x`, `Counter?.x`) or annotate a typed declaration;
+  otherwise the class may be shadowed and the verdict stays (a renaming
+  import in a related test file already refuses the rule). Block scope and monkey-patching
+  (`c.inc = vi.fn()`) are not modeled. A call whose argument text holds `<` or `>` keeps the verdict,
+  since the text argument reader splits type arguments at their comma
+  (`new Map<string, number>()`) and would misplace the changed position. A method whose
+  class has an `extends` clause (or whose class declaration is not found)
+  keeps the verdict, since a base class, often a library's, may call it
+  where no workspace file names it, and so does a method the runtime calls
+  implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
+  `handleEvent`, the iterator protocol's `next`, `return`, `throw`, and the
+  stream source, sink and transformer hooks `start`, `pull`, `cancel`,
+  `write`, `close`, `abort`, `transform`, `flush`).
+  An owner module the workspace scan skipped, or one that is also a related
+  test file, keeps the verdict. Getters, setters, constructors and
+  replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
+  pins the production path with its omitted and `undefined` controls;
+  `a_method_caller_the_scan_cannot_resolve_keeps_the_verdict` pins a bare
+  reference, an omitting or computed `this` call, an `extends` clause, an
+  implicitly called name, an omitting optional-chain
+  call, another file naming the method and an omitting static call, and
+  `a_filled_optional_or_static_method_call_is_not_exposed` the filled
+  optional-chain and static calls; the
+  honesty corpus case `typescript_vitest_unused_method_default` rejects
   promotion independently.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
