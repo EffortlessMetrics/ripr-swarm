@@ -142,7 +142,7 @@ fn assert_direct_credit(test_body: &str) -> Result<(), String> {
 #[test]
 fn a_local_named_like_the_method_keeps_the_override_check() -> Result<(), String> {
     assert_no_direct_credit(
-        "use shapes::{Shape, Square};\n#[test]\nfn square_area_local() {\n    let s = Square(3);\n    let area = s.area();\n    assert_eq!(area, 7);\n}\n",
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_local() {\n    let s = Square(3);\n    let area = s.area();\n    assert_eq!(area, 7);\n    assert!(area != 8);\n}\n",
     )
 }
 

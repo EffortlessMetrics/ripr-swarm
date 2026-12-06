@@ -374,11 +374,26 @@ fn move_into_project(
 /// module does not lie under `dir`.
 fn strip_dir_from_unittest_selector(selector: &str, dir: &str) -> Option<String> {
     let dotted = dir.replace('/', ".");
-    for quote in ["", "'", "\""] {
-        let prefix = format!("{quote}{dotted}.");
-        if let Some(rest) = selector.strip_prefix(&prefix) {
-            return Some(format!("{quote}{rest}"));
-        }
+    if let Some(rest) = selector.strip_prefix(&format!("{dotted}.")) {
+        return Some(rest.to_string());
+    }
+    for quote in ['\'', '"'] {
+        let Some(rest) = selector.strip_prefix(&format!("{quote}{dotted}.")) else {
+            continue;
+        };
+        // The directory was what needed quoting (`'py work.tests.t'.C.m`):
+        // a module left plain is spelled unquoted, exactly as the shared
+        // unittest display spells it, so the card still recognizes it.
+        let (module, tail) = rest.split_once(quote)?;
+        let plain = !module.is_empty()
+            && module
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        return Some(if plain {
+            format!("{module}{tail}")
+        } else {
+            format!("{quote}{rest}")
+        });
     }
     None
 }

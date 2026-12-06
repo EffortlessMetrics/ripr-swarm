@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/tests/python_nested_project_verify_cwd.rs::nested_project_unittest_route_runs_from_the_project_directory",
   "crates/ripr/tests/python_nested_project_verify_cwd.rs::root_level_unittest_route_stays_root_relative",
   "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::nested_python_gap_clipboard_runs_from_the_project_directory",
+  "crates/ripr/src/lsp/actions/tests.rs::nested_python_skeleton_shows_the_rooted_verify_or_nothing",
+  "crates/ripr/src/analysis/language/python/verify_interpreter/tests.rs::nested_unittest_module_moves_into_the_project",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/verify_interpreter.rs",

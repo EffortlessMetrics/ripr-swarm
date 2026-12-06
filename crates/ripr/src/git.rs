@@ -395,8 +395,84 @@ enum RepositoryFilterPins {
 /// answer without touching `.git/config`, and a stale answer would let a
 /// repository program run. `budget` is the caller's own deadline; the listing
 /// never waits longer than it.
-fn repository_filter_pins(root: &Path, budget: Option<Duration>) -> RepositoryFilterPins {
+///
+/// A call whose subcommand never reads a work-tree file through a filter
+/// driver (see [`runs_no_filter_driver`]) starts no listing: a small `check`
+/// made about forty git calls, and half of its processes were listings for
+/// calls such as `rev-parse` and `merge-base` that cannot run a filter.
+fn repository_filter_pins(
+    root: &Path,
+    args: &[&str],
+    budget: Option<Duration>,
+) -> RepositoryFilterPins {
+    if runs_no_filter_driver(args) {
+        return RepositoryFilterPins::Overrides(Vec::new());
+    }
     probe_repository_filter_pins(root, budget)
+}
+
+/// Subcommands that only read refs, objects, configuration or the index's
+/// path list, so Git never passes a work-tree file through a `clean`,
+/// `smudge` or `process` filter for them.
+const FILTER_FREE_SUBCOMMANDS: [&str; 5] = [
+    "rev-parse",
+    "merge-base",
+    "config",
+    "ls-tree",
+    "check-ignore",
+];
+
+/// `ls-files` options that list index or untracked paths without comparing
+/// a work-tree file with the index. `-m`, `-d`, `-k`, `--eol` and every
+/// other option are left out: they can read file content.
+const FILTER_FREE_LS_FILES_OPTIONS: [&str; 9] = [
+    "-z",
+    "--cached",
+    "--stage",
+    "-s",
+    "--others",
+    "-o",
+    "--exclude-standard",
+    "--directory",
+    "--full-name",
+];
+
+/// Whether `args` names a git call that cannot run a filter driver (#14242).
+///
+/// Unknown subcommands, and `ls-files` with any option outside
+/// [`FILTER_FREE_LS_FILES_OPTIONS`], answer `false` and keep the listing.
+fn runs_no_filter_driver(args: &[&str]) -> bool {
+    let index = subcommand_index(args);
+    let Some(subcommand) = args.get(index) else {
+        return false;
+    };
+    if FILTER_FREE_SUBCOMMANDS.contains(subcommand) {
+        return true;
+    }
+    if *subcommand != "ls-files" {
+        return false;
+    }
+    args.get(index + 1..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|arg| **arg != "--")
+        .all(|arg| !arg.starts_with('-') || FILTER_FREE_LS_FILES_OPTIONS.contains(arg))
+}
+
+/// Position of the git subcommand in `args`, after global options such as
+/// `--literal-pathspecs` and `-c key=value`.
+fn subcommand_index(args: &[&str]) -> usize {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if *arg == "-c" || *arg == "-C" {
+            index += 2;
+        } else if arg.starts_with('-') {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    index
 }
 
 const FILTER_CONFIG_PATTERN: &str = r"^filter\..*\.(clean|smudge|process|required)$";
@@ -582,7 +658,7 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
 }
 
 fn git_command(root: &Path, args: &[&str]) -> Command {
-    git_command_with_filter_pins(root, args, &repository_filter_pins(root, None))
+    git_command_with_filter_pins(root, args, &repository_filter_pins(root, args, None))
 }
 
 /// `git_command` for a caller with a deadline: the filter listing runs inside
@@ -597,7 +673,7 @@ fn git_command_within(
     budget: Option<Duration>,
 ) -> (Command, Option<Duration>) {
     let started = std::time::Instant::now();
-    let pins = repository_filter_pins(root, budget);
+    let pins = repository_filter_pins(root, args, budget);
     let remaining = budget.map(|budget| {
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -681,16 +757,7 @@ const SUBMODULE_EXAMINING_SUBCOMMANDS: [&str; 4] = ["status", "diff", "diff-inde
 /// `--ignore-submodules` value before `--` (#15101). A call that forgets the
 /// option must not start a `git status` child inside a submodule.
 fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        if *arg == "-c" || *arg == "-C" {
-            index += 2;
-        } else if arg.starts_with('-') {
-            index += 1;
-        } else {
-            break;
-        }
-    }
+    let index = subcommand_index(args);
     let examines = args
         .get(index)
         .is_some_and(|subcommand| SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand));

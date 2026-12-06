@@ -1,0 +1,9 @@
+diff --git a/src/counter.ts b/src/counter.ts
+--- a/src/counter.ts
++++ b/src/counter.ts
+@@ -1,4 +1,4 @@
+ export class Counter {
+   n = 0;
+-  inc(by: number = 1) { this.n += by; return this.n; }
++  inc(by: number = 2) { this.n += by; return this.n; }
+ }

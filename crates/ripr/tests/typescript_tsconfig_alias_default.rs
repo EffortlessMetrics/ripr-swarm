@@ -176,6 +176,40 @@ fn paths_without_base_url_do_not_credit_a_same_named_decoy() -> Result<(), Strin
     Ok(())
 }
 
+/// #12760 item 4, barrel half: the test imports a barrel whose re-export
+/// names the owner through a `paths` alias with no `baseUrl`. The alias
+/// decides which same-named module the barrel forwards, so only the module
+/// it actually names is credited.
+#[test]
+fn paths_without_base_url_through_a_barrel_credit_only_the_aliased_owner() -> Result<(), String> {
+    const BARREL_TEST: &str = "import { it, expect } from \"vitest\";\nimport { discountRate } from \"../lib/barrel\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n";
+    const DECOY: &str = "export function discountRate(tier: string): number {\n  return tier === \"pro\" ? 0.1 : 0;\n}\n";
+    for (target, label) in [("./src/*", "aliased owner"), ("./other/*", "decoy")] {
+        let subject = Subject::create_with(
+            TYPESCRIPT_ON,
+            "tsconfig.json",
+            &format!("{{\"compilerOptions\":{{\"paths\":{{\"@/*\":[\"{target}\"]}}}}}}"),
+        )?;
+        subject.write(
+            "lib/barrel.ts",
+            "export { discountRate } from \"@/pricing\";\n",
+        )?;
+        subject.write("other/pricing.ts", DECOY)?;
+        subject.write("test/pricing.test.ts", BARREL_TEST)?;
+        let json = subject.json()?;
+        if target == "./src/*" {
+            expect_related(&json, label)?;
+        } else if json.contains("\"classification\": \"exposed\"")
+            || !json.contains("\"classification\": \"no_static_path\"")
+        {
+            return Err(format!(
+                "{label}: the barrel forwards other/, so src/ must not be credited: {json}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `tsc` rejects a non-relative target when no `baseUrl` is set (TS5090).
 /// The key still owns the import, so it stays unresolved and disclosed
 /// instead of being guessed against the config directory.

@@ -804,3 +804,14 @@ Manually update the import-limit prose in the JSON and human expectations.
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_missing_import_graph_limit (37)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_missing_import_graph_limit --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

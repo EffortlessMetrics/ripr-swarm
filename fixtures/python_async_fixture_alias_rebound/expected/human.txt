@@ -44,7 +44,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_async_fixture_alias_rebound/input --diff <cwd>/fixtures/python_async_fixture_alias_rebound/diff.patch --mode fast probe:src_cart.py:python_preview:b2d8df81
   ripr context --root <cwd>/fixtures/python_async_fixture_alias_rebound/input --diff <cwd>/fixtures/python_async_fixture_alias_rebound/diff.patch --mode fast --at probe:src_cart.py:python_preview:b2d8df81
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `unresolved_pytest_fixture`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
