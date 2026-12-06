@@ -152,7 +152,7 @@ thread_local! {
 /// The memo is thread-local, bounded and holds only texts this process read, so
 /// DoS resistance buys nothing; a collision only costs an equality comparison.
 #[derive(Default)]
-struct WordHasher(u64);
+pub(crate) struct WordHasher(u64);
 
 impl std::hash::Hasher for WordHasher {
     fn finish(&self) -> u64 {

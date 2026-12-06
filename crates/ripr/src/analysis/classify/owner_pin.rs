@@ -15492,10 +15492,27 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
         memo.borrow_mut().insert(owner.file.clone(), names.clone());
         names
     };
-    !bound.is_empty() && {
-        let body = mask_comments_and_strings(&owner.body);
-        bound.iter().any(|name| contains_as_whole_word(&body, name))
+    if bound.is_empty() {
+        return false;
     }
+    let key = (owner.file.clone(), owner.start_line, owner.end_line);
+    let memo = &index.call_identity_memos.rebound_integer_use_by_owner;
+    // The span names the owner; the body comparison keeps two owners that
+    // share a span (or a re-read file) from answering for each other.
+    if let Some(&(_, uses)) = memo
+        .borrow()
+        .get(&key)
+        .and_then(|seen| seen.iter().find(|(body, _)| *body == owner.body))
+    {
+        return uses;
+    }
+    let body = mask_comments_and_strings(&owner.body);
+    let uses = bound.iter().any(|name| contains_as_whole_word(&body, name));
+    memo.borrow_mut()
+        .entry(key)
+        .or_default()
+        .push((owner.body.clone(), uses));
+    uses
 }
 
 /// #14387 (#14786 review): the closed subset checks arithmetic in the
