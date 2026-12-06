@@ -5567,7 +5567,13 @@ fn test_file_names_owner_only_outside(
     inert_text: &[String],
     literal_constants: bool,
 ) -> bool {
-    let Ok(mut source) = std::fs::read_to_string(root.join(&test.file)) else {
+    // The test bodies come from the analyzed snapshot, so the file text is
+    // read from the same one (a committed-history diff reads HEAD).
+    let Some(mut source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
         return false;
     };
     let file_text = source.clone();
@@ -12530,6 +12536,15 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             .collect();
         let registration = super::guard_entry_guard::registration_root_as_test(callback);
         if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, &receivers) {
+            return None;
+        }
+        // A body binding of `undefined`, `NaN` or `Infinity` makes an
+        // argument spelled that way a local value, not the literal the call
+        // reader takes it for.
+        if ["undefined", "NaN", "Infinity"]
+            .iter()
+            .any(|literal| local_identifier_declared_in_test_body(&test.body_text, literal))
+        {
             return None;
         }
         let mut calls = 0usize;

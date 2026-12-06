@@ -1380,3 +1380,126 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn a_body_binding_of_a_literal_name_keeps_exposed() -> Result<(), String> {
+    // `undefined`, `NaN` and `Infinity` bound inside the body are local values:
+    // `price(3, undefined)` then passes `'HALF'` and enters the arm, with or
+    // without a file-level constant beside the test.
+    for (label, prelude, binding, argument) in [
+        (
+            "body-undefined",
+            "",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        (
+            "body-undefined-beside-const",
+            "const EXPECTED = 10;\n",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        ("body-nan", "", "let NaN = 'HALF';", "NaN"),
+        ("body-infinity", "", "var Infinity = 'HALF';", "Infinity"),
+    ] {
+        let test = format!(
+            "import {{ price }} from \"../src/price\";\n{prelude}test(\"price\", () => {{\n  {binding}\n  expect(price(3, {argument})).toBe(10);\n}});\n"
+        );
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // Without the binding the same argument is the literal and skips the arm.
+    let skip = then_arm(
+        "body-no-binding",
+        &test_with_prelude(
+            "const EXPECTED = 30;\n",
+            &[("price(3, undefined)", "EXPECTED")],
+        ),
+    )?;
+    assert_eq!(
+        skip.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        skip.missing
+    );
+    Ok(())
+}
+
+/// The class of the changed-arm finding when the working tree holds
+/// `worktree_test` and the committed overlay serves `committed_test` for the
+/// same path, as a dirty tree under committed-history analysis does.
+fn committed_then_arm(
+    label: &str,
+    worktree_test: &str,
+    committed_test: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), worktree_test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("tests/price.test.ts", Some(committed_test))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+const COMMITTED_SHADOW_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst undefined = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const WORKTREE_CONSTANT_TEST: &str = "import { price } from \"../src/price\";\nconst COUPON = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const COMMITTED_SKIP_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst EXPECTED = 20;\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+const WORKTREE_HOOK_TEST: &str = "import { price } from \"../src/price\";\nbeforeAll(() => {});\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+
+/// Under committed-history analysis the constant gate reads HEAD's test file,
+/// the same text as the parsed bodies: HEAD's `undefined` shadow keeps the
+/// entering call `exposed` though the working tree declares a harmless
+/// constant instead, and HEAD's inert constant withholds although the
+/// working tree adds a hook.
+#[test]
+fn the_constant_gate_reads_the_committed_test_file() -> Result<(), String> {
+    assert_eq!(
+        committed_then_arm(
+            "committed-shadow",
+            WORKTREE_CONSTANT_TEST,
+            COMMITTED_SHADOW_TEST
+        )?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        committed_then_arm("committed-skip", WORKTREE_HOOK_TEST, COMMITTED_SKIP_TEST)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}
