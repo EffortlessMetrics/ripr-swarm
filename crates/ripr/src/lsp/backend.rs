@@ -6084,6 +6084,16 @@ impl Backend {
             && filtered_count > 0
             && run_status == "full")
             .then(|| format!("{}:{filtered_count}", profile.as_str()));
+        // Only a qualifying run moves the dedup state: a non-qualifying run
+        // (incomplete, failed, stale) must not clear it, or a flaky sequence
+        // would disclose the same count again. A complete run with nothing
+        // filtered is the one genuine clear.
+        let clears = profile == LspDiagnosticProfile::Actionable
+            && filtered_count == 0
+            && run_status == "full";
+        if signature.is_none() && !clears {
+            return;
+        }
         let previous = {
             let Ok(mut last) = self.last_profile_filtered_notice.lock() else {
                 return;
