@@ -27,9 +27,11 @@ use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+    import_source_module_matches_owner,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -163,6 +165,11 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   callable here, `self.assert*(...)` and `pytest.*(...)`; no `lambda`, no
 ///   user fixture or value helper, no other mention of the owner's name, and
 ///   no relation the reader reaches through another callable.
+/// - Those files import only the owner's module, under the imported names,
+///   the standard library and pytest, with no sibling test-support module,
+///   and run no code outside the test function that could reach the owner
+///   (`implicit_reach`: a setup hook, an autouse fixture, a module-level
+///   call, a fixture-declaring `conftest.py`).
 /// - The code of those files outside their test functions (module scope,
 ///   class bodies, `setUp`, helpers) names neither the owner nor any other
 ///   function of the run (`outside_test_names`).
@@ -190,8 +197,34 @@ pub(super) fn owner_paths_enumerated(
                 })
             })
     };
+    // Fail closed on imports (#16973 review): a test file whose names come
+    // from anywhere but the owner's module under their own names, the
+    // standard library or pytest may compute a separating input there (a
+    // `tests/helpers.py` constant, a `conftest.py` value, an alias the scan
+    // cannot follow). Code that may run outside the test function (a setup
+    // hook, an autouse fixture, a module-level call, a `conftest.py` that
+    // declares a fixture or hook) refuses too.
+    let imports_closed = |test: &PythonTest| {
+        test.bare_sibling_modules.is_empty()
+            && !test.constant_rebinding.implicit_reach
+            && test.imports.iter().all(|import| {
+                let module = if import.source_module.is_empty() {
+                    import.imported.as_str()
+                } else {
+                    import.source_module.as_str()
+                };
+                let trusted_module = names_stdlib_module(module)
+                    || module == "pytest"
+                    || module.starts_with("pytest.");
+                import.alias == import.imported
+                    && (trusted_module
+                        || (!import.source_module.is_empty()
+                            && import_source_module_matches_owner(import, owner, &test.file)))
+            })
+    };
     let plain = |test: &PythonTest| {
-        test.fixture_defs.is_empty()
+        imports_closed(test)
+            && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
             && body_calls_enumerated(&test.body_text, &owner.name)

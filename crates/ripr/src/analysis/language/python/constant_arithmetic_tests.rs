@@ -232,6 +232,12 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
         "EXPECTED = months(137)\n\n\ndef test_months():\n    assert months(31) == 1\n    assert EXPECTED == 5\n",
         // A unittest `setUp` that stores the owner's result.
         "import unittest\n\n\nclass TestMonths(unittest.TestCase):\n    def setUp(self):\n        self.big = months(137)\n\n    def test_months(self):\n        self.assertEqual(months(31), 1)\n        self.assertEqual(self.big, 5)\n",
+        // The owner imported again under another name.
+        "from src.lib import months as m\n\nEXPECTED = m(137)\n\n\ndef test_months():\n    assert months(31) == 1\n    assert EXPECTED == 5\n",
+        // A value a test helper module computes.
+        "from tests.helpers import BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == 5\n",
+        // The same value from `conftest.py`.
+        "from conftest import BIG\n\n\ndef test_months():\n    assert months(31) == 1\n    assert BIG == 5\n",
         // A class attribute.
         "class TestMonths:\n    BIG = months(137)\n\n    def test_months(self):\n        assert months(31) == 1\n        assert self.BIG == 5\n",
     ];
