@@ -280,6 +280,15 @@ fn restates_digest_fact(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
+/// The full Evidence legend to print once after the top finding, or `None`
+/// when the run keeps only the pointer line (later runs, #10481). `check`
+/// records its first-run marker only when this block rendered, so a hidden
+/// legend is never recorded as displayed.
+pub(crate) fn evidence_legend_block(config: &RiprConfig) -> Option<&'static str> {
+    (config.reports().human_legend() == crate::config::HumanLegend::Full)
+        .then_some(HUMAN_EVIDENCE_LEGEND)
+}
+
 pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
@@ -466,17 +475,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             finding.ripr.reveal.observe.state.as_str(),
             compact_discriminator_token(finding),
         ));
-        // #9373 item 1: explain the pipeline and its conservative tokens at
-        // the bounded surface; full human and machine evidence stay unchanged.
-        // #10481: after the first run the digest keeps one pointer line; the
-        // definitions stay one flag away.
-        if config.reports().human_legend() == crate::config::HumanLegend::Pointer {
-            out.push_str(
-                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-            );
-        } else {
-            out.push_str(HUMAN_EVIDENCE_LEGEND);
-        }
+        // #9373 item 1 / #10481: the digest keeps one pointer line beside the
+        // evidence, never the ten-line glossary between the finding and its
+        // next step. The full block prints once after the top finding on a
+        // first run (see `evidence_legend_block`), so first-run tracking in
+        // `check` still records only a legend that actually rendered.
+        out.push_str(
+            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+        );
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence
