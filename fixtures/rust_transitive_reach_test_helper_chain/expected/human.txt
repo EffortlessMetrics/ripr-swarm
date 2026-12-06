@@ -12,7 +12,7 @@ Start here:
   Safe next action: look at the reason below before adding a test
   File: ./src/eval.rs:3
   Static exposure: no path (severity: warning, confidence 0.48)
-  Why no path: no related test was found that reaches this change
+  Why no path: no test path traced past test `greater_than_patch_examples` (tests/version_req.rs:18) -> entry `assert_public_api_accepts`, which may lead here
   Changed behavior: return value >= limit;
   Missing check: No detected boundary input for the changed predicate
   Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry

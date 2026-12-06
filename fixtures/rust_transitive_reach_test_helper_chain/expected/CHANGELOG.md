@@ -792,3 +792,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (61)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`

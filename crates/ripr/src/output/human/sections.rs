@@ -262,12 +262,35 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
     };
     unresolved_fixture_hint(finding)
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
+        .or_else(|| untraced_test_edge_hint(finding))
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
                 .filter(|_| !limit_names_the_reason)
         })
         .filter(|hint| !limit_restates_hint(hint))
         .map(|hint| format!("Why {}: {hint}", finding.class.plain_label()))
+}
+
+/// The `test ... -> entry ...` edge a no-path limitation established, when
+/// the analysis named a test that calls an entry point which may lead to the
+/// changed owner but could not follow the rest of the chain. A real crate
+/// that tests through its public API lands here routinely, so the reader must
+/// not be told that no related test was found (first-run walk, 2026-12-05).
+pub(super) fn untraced_test_edge(finding: &Finding) -> Option<&str> {
+    if finding.class != ExposureClass::NoStaticPath {
+        return None;
+    }
+    finding.evidence.iter().find_map(|line| {
+        line.trim()
+            .strip_prefix(crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX)
+            .map(str::trim)
+            .filter(|edge| edge.starts_with("test `") && edge.contains(" -> entry `"))
+    })
+}
+
+fn untraced_test_edge_hint(finding: &Finding) -> Option<String> {
+    untraced_test_edge(finding)
+        .map(|edge| format!("no test path traced past {edge}, which may lead here"))
 }
 
 /// Two digest values state the same fact: equal after collapsing whitespace,

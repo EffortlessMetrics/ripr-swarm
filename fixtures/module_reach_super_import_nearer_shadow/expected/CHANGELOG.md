@@ -211,3 +211,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_super_import_nearer_shadow (17)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_nearer_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
