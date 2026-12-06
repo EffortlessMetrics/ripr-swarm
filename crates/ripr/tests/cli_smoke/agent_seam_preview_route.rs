@@ -385,8 +385,9 @@ fn typescript_preview_scope_names_the_working_route() -> TestResult {
 }
 
 /// JavaScript-only changes use the TypeScript-family adapter but keep their
-/// own preview label, so the empty-scope route must still carry its
-/// conditional gap-bound start (#17224).
+/// own preview label in the empty-scope route (#17224). The start wording in
+/// that route is pre-existing unconditional guidance; the mutation-sensitive
+/// conditional-start proof is the `ripr repair` facade case.
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn javascript_preview_scope_names_the_working_route() -> TestResult {
