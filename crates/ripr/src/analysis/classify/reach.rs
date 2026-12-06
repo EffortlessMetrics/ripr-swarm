@@ -759,11 +759,12 @@ fn reach_imported_names(
     scan_imported_names(
         source,
         |root| !matches!(root, "crate" | "self" | "super"),
-        |root, names| {
+        |root, name| {
+            let name = name.to_string();
             if workspace_crates.contains(root) {
-                workspace.extend(names.iter().cloned());
+                workspace.push(name.clone());
             }
-            foreign.extend(names);
+            foreign.push(name);
         },
     );
     (foreign, workspace)
@@ -771,14 +772,14 @@ fn reach_imported_names(
 
 fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String> {
     let mut imported = Vec::new();
-    scan_imported_names(source, keep_root, |_, names| imported.extend(names));
+    scan_imported_names(source, keep_root, |_, name| imported.push(name.to_string()));
     imported
 }
 
 fn scan_imported_names(
     source: &str,
     keep_root: impl Fn(&str) -> bool,
-    mut visit: impl FnMut(&str, Vec<String>),
+    mut visit: impl FnMut(&str, &str),
 ) {
     let masked = mask_comments_and_strings(source);
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
@@ -803,12 +804,9 @@ fn scan_imported_names(
         let body = masked[from..end].trim_start();
         let root = body.split(|c: char| !is_ident(c)).next().unwrap_or("");
         if keep_root(root) {
-            visit(
-                root,
-                identifiers_outside_fn_definition(body)
-                    .map(str::to_string)
-                    .collect(),
-            );
+            for name in identifiers_outside_fn_definition(body) {
+                visit(root, name);
+            }
         }
         from = end;
     }
