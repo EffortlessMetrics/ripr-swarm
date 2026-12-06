@@ -107,6 +107,15 @@ Push the honest limitation message to `Finding.evidence`.
 
 The classification **stays `no_static_path`**. This is a named limitation, not a reach promotion.
 
+Human output must not contradict the limitation (#17157; 2026-12-05 replay: 14 of 19
+false gaps on nine mid-size crates were such findings). A `no_static_path`
+finding carrying `transitive_reach_unresolved` or `macro_reach_unresolved`
+reads `Why no path: a test may reach this change through a call path ripr does
+not trace; this does not show that the tests miss it`, and the Summary's
+no-test-path count names how many such findings it holds
+(`N no test path (M through a call path ripr could not trace)`). JSON and the
+class are unchanged.
+
 RIPR-SPEC-0118 refines the wire kind for witnesses that start in integration
 test paths: those use `rust_integration_public_api_path_unresolved` while
 non-integration helper chains keep `rust_transitive_reach_unresolved`. The stop
