@@ -1,0 +1,70 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_replay_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "synthetic-decorator-indirection-should-limit",
+  "source_envelope": "fixtures/python-judged-pr-panel/manifest.json",
+  "row_kind": "seed",
+  "expected_direction": "should_limit",
+  "binary": {
+    "version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "version_token": "0.11.0",
+    "sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea"
+  },
+  "diff": {
+    "path": "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff",
+    "sha256": "473e65ade39187ad306ed629b1ccd0591c6fdb4ab6a0723f0214a502667589e1"
+  },
+  "anchor": {
+    "file": "routes.py",
+    "line": 3,
+    "owner": "checkout"
+  },
+  "config": {
+    "source": "replay_harness_language_enablement_otherwise_defaults",
+    "sha256": "685c3a273df2e19fe99fe659fbc55fb115457471d3a8b8ae559b1b7eeb4a07c1"
+  },
+  "workspace": {
+    "root_digest": "f26e1a11284b9ee15f2efa7fbf246033c271d49f07b6f305fe8ba3eee8b91c3c",
+    "base_root_digest": "a4ac56dfe52c9a219000548a43969f79ef77f48f36866847b2a0d5fdee793e08",
+    "check_inputs": "ripr check receives the materialized head workspace plus the retained diff; base content is implied by the diff",
+    "scope": "diff_proved_lines_plus_replay_config",
+    "materialized_files": [
+      "ripr.toml",
+      "routes.py",
+      "tests/test_routes.py"
+    ]
+  },
+  "command": [
+    "<ripr-binary>",
+    "check",
+    "--root",
+    "<materialized-head>",
+    "--diff",
+    "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff",
+    "--mode",
+    "fast",
+    "--json"
+  ],
+  "outcome": {
+    "kind": "complete",
+    "analysis_kind": "complete_with_findings",
+    "findings_total": 1,
+    "candidate_classification": "static_unknown",
+    "anchor_finding_id": "probe:routes.py:python_preview:14c3394d"
+  },
+  "comparison": {
+    "kind": "available",
+    "basis": "expected_classification",
+    "expected": "static_unknown",
+    "candidate": "static_unknown",
+    "mismatches": [],
+    "stale": null
+  },
+  "reconstruction": {
+    "head_from_retained_diff": true
+  },
+  "source_only_candidates": true,
+  "authority_boundary": "review_advisory_only",
+  "accepted_judgment_modified": false
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_replay_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "synthetic-direct-boundary-assertion-should-stay-quiet",
+  "source_envelope": "fixtures/python-judged-pr-panel/manifest.json",
+  "row_kind": "seed",
+  "expected_direction": "should_stay_quiet",
+  "binary": {
+    "version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "version_token": "0.11.0",
+    "sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea"
+  },
+  "diff": {
+    "path": "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff",
+    "sha256": "1e2039a0853db04917be8945e392614406c6d9e24bc873b3e81c6f70f60ee4e7"
+  },
+  "anchor": {
+    "file": "pricing.py",
+    "line": 2,
+    "owner": "apply_discount"
+  },
+  "config": {
+    "source": "replay_harness_language_enablement_otherwise_defaults",
+    "sha256": "685c3a273df2e19fe99fe659fbc55fb115457471d3a8b8ae559b1b7eeb4a07c1"
+  },
+  "workspace": {
+    "root_digest": "7303971acc309b56d61631bc0b93f04e229c437931bf4a86f1bfa0c4a027a888",
+    "base_root_digest": "c7a4892690e09d700513757e8057bd84293d6e213e5f508d5373c9f90b10db2c",
+    "check_inputs": "ripr check receives the materialized head workspace plus the retained diff; base content is implied by the diff",
+    "scope": "diff_proved_lines_plus_replay_config",
+    "materialized_files": [
+      "pricing.py",
+      "ripr.toml",
+      "tests/test_pricing.py"
+    ]
+  },
+  "command": [
+    "<ripr-binary>",
+    "check",
+    "--root",
+    "<materialized-head>",
+    "--diff",
+    "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff",
+    "--mode",
+    "fast",
+    "--json"
+  ],
+  "outcome": {
+    "kind": "complete",
+    "analysis_kind": "complete_with_findings",
+    "findings_total": 1,
+    "candidate_classification": "exposed",
+    "anchor_finding_id": "probe:pricing.py:python_preview:edba9430"
+  },
+  "comparison": {
+    "kind": "available",
+    "basis": "expected_classification",
+    "expected": "exposed",
+    "candidate": "exposed",
+    "mismatches": [],
+    "stale": null
+  },
+  "reconstruction": {
+    "head_from_retained_diff": true
+  },
+  "source_only_candidates": true,
+  "authority_boundary": "review_advisory_only",
+  "accepted_judgment_modified": false
+}

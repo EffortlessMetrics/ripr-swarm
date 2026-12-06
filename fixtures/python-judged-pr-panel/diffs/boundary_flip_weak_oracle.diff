@@ -6,3 +6,10 @@
 +    if amount > threshold:
          return amount * 0.9
      return amount
+--- /dev/null
++++ b/tests/test_pricing.py
+@@ -0,0 +1,4 @@
++from pricing import apply_discount
++
++def test_apply_discount_smoke():
++    assert apply_discount(101, 100) == 90.9
