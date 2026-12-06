@@ -27,9 +27,10 @@ const BY_VALUE_TYPES: &[&str] = &[
 /// `skip`th of the test's eager calls of it whose readable arguments `pins`
 /// accepts (an unrelated earlier call such as `check(0, 0)` does not hide a
 /// later one, and the caller moves past a call a later gate refuses), or `None` when the helper does not compare two distinct
-/// plain parameters of one by-value type, or no call qualifies. An argument that is a plain identifier is
-/// read through its one `let` ([`bound_owner_initializer`]): bound once,
-/// immutable, in the test's own block, and used only by this call.
+/// plain parameters of one by-value type, or no call qualifies. Boolean
+/// literals stay literals; another plain identifier is read through its one
+/// `let` ([`bound_owner_initializer`]): bound once, immutable, in the test's
+/// own block, and used only by this call.
 pub(super) fn substituted_operands(
     test: &TestSummary,
     loan: &HelperLoan,
@@ -65,7 +66,9 @@ pub(super) fn substituted_operands(
             }
             let read = |at: usize| -> Option<String> {
                 let argument = arguments.get(at)?.trim();
-                if is_plain_identifier(argument) {
+                if matches!(argument, "true" | "false") {
+                    Some(argument.to_string())
+                } else if is_plain_identifier(argument) {
                     bound_owner_initializer(test, argument, owner)
                         .map(|init| init.trim().to_string())
                 } else {

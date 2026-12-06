@@ -59,12 +59,37 @@ const FALLIBLE_SCALAR_HELPER: &str = "    fn checked(x: u32) -> Result<u32, Stri
     }
 ";
 
+const FALLIBLE_BOOL_HELPER: &str = "    fn checked(x: bool) -> Result<bool, String> {
+        Ok(x)
+    }
+    fn check(actual: bool, expected: bool) -> Result<(), String> {
+        let _marker = checked(false)?;
+        assert_eq!(actual, expected);
+        Ok(())
+    }
+";
+
+const BOOL_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn score(x: u32) -> bool {
+-    x == 3
++    x == 2
+ }
+";
+
 struct TempRepo {
     root: PathBuf,
 }
 
 impl TempRepo {
     fn create(lib: &str) -> Result<Self, String> {
+        Self::create_with_diff(lib, DIFF)
+    }
+
+    fn create_with_diff(lib: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-check-helper-argument-pin-{}-{}",
@@ -80,7 +105,7 @@ impl TempRepo {
         .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
         std::fs::write(root.join("src/lib.rs"), lib)
             .map_err(|error| format!("write source failed: {error}"))?;
-        std::fs::write(root.join("diff.patch"), DIFF)
+        std::fs::write(root.join("diff.patch"), diff)
             .map_err(|error| format!("write diff failed: {error}"))?;
         Ok(Self { root })
     }
@@ -189,6 +214,21 @@ fn a_propagated_fallible_helper_call_pins_the_arguments_the_test_passes() -> Res
         result_test_fn("        let actual = score(2);\n        check(actual, 4)?;\n")
     );
     let finding = TempRepo::create(&source(&tests))?.changed()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_propagated_fallible_helper_call_reads_a_boolean_literal_expected_value() -> Result<(), String>
+{
+    let tests = format!(
+        "{FALLIBLE_BOOL_HELPER}{}",
+        result_test_fn("        let actual = score(2);\n        check(actual, true)?;\n")
+    );
+    let lib = format!(
+        "pub fn score(x: u32) -> bool {{\n    x == 2\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}}}\n"
+    );
+    let finding = TempRepo::create_with_diff(&lib, BOOL_DIFF)?.changed()?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
