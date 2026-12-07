@@ -328,6 +328,61 @@ fn saved_python_start_tracks_ledger_and_test_bytes() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+fn assert_first_pr_python_range(route: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    let ledger = generate(&root)?;
+    let gap_id = ledger["records"][0]["gap_id"]
+        .as_str()
+        .ok_or("missing gap id")?;
+    for base in ["HEAD~1", "HEAD"] {
+        let mut args = vec!["first-pr", "--root", ".", "--base", base, "--head", "HEAD"];
+        args.extend_from_slice(route);
+        let mut check_args = args.clone();
+        check_args.push("--check");
+        if base == "HEAD" {
+            let refusal = ripr(&root, &check_args)
+                .err()
+                .ok_or("check accepted the saved repair for another range")?;
+            assert!(refusal.contains("stale_evidence"), "{args:?}: {refusal}");
+        }
+        ripr(&root, &args)?;
+        let packet = read(&root, "target/ripr/reports/start-here.json")?;
+        if base == "HEAD~1" {
+            assert_eq!(packet["selected"]["state"], "top_gap", "{args:?}");
+            assert_eq!(packet["selected"]["gap_id"], gap_id);
+            assert!(packet["commands"]["verify"].is_string());
+            ripr(&root, &check_args)?;
+        } else {
+            assert_eq!(packet["selected"]["state"], "blocked_artifact", "{args:?}");
+            assert!(packet["commands"]["verify"].is_null());
+            let refusal = ripr(&root, &check_args)
+                .err()
+                .ok_or("check accepted the blocked packet")?;
+            assert!(
+                refusal.contains("records the blocked state"),
+                "{args:?}: {refusal}"
+            );
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn default_ledger_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&[])
+}
+
+#[test]
+fn explicit_ledger_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&["--gap-ledger", LEDGER])
+}
+
+#[test]
+fn direct_check_output_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&["--check-output", "target/check.json"])
+}
+
 #[test]
 fn saved_direct_python_check_binds_input_and_test_bytes() -> Result<(), Box<dyn std::error::Error>>
 {
