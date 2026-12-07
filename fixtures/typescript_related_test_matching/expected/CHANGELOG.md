@@ -815,3 +815,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_related_test_matching (38)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The selected assertion calls pricing.applyDiscount through the namespace imported from src/pricing.ts. Record this qualified callable even though there are also named, type-only and other-module imports.
+
+Command:
+`cargo xtask goldens bless typescript_related_test_matching --reason "..."`
+
+Updated:
+- `expected/check.json`
