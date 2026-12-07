@@ -684,16 +684,19 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             } else {
                 Vec::new()
             };
-            // A type a local call declares through a `struct $name` arm
-            // (`decl!(Marker);`) has no ADT node, but it is declared all the
-            // same.
+            // A local macro that declares `struct|enum|union $name` in any
+            // arm may declare any identifier its call spells (`decl!(Marker)`,
+            // `decl!(pub struct Marker;)`). Such a type has no ADT node, but
+            // it is declared all the same, so every identifier in those calls
+            // counts as declared; a matcher engine is not needed for that.
             let macro_declared: BTreeSet<String> = local_calls
                 .iter()
-                .flat_map(|(called, arguments)| {
-                    defines(called).into_iter().flat_map(|definition| {
-                        macro_impl::ident_declared_types(definition, arguments.syntax())
-                    })
+                .filter(|(called, _)| {
+                    defines(called)
+                        .into_iter()
+                        .any(macro_impl::declares_metavariable_type)
                 })
+                .flat_map(|(_, arguments)| macro_impl::plain_idents(arguments.syntax()))
                 .collect();
             let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
                 let Some(arguments) = call.token_tree() else {

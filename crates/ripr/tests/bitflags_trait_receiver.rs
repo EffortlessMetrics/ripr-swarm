@@ -900,6 +900,8 @@ fn dependency_glob_restores_credit_only_for_an_undeclared_binding() -> Result<()
         // #17290 review: an arm that aliases a user type before implementing.
         "use depb::*;\npub struct Marker;\nmacro_rules! alias_impl { ($t:ident) => { type $t = Marker; impl $crate::Flags for $t { fn bits(&self) -> u8 { 0 } } }; }\nalias_impl!(Mk);",
         "use std::fmt::*;\npub struct Marker;\nimpl_bytes!(Marker);",
+        // #17290 re-review: a declaring macro whose matcher is not flat.
+        "use depb::*;\nmacro_rules! decl { ($v:vis struct $n:ident;) => { $v struct $n; }; }\ndecl!(pub struct Marker;);\nimpl_bytes!(Marker);",
     ] {
         let finding =
             Fixture::create(&ident_bound_to_vec_lib(call), METAVAR_CONTAINS)?.contains_finding()?;

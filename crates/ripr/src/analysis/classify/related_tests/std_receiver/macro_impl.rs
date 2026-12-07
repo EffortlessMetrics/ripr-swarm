@@ -225,19 +225,24 @@ pub(super) fn ident_self_type_bindings(
     })
 }
 
-/// The identifiers a call's `arguments` bind, through a flat `$x:ident` arm
-/// of `definition`, to a `struct|enum|union $name` the arm declares: types a
-/// local macro call declares, which no indexed ADT node shows (#17277).
-pub(super) fn ident_declared_types(definition: &SyntaxNode, arguments: &SyntaxNode) -> Vec<String> {
-    flat_arm_bindings(definition, arguments, |transcriber| {
-        transcriber
-            .windows(3)
-            .filter(|window| {
+/// Whether some arm of the `macro_rules!` item `definition` declares a
+/// `struct`, `enum` or `union` named by a metavariable (#17277).
+pub(super) fn declares_metavariable_type(definition: &SyntaxNode) -> bool {
+    ast::MacroRules::cast(definition.clone())
+        .and_then(|rules| rules.token_tree())
+        .is_some_and(|body| {
+            macro_tokens(body.syntax()).windows(2).any(|window| {
                 matches!(window[0].as_str(), "struct" | "enum" | "union") && window[1] == "$"
             })
-            .map(|window| window[2].clone())
-            .collect()
-    })
+        })
+}
+
+/// The plain identifiers among the tokens of `node`.
+pub(super) fn plain_idents(node: &SyntaxNode) -> Vec<String> {
+    macro_tokens(node)
+        .into_iter()
+        .filter(|token| is_plain_ident(token))
+        .collect()
 }
 
 /// Whether `transcriber` declares `$name` after one of `keywords`.
