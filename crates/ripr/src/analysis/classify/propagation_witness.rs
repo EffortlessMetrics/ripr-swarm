@@ -1201,13 +1201,15 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
             _ => value,
         }
         .trim();
-        // A leading `-` on a bare literal is part of the literal.
+        // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
+        // negates a primitive, which no overload can define.
         let operand = value.strip_prefix('-').map_or(value, str::trim_start);
+        let numeric_literal = operand.starts_with(|ch: char| ch.is_ascii_digit())
+            && operand
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
         !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
-            && (operand.len() == value.len()
-                || operand
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'_'))
+            && (operand.len() == value.len() || numeric_literal)
             || is_integer(value)
     })
 }
