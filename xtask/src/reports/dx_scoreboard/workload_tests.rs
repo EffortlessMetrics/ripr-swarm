@@ -493,7 +493,9 @@ fn repository_identity_accepts_git_remote_and_local_forms() -> Result<(), String
 }
 
 /// Replay each retained sample in isolation. A zero delta on the same bytes
-/// is an identity control and requires no corpus processes.
+/// is an identity control and requires no corpus processes. Speed samples
+/// stay unpaired against the committed baseline until a nightly records the
+/// build compiler; the workload pairing is shown with that axis held equal.
 #[test]
 fn retained_hosted_samples_pair_only_on_their_workload_and_runner() -> Result<(), String> {
     let config = load_config(&committed_config())?;
@@ -536,8 +538,26 @@ fn retained_hosted_samples_pair_only_on_their_workload_and_runner() -> Result<()
                 entry,
                 entry.base_sha.as_deref().unwrap_or("HEAD~1"),
             )];
+            // The hosted admission recorded no build compiler (#17114), so the
+            // committed baseline cannot pair any measured speed sample. Isolate
+            // the workload axis on a copy that shares the replay's compiler.
+            let committed = compare_with_baseline(def, &current, &ctx, Some(&baseline));
+            let mut paired = baseline.clone();
+            if metric_id.starts_with("speed.") {
+                assert_eq!(committed["comparable"], false, "{id}: {committed}");
+                assert!(
+                    committed["reason"].as_str().is_some_and(
+                        |reason| reason.contains("build compiler identity is unrecorded")
+                    ),
+                    "{id}: {committed}"
+                );
+                assert!(committed["delta"].is_null());
+                paired["rustc"] = json!(ctx.rustc);
+            } else {
+                assert_eq!(committed["comparable"], true, "{id}: {committed}");
+            }
             let replay =
-                |ctx: &RunContext| compare_with_baseline(def, &current, ctx, Some(&baseline));
+                |ctx: &RunContext| compare_with_baseline(def, &current, ctx, Some(&paired));
             let same = replay(&ctx);
             assert_eq!(same["comparable"], true, "{id}: {same}");
             let value = sample["value"].as_f64().ok_or("missing retained value")?;

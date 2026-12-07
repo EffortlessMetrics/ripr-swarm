@@ -1739,7 +1739,10 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         let id = row["id"].clone();
         let row = row.as_object_mut().ok_or("corpus row is not an object")?;
         for key in ["base", "expected_partial", "language"] {
-            assert!(original.get(key).is_none(), "witness {id} already has {key}");
+            assert!(
+                original.get(key).is_none(),
+                "witness {id} already has {key}"
+            );
             assert!(row.remove(key).is_some(), "{id} lacks restored {key}");
         }
     }
