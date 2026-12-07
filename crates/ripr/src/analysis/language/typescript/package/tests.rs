@@ -1,15 +1,11 @@
 use super::*;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 fn unique_test_dir(name: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     std::env::temp_dir().join(format!("ripr-ts-pkg-{name}-{stamp}"))
 }
 

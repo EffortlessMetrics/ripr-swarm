@@ -28,6 +28,17 @@ Start here:
     callback or a value passed between functions, so that evidence cannot show whether a new
     assertion is needed; check that path by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `computeTotal`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/input --diff <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/diff.patch --mode fast probe:src_audit.ts:typescript_preview:cef0d72c
+  ripr context --root <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/input --diff <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/diff.patch --mode fast --at probe:src_audit.ts:typescript_preview:cef0d72c
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -39,15 +50,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related test(s) found for owner `computeTotal`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/input --diff <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/diff.patch --mode fast probe:src_audit.ts:typescript_preview:cef0d72c
-  ripr context --root <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/input --diff <cwd>/fixtures/typescript_adversarial_hoc_wrapped_owner/diff.patch --mode fast --at probe:src_audit.ts:typescript_preview:cef0d72c
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

@@ -1803,10 +1803,7 @@ pub(super) fn sample_classified() -> ClassifiedSeam {
 }
 
 fn integrity_scratch(label: &str) -> Result<IntegrityScratch, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let path = std::env::temp_dir().join(format!("ripr-integrity-{label}-{stamp}"));
     std::fs::create_dir(&path).map_err(|err| err.to_string())?;
     Ok(IntegrityScratch(path))

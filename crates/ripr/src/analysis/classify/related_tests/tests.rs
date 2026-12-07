@@ -58,7 +58,6 @@ use crate::domain::{
     DeltaKind, OracleKind, OracleStrength, ProbeFamily, ProbeId, SourceLocation, SymbolId,
 };
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn stripped_file_and_imports_is_computed_once_per_source_in_a_run_scope() {
@@ -5854,10 +5853,7 @@ fn composed_module_edge(
 /// A scratch workspace root for [`crate::analysis::facts::build_index`],
 /// mirroring the role-composition tests.
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-related-tests-{name}-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir)
