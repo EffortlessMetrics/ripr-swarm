@@ -2460,7 +2460,18 @@ idx + 1 });` got no pin and read as a gap although
    braces, macro, closure, `?` or string: the declared-variant condition
    below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
    (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
-   (#15274). A one-argument tuple payload that calls also qualifies when
+   (#15274). A call-free payload value that applies an operator
+   (`Full(n + 1)`, `V { line: idx + 1 }`, `Full(-n)`) qualifies only when
+   that value passes the integer-core evidence below, since an operand of a
+   user type may route the operator through an overload that maps both
+   versions to one value: `n: Count` with `type Count = Score`
+   (`fixtures/err_tuple_payload_type_alias_control`) and a
+   `let n = Score(n);` rebinding
+   (`fixtures/err_tuple_payload_rebound_local_control`) stay candidates,
+   while `n: usize` qualifies
+   (`fixtures/err_tuple_payload_integer_parameter_exact_pin`). A value with
+   no operator (`Full(n)`, `Full(-2)`, `V { line }`) needs no evidence
+   (#17227). A one-argument tuple payload that calls also qualifies when
    the diff changes only a trailing `+ <lit>` / `- <lit>` around the same
    core (`Full(self.items.len() + 1)` to `Full(self.items.len())`), and the
    core's top level holds no operator that binds looser than `+`/`-`: the
@@ -2471,7 +2482,24 @@ idx + 1 });` got no pin and read as a gap although
    primitive integer by the owner's own declarations, since an overloaded
    `+` may clamp both versions to one value: every term is an integer
    literal, a parameter declared with a primitive integer type that the body
-   does not rebind, or `.len()` on such a parameter or a `self` field
+   does not rebind, the index of a `for (idx, ..) in <p>.<src>(..).enumerate()`
+   loop where `<p>` is a parameter declared with exactly one shared
+   reference, `&str` (with `<src>` an inherent `str` iterator source such as
+   `lines` or `chars`) or `&[T]` (with `iter`, `windows` or `chunks`), or
+   one `&mut [T]` with `iter_mut`, so the inherent source is the
+   parameter's own by-value method; `&&[T]` and `&mut [T]` with `iter`
+   refuse (`fixtures/err_tuple_payload_double_reference_iter_control`,
+   `fixtures/err_tuple_payload_mut_slice_iter_control`). The owner declares `idx` and `<p>`
+   once and no macro or `use` names them
+   (`fixtures/err_tuple_payload_std_enumerate_index_exact_pin`). A trait
+   cannot shadow those inherent sources, and their std iterators' `enumerate`
+   is `Iterator::enumerate`. Any other receiver refuses, since a trait from the
+   workspace or a dependency may supply its own `iter` or `enumerate`
+   (`fixtures/err_tuple_payload_workspace_enumerate_control`,
+   `fixtures/err_tuple_payload_raw_identifier_enumerate_control`,
+   `fixtures/err_tuple_payload_macro_enumerate_control`,
+   `fixtures/err_tuple_payload_included_enumerate_control`),
+   or `.len()` on such a parameter or a `self` field
    declared as a standard collection, `str` or slice, joined by
    `+ - * / %` and parentheses. A constructor or call such as
    `Score(self.items.len())` refuses whether its `Add` lives in the

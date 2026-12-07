@@ -13181,6 +13181,11 @@ entries below are the complete record.
   versions compute the same value there (`x = 0` before `return x * 2` changed
   to `return x * 3`). The edit changes no behavior, so it emits no finding,
   like a comment-only change (#17255).
+- A Rust test that passes the changed function's result through a one-argument
+  test helper that never reads it, or that discards the result of a `bool`
+  function whose whole body is an `if` chain, no longer grades the changed
+  predicate `exposed` or `strongly_gripped` (#17066).
+- Instant and other partial-index diff runs abstain as `static_unknown` instead of reporting a definite `no_static_path` when unchanged test files, or unchanged source files with inline `#[cfg(test)]` modules, were excluded from the index (#5316).
 
 ### Docs
 

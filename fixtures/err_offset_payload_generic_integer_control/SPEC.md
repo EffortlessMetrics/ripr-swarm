@@ -23,11 +23,10 @@ cargo xtask fixtures err_offset_payload_generic_integer_control
 ## Then
 
 The generic parameter rebinds `u32` in the owner's scope, so `n` is not a
-primitive integer and both findings stay `weakly_exposed`. In this shape the
-observation stage also stays unconfirmed, so the fixture holds the class
-with or without the owner-scope check; the unit test
-`a_rebound_integer_or_collection_name_refuses_its_term` pins the integer
-refusal itself.
+primitive integer: neither the offset reading nor the call-free payload
+reading (#17227) completes the error witness, propagation stays weak, and
+both findings stay `weakly_exposed`. The observation stage also stays
+unconfirmed in this shape.
 
 ```expected-classes
 probe:src_lib.rs:error_path:e9542824 -> weakly_exposed
