@@ -244,13 +244,27 @@ fn std_sequence_source(ty: &str, source: &str, type_unbound: &dyn Fn(&str) -> bo
     let slice = target
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
-        .is_some_and(|element| !element.contains(';'));
+        .is_some_and(|element| !has_outer_length(element));
     slice
         && if mutable {
             source == "iter_mut"
         } else {
             SHARED_SLICE_SOURCES.contains(&source)
         }
+}
+
+/// Whether `element` has a `;` outside every bracket: `u8; 4` is an
+/// array's, `[u8; 4]` belongs to the element (#17258 review 4822743581).
+fn has_outer_length(element: &str) -> bool {
+    let mut depth = 0usize;
+    element.chars().any(|ch| {
+        match ch {
+            '[' | '(' | '<' => depth += 1,
+            ']' | ')' | '>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        ch == ';' && depth == 0
+    })
 }
 
 /// `ty` without its leading `&`, `&'a` and `&mut` layers.

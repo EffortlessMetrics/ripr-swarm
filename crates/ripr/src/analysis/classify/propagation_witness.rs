@@ -1200,16 +1200,7 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
         // must be one identifier and the `:` not half of a `::` path
         // (`Full(n & Mask::M)` stays whole, #17258 review 4821473391).
         let value = match value.split_once(':') {
-            Some((field, value))
-                if !value.starts_with(':')
-                    && !field.trim().is_empty()
-                    && field
-                        .trim()
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
-            {
-                value
-            }
+            Some((field, value)) if !value.starts_with(':') && field_label(field.trim()) => value,
             _ => value,
         }
         .trim();
@@ -1229,6 +1220,13 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
                     .contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
             || is_integer(value)
     })
+}
+
+/// Whether `text` is one field label: plain, raw (`r#type`), Unicode
+/// (#17258 review 4822743587) or a tuple index (`0`).
+fn field_label(text: &str) -> bool {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    !name.is_empty() && name.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
 }
 
 /// `text` with every `::<..>` generic argument list removed, so a path such

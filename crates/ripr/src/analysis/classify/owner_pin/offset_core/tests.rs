@@ -238,6 +238,8 @@ fn only_an_inherent_str_or_slice_source_is_a_std_sequence_source() {
         ("&[usize]", "iter"),
         ("&mut [u8]", "iter_mut"),
         ("&[Score]", "windows"),
+        ("&[[u8; 4]]", "iter"),
+        ("&[([u8; 4], usize)]", "chunks"),
     ] {
         assert!(std_sequence_source(ty, source, &unbound), "{ty} {source}");
     }
