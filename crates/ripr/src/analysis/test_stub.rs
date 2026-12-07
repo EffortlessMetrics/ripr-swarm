@@ -570,50 +570,25 @@ fn rust_test_stub_for_target(
 /// `[workspace]` table), or Cargo's default 2015 when none is written. An
 /// unreadable or unresolved edition is not 2015.
 fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
-    let read = |dir: &Path| {
-        std::fs::read_to_string(dir.join("Cargo.toml"))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
+    // The owning package is the nearest manifest with a `[package]` table at
+    // or above the placed file, inside the analysis root; its effective
+    // edition comes from the same resolver test-target registration uses
+    // (#17235), so an explicit `package.workspace` pointer is honored.
+    let Some(file_dir) = file.parent() else {
+        return false;
     };
-    let start = root.join(file);
-    let mut dirs = start
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| dir.starts_with(root));
-    let Some((package_dir, package)) = dirs.find_map(|dir| {
-        let manifest = read(dir)?;
-        manifest.get("package")?.as_table()?;
-        Some((dir.to_path_buf(), manifest))
+    let Some((manifest, package)) = file_dir.ancestors().find_map(|dir| {
+        let manifest = dir.join("Cargo.toml");
+        let parsed = std::fs::read_to_string(root.join(&manifest))
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()?;
+        let package = parsed.get("package")?.as_table()?.clone();
+        Some((manifest, package))
     }) else {
         return false;
     };
-    let Some(package_table) = package.get("package").and_then(toml::Value::as_table) else {
-        return false;
-    };
-    let edition = match package_table.get("edition") {
-        None => return true,
-        Some(toml::Value::String(edition)) => Some(edition.clone()),
-        Some(toml::Value::Table(inherit))
-            if inherit.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
-        {
-            package_dir
-                .ancestors()
-                .find_map(|dir| {
-                    let manifest = read(dir)?;
-                    manifest.get("workspace")?.as_table().cloned()
-                })
-                .and_then(|workspace| {
-                    workspace
-                        .get("package")?
-                        .as_table()?
-                        .get("edition")?
-                        .as_str()
-                        .map(ToString::to_string)
-                })
-        }
-        Some(_) => None,
-    };
-    edition.as_deref() == Some("2015")
+    package_edition(root, &manifest, &package) == Some(2015)
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function
@@ -2717,3 +2692,68 @@ mod reused_inputs;
 
 #[cfg(test)]
 mod tests;
+
+/// The package's effective edition year: its own `edition`, or the workspace
+/// root's `[workspace.package] edition` for `edition.workspace = true`, or 2015
+/// when absent. `None` when it cannot be resolved.
+pub(crate) fn package_edition(root: &Path, manifest: &Path, package: &toml::Table) -> Option<u32> {
+    let parse = |value: &toml::Value| value.as_str()?.trim().parse::<u32>().ok();
+    match package.get("edition") {
+        None => Some(2015),
+        Some(value @ toml::Value::String(_)) => parse(value),
+        Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
+            let start = manifest.parent().unwrap_or(Path::new(""));
+            // Cargo reads only one workspace: the explicit `package.workspace`
+            // pointer, else the first ancestor (the manifest's own directory
+            // included) that has a `[workspace]` table. If that workspace has
+            // no `[workspace.package] edition`, the inheritance is invalid.
+            let workspace_manifest = |dir: &Path| -> Option<toml::Table> {
+                crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
+                    .ok()?
+                    .parse::<toml::Table>()
+                    .ok()
+            };
+            let workspace_dir: PathBuf = match package.get("workspace") {
+                Some(pointer) => {
+                    let pointed = start.join(pointer.as_str()?);
+                    let pointed = pointed.strip_prefix(".").unwrap_or(&pointed);
+                    PathBuf::from(normalize_components(pointed)?)
+                }
+                None => start
+                    .ancestors()
+                    .find(|dir| {
+                        workspace_manifest(dir)
+                            .is_some_and(|parsed| parsed.contains_key("workspace"))
+                    })?
+                    .to_path_buf(),
+            };
+            let parsed = workspace_manifest(&workspace_dir)?;
+            parsed
+                .get("workspace")?
+                .as_table()?
+                .get("package")?
+                .as_table()?
+                .get("edition")
+                .and_then(parse)
+        }
+        Some(_) => None,
+    }
+}
+
+/// `/`-joined components of a relative path with `.` and in-package `..`
+/// resolved lexically; `None` for a `..` that escapes, roots or prefixes.
+pub(crate) fn normalize_components(path: &Path) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            // Lexical `..` stays inside the package or the path is unusable.
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
