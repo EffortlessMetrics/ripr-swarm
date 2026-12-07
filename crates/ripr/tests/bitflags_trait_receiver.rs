@@ -757,6 +757,12 @@ fn ident_metavariable_bound_to_vec_keeps_direct_owner_call() -> Result<(), Strin
             "",
         ),
         ("use bytes_dep::Bytes;\nimpl_bytes!(Bytes);", ""),
+        // #17277: a dependency's alias brought in by a glob import.
+        ("use depb::*;\nimpl_bytes!(Bytes);", ""),
+        (
+            "use depb::*;\nuse crate::impl_bytes as more_bytes;\nmore_bytes! { Bytes }",
+            "",
+        ),
         (
             "",
             "    type Bytes = Vec<u8>;\n    crate::impl_bytes!(Bytes);\n",
@@ -873,20 +879,42 @@ fn source_level_testflags_vec_receiver_is_not_direct_owner_call() -> Result<(), 
     Ok(())
 }
 
-/// Known limitation (#17277): a glob import from a dependency can bring in an
-/// alias of `Vec<u8>` (`pub type Bytes = Vec<u8>;` in `depb`) that no listed
-/// name shows, so an `$t:ident` bound to it reads as established and the real
-/// `Flags::contains` call drops to name-only. This only removes credit; it
-/// pins today's reading so a fix flips it on purpose.
+/// #17277 controls: a glob import from a dependency restores the credit only
+/// for an identifier a local call binds to the `$name:ident` self type that
+/// the workspace does not declare. A declared type, a type the arm itself
+/// declares (`test_flags!`) or another local macro declares (`decl!`), an
+/// arm that aliases a user type (`type $t = Marker;`), a glob from a local
+/// module or from std, and a crate with no foreign glob all stay name-only.
 #[test]
-fn dependency_glob_alias_of_vec_is_a_known_limitation() -> Result<(), String> {
-    let lib = ident_bound_to_vec_lib("use depb::*;\nimpl_bytes!(Bytes);");
-    let finding = Fixture::create(&lib, METAVAR_CONTAINS)?.contains_finding()?;
-    if cases_reason(&finding) != Some(RelationReason::WeakTokenSubstring) {
-        return Err(format!(
-            "#17277 limitation changed; update this pin and the issue: {}",
-            dump(&finding)
-        ));
+fn dependency_glob_restores_credit_only_for_an_undeclared_binding() -> Result<(), String> {
+    let mut failures = Vec::new();
+    for call in [
+        "use depb::*;\npub struct Marker;\nimpl_bytes!(Marker);",
+        "use depb::*;",
+        "mod local { pub struct Bytes; }\nuse local::*;\nimpl_bytes!(Bytes);",
+        "impl_bytes!(Bytes);",
+        // #17290 review: a std glob brings no alias of a std collection.
+        "use std::fmt::*;\nmacro_rules! decl { ($n:ident) => { pub struct $n; }; }\ndecl!(Marker);\nimpl_bytes!(Marker);",
+        // #17290 review: a type another local macro declares is declared.
+        "use depb::*;\nmacro_rules! decl { ($n:ident) => { pub struct $n; }; }\ndecl!(Marker);\nimpl_bytes!(Marker);",
+        // #17290 review: an arm that aliases a user type before implementing.
+        "use depb::*;\npub struct Marker;\nmacro_rules! alias_impl { ($t:ident) => { type $t = Marker; impl $crate::Flags for $t { fn bits(&self) -> u8 { 0 } } }; }\nalias_impl!(Mk);",
+        "use std::fmt::*;\npub struct Marker;\nimpl_bytes!(Marker);",
+        // #17290 re-review: a declaring macro whose matcher is not flat.
+        "use depb::*;\nmacro_rules! decl { ($v:vis struct $n:ident;) => { $v struct $n; }; }\ndecl!(pub struct Marker;);\nimpl_bytes!(Marker);",
+    ] {
+        let finding =
+            Fixture::create(&ident_bound_to_vec_lib(call), METAVAR_CONTAINS)?.contains_finding()?;
+        if cases_reason(&finding) != Some(RelationReason::WeakTokenSubstring) {
+            failures.push(format!(
+                "`{call}` must stay weak_token_substring, got {}",
+                dump(&finding)
+            ));
+        }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
