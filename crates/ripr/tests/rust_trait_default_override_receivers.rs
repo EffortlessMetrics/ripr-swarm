@@ -518,15 +518,15 @@ fn unread_receivers_of_an_override_get_no_credit() -> Result<(), String> {
         ),
         (
             "an uppercase closure parameter, method",
-            "#[allow(non_snake_case)]\n    let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+            "let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
         ),
         (
             "an uppercase closure parameter, qualified",
-            "#[allow(non_snake_case)]\n    let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+            "let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
         ),
         (
             "an uppercase helper parameter",
-            "#[allow(non_snake_case)]\n    fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
+            "fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
         ),
     ] {
         assert_no_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
@@ -558,7 +558,7 @@ fn uppercase_parameters_beside_a_same_named_item_get_no_credit() -> Result<(), S
         ),
     ] {
         assert_no_direct_credit(&format!(
-            "use shapes::*;\n#[allow(dead_code)]\n{item}\n#[test]\n#[allow(non_snake_case)]\nfn upper() {{\n    {body}\n}}\n"
+            "use shapes::*;\n{item}\n#[test]\nfn upper() {{\n    {body}\n}}\n"
         ))
         .map_err(|error| format!("{label}: {error}"))?;
     }
