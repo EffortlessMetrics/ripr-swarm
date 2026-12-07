@@ -470,7 +470,7 @@ fn build_late(workflow: &str) -> String {
 fn publication_workflow_follows_the_reviewed_routes_as_a_canary() -> Result<(), String> {
     let workflow = read_workflow()?;
     check(&workflow, crate::release_authority::USAGE)?;
-    // Writers absent today: every start and writer step must be gated off.
+    // The canary keeps every start and writer step gated off.
     if workflow.matches("        if: false\n").count() != 6 {
         return Err("all six start and writer steps must carry `if: false`".into());
     }
@@ -481,16 +481,22 @@ fn publication_workflow_follows_the_reviewed_routes_as_a_canary() -> Result<(), 
 fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> {
     let workflow = read_workflow()?;
     let usage = crate::release_authority::USAGE;
-    let writers =
-        format!("{usage}\nrelease-authority publish-github\nrelease-authority publish-crates-io");
+    let github = "release-authority publish-github";
+    let crates_io = "release-authority publish-crates-io";
     let enabled = workflow.replace("        if: false\n", "");
     // Positive twin: switching on is admissible once both commands exist.
-    check(&enabled, &writers)?;
+    check(&enabled, &format!("{github}\n{crates_io}"))?;
+    // Switching on with either writer command missing is refused, naming it.
+    for (available, missing) in [(github, crates_io), (crates_io, github)] {
+        match check(&enabled, available) {
+            Err(error) if error.contains(missing) => {}
+            other => return Err(format!("writers on without `{missing}`: {other:?}")),
+        }
+    }
     let control = "          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}\n";
     let reverify = "      - name: Re-verify the publication route in this job\n        env:\n          GH_TOKEN: ${{ github.token }}";
     let crates_job = "    environment: crates-io-publish\n";
     let cases: Vec<(&str, String)> = vec![
-        ("writers on without commands", enabled),
         (
             "one gate removed",
             workflow.replacen("        if: false\n", "", 1),
