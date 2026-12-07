@@ -658,10 +658,11 @@ Updated:
 ## Pending — unwrap_err_variant_single_line (55)
 
 Reason:
-RIPR-SPEC-0106: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0197: the outermost literal offset payload witness (#15274) completes propagation; the exact pin tells TooLong(13) from TooLong(12)
 
 Command:
 `cargo xtask goldens bless unwrap_err_variant_single_line --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

@@ -819,10 +819,10 @@ Updated:
 ## Pending — typescript_related_test_matching (38)
 
 Reason:
-RIPR-SPEC-0027: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0088 (#16710). The selected assertion calls pricing.applyDiscount through the namespace imported from src/pricing.ts. Record this qualified callable even though there are also named, type-only and other-module imports.
 
 Command:
 `cargo xtask goldens bless typescript_related_test_matching --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`

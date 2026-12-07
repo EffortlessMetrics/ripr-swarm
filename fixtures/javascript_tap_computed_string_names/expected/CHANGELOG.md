@@ -63,10 +63,21 @@ Updated:
 ## Pending — javascript_tap_computed_string_names (6)
 
 Reason:
-RIPR-SPEC-0085: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+#16581 (RIPR-SPEC-0088): Retain the source digest for this JavaScript finding without changing exposure, repair eligibility, or human output.
 
 Command:
 `cargo xtask goldens bless javascript_tap_computed_string_names --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`
+
+## Pending — javascript_tap_computed_string_names (7)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The computed-name TAP tests use stringify from a destructured CommonJS require. The existing output oracle remains exposed. This binding provides no proved ES import declaration for a call-based repair.
+
+Command:
+`cargo xtask goldens bless javascript_tap_computed_string_names --reason "..."`
+
+Updated:
+- `expected/check.json`

@@ -655,7 +655,7 @@ Updated:
 ## Pending — editor_lsp_workflow (34)
 
 Reason:
-RIPR-SPEC-0020: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
 
 Command:
 `cargo xtask goldens bless editor_lsp_workflow --reason "..."`

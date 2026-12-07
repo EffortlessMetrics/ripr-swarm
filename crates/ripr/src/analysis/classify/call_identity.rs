@@ -97,6 +97,11 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
 /// Per-index memos for the call-identity family (#7716 residual).
 ///
+/// Owner span (file, start line, end line) to each body text seen on that
+/// span and whether it uses a rebound integer type name.
+pub(super) type ReboundIntegerUseByOwner =
+    BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -116,6 +121,12 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
+    /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
+    /// file and line span and checked against the owner's body text. The
+    /// value checks ask once per (seam, related test, assertion), and each
+    /// ask masked and searched the whole owner body.
+    pub(super) rebound_integer_use_by_owner:
+        crate::analysis::sync_memo::SyncMemo<ReboundIntegerUseByOwner>,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
@@ -249,6 +260,11 @@ pub(crate) struct CallIdentityMemos {
     /// #11738: per test file, the text prefilters of the bare-call binding
     /// checks, read once per file source instead of once per (owner, test).
     file_spellings: rename_spellings::FileSpellingsMemo,
+    /// #8664: the use-statement and macro-site scans behind
+    /// `ProbeContext::test_file_imports_foreign_callee_name` for contexts the
+    /// classifier did not attach a run-scoped scan to (the repo-seam arm
+    /// readings). Without it each such question re-parsed the test file.
+    pub(super) file_use_statements: super::FileUseStatements,
 }
 
 impl CallIdentityMemos {

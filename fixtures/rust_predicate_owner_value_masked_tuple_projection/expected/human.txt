@@ -19,18 +19,6 @@ Start here:
   Related test: src/lib.rs:10 at_the_boundary (ripr could not confirm that this assertion observes the changed behavior)
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach over: at_the_boundary
-    - infection yes: Detected related test input at the changed boundary
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/input --diff <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/diff.patch --mode fast probe:src_lib.rs:predicate:63b83c61
-  ripr context --root <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/input --diff <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/diff.patch --mode fast --at probe:src_lib.rs:predicate:63b83c61
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
-No test stub here: A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ. Related test: src/lib.rs:10 at_the_boundary
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -42,6 +30,16 @@ No test stub here: A related test already reaches the boundary input, but its as
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach over: at_the_boundary
+    - infection yes: Detected related test input at the changed boundary
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/input --diff <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/diff.patch --mode fast probe:src_lib.rs:predicate:63b83c61
+  ripr context --root <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/input --diff <cwd>/fixtures/rust_predicate_owner_value_masked_tuple_projection/diff.patch --mode fast --at probe:src_lib.rs:predicate:63b83c61
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
+No test stub here: A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ. Related test: src/lib.rs:10 at_the_boundary
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

@@ -26,17 +26,6 @@ Start here:
     calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the
     project's native test command and rerun `ripr check` to refresh the finding
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: 0 related test(s) found for owner `buffer`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_adversarial_token_substring/input --diff <cwd>/fixtures/typescript_adversarial_token_substring/diff.patch --mode fast probe:src_stream.ts:typescript_preview:5430a07e
-  ripr context --root <cwd>/fixtures/typescript_adversarial_token_substring/input --diff <cwd>/fixtures/typescript_adversarial_token_substring/diff.patch --mode fast --at probe:src_stream.ts:typescript_preview:5430a07e
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -48,6 +37,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach no: 0 related test(s) found for owner `buffer`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_adversarial_token_substring/input --diff <cwd>/fixtures/typescript_adversarial_token_substring/diff.patch --mode fast probe:src_stream.ts:typescript_preview:5430a07e
+  ripr context --root <cwd>/fixtures/typescript_adversarial_token_substring/input --diff <cwd>/fixtures/typescript_adversarial_token_substring/diff.patch --mode fast --at probe:src_stream.ts:typescript_preview:5430a07e
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

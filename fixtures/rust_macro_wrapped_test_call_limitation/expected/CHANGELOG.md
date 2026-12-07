@@ -666,7 +666,7 @@ Updated:
 ## Pending — rust_macro_wrapped_test_call_limitation (38)
 
 Reason:
-RIPR-SPEC-0119: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0114: a no_static_path finding whose producer names an untraced test path says so in the Summary count and Why line instead of claiming no test reaches the change
 
 Command:
 `cargo xtask goldens bless rust_macro_wrapped_test_call_limitation --reason "..."`

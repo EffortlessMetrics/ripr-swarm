@@ -24,14 +24,3 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
-
-## Pending — clone_field_pin_self_comparison_keeps_credit (3)
-
-Reason:
-RIPR-SPEC-0094: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
-
-Command:
-`cargo xtask goldens bless clone_field_pin_self_comparison_keeps_credit --reason "..."`
-
-Updated:
-- `expected/human.txt`

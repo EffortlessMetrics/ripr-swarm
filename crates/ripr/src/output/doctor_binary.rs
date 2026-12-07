@@ -248,12 +248,17 @@ fn resolve(path: &Path) -> PathBuf {
 }
 
 /// Whether `executable` sits in a Cargo profile output directory
-/// (`<target-dir>/[<triple>/]<profile>/`). Cargo keeps its `deps` and
-/// `.fingerprint` bookkeeping beside every binary it builds there;
-/// `cargo install` copies only the binary into its `bin` directory.
+/// (`<target-dir>/[<triple>/]<profile>/`). Recognize both the legacy
+/// bookkeeping directories and Cargo 1.100's profile locks plus build
+/// directory. This is an advisory layout heuristic, not provenance proof:
+/// `cargo install` copies only the binary into its `bin` directory, while
+/// a separately configured Cargo build directory may omit these markers.
 fn is_cargo_build_output(executable: &Path) -> bool {
     executable.parent().is_some_and(|profile| {
-        profile.join("deps").is_dir() && profile.join(".fingerprint").is_dir()
+        (profile.join("deps").is_dir() && profile.join(".fingerprint").is_dir())
+            || (profile.join("build").is_dir()
+                && profile.join(".cargo-artifact-lock").is_file()
+                && profile.join(".cargo-build-lock").is_file())
     })
 }
 

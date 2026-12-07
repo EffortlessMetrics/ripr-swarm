@@ -22,19 +22,6 @@ Start here:
     value. If it can, add a separating input and assert the exact returned value. If it cannot, test
     the changed effect separately; another input cannot distinguish unchanged returns
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach fmt: exact_display_pin
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_display_placeholder_edit/input --diff <cwd>/fixtures/rust_display_placeholder_edit/diff.patch --mode fast probe:src_display.rs:return_value:f7797365
-  ripr context --root <cwd>/fixtures/rust_display_placeholder_edit/input --diff <cwd>/fixtures/rust_display_placeholder_edit/diff.patch --mode fast --at probe:src_display.rs:return_value:f7797365
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_display_placeholder_edit/input --at src/display.rs:7 --kind return_value
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -46,6 +33,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach fmt: exact_display_pin
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_display_placeholder_edit/input --diff <cwd>/fixtures/rust_display_placeholder_edit/diff.patch --mode fast probe:src_display.rs:return_value:f7797365
+  ripr context --root <cwd>/fixtures/rust_display_placeholder_edit/input --diff <cwd>/fixtures/rust_display_placeholder_edit/diff.patch --mode fast --at probe:src_display.rs:return_value:f7797365
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_display_placeholder_edit/input --at src/display.rs:7 --kind return_value
 
 More:
   Full evidence: rerun with --format human-full

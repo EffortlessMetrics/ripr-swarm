@@ -25,19 +25,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach thr: at, high, low
-    - propagation yes: Changed behavior appears to influence returned value: x > 101
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --diff <cwd>/fixtures/rust_nested_use_dependency_alias/diff.patch --mode fast probe:src_internal.rs:predicate:2361a6b7
-  ripr context --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --diff <cwd>/fixtures/rust_nested_use_dependency_alias/diff.patch --mode fast --at probe:src_internal.rs:predicate:2361a6b7
-  no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --at src/internal.rs:2 --kind predicate
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -49,6 +36,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach thr: at, high, low
+    - propagation yes: Changed behavior appears to influence returned value: x > 101
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --diff <cwd>/fixtures/rust_nested_use_dependency_alias/diff.patch --mode fast probe:src_internal.rs:predicate:2361a6b7
+  ripr context --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --diff <cwd>/fixtures/rust_nested_use_dependency_alias/diff.patch --mode fast --at probe:src_internal.rs:predicate:2361a6b7
+  no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --at src/internal.rs:2 --kind predicate
 
 Hidden:
   2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).

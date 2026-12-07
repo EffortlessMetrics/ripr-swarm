@@ -177,10 +177,10 @@ Updated:
 ## Pending — python_caplog_aliased_fixture_import (15)
 
 Reason:
-RIPR-SPEC-0238: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
 
 Command:
-`cargo xtask goldens bless python_caplog_aliased_fixture_import --reason "..."`
+`cargo xtask goldens bless python_caplog_aliased_fixture_import --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
 
 Updated:
 - `expected/human.txt`

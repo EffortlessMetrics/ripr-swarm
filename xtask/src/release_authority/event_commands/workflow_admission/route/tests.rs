@@ -1,7 +1,7 @@
 use super::*;
 use crate::release_authority::release_authorization_packet::tests::{Kind, draft, parsed, sha};
 
-fn packet(kind: Kind) -> Result<Packet, String> {
+pub(super) fn packet(kind: Kind) -> Result<Packet, String> {
     let mut value = draft(kind);
     let (environment, credential) = match kind {
         Kind::PublicRc => ("github-prerelease-publish", "RIPR_GITHUB_RELEASE_TOKEN"),

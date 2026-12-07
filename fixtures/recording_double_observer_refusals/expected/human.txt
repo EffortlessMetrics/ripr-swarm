@@ -27,19 +27,6 @@ Start here:
     changed code and that its expectation differs between the old and the new behavior; add a test
     only if either fails
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach report_assertion_message: exact_line
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast probe:src_assertion_message.rs:call_deletion:24b7502f
-  ripr context --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast --at probe:src_assertion_message.rs:call_deletion:24b7502f
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output). ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -51,6 +38,17 @@ Write this test by hand: call the function, then assert the visible change the c
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach report_assertion_message: exact_line
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast probe:src_assertion_message.rs:call_deletion:24b7502f
+  ripr context --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast --at probe:src_assertion_message.rs:call_deletion:24b7502f
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
+Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output). ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.
 
 Hidden:
   15 lower-priority finding(s) omitted from default human output.

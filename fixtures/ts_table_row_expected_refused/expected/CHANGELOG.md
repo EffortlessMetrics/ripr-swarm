@@ -176,10 +176,10 @@ Updated:
 ## Pending — ts_table_row_expected_refused (16)
 
 Reason:
-RIPR-SPEC-0243: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
 
 Command:
 `cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`

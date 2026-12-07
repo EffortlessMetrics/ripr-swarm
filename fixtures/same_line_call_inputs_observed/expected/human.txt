@@ -16,17 +16,6 @@ Start here:
   Changed behavior: n > 9
   Related test (1 of 2 matched rows): src/lib.rs:5 observed
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach band: observed
-    - infection yes: Detected related test input at the changed boundary
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/same_line_call_inputs_observed/input --diff <cwd>/fixtures/same_line_call_inputs_observed/diff.patch --mode fast probe:src_lib.rs:predicate:e38c98da
-  ripr context --root <cwd>/fixtures/same_line_call_inputs_observed/input --diff <cwd>/fixtures/same_line_call_inputs_observed/diff.patch --mode fast --at probe:src_lib.rs:predicate:e38c98da
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -38,6 +27,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach band: observed
+    - infection yes: Detected related test input at the changed boundary
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/same_line_call_inputs_observed/input --diff <cwd>/fixtures/same_line_call_inputs_observed/diff.patch --mode fast probe:src_lib.rs:predicate:e38c98da
+  ripr context --root <cwd>/fixtures/same_line_call_inputs_observed/input --diff <cwd>/fixtures/same_line_call_inputs_observed/diff.patch --mode fast --at probe:src_lib.rs:predicate:e38c98da
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full

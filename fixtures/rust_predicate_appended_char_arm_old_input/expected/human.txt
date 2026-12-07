@@ -21,20 +21,6 @@ Start here:
     rewriting them with exact equality would check the same values. Add a test with an input whose
     boolean result differs between the old and new code, and assert that result
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast probe:src_lib.rs:return_value:6fca459e
-  ripr context --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fca459e
-  (spot id, for repair)
-  ripr repair 95a8da35d43a0340 --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --at src/lib.rs:2 --kind return_value
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -46,6 +32,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast probe:src_lib.rs:return_value:6fca459e
+  ripr context --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fca459e
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_char_arm_old_input/input --at src/lib.rs:2 --kind return_value
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

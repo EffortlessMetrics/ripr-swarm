@@ -19,19 +19,6 @@ Start here:
   Related test (1 of 7 matched rows): src/lib.rs:83 mean_latency_smoke (has no assertion)
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach mean_latency: mean_latency_smoke, mean_lies_between_min_and_max
-    - infection weak: Related tests contain input values, but the equality-boundary check is missing
-    - 19 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_slice_table_boundary/input --diff <cwd>/fixtures/rust_slice_table_boundary/diff.patch --mode fast probe:src_lib.rs:predicate:2639b14d
-  ripr context --root <cwd>/fixtures/rust_slice_table_boundary/input --diff <cwd>/fixtures/rust_slice_table_boundary/diff.patch --mode fast --at probe:src_lib.rs:predicate:2639b14d
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_slice_table_boundary/input --at src/lib.rs:18 --kind predicate
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,6 +30,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach mean_latency: mean_latency_smoke, mean_lies_between_min_and_max
+    - infection weak: Related tests contain input values, but the equality-boundary check is missing
+    - 19 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_slice_table_boundary/input --diff <cwd>/fixtures/rust_slice_table_boundary/diff.patch --mode fast probe:src_lib.rs:predicate:2639b14d
+  ripr context --root <cwd>/fixtures/rust_slice_table_boundary/input --diff <cwd>/fixtures/rust_slice_table_boundary/diff.patch --mode fast --at probe:src_lib.rs:predicate:2639b14d
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_slice_table_boundary/input --at src/lib.rs:18 --kind predicate
 
 More:
   Full evidence: rerun with --format human-full

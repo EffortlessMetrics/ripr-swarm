@@ -10,6 +10,10 @@ mod conservation {
     use std::collections::BTreeSet;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    // Added after the #12914 relocation baseline; never attribute new cases to it.
+    const ADDED_ROUTING_CASES: &[&str] =
+        &["ci_leaf_contract::msrv_selection_cannot_follow_the_newer_build_toolchain"];
+
     fn expected() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
         let rows: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("routing_contracts/inventory.json"))?;
@@ -27,6 +31,12 @@ mod conservation {
             assert!(new.insert(mapped.to_owned()), "duplicate mapped case");
         }
         assert_eq!(new.len(), 48);
+        for added in ADDED_ROUTING_CASES {
+            assert!(
+                new.insert((*added).to_owned()),
+                "added case shadows the baseline"
+            );
+        }
         Ok(new)
     }
 
@@ -68,6 +78,11 @@ mod conservation {
         let mut missing = expected.clone();
         missing.pop_first();
         assert_ne!(missing, expected);
+        for added in ADDED_ROUTING_CASES {
+            let mut missing = expected.clone();
+            assert!(missing.remove(*added));
+            assert_ne!(missing, expected);
+        }
         Ok(())
     }
 }

@@ -20,19 +20,6 @@ Start here:
     ripr's static model does not yet trace. If none does, add a co-located test that reaches and
     observes the changed behavior so an assertion can notice if it is wrong
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: No static test path found for the changed owner
-    - infection unknown: No reachable tests were found, so infection cannot be established
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/same_name_qualified_other_module/input --diff <cwd>/fixtures/same_name_qualified_other_module/diff.patch --mode fast probe:src_lib.rs:return_value:7a1193ba
-  ripr context --root <cwd>/fixtures/same_name_qualified_other_module/input --diff <cwd>/fixtures/same_name_qualified_other_module/diff.patch --mode fast --at probe:src_lib.rs:return_value:7a1193ba
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; safe test target; new test proposal blocked: the selected inline test module does not have ordinary Rust access to the owner; follow the Next step above, then rerun `ripr check`
-No test stub here: the owner is in a nested module with no inline test module of its own
-Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -44,6 +31,17 @@ Write this test by hand: call the function with an input that reaches the change
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach no: No static test path found for the changed owner
+    - infection unknown: No reachable tests were found, so infection cannot be established
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/same_name_qualified_other_module/input --diff <cwd>/fixtures/same_name_qualified_other_module/diff.patch --mode fast probe:src_lib.rs:return_value:7a1193ba
+  ripr context --root <cwd>/fixtures/same_name_qualified_other_module/input --diff <cwd>/fixtures/same_name_qualified_other_module/diff.patch --mode fast --at probe:src_lib.rs:return_value:7a1193ba
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; safe test target; new test proposal blocked: the selected inline test module does not have ordinary Rust access to the owner; follow the Next step above, then rerun `ripr check`
+No test stub here: the owner is in a nested module with no inline test module of its own
+Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
 
 More:
   Full evidence: rerun with --format human-full

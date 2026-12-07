@@ -586,14 +586,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — error_variant_wrapper_wrong_receiver_pin (46)
-
-Reason:
-RIPR-SPEC-0106: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
-
-Command:
-`cargo xtask goldens bless error_variant_wrapper_wrong_receiver_pin --reason "..."`
-
-Updated:
-- `expected/human.txt`

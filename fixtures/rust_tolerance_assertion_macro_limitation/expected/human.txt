@@ -21,17 +21,6 @@ Start here:
     how far this change moves the value. Check that the tolerance is tighter than the smallest
     difference the change can make, then run the existing test against the changed code
   Evidence: reach yes · infection weak · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach scale: test_scale_within_tolerance
-    - infection weak: Related tests contain input values, but the equality-boundary check is missing
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/input --diff <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/diff.patch --mode fast probe:src_internal.rs:predicate:9c76102c
-  ripr context --root <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/input --diff <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/diff.patch --mode fast --at probe:src_internal.rs:predicate:9c76102c
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,6 +32,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach scale: test_scale_within_tolerance
+    - infection weak: Related tests contain input values, but the equality-boundary check is missing
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/input --diff <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/diff.patch --mode fast probe:src_internal.rs:predicate:9c76102c
+  ripr context --root <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/input --diff <cwd>/fixtures/rust_tolerance_assertion_macro_limitation/diff.patch --mode fast --at probe:src_internal.rs:predicate:9c76102c
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full

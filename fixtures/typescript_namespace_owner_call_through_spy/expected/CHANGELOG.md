@@ -48,10 +48,10 @@ Updated:
 ## Pending — typescript_namespace_owner_call_through_spy (5)
 
 Reason:
-RIPR-SPEC-0243: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 4eb64309561a980b9bb7204482f30b32552b1d0c; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47607298989); note: Evidence legend prints once after the top finding (DX default-output layout); re-dispatch on merged-main head
+RIPR-SPEC-0088 (#16710). The Jest hook installs a call-through spy, and the test observes 90 at the threshold. Preserve the exposed finding and record the unresolved callable witness for repair through this hook.
 
 Command:
 `cargo xtask goldens bless typescript_namespace_owner_call_through_spy --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`
