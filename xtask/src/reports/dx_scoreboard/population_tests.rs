@@ -1681,6 +1681,29 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         let (numerator, denominator) = population.totals()?;
         assert!(numerator > 0 && numerator < denominator);
     }
+    // #16641 restored the hosted workload identity of the measured corpus rows
+    // after the witness snapshot. Admit those fields against the configured
+    // pins, then remove exactly them; id, sha, status and url still match the
+    // immutable #7552 witness byte for byte.
+    let config = load_config(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(DEFAULT_CONFIG),
+    )?;
+    workloads::check_committed_corpus(&live, &config)?;
+    let rows = live["corpus"].as_array_mut().ok_or("corpus missing")?;
+    let originals = witness["corpus"]
+        .as_array()
+        .ok_or("witness corpus missing")?;
+    assert_eq!(rows.len(), originals.len(), "corpus rows");
+    for (row, original) in rows.iter_mut().zip(originals) {
+        let id = row["id"].clone();
+        let row = row.as_object_mut().ok_or("corpus row is not an object")?;
+        for key in ["base", "expected_partial", "language"] {
+            assert!(original.get(key).is_none(), "witness {id} already has {key}");
+            assert!(row.remove(key).is_some(), "{id} lacks restored {key}");
+        }
+    }
     assert_eq!(live, witness);
     assert_eq!(
         include_str!("../../../../metrics/dx-scoreboard/baseline.json"),
