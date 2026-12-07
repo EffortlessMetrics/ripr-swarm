@@ -238,10 +238,11 @@ pub(super) fn gap_record_comment_json(
             "PR comments require only nonblank verification commands.",
         ));
     }
-    let package = record
-        .typescript_package_root
-        .as_deref()
-        .filter(|dir| record.language == "typescript" && !dir.is_empty() && *dir != ".");
+    let package = record.typescript_package_root.as_deref().filter(|dir| {
+        matches!(record.language.as_str(), "typescript" | "javascript")
+            && !dir.is_empty()
+            && *dir != "."
+    });
     if let Some(dir) = package
         && crate::output::markdown::confined_nested_directory(root, dir).is_none()
     {
@@ -859,6 +860,15 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     if scope.unevaluated_seams > 0 {
         value["unevaluated_seams"] = json!(scope.unevaluated_seams);
     }
+    if !scope.excluded_languages.is_empty() {
+        value["excluded_languages"] = json!(
+            scope
+                .excluded_languages
+                .iter()
+                .map(|row| row.to_json_value())
+                .collect::<Vec<_>>()
+        );
+    }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);
     }
@@ -1097,6 +1107,15 @@ pub(super) fn push_analysis_scope_summary(
         "- scoped production files: {considered}/{total_production}"
     ));
     lines.push(format!("- classified seams considered: {classified}"));
+    if let Some(rows) = scope.get("excluded_languages").and_then(Value::as_array) {
+        for row in rows {
+            if let (Some(language), Some(status)) =
+                (row["language"].as_str(), row["status"].as_str())
+            {
+                lines.push(format!("- excluded language: {language} ({status})"));
+            }
+        }
+    }
     if let Some(unevaluated) = scope.get("unevaluated_seams").and_then(Value::as_u64) {
         lines.push(format!(
             "- scoped seams not evaluated: {unevaluated} (changed-line seams filled every review slot)"

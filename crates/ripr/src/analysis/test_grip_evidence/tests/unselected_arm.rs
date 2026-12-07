@@ -1153,3 +1153,80 @@ fn a_same_named_method_on_the_same_bare_type_leaves_the_arm_activation_unknown()
     }
     Ok(())
 }
+
+fn arm_start_reasons(evidence: &TestGripEvidence) -> Vec<&str> {
+    evidence
+        .missing_discriminators
+        .iter()
+        .filter(|fact| fact.reason == MATCH_ARM_START_REASON)
+        .map(|fact| fact.value.as_str())
+        .collect()
+}
+
+/// A qualified enum-variant arm whose one owner call in a test selects it
+/// (by `check`'s shared arm reading) and whose result is only weakly
+/// asserted starts a repair, as a plain literal arm already did. Before,
+/// only plain literal arms could start, so an agent got "unsupported" for
+/// `assert!(price_cents(Size::Medium) > 0)` against a changed arm.
+#[test]
+fn a_selected_variant_arm_with_a_weak_assertion_starts_a_repair() -> Result<(), String> {
+    let (full, _, class) = arm_evidence(
+        "    assert!(price_cents(Size::Medium) > 0);",
+        "Size::Medium",
+    )?;
+    assert_eq!(class[0], SeamGripClass::WeaklyGripped);
+    assert_eq!(arm_start_reasons(&full), ["Size::Medium =>"]);
+    Ok(())
+}
+
+/// Each control differs from the start above by one fact, and none starts:
+/// the test's input selects another arm, a second owner call in the test
+/// means the asserted result may be another arm's, an earlier guarded arm
+/// may take the input first, the arm's value is consumed before the owner
+/// returns, and the assertion already pins the value exactly.
+#[test]
+fn a_variant_arm_start_needs_one_selecting_call_and_a_tail_match() -> Result<(), String> {
+    for (label, source, body) in [
+        (
+            "other arm",
+            PRICES.to_string(),
+            "    assert!(price_cents(Size::Small) > 0);",
+        ),
+        (
+            "second call",
+            PRICES.to_string(),
+            "    let _small = price_cents(Size::Small);\n    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "guard first",
+            PRICES.replace(
+                "    match size {\n",
+                "    match size {\n        _ if cents_override() => 1,\n",
+            ) + "\nfn cents_override() -> bool {\n    false\n}\n",
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "not tail",
+            PRICES
+                .replace("    match size {\n", "    let cents = match size {\n")
+                .replace(
+                    "        Size::Large => 500,\n    }\n",
+                    "        Size::Large => 500,\n    };\n    cents.min(400)\n",
+                ),
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "already pinned",
+            PRICES.to_string(),
+            "    assert_eq!(price_cents(Size::Medium), 450);",
+        ),
+    ] {
+        let (full, _, _) = arm_evidence_in(&source, body, "Size::Medium")?;
+        assert!(
+            arm_start_reasons(&full).is_empty(),
+            "{label}: {:?}",
+            full.missing_discriminators
+        );
+    }
+    Ok(())
+}

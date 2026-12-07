@@ -714,7 +714,7 @@ Updated:
 ## Pending — rust_macro_reach_limitation (38)
 
 Reason:
-RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+RIPR-SPEC-0114: a no_static_path finding whose producer names an untraced test path says so in the Summary count and Why line instead of claiming no test reaches the change
 
 Command:
 `cargo xtask goldens bless rust_macro_reach_limitation --reason "..."`

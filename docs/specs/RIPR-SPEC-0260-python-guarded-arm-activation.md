@@ -203,6 +203,14 @@ case, because no row can select this arm through it. For example, removing
 `"y"` from `case "yes" | "y"` with
 rows only for `"yes"` and `"on"` gives `weakly_exposed` and `val == "y"`.
 
+When a literal is added or removed beside a retained sequence of literal
+patterns, a row exercising the sequence alone also misses that edit. Built-in
+scalar literals (including strings and bytes) cannot match a Python sequence
+pattern. For example, removing `'yes'` from `case [1, 2] | 'yes'` needs a
+row on `'yes'`. If a retained pattern could itself take that input, such as
+`str()`, the evaluator withholds credit and leaves the distinguishing value
+unknown (#16300).
+
 ## Guarded self-field credit (#9833, #9868)
 
 A separate credit-side reader can admit an ordinary method's guarded

@@ -268,7 +268,8 @@ fn parse_cover_summary(line: &str) -> Option<CoverSummary> {
                 if undetermined == 0 {
                     return None;
                 }
-            } else if let Some(value) = detail.strip_suffix(" unreachable") {
+            } else {
+                let value = detail.strip_suffix(" unreachable")?;
                 if unreachable != 0 {
                     return None;
                 }
@@ -276,8 +277,6 @@ fn parse_cover_summary(line: &str) -> Option<CoverSummary> {
                 if unreachable == 0 {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
     }

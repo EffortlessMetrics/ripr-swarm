@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/module_reach_path_actual_name_decoy/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 2 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 2 no test path (2 through a call path ripr could not trace). 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
@@ -12,7 +12,7 @@ Start here:
   Safe next action: look at the reason below before adding a test
   File: ./src/cmp.rs:2
   Static exposure: no path (severity: warning, confidence 0.48)
-  Why no path: no test path traced past test `discount_boundary` (tests/api.rs:4) -> entry `order_discount`, which may lead here
+  Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
   Changed behavior: 10 <= qty
   Missing check: No detected boundary input for the changed predicate
   Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry

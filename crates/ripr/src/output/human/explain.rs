@@ -39,9 +39,11 @@ pub(crate) fn render_verdict_explanation(
     let mut out = String::from("\nWhy this verdict\n");
     let total = finding.related_tests_total();
     if finding.related_tests.is_empty() {
-        if super::sections::untraced_test_edge(finding).is_some() {
+        // #17157/#17084: a test may reach the owner through a path ripr
+        // does not trace; the verdict must not say no related test exists.
+        if super::sections::untraced_reach_no_path_finding(finding) {
             out.push_str(
-                "  ripr linked no test to this change; the limitation above names a test that may reach it.\n",
+                "  ripr linked no test to this change; a test may reach it through a call path ripr does not trace.\n",
             );
         } else {
             out.push_str("  ripr found no test related to this change.\n");

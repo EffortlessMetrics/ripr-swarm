@@ -9,6 +9,8 @@ pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -43,18 +45,20 @@ pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
 // #16977: the MCP empty-scope hint names a deletion-only diff through the
 // same wording owner as the stderr disclosure.
-pub(crate) use diff_intake_disclosure::deletion_only_scope_sentence;
+pub(crate) use diff_intake_disclosure::{
+    deletion_only_scope_sentence, deletion_only_scope_sentence_for,
+};
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;
 pub(crate) use pipeline::capture_disclosures;
 pub(crate) use pipeline::is_excluded_from_diff_and_workspace_index;
 pub(crate) use pipeline::is_rust_excluded_by_config_detail;
-pub(crate) use pipeline::names_parsed_file_limitation;
 pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
+pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
 /// Installed by the app progress owner for the duration of one walk; the
@@ -95,7 +99,8 @@ mod witness;
 mod workspace;
 
 pub(crate) use diff::{
-    parse_unified_diff_bounded_with_metadata_core, parse_unified_diff_with_metadata,
+    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;

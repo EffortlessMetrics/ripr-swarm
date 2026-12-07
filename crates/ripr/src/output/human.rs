@@ -745,8 +745,25 @@ pub(super) fn render_header_summary(
                     format!(" ({count} through a test link ripr could not confirm)")
                 }
             };
+            // The same for "no test path": a finding whose producer named a
+            // test entry it could not trace to the change does not claim that
+            // no test reaches it.
+            let untraced = output
+                .findings
+                .iter()
+                .filter(|finding| {
+                    !withheld.contains(finding.id.as_str())
+                        && sections::untraced_reach_no_path_finding(finding)
+                })
+                .count()
+                .min(s.no_static_path);
+            let untraced = if untraced == 0 {
+                String::new()
+            } else {
+                format!(" ({untraced} through a call path ripr could not trace)")
+            };
             let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path",
+                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path{untraced}",
                 s.exposed,
                 s.weakly_exposed,
                 unconfirmed(
@@ -2051,6 +2068,7 @@ mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
+pub(crate) use triage::python_no_repair_packet_reason;
 
 /// The agent-format refusal record for a refused check run (#14452).
 /// `retry` is a timed run's bounded replay command, when one exists.

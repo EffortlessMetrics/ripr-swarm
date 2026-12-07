@@ -3600,7 +3600,7 @@ fn repair_route_lookup(
     // otherwise ineligible finding keeps its own reason instead of being
     // rewritten as a root problem.
     let subdirectory_refusal = || {
-        crate::edit_cage::enclosing_git_top_level_above(root).map(|top| {
+        crate::edit_cage::exact_git_top_level_above(root).map(|top| {
             CheckRepairRoute::Refused(RepairRouteRefusal::SubdirectoryRoot {
                 top_level: crate::agent::loop_commands::root_path_display(&top),
             })
@@ -3650,6 +3650,14 @@ fn repair_route_lookup(
             // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
+                reason: crate::output::human::plain_internal_wording(&reason),
+            });
+        }
+        if finding.language == Some(crate::domain::LanguageId::Python)
+            && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
+        {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
             });
         }

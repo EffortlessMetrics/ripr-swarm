@@ -2148,9 +2148,8 @@ fn fold_function_value(body: &str, arguments: &[i128]) -> Option<Value> {
 /// tuple component has no return width to guard its intermediates, so its
 /// caller passes the parameters' shared declared width: a result outside it
 /// is one the real owner overflows on, and the fold is `None` instead of an
-/// exact-arithmetic answer (#16400). A range-shaped tail, whose bounds are
-/// read without a width check, is refused under the guard. Integer literals
-/// are not checked against it.
+/// exact-arithmetic answer (#16400). The token fold checks integer literals
+/// against the same range. Range-shaped tails use their own evaluator.
 fn fold_function_value_within(
     body: &str,
     arguments: &[i128],
@@ -2939,6 +2938,13 @@ struct Parser<'a> {
     /// mathematical value outside the range does not describe a value the
     /// owner can return.
     range: Option<(i128, i128)>,
+    /// The width an integer literal must fit (#16481): the declared width
+    /// [`Self::range`] already holds results to. An unsuffixed literal is
+    /// `i32` unless inference ties it to a narrower type, and only a declared
+    /// return width or operand width can name that tie. The typed statement
+    /// fold of [`tail_reach`] passes none: its range is the narrowest width
+    /// the owner spells anywhere, which a legal `i32` literal exceeds.
+    literal_range: Option<(i128, i128)>,
     /// The shared declared range when every parameter and the return type
     /// are the same recognized integer type. The shifts and the saturating
     /// methods depend on the operand's own width, which the return range
@@ -2961,6 +2967,15 @@ impl<'a> Parser<'a> {
 
     fn check_range(&self, value: i128) -> Option<i128> {
         match self.range {
+            Some((low, high)) if !(low..=high).contains(&value) => None,
+            _ => Some(value),
+        }
+    }
+
+    /// [`Self::check_range`] for an integer token, against the width a
+    /// literal can be tied to; see [`Self::literal_range`].
+    fn check_literal(&self, value: i128) -> Option<i128> {
+        match self.literal_range {
             Some((low, high)) if !(low..=high).contains(&value) => None,
             _ => Some(value),
         }
@@ -3391,7 +3406,11 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> Option<Value> {
         if self.eat_symbol("-") {
-            let Value::Int(value) = self.parse_unary()? else {
+            let operand = self
+                .take_literal_operand()
+                .map(Value::Int)
+                .or_else(|| self.parse_unary())?;
+            let Value::Int(value) = operand else {
                 return None;
             };
             return Some(Value::Int(self.check_range(value.checked_neg()?)?));
@@ -3405,6 +3424,30 @@ impl<'a> Parser<'a> {
             value = self.parse_integer_method(value)?;
         }
         Some(value)
+    }
+
+    /// Rust admits the signed minimum when unary minus applies directly to
+    /// a literal, including through parentheses. A method call binds first,
+    /// so its receiver must pass the ordinary positive literal check.
+    fn take_literal_operand(&mut self) -> Option<i128> {
+        let tokens = self.tokens.get(self.position..)?;
+        let parens = tokens
+            .iter()
+            .take_while(|token| matches!(token, Token::Symbol("(")))
+            .count();
+        let [Token::Int(value), rest @ ..] = tokens.get(parens..)? else {
+            return None;
+        };
+        let (closing, tail) = rest.split_at_checked(parens)?;
+        if !closing
+            .iter()
+            .all(|token| matches!(token, Token::Symbol(")")))
+            || matches!(tail.first(), Some(Token::Symbol(".")))
+        {
+            return None;
+        }
+        self.position = self.tokens.len() - tail.len();
+        Some(*value)
     }
 
     /// `.pow(n)`, `.min(n)` or `.max(n)` on an integer value: the only
@@ -3475,7 +3518,7 @@ impl<'a> Parser<'a> {
                 self.parse_if_tail()
             }
             Some(Token::Int(value)) => {
-                let value = *value;
+                let value = self.check_literal(*value)?;
                 self.position += 1;
                 Some(Value::Int(value))
             }
@@ -3579,6 +3622,7 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         environment,
         bools: None,
         range: None,
+        literal_range: None,
         uniform: None,
         widths: None,
     };
@@ -3711,20 +3755,7 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     test: &TestSummary,
     constant: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> bool {
-    // `qualified_owner_path` is the one path the caller established as the
-    // owner's own-crate spelling (`pkg::owner`). The assertion and the test
-    // body are read with that path spelled bare, together, so a `let` the
-    // assertion names is still found by the assertion's own position.
-    let spelled = qualified_owner_path.and_then(|path| {
-        let oracle = spell_path_bare(oracle_text, path, &owner.name);
-        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
-        (oracle.is_some() || body.is_some()).then(|| {
-            (
-                oracle.unwrap_or_else(|| oracle_text.to_string()),
-                body.unwrap_or_else(|| test.body.as_str().to_string()),
-            )
-        })
-    });
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
     let (oracle_text, test_body) = match &spelled {
         Some((oracle, body)) => (oracle.as_str(), body.as_str()),
         None => (oracle_text, test.body.as_str()),
@@ -3738,6 +3769,114 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
+}
+
+/// `qualified_owner_path` is the one path the caller established as the
+/// owner's own-crate spelling (`pkg::owner`). The assertion and the test
+/// body are read with that path spelled bare, together, so a `let` the
+/// assertion names is still found by the assertion's own position. `None`
+/// when there is no such path or neither text spells it.
+fn spell_owner_bare(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    qualified_owner_path.and_then(|path| {
+        let oracle = spell_path_bare(oracle_text, path, &owner.name);
+        let body = spell_path_bare(test.body.as_str(), path, &owner.name);
+        (oracle.is_some() || body.is_some()).then(|| {
+            (
+                oracle.unwrap_or_else(|| oracle_text.to_string()),
+                body.unwrap_or_else(|| test.body.as_str().to_string()),
+            )
+        })
+    })
+}
+
+/// #16968: the bare owner call and the expected operand of the equality
+/// [`return_seam_tail_reached_by_call`] reads. The owner call must itself be
+/// spelled with the own-crate `qualified_owner_path` (directly, or in the
+/// initializer of the `let` the assertion names): a qualified call
+/// elsewhere in the test does not lend its identity to a bare call, which
+/// may name a same-named item of the test file. A compared binding that may
+/// be rebound (declared `mut`, or bound again by a `for` pattern) is
+/// refused, since a later write (`(got,) = ..`, `got.clone_from(..)`) or
+/// the loop item may replace the owner's value. `None` unless the
+/// assertion compares exactly one such owner call with one other operand.
+/// This only reports the operands; it decides nothing, so a caller pairs it
+/// with the reached-tail pin and asks the owner pin's closed reader whether
+/// the pin names one of the two versions' values.
+pub(in crate::analysis) fn reached_tail_pin_operands(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<(String, String)> {
+    let path = qualified_owner_path?;
+    let body = test.body.as_str();
+    let operands = assertion_operands(oracle_text, body);
+    let [first, second] = <[ResolvedOperand; 2]>::try_from(operands).ok()?;
+    if [&first, &second].into_iter().any(|operand| {
+        operand
+            .binding
+            .as_deref()
+            .is_some_and(|name| binding_may_be_rebound(body, name))
+    }) {
+        return None;
+    }
+    let qualified_call = |text: &str| {
+        spell_path_bare(text.trim(), path, &owner.name)
+            .filter(|bare| owner_call_arguments(bare, &owner.name).is_some())
+    };
+    let names_owner = |text: &str| {
+        owner_call_arguments(text.trim(), &owner.name).is_some()
+            || spell_path_bare(text.trim(), path, &owner.name).is_some()
+    };
+    match (qualified_call(&first.text), qualified_call(&second.text)) {
+        (Some(call), None) if !names_owner(&second.text) => {
+            Some((call, second.text.trim().to_string()))
+        }
+        (None, Some(call)) if !names_owner(&first.text) => {
+            Some((call, first.text.trim().to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `body` may give `name` another value than its plain `let`
+/// initializer: a `mut name` binder anywhere (`let mut name`,
+/// `let (mut name, _)`, `for mut name`), or a `for` pattern that binds
+/// `name` (`for name in ..` shadows the `let` inside the loop). Comments and
+/// strings are masked. Conservative: any such binder counts.
+fn binding_may_be_rebound(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::mask_comments_and_strings(body);
+    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let keyword_at = |word: &'static str| -> Vec<&str> {
+        masked
+            .match_indices(word)
+            .filter_map(|(at, _)| {
+                let after = &masked[at + word.len()..];
+                (!masked[..at].chars().next_back().is_some_and(ident) && !after.starts_with(ident))
+                    .then_some(after)
+            })
+            .collect()
+    };
+    let names = |text: &str| {
+        text.match_indices(name).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + name.len()..].starts_with(ident)
+        })
+    };
+    keyword_at("mut").into_iter().any(|after| {
+        after
+            .trim_start()
+            .strip_prefix(name)
+            .is_some_and(|rest| !rest.starts_with(ident))
+    }) || keyword_at("for").into_iter().any(|after| {
+        let pattern = after.find(" in ").map_or(after, |end| &after[..end]);
+        names(pattern)
+    })
 }
 
 /// `text` with every occurrence of `path` that is a whole path (not the tail
@@ -3974,8 +4113,11 @@ fn tail_reach(
 }
 
 /// Fold `text` with integer and `bool` bindings, resolving any other
-/// SCREAMING_CASE name through `constant`, with every integer held to
-/// `range`.
+/// SCREAMING_CASE name through `constant`, with every arithmetic result held
+/// to `range`. Integer literals are not held to it: the caller's range is the
+/// narrowest width the owner spells anywhere (#14950), which an unsuffixed
+/// `i32` literal legally exceeds, so a literal refused there withholds credit
+/// from a reached seam (#16772).
 fn fold_typed(
     text: &str,
     ints: &BTreeMap<String, i128>,
@@ -3993,6 +4135,7 @@ fn fold_typed(
         environment: &environment,
         bools: Some(bools),
         range,
+        literal_range: None,
         uniform: None,
         widths: None,
     };
@@ -4188,6 +4331,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         environment,
         bools: None,
         range: None,
+        literal_range: None,
         uniform: None,
         widths: None,
     };
@@ -4214,6 +4358,7 @@ fn fold_block(
         environment,
         bools: None,
         range,
+        literal_range: range,
         uniform,
         widths: Some(widths),
     };
