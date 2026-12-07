@@ -2422,6 +2422,13 @@ idx + 1 });` got no pin and read as a gap although
    (`fixtures/err_else_if_inserted_arm_control`,
    `fixtures/err_tail_if_rerouted_condition_control`,
    `fixtures/err_early_return_rerouted_condition_control`).
+   When the changed line is the owner's only change, every byte that
+   differs between its old and new text must sit inside the parentheses of
+   one `Err(..)` call on the new line. A line holding a whole reroute, such
+   as a one-line `if .. { Err(..) } else { .. }` whose condition or other
+   arm also changed, refuses the pin (#17305); a payload-only edit keeps it
+   (`fixtures/err_one_line_tail_if_reroute_control`,
+   `fixtures/err_one_line_tail_if_payload_exact_pin`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
