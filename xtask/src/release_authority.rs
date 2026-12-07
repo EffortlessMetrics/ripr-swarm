@@ -43,6 +43,7 @@ cargo xtask release-authority verify-ship-inputs --repository <owner/name> --iss
 cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 cargo xtask release-authority verify-publication-route --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 cargo xtask release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 cargo xtask release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
 
 const DEFAULT_OUT: &str = "target/ripr/reports/release-authority";
@@ -74,6 +75,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((sub, rest)) if sub == "record-publication-start" => {
             event_commands::record_publication_start(rest)
         }
+        Some((sub, rest)) if sub == "publish-github" => event_commands::publish_github(rest),
         Some((sub, rest)) if sub == "publish-crates-io" => event_commands::publish_crates_io(rest),
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");

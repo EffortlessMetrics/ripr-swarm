@@ -263,6 +263,16 @@ the usual causes. If such a test
 exists, the finding is a limit of the analysis, not a gap in your tests. If
 none exists, add a test next to the code.
 
+When `ripr` did find a test entry that may lead to the change but could not
+trace the calls in between, it says so instead:
+
+```text
+Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
+```
+
+The Summary then counts it as `1 no test path (1 through a call path ripr
+could not trace)`, and the `Next step` names the test and entry to inspect.
+
 ### "weak" although the test has assertions
 
 ```text

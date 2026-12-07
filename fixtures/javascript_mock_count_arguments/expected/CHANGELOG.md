@@ -58,3 +58,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — javascript_mock_count_arguments (6)
+
+Reason:
+#16581 (RIPR-SPEC-0088): Retain the source digest for this JavaScript finding without changing exposure, repair eligibility, or human output.
+
+Command:
+`cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
+
+Updated:
+- `expected/check.json`

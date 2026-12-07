@@ -8,7 +8,17 @@
 //!   element or field may hold any boxed `Shape`, including `Square`, so the
 //!   call may run the override.
 //!
-//! The control calls a type that keeps the default, so its credit stays.
+//! - `let s = mk();` where `mk` declares `-> Box<dyn Shape>` or `-> impl
+//!   Shape`: the factory hides the value's type, so the call may run the
+//!   override.
+//! - a same-file assertion helper `fn check(s: &dyn Shape)` or
+//!   `fn check(s: &Square)` holding the only call: the helper's call is the
+//!   test's call, read the way a call in the test body is.
+//! - `let s = Circle(3); s.area();` followed by a shadowing
+//!   `let s: Box<dyn Shape>`: only the binding live at the call is read, so
+//!   the first call keeps its credit.
+//!
+//! The controls call a type that keeps the default, so their credit stays.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -117,6 +127,18 @@ fn assert_no_direct_credit(test_body: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Every related row of the finding is a direct owner call.
+fn assert_direct_credit(test_body: &str) -> Result<(), String> {
+    let (_guard, root) = materialize(test_body)?;
+    let rows = relations(&root)?;
+    if rows.is_empty() || rows.iter().any(|(_, reason)| reason != "direct_owner_call") {
+        return Err(format!(
+            "a call that runs the default must keep direct credit: {rows:?}"
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_local_named_like_the_method_keeps_the_override_check() -> Result<(), String> {
     assert_no_direct_credit(
@@ -178,4 +200,82 @@ fn a_range_over_a_boxed_local_is_not_a_field_receiver() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_factory_returning_a_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> Box<dyn Shape> { Box::new(Square(3)) }\n#[test]\nfn square_area_factory() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn an_unwrapped_factory_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> Option<Box<dyn Shape>> { Some(Box::new(Square(3))) }\n#[test]\nfn square_area_factory_unwrap() {\n    let s = mk().unwrap();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_factory_returning_impl_trait_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> impl Shape { Square(3) }\n#[test]\nfn square_area_opaque() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_trait_object_helper_parameter_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn check(s: &dyn Shape) {\n    assert_eq!(s.area(), 7);\n}\n#[test]\nfn square_area_dyn_helper() {\n    check(&Square(3));\n}\n",
+    )
+}
+
+#[test]
+fn a_helper_parameter_of_the_overriding_type_runs_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn check(s: &Square) {\n    assert_eq!(s.area(), 7);\n}\n#[test]\nfn square_area_helper() {\n    check(&Square(3));\n}\n",
+    )
+}
+
+/// Main refused this test: the later `dyn` binding stood for the earlier
+/// `Circle` call too.
+#[test]
+fn a_concrete_binding_shadowed_by_a_trait_object_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\n#[test]\nfn circle_then_square() {\n    let s = Circle(3);\n    assert_eq!(s.area(), 7);\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Main refused this test: it read the body's `Square` call and never the
+/// helper's `Circle` call, which runs the default.
+#[test]
+fn a_helper_call_that_runs_the_default_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\nfn check(c: &Circle) {\n    assert_eq!(c.area(), 7);\n}\n#[test]\nfn circle_helper_and_square() {\n    check(&Circle(3));\n    assert_eq!(Square(3).area(), 7);\n}\n",
+    )
+}
+
+/// Control: a factory that returns the concrete `Circle` keeps the default.
+#[test]
+fn a_factory_returning_a_concrete_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nfn mk() -> Circle { Circle(3) }\n#[test]\nfn circle_area_factory() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a helper typed on `Circle` keeps the default.
+#[test]
+fn a_helper_parameter_of_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nfn check(c: &Circle) {\n    assert_eq!(c.area(), 7);\n}\n#[test]\nfn circle_area_helper() {\n    check(&Circle(3));\n}\n",
+    )
+}
+
+/// Control: `let s = s;` carries the boxed `Square` forward, so the live
+/// binding is not read alone and the call stays refused.
+#[test]
+fn a_rebinding_of_the_trait_object_stays_refused() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_rebound() {\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    let s = s;\n    assert_eq!(s.area(), 7);\n}\n",
+    )
 }
