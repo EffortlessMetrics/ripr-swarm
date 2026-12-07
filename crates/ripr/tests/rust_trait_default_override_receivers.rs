@@ -390,6 +390,10 @@ fn further_receiver_spellings_of_an_override_run_it() -> Result<(), String> {
             "Shape::area(&*v[0])",
             "let v: Vec<Box<dyn Shape>> = vec![Box::new(Square(3))];\n    assert_eq!(Shape::area(&*v[0]), 7);",
         ),
+        (
+            "a moved local whose source is shadowed after the move",
+            "let s = Box::new(Square(3));\n    let t = s;\n    let s = Box::new(Circle(3));\n    assert_eq!(t.area(), 7);\n    assert_eq!(s.base(), 3);",
+        ),
     ] {
         assert_no_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
     }
@@ -440,6 +444,10 @@ fn further_receiver_spellings_of_a_default_type_keep_credit() -> Result<(), Stri
         (
             "Shape::area(s.as_ref())",
             "let s: Box<dyn Shape> = Box::new(Circle(3));\n    assert_eq!(Shape::area(s.as_ref()), 7);",
+        ),
+        (
+            "a moved local whose source is shadowed after the move",
+            "let s = Box::new(Circle(3));\n    let t = s;\n    let s = Box::new(Square(3));\n    assert_eq!(t.area(), 7);\n    assert_eq!(s.base(), 3);",
         ),
     ] {
         assert_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;

@@ -238,10 +238,24 @@ fn local_receiver_types_at<'t>(
     }
     let bindings =
         live_binding_at(&test.body, &bindings, receiver, at).map_or(bindings, |live| vec![live]);
+    // A moved-from source is read at the move; a lone binding after it (a
+    // later shadow of a parameter or pattern) does not type that value.
+    if depth > 0
+        && bindings.iter().any(|binding| {
+            (binding.as_ptr() as usize)
+                .checked_sub(test.body.as_ptr() as usize)
+                .is_none_or(|start| start >= at)
+        })
+    {
+        return Some(vec![None]);
+    }
     // `let t = s;` or `let r = &b;`: the call reaches the value `s` or `b`
-    // holds, so their bindings type it (a few hops at most).
+    // holds, so their bindings type it (a few hops at most). The source is
+    // read where it is moved or borrowed, not at the call: a later
+    // `let s = ..` shadows it only for code after it.
     if let [binding] = bindings.as_slice()
         && let Some(source) = moved_from(binding).filter(|source| *source != receiver)
+        && let Some(moved_at) = (binding.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)
         && depth < 4
     {
         let mutable = binding_is_mut(masked_body, receiver);
@@ -249,7 +263,7 @@ fn local_receiver_types_at<'t>(
             test,
             masked_body,
             source,
-            at,
+            moved_at,
             trait_name,
             index,
             depth + 1,
