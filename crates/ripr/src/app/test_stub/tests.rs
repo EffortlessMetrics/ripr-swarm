@@ -749,14 +749,21 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
     );
     assert_eq!(orphan_manifest, None);
     assert_eq!(
-        run_command("crates/a/Cargo.toml", &inline, None).as_deref(),
+        run_command("crates/a/Cargo.toml", None, &inline, None).as_deref(),
         Some("cargo test --manifest-path crates/a/Cargo.toml owner_boundary")
     );
     assert_eq!(
-        run_command("crates/a/Cargo.toml", &integration, Some("owner")).as_deref(),
+        run_command("crates/a/Cargo.toml", None, &integration, Some("owner")).as_deref(),
         Some("cargo test --manifest-path crates/a/Cargo.toml --test owner owner_boundary")
     );
-    assert_eq!(run_command("crates/a/Cargo.toml", &integration, None), None);
+    assert_eq!(
+        run_command("crates/a/Cargo.toml", None, &integration, None),
+        None
+    );
+    assert_eq!(
+        run_command("Cargo.toml", Some("pricing"), &integration, Some("owner")).as_deref(),
+        Some("cargo test --manifest-path Cargo.toml -p pricing --test owner owner_boundary")
+    );
     Ok(())
 }
 
@@ -2099,5 +2106,52 @@ fn next_repair_start_preserves_a_literal_backslash_unix_root() -> Result<(), Str
             next.start_command
         );
     }
+    Ok(())
+}
+
+/// #17235: a root package needs `-p` only when its own workspace's
+/// `default-members` leaves it out.
+#[test]
+fn package_outside_default_members_names_only_an_excluded_root_package() -> Result<(), String> {
+    let base = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = base.path();
+    let package = "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\n";
+    for (case, workspace, expected) in [
+        (
+            "excluded",
+            "[workspace]\ndefault-members = [\"tools\"]\n",
+            Some("pricing"),
+        ),
+        (
+            "dot",
+            "[workspace]\ndefault-members = [\"tools\", \".\"]\n",
+            None,
+        ),
+        (
+            "dot-slash",
+            "[workspace]\ndefault-members = [\"./\"]\n",
+            None,
+        ),
+        ("no-defaults", "[workspace]\nmembers = [\"tools\"]\n", None),
+        ("no-workspace", "", None),
+    ] {
+        std::fs::write(root.join("Cargo.toml"), format!("{package}\n{workspace}"))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            package_outside_default_members(root, Path::new("Cargo.toml")).as_deref(),
+            expected,
+            "{case}"
+        );
+    }
+    // A virtual manifest has no package to name.
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\ndefault-members = [\"tools\"]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert_eq!(
+        package_outside_default_members(root, Path::new("Cargo.toml")),
+        None
+    );
     Ok(())
 }

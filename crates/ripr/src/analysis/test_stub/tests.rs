@@ -4775,5 +4775,54 @@ fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Resul
         other.path(),
         Path::new("tests/new.rs")
     ));
+    // #17235: a workspace with no shared edition leaves inheritance
+    // unresolved, so no `extern crate` line is claimed.
+    let unshared = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        unshared.path().join("Cargo.toml"),
+        "[package]\nname = \"noshare\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        unshared.path(),
+        Path::new("tests/new.rs")
+    ));
+    // #17235: an explicit `package.workspace` pointer skips a nearer
+    // workspace, as Cargo does. The outer workspace shares 2015 and the
+    // nearer `nested` workspace shares 2021.
+    let pointed = tempfile::tempdir().map_err(|error| error.to_string())?;
+    for (relative, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"nested/pricing\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+        ),
+        (
+            "nested/Cargo.toml",
+            "[workspace]\n\n[workspace.package]\nedition = \"2021\"\n",
+        ),
+        (
+            "nested/pricing/Cargo.toml",
+            "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nworkspace = \"../..\"\nedition.workspace = true\n",
+        ),
+        (
+            "nested/plain/Cargo.toml",
+            "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
+        ),
+    ] {
+        let path = pointed.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
+    }
+    assert!(placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/pricing/tests/new.rs")
+    ));
+    // Without the pointer the nearer 2021 workspace governs.
+    assert!(!placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/plain/tests/new.rs")
+    ));
     Ok(())
 }
