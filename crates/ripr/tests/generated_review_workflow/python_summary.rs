@@ -363,24 +363,27 @@ fn panel_paths_relative_to_the_producer_directory_follow_its_root() -> Result<()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("fixture name")?;
-    run(
-        parent,
-        &[
-            "pr-review",
-            "front-panel",
-            "--root",
-            repo,
-            "--first-action",
-            &format!("{repo}/{ACTION}"),
-            "--out",
-            &format!("{repo}/{PANEL}"),
-            "--out-md",
-            &format!("{repo}/target/{PANEL_MD}"),
-        ],
-    )?;
-    let page = run(parent, &["reports", "ci-summary", "--root", repo, "--full"])?;
-    assert!(page.contains("#### PR review at a glance"), "{page}");
-    assert!(page.contains(PANEL_MD), "{page}");
+    let dotted = format!("./{repo}");
+    for (declared, prefix) in [(repo, repo), (&dotted, repo), (repo, &dotted)] {
+        run(
+            parent,
+            &[
+                "pr-review",
+                "front-panel",
+                "--root",
+                declared,
+                "--first-action",
+                &format!("{prefix}/{ACTION}"),
+                "--out",
+                &format!("{prefix}/{PANEL}"),
+                "--out-md",
+                &format!("{prefix}/target/{PANEL_MD}"),
+            ],
+        )?;
+        let page = run(parent, &["reports", "ci-summary", "--root", repo, "--full"])?;
+        assert!(page.contains("#### PR review at a glance"), "{page}");
+        assert!(page.contains(PANEL_MD), "{page}");
+    }
     fs::write(root.join(TEST), "# changed test\n")?;
     assert_panel(root, false, None)
 }

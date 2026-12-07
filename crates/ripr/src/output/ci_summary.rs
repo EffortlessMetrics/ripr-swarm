@@ -160,8 +160,10 @@ fn stale_saved_action(action: &Value, root: &Path, event_base: Option<&str>) -> 
 /// a checkout input named from its parent starts with `repo/` too.
 fn panel_checkout_path(root: &Path, panel: &Value, name: &str) -> Option<PathBuf> {
     let declared = Path::new(panel["root"].as_str()?);
+    let declared = declared.strip_prefix(".").unwrap_or(declared);
     let path = Path::new(name);
-    let local = if !declared.is_absolute() && !path.is_absolute() && declared != Path::new(".") {
+    let path = path.strip_prefix(".").unwrap_or(path);
+    let local = if !declared.is_absolute() && !path.is_absolute() {
         path.strip_prefix(declared).ok()?
     } else {
         path
