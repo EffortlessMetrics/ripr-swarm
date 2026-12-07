@@ -3420,6 +3420,10 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         ("2015", format!("autotests = true\n{other}"), true, false),
         ("2018", other.to_string(), true, false),
         ("2015", other.to_string(), false, true),
+        // #17260: an edition inherited from `[workspace.package]` resolves
+        // to 2015 the same way, so the unrelated `[[test]]` turns discovery
+        // off and the undiscovered tests/discount.rs is not a target.
+        ("workspace 2015", other.to_string(), false, false),
     ];
     for (edition, tail, registered, outside_defaults) in cases {
         let scratch = existing_target_scratch(
@@ -3434,7 +3438,17 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
         std::fs::write(
             &manifest,
-            text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            match edition.strip_prefix("workspace ") {
+                Some(inherited) => text
+                    .replace("edition = \"2024\"", "edition.workspace = true")
+                    .replace(
+                        "\n[workspace]\n",
+                        &format!(
+                            "\n[workspace]\n\n[workspace.package]\nedition = \"{inherited}\"\n"
+                        ),
+                    ),
+                None => text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            },
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
