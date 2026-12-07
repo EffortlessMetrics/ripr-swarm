@@ -47,6 +47,10 @@ const GATE_STATUS_ADVISORY: &str = "advisory";
 /// The warning that marks a calibrated-gate block caused by a changed file the
 /// parser declined (#14485). The inline CLI detail looks for it.
 pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file was not parsed: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; make the file parse, or run in a mode that does not block on unjudged changes";
+
+/// The warning that marks a calibrated-gate block caused by a changed file
+/// missing from the working tree the analysis read (#17231).
+pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -300,9 +304,15 @@ pub(crate) fn build_gate_decision_report(
                 );
                 // The ledger owns coverage; only review-comments knows which changed files
                 // its parser declined. Preserve malformed disclosures for the existing warning.
-                if let Some(declined) = pr_guidance.pointer("/analysis_scope/parser_declined_files")
-                {
-                    scope["parser_declined_files"] = declined.clone();
+                // #17231: the same holds for changed files absent from the
+                // working tree the review read; the ledger cannot see them either.
+                for key in ["parser_declined_files", "absent_changed_files"] {
+                    if let Some(disclosed) = pr_guidance
+                        .get("analysis_scope")
+                        .and_then(|scope| scope.get(key))
+                    {
+                        scope[key] = disclosed.clone();
+                    }
                 }
                 Some(scope)
             }
@@ -355,6 +365,15 @@ pub(crate) fn build_gate_decision_report(
             warnings.push(UNPARSED_BLOCK_WARNING.to_string());
         }
         warnings.extend(declined);
+        // #17231: a changed file absent from the working tree was not read at
+        // all, so nothing was judged for it either: the same warning, and the
+        // same calibrated-gate block, as a declined file.
+        let absent = absent_changed_scope_warning(scope);
+        if absent.is_some() && input.mode == GateMode::CalibratedGate {
+            unjudged_blocking = 1;
+            warnings.push(ABSENT_BLOCK_WARNING.to_string());
+        }
+        warnings.extend(absent);
         warnings.extend(static_limited_scope_warning(scope));
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
@@ -1591,6 +1610,36 @@ fn parser_declined_scope_warning(scope: &Value) -> Option<String> {
                  files were parsed is not established and the absence of a gate candidate \
                  is not evidence that the changes are tested; regenerate the gate input, \
                  then rerun"
+            .to_string(),
+    })
+}
+
+/// The gate warning for an analysis scope that discloses changed source files
+/// absent from the working tree the analysis read (`absent_changed_files`,
+/// #17231): sparse checkout, a local delete, a symlink or an unread patch side
+/// prefix. Nothing was read from them, so zero candidates is not a clean
+/// result. `None` when the key is absent or an empty list; a malformed value
+/// warns too, by the `parser_declined_files` rule.
+fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
+    let files = match scope.get("absent_changed_files")? {
+        Value::Array(items) if items.is_empty() => return None,
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(|file| format!("`{file}`")))
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    Some(match files {
+        Some(files) => format!(
+            "analysis_scope lists absent_changed_files (changed, but missing from the working \
+             tree the analysis read: sparse checkout, local delete or symlink): {}; nothing was \
+             read from them, so the absence of a gate candidate there is not evidence that \
+             their changes are tested; check out each file, then rerun",
+            files.join(", ")
+        ),
+        None => "analysis_scope has a malformed absent_changed_files, so which changed files \
+                 were read is not established and the absence of a gate candidate is not \
+                 evidence that the changes are tested; regenerate the gate input, then rerun"
             .to_string(),
     })
 }
