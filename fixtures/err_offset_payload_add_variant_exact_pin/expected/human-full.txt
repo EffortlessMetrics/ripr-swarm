@@ -1,0 +1,66 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/err_offset_payload_add_variant_exact_pin/input
+
+Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item
+  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches error variant: Result::Err(CartError::Full)
+  E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 1, 2]: discriminator yes: Strong oracle found: exact error variant assertion
+  E6 [findings 1, 2]: local flow reaches error variant: Result::Err(CartError::Full) (line 18)
+  E7 [findings 1, 2]: related test tests/cart.rs:4 a_full_cart_refuses_the_item uses strong exact error variant oracle: assert_eq!(cart.add(4), Err(CartError::Full(5)));
+  E8 [findings 1, 2]: source assertion argument value 5 at line 6
+  E9 [findings 1, 2]: source enum variant value CartError::Full at line 6
+  E10 [findings 1, 2]: source function argument value item = 4 at line 6
+
+Finding 1: INFO ./src/lib.rs:18
+  id: probe:src_lib.rs:error_path:c3dee0c2
+Changed
+  before: return Err(CartError::Full(self.items.len() + 1))
+  after:  return Err(CartError::Full(self.items.len() + 2))
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl Cart::add
+  gap id (for scripts): gap:rust:src/lib.rs:impl Cart::add:error_variant:error_path:err_carterror_full_self.items.len+2
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/input --diff <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/diff.patch --mode fast probe:src_lib.rs:error_path:c3dee0c2
+  ripr context --root <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/input --diff <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:error_path:c3dee0c2
+
+Finding 2: INFO ./src/lib.rs:18
+  id: probe:src_lib.rs:return_value:8570d3fc
+Changed
+  before: return Err(CartError::Full(self.items.len() + 1))
+  after:  return Err(CartError::Full(self.items.len() + 2))
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl Cart::add
+  gap id (for scripts): gap:rust:src/lib.rs:impl Cart::add:return_value:return_value:err_carterror_full_self.items.len+2
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/input --diff <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/diff.patch --mode fast probe:src_lib.rs:return_value:8570d3fc
+  ripr context --root <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/input --diff <cwd>/fixtures/err_offset_payload_add_variant_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:return_value:8570d3fc

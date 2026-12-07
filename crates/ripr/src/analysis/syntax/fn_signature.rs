@@ -8,10 +8,10 @@
 
 use super::parse_clean_source_file;
 use super::ra::module_attributes_require_test;
-use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
+use crate::analysis::facts::cfg_predicates::{attribute_test_build_availability, rust_ident_name};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextSize,
-    ast::{self, HasArgList, HasGenericParams, HasName},
+    ast::{self, HasArgList, HasAttrs, HasGenericParams, HasName},
 };
 
 /// How the owner takes `self`, when it is a method.
@@ -68,6 +68,8 @@ pub(crate) struct OwnerSignature {
     pub(crate) is_unsafe: bool,
     /// Type or const generic parameters (lifetimes do not count).
     pub(crate) has_type_generics: bool,
+    /// A parameter projection cannot be spelled through the implemented trait in a test.
+    pub(crate) has_unnameable_parameter_projection: bool,
     /// Production (non-`cfg(test)`) modules enclosing the owner, outermost
     /// first, matching `production_owner_module_path`.
     pub(crate) parent_modules: Vec<String>,
@@ -872,9 +874,13 @@ fn signature_of(function: &ast::Fn) -> OwnerSignature {
         .filter_map(|module| module.name().map(|name| name.text().to_string()))
         .collect::<Vec<_>>();
     parent_modules.reverse();
+    let container = container_of(function);
+    let has_unnameable_parameter_projection = matches!(container, OwnerContainer::TraitImpl { .. })
+        && !stub_parameter_projections_are_nameable(function);
     OwnerSignature {
         name,
-        container: container_of(function),
+        container,
+        has_unnameable_parameter_projection,
         receiver,
         params,
         return_type,
@@ -883,6 +889,272 @@ fn signature_of(function: &ast::Fn) -> OwnerSignature {
         has_type_generics,
         parent_modules,
     }
+}
+
+/// A binding in this impl, or a declaration in the implemented trait itself,
+/// establishes that `<T as Trait>::Name` names the same item as `Self::Name`.
+/// A supertrait can supply that name too, and `<T as Trait>::Name` does not
+/// reach a supertrait's member, so only those two sources count.
+fn stub_parameter_projections_are_nameable(function: &ast::Fn) -> bool {
+    let mut types = function
+        .param_list()
+        .into_iter()
+        .flat_map(|params| params.params())
+        .filter_map(|param| param.ty());
+    let items = function
+        .syntax()
+        .parent()
+        .and_then(ast::AssocItemList::cast);
+    let owner_impl = items
+        .as_ref()
+        .and_then(|items| items.syntax().parent())
+        .and_then(ast::Impl::cast);
+    let trait_items = owner_impl.as_ref().and_then(implemented_trait_items);
+    // `Some(is_const)` for an enabled member of that name in the impl or the
+    // implemented trait.
+    let member_kind = |name: &str| {
+        items
+            .iter()
+            .chain(trait_items.iter())
+            .flat_map(|items| items.assoc_items())
+            .filter_map(|item| {
+                // Array lengths and const arguments may also use `Self::NAME`.
+                let (declared, mut attrs, is_const) = match item {
+                    ast::AssocItem::TypeAlias(alias) => (alias.name(), alias.attrs(), false),
+                    ast::AssocItem::Const(constant) => (constant.name(), constant.attrs(), true),
+                    _ => return None,
+                };
+                (declared.is_some_and(|declared| {
+                    rust_ident_name(declared.text()) == rust_ident_name(name)
+                }) && attrs.all(|attr| {
+                    attribute_test_build_availability(&attr.syntax().text().to_string())
+                        == Some(true)
+                }))
+                .then_some(is_const)
+            })
+            .reduce(|left, right| left || right)
+    };
+    // `Self::NAME` prefers an inherent constant of the self type over the
+    // trait's, while the stub spells `<T as Trait>::NAME`; associated types
+    // have no stable inherent form, so only constants need this check.
+    let defines_member = |name: &str| match member_kind(name) {
+        Some(false) => true,
+        Some(true) => owner_impl
+            .as_ref()
+            .is_some_and(|item| !inherent_const_may_shadow(item, rust_ident_name(name))),
+        None => false,
+    };
+    types.all(|ty| {
+        // Include projections inside type macros. Ignore comments and literals.
+        let mut tokens = ty
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .peekable();
+        while let Some(token) = tokens.next() {
+            if token.text() != "Self" {
+                continue;
+            }
+            let Some(colons) = tokens
+                .next_if(|token| matches!(token.kind(), SyntaxKind::COLON2 | SyntaxKind::COLON))
+            else {
+                continue;
+            };
+            // Macro token trees carry the two punctuation tokens separately.
+            if colons.kind() == SyntaxKind::COLON
+                && tokens
+                    .next_if(|token| token.kind() == SyntaxKind::COLON)
+                    .is_none()
+            {
+                continue;
+            }
+            let Some(name) = tokens.next() else {
+                return false;
+            };
+            // The type renderer rewrites the literal prefix `Self::`.
+            if token.text_range().end() != colons.text_range().start()
+                || !defines_member(name.text())
+            {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+/// Inherent associated constants of the primitive types on stable Rust.
+const PRIMITIVE_INHERENT_CONSTS: &[&str] = &[
+    "BITS",
+    "DIGITS",
+    "EPSILON",
+    "INFINITY",
+    "MANTISSA_DIGITS",
+    "MAX",
+    "MAX_10_EXP",
+    "MAX_EXP",
+    "MIN",
+    "MIN_10_EXP",
+    "MIN_EXP",
+    "MIN_POSITIVE",
+    "NAN",
+    "NEG_INFINITY",
+    "RADIX",
+    "REPLACEMENT_CHARACTER",
+    "UNICODE_VERSION",
+];
+
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "str", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
+/// Whether the impl's self type may have an inherent constant `name`, which
+/// `Self::name` would reach instead of the trait's member (#17113 review).
+///
+/// A primitive's inherent constants are a known list. A type declared in the
+/// impl's own module is checked against the inherent impls in this file,
+/// including impls written through any type alias in the file. A file with a
+/// `use … as` rename, a non-path inherent self type, an item-level or
+/// impl-item macro call or a macro body that writes `impl` answers yes. An inherent impl in
+/// another file, or one a statement-position macro call from another crate
+/// expands to, remains outside this file-local read; that leaves a stub that
+/// fails to compile, never one that passes wrongly.
+/// Any other self type (from `std` or another module) has an unknown set of
+/// inherent constants, so the answer stays yes and the stub is refused.
+fn inherent_const_may_shadow(item: &ast::Impl, name: &str) -> bool {
+    let Some(ast::Type::PathType(self_ty)) = item.self_ty() else {
+        return true;
+    };
+    let Some(path) = self_ty.path() else {
+        return true;
+    };
+    if path.qualifier().is_some() {
+        return true;
+    }
+    let Some(type_name) = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .map(|name_ref| rust_ident_name(name_ref.text()).to_string())
+    else {
+        return true;
+    };
+    if PRIMITIVE_TYPES.contains(&type_name.as_str()) {
+        return PRIMITIVE_INHERENT_CONSTS.contains(&name);
+    }
+    let names_type = |node: &ra_ap_syntax::SyntaxNode| {
+        let declared = ast::Struct::cast(node.clone())
+            .and_then(|it| it.name())
+            .or_else(|| ast::Enum::cast(node.clone()).and_then(|it| it.name()))
+            .or_else(|| ast::Union::cast(node.clone()).and_then(|it| it.name()));
+        declared.is_some_and(|declared| rust_ident_name(declared.text()) == type_name)
+    };
+    let declared_here = item
+        .syntax()
+        .parent()
+        .is_some_and(|parent| parent.children().any(|child| names_type(&child)));
+    if !declared_here {
+        return true;
+    }
+    // Count every inherent impl in the file written under that name or under
+    // any free type alias in the file (`type Alias = Meter; impl Alias {}`),
+    // cfg-disabled ones included, so the check only errs toward refusal.
+    let Some(root) = item.syntax().ancestors().last() else {
+        return true;
+    };
+    // Spellings this file-local read cannot follow make the answer yes: a
+    // `use … as X` rename, an inherent impl whose self type is not a plain
+    // path (`impl (Meter) {}`), an item-level or impl-item macro call
+    // (`impl Meter { consts!(); }`), or a macro body
+    // that writes `impl`, since the parser does not see what it expands to.
+    let unreadable = root.descendants().any(|node| {
+        ast::Rename::can_cast(node.kind())
+            || ast::Impl::cast(node.clone()).is_some_and(|other| {
+                other.trait_().is_none() && !matches!(other.self_ty(), Some(ast::Type::PathType(_)))
+            })
+            || (ast::MacroCall::can_cast(node.kind())
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::SOURCE_FILE
+                            | SyntaxKind::ITEM_LIST
+                            | SyntaxKind::ASSOC_ITEM_LIST
+                    )
+                }))
+            || ((ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()))
+                && node
+                    .descendants_with_tokens()
+                    .any(|element| element.kind() == SyntaxKind::IMPL_KW))
+    });
+    if unreadable {
+        return true;
+    }
+    let mut spellings = vec![type_name];
+    spellings.extend(
+        root.descendants()
+            .filter_map(ast::TypeAlias::cast)
+            .filter(|alias| alias.ty().is_some())
+            .filter_map(|alias| alias.name())
+            .map(|alias| rust_ident_name(alias.text()).to_string()),
+    );
+    root.descendants()
+        .filter_map(ast::Impl::cast)
+        .filter(|other| other.trait_().is_none())
+        .filter(|other| {
+            matches!(other.self_ty(), Some(ast::Type::PathType(ty))
+                if ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
+                    .is_some_and(|n| spellings.iter().any(|spelled| rust_ident_name(n.text()) == spelled)))
+        })
+        .filter_map(|other| other.assoc_item_list())
+        .flat_map(|list| list.assoc_items())
+        .any(|member| {
+            matches!(member, ast::AssocItem::Const(constant)
+                if constant.name().is_some_and(|n| rust_ident_name(n.text()) == name))
+        })
+}
+
+/// The items of the trait an impl implements, when that trait is declared in
+/// the impl's own module under the bare name the impl writes.
+///
+/// A trait item in the same module is what a single-segment name resolves to:
+/// a `use` of the same name in that module would not compile beside it, and a
+/// glob import yields to it. A qualified path (`a::Trait`, `crate::a::Trait`)
+/// stays unresolved here, because the same file can be mounted in more than one
+/// target (`#[path]`), where `crate::` names a different module. A trait
+/// imported from elsewhere, declared by a macro, or behind a cfg a plain test
+/// build may not enable also stays unresolved, so its projections keep the
+/// conservative refusal.
+fn implemented_trait_items(item: &ast::Impl) -> Option<ast::AssocItemList> {
+    let ast::Type::PathType(trait_ty) = item.trait_()? else {
+        return None;
+    };
+    // Only a bare identifier: no qualifier, leading `::` or generic arguments.
+    let written = trait_ty.syntax().text().to_string();
+    let name = rust_ident_name(written.trim()).to_string();
+    if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+        return None;
+    }
+    let mut declared = item
+        .syntax()
+        .parent()?
+        .children()
+        .filter_map(ast::Trait::cast)
+        .filter(|candidate| {
+            candidate
+                .name()
+                .is_some_and(|declared| rust_ident_name(declared.text()) == name)
+        });
+    let candidate = declared.next()?;
+    // Two same-named declarations only compile when cfgs choose between them;
+    // do not guess which one a test build sees.
+    if declared.next().is_some()
+        || candidate.attrs().any(|attr| {
+            attribute_test_build_availability(&attr.syntax().text().to_string()) != Some(true)
+        })
+    {
+        return None;
+    }
+    candidate.assoc_item_list()
 }
 
 fn container_of(function: &ast::Fn) -> OwnerContainer {

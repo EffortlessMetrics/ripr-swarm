@@ -826,3 +826,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_pytest_oracle_shapes (42)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_pytest_oracle_shapes --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

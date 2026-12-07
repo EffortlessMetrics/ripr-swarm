@@ -1816,6 +1816,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     let mut no_strong = 0usize;
     let mut orthogonal = 0usize;
     let mut family_selection = 0usize;
+    let mut direct_through_module = 0usize;
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1876,6 +1877,16 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     no_strong += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
+                    }
+                }
+                // #16973: a strong oracle on `src.lib.months(...)` through
+                // `import src.lib` aligns directly, but the ledger has no
+                // delegatable route for that pair, so the card stays out of
+                // agent packets (fail-closed).
+                (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
+                    direct_through_module += 1;
+                    if eligible {
+                        return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
@@ -2116,6 +2127,8 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // the strong result assertion on `tick`, one more direct-aligned card.
     // The private-container assert-message fixture also pins the owner
     // return on a bound receiver and needs a recorded-value discriminator.
+    // #16300: the row on the retained sequence misses the scalar in
+    // python_match_or_mixed_sequence, adding one direct-aligned card.
     // #15292: `python_related_test_changed_parameter_keyword` places no
     // input at `age >= max_age`; its weak card names the boundary, one
     // more direct-aligned card.
@@ -2124,7 +2137,22 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 4) {
+    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
+    // context on an imported class its module binds as a builtin alias
+    // weakly exposed; its card reads `no_family_relevant_assertion` and
+    // stays packet-ineligible, a fifth family-selection card.
+    // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
+    // divisor no related call separates weakly exposed; its card names a
+    // separating input and stays direct-aligned, one more direct card.
+    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
+    // same gap through `import src.lib`; its card aligns through the module
+    // and is counted on its own below.
+    if direct_through_module != 1 {
+        return Err(format!(
+            "corpus inventory drift: direct_through_module={direct_through_module}"
+        ));
+    }
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
@@ -2344,6 +2372,102 @@ fn check_output_typescript_repair_packet_becomes_agent_packet_gap_record() -> Re
     assert!(
         packet.contains("\"receipt_status\": \"available\""),
         "expected packet receipt availability in {packet}"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_output_typescript_family_no_action_preserves_language() {
+    for language in ["typescript", "javascript"] {
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": format!("probe:src_discount.js:typescript_preview:2396aec1:no_action:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "classification": "exposed",
+                "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"}
+            }]
+        });
+        let report = check_output_ledger(payload.to_string());
+        assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+        let record = &report.records[0];
+        assert_eq!(record.language, language);
+        assert_eq!(record.repairability, "no_action");
+        // The synthesized identity stays in the TypeScript-family namespace
+        // while the record reports the producer language.
+        assert!(
+            record
+                .canonical_gap_id
+                .starts_with("gap:typescript:src/discount.js:"),
+            "{language}: {}",
+            record.canonical_gap_id
+        );
+        assert_eq!(record.gap_id, format!("gap:pr:{}", record.canonical_gap_id));
+    }
+}
+
+#[test]
+fn check_output_typescript_family_repair_packet_preserves_language() -> Result<(), String> {
+    for language in ["typescript", "javascript"] {
+        for supplied_id in [true, false] {
+            let mut packet = serde_json::json!({
+                "source": "typescript_preview_projection",
+                "gap_id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "authority_boundary": "preview_advisory_only",
+                "file": "src/discount.js",
+                "line": 2,
+                "owner": "applyDiscount",
+                "verify_command": "jest tests/discount.test.js",
+                "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'jest tests/discount.test.js' --status not_run",
+                "allowed_edit_surface": ["tests/discount.test.js"],
+                "assertion_shape": "expect(applyDiscount(100, 100)).toBe(expected)",
+                "repair_kind": "AddBoundaryAssertion",
+                "target_test": "tests/discount.test.js::discounts",
+                "missing_discriminator": "amount == threshold"
+            });
+            if supplied_id {
+                packet["canonical_gap_id"] =
+                    Value::from("gap:typescript:typescript_preview:2396aec1");
+            }
+            let payload = serde_json::json!({
+                "findings": [{
+                    "id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                    "language": language,
+                    "language_status": "preview",
+                    "classification": "weakly_exposed",
+                    "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"},
+                    "related_tests": [{"name": "discounts", "file": "tests/discount.test.js", "line": 3}],
+                    "typescript_preview_card": {"changed_behavior": "predicate changed"},
+                    "typescript_repair_packet": packet
+                }]
+            });
+            let report = check_output_ledger(payload.to_string());
+            assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+            let record = &report.records[0];
+            assert_eq!(record.language, language);
+            let expected = if supplied_id {
+                "gap:typescript:typescript_preview:2396aec1".to_string()
+            } else {
+                "gap:typescript:check-output:item_0".to_string()
+            };
+            assert_eq!(
+                record.canonical_gap_id, expected,
+                "{language} {supplied_id}"
+            );
+            assert_eq!(record.gap_id, format!("gap:pr:{expected}"));
+        }
+    }
+
+    let mut mismatched: Value = serde_json::from_str(&typescript_preview_gap_before_check_output())
+        .map_err(|error| format!("parse TypeScript fixture: {error}"))?;
+    mismatched["findings"][0]["language"] = Value::from("javascript");
+    assert!(
+        check_output_ledger(mismatched.to_string())
+            .records
+            .is_empty(),
+        "a packet/finding language mismatch must fail closed"
     );
     Ok(())
 }

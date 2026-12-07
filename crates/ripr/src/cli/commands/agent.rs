@@ -978,11 +978,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             let root_arg = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
             );
-            if matches!(surface, SeamIdSurface::Repair)
-                && let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id)
-            {
+            // A static_unknown finding or gap ID is current but never gains a
+            // seam, so every surface names that terminal state and the
+            // inspection route instead of calling the ID stale (#17156).
+            if let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id) {
+                let state = match surface {
+                    SeamIdSurface::Repair => "cannot start a repair",
+                    SeamIdSurface::Card | SeamIdSurface::Packet => "names no seam",
+                };
                 return Err(SeamIdTranslateError::Refused(format!(
-                    "{label} --seam-id `{seam_id}` cannot start a repair: {hint}"
+                    "{label} --seam-id `{seam_id}` {state}: {hint}"
                 )));
             }
             let list = format!("`ripr pilot --root {root_arg}` to list current repair IDs");
@@ -1023,6 +1028,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             } else if seam_id.starts_with("probe:") || seam_id.starts_with("repo-probe:") {
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; the `ripr check` finding ID is stale or maps to no current seam; run {list}"
+                )
+            } else if seam_id.starts_with("gap:") {
+                // #16355: a `gap:` value is the canonical gap ID shape, so the
+                // reader likely copied it from `ripr check --format json` or a
+                // log. Say which spellings this flag takes instead of only
+                // pointing at another listing. The explanation stays outside
+                // backticks so `RefusalRemedy::from_prose` keeps the pilot
+                // listing as the one instructed step.
+                format!(
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown). This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
                 )
             } else {
                 format!(
@@ -4049,7 +4064,7 @@ fn run_agent_repair_phase(
             // `repair_after_failure` envelope, because a success-shaped
             // verify document beside a terminal attempt is exactly the green
             // repair story the driver cannot trust.
-            let after_tail = |refusal: &mut AfterPhaseRefusalContext| -> Result<String, String> {
+            let after_tail = |refusal: &mut AfterPhaseRefusalContext| -> Result<_, String> {
                 // A failure past this point leaves the phase's fresh
                 // projections standing when the attempt stays retryable
                 // (the outcome resolver keys on this flag).
@@ -4539,10 +4554,12 @@ fn run_agent_repair_phase(
                     );
                 }
 
-                Ok(status_rendered)
+                let restart = open_attempt_restart(&status_report, attempt.attempt_id.as_str())
+                    .map(str::to_owned);
+                Ok((status_rendered, restart))
             };
-            let status_rendered = match after_tail(&mut *refusal) {
-                Ok(status_rendered) => status_rendered,
+            let (status_rendered, restart) = match after_tail(&mut *refusal) {
+                Ok(finish) => finish,
                 Err(error) => {
                     // #6033: a cage-refused attempt must not read as a green
                     // repair on the documented stdout channel. The typed
@@ -4604,6 +4621,7 @@ fn run_agent_repair_phase(
             summary_lines.extend(repair_after_summary_lines(
                 &receipt_path,
                 reported_run.as_ref(),
+                restart.as_deref(),
             ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
@@ -4785,15 +4803,29 @@ fn publish_agent_snapshot(
     })
 }
 
+/// Use the same admitted restart as status, scoped to the attempt that just finished.
+fn open_attempt_restart<'a>(
+    report: &'a app::agent_status::AgentStatusReport,
+    attempt_id: &str,
+) -> Option<&'a str> {
+    report
+        .repair_attempts
+        .iter()
+        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?
+        .command
+        .as_deref()
+}
+
 /// Narration for the repair after phase: the receipt's summary, or a line
 /// naming the receipt that could not be read so the gap is visible rather
 /// than silently empty.
 fn repair_after_summary_lines(
     receipt_path: &Path,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
+    restart: Option<&str>,
 ) -> Vec<String> {
     match std::fs::read_to_string(receipt_path) {
-        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run),
+        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, restart),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
@@ -5798,6 +5830,7 @@ fn recovered_focused_after_output(
     summary.extend(repair_after_summary_lines(
         &receipt_path,
         reported_run.as_ref(),
+        open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
@@ -5958,6 +5991,7 @@ fn short_head(head: &str) -> &str {
 fn repair_receipt_summary_lines(
     receipt: &str,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
+    restart: Option<&str>,
 ) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt) else {
         return Vec::new();
@@ -6010,7 +6044,23 @@ fn repair_receipt_summary_lines(
     // `advisory` receipt recommends including it in review, and any other
     // status states that it is not review evidence and how to recover. A
     // receipt without a status is not vouched for, so nothing is forwarded.
-    if text("/status").is_some()
+    if let Some(restart) = restart
+        && text("/status") == Some(crate::output::agent_receipt::AGENT_RECEIPT_STATUS_ADVISORY)
+        && text("/provenance/movement") == Some("unchanged")
+        && let Some(target) = text("/test_changed")
+    {
+        if let Some(note) = text("/seam/guidance_note") {
+            lines.push(crate::terminal_text::single_line(note));
+        }
+        let target = crate::terminal_text::single_line(target);
+        lines.push(format!(
+            "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
+        ));
+        lines.push(format!("restart: {restart}"));
+        if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
+            lines.push(format!("restart (PowerShell): {variant}"));
+        }
+    } else if text("/status").is_some()
         && let Some(action) = text("/summary/next_action/recommended_action")
     {
         let action = crate::app::agent_status::test_run::next_step_after_reported_run(

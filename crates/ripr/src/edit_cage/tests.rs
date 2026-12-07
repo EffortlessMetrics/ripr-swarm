@@ -4005,13 +4005,12 @@ fn committed_changes_keep_a_gitlink_bump_under_ignore_submodules_all() -> Result
     Ok(())
 }
 
-/// #15488: a Cargo workspace member is still a subdirectory of the work
-/// tree the attempt refuses, so its printed start must stay withheld. A
-/// nested Cargo project the enclosing workspace does not claim is a
-/// standalone project and keeps its start.
+/// #15488, #16428: the attempt refuses every root that is not the exact Git
+/// top-level, so a Cargo workspace member and a nested Cargo project the
+/// enclosing workspace does not claim both name the top-level, and the
+/// top-level itself names nothing.
 #[test]
-fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_not()
--> Result<(), String> {
+fn every_root_below_the_git_top_level_names_the_top_level() -> Result<(), String> {
     let fixture = git_fixture("workspace-member")?;
     let top =
         fs::canonicalize(&fixture.root).map_err(|err| format!("canonicalize fixture: {err}"))?;
@@ -4043,34 +4042,19 @@ fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_n
     git_ok(&top, &["commit", "-qm", "workspace"])?;
 
     assert_eq!(
-        enclosing_git_top_level_above(&member),
+        exact_git_top_level_above(&member),
         Some(top.clone()),
         "a workspace member root must stay a subdirectory root"
     );
     assert_eq!(
-        enclosing_git_top_level_above(&standalone),
+        exact_git_top_level_above(&standalone),
+        Some(top.clone()),
+        "an unclaimed nested Cargo project is still below the top-level the attempt needs"
+    );
+    assert_eq!(
+        exact_git_top_level_above(&top),
         None,
-        "an unclaimed nested Cargo project is its own root"
+        "the top-level itself names nothing"
     );
     Ok(())
-}
-
-/// The member matcher decides the literal and single-trailing-glob shapes
-/// Cargo manifests use, and treats any other glob as covering so an
-/// undecidable pattern keeps the root a subdirectory root.
-#[test]
-fn member_patterns_decide_literals_and_trailing_globs() {
-    assert!(member_pattern_covers("crates/ripr", "crates/ripr"));
-    assert!(!member_pattern_covers(
-        "crates/ripr",
-        "crates/ripr-contract"
-    ));
-    assert!(!member_pattern_covers("crates/ripr", "fixtures/x/input"));
-    assert!(member_pattern_covers("crates/*", "crates/ripr"));
-    assert!(!member_pattern_covers("crates/*", "fixtures/x/input"));
-    assert!(member_pattern_covers("tools/**", "tools/repo-policy"));
-    assert!(!member_pattern_covers("tools/**", "fixtures/x/input"));
-    // An undecidable glob covers, so the root stays a subdirectory root.
-    assert!(member_pattern_covers("crates/*/nested", "crates/a/nested"));
-    assert!(member_pattern_covers("*", "fixtures/x/input"));
 }

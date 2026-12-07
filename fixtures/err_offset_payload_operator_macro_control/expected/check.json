@@ -1,0 +1,231 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/err_offset_payload_operator_macro_control/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:28a080741380903f8ddc604d1d03d5cc406d68e894e96965b2285193f0044d30","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:error_path:3eb53ad7",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Cart::add:error_variant:error_path:err_carterror_full_score_self.items.len+2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Cart::add:error_variant:error_path:err_carterror_full_score_self.items.len+2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Cart::add",
+        "behavior_kind": "error_variant",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "err_carterror_full_score_self.items.len+2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:error_path:3eb53ad7",
+        "family": "error_path",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 20,
+        "expression": "return Err(CartError::Full(Score(self.items.len()) + 2))"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: a_full_cart_refuses_the_item"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"weak","confidence":"low","summary":"No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact error variant assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation weak: No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact error variant assertion", "local flow reaches error variant: Result::Err(CartError::Full) (line 20)", "related test tests/cart.rs:4 a_full_cart_refuses_the_item uses strong exact error variant oracle: assert_eq!(cart.add(4), Err(CartError::Full(3)));", "source assertion argument value 3 at line 6", "source enum variant value CartError::Full at line 6", "source function argument value item = 4 at line 6"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(CartError::Full)","line":20}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: a_full_cart_refuses_the_item", "Strong oracle found: exact error variant assertion", "static limitation: exact oracle established; no assertion repair is indicated"],
+      "missing": [],
+      "assertion_texts": {
+        "6": "assert_eq!(cart.add(4), Err(CartError::Full(3)));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 6,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 6,
+            "value": "CartError::Full",
+            "context": "enum_variant"
+          },
+          {
+            "line": 6,
+            "value": "item = 4",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 6,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 6,
+          "value": "CartError::Full",
+          "context": "enum_variant"
+        },
+        {
+          "line": 6,
+          "value": "item = 4",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_full_cart_refuses_the_item",
+          "file": "tests/cart.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "assert_eq!(cart.add(4), Err(CartError::Full(3)));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:3d8c1a7b",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Cart::add:return_value:return_value:err_carterror_full_score_self.items.len+2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Cart::add:return_value:return_value:err_carterror_full_score_self.items.len+2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Cart::add",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "err_carterror_full_score_self.items.len+2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:3d8c1a7b",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 20,
+        "expression": "return Err(CartError::Full(Score(self.items.len()) + 2))"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: a_full_cart_refuses_the_item"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"weak","confidence":"low","summary":"No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact error variant assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation weak: No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact error variant assertion", "local flow reaches error variant: Result::Err(CartError::Full) (line 20)", "related test tests/cart.rs:4 a_full_cart_refuses_the_item uses strong exact error variant oracle: assert_eq!(cart.add(4), Err(CartError::Full(3)));", "source assertion argument value 3 at line 6", "source enum variant value CartError::Full at line 6", "source function argument value item = 4 at line 6"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(CartError::Full)","line":20}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "No complete owner-bound propagation witness found for error variant: Result::Err(CartError::Full)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: a_full_cart_refuses_the_item", "Strong oracle found: exact error variant assertion", "static limitation: exact oracle established; no assertion repair is indicated"],
+      "missing": [],
+      "assertion_texts": {
+        "6": "assert_eq!(cart.add(4), Err(CartError::Full(3)));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 6,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 6,
+            "value": "CartError::Full",
+            "context": "enum_variant"
+          },
+          {
+            "line": 6,
+            "value": "item = 4",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 6,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 6,
+          "value": "CartError::Full",
+          "context": "enum_variant"
+        },
+        {
+          "line": 6,
+          "value": "item = 4",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_full_cart_refuses_the_item",
+          "file": "tests/cart.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "assert_eq!(cart.add(4), Err(CartError::Full(3)));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}
