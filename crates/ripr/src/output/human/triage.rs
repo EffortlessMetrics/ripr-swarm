@@ -1470,6 +1470,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
+                | RepairRouteRefusal::PatchHasNoRevisions
         )
     ) && !matches!(
         navigation.repair_route_refusal(),
