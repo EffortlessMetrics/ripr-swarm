@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A changed error arm inside a tail `if .. else if .. else` chain, such as `else if count > 3 { Err(OrderError::TooMany(2)) }`, now reads `exposed` under an exact owner pin when every other arm is an `Ok(..)` exit or a different variant of the same enum, as a plain tail `if`/`else` arm already did. A chain where another arm may build the same variant (a second `TooMany` arm or an opaque `Err(f())`) stays `weakly_exposed` (#15274).

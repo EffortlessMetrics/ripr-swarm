@@ -2403,12 +2403,17 @@ idx + 1 });` got no pin and read as a gap although
    or nested `fn`, and the changed value evaluates all of its parts, as for
    the head gate. The owner's file must not bind `Ok` or `Err` as a value.
    The changed construction may instead be one arm of the owner's tail
-   `if COND { A } else { B }` when no `return` builds `Type::Variant` (#15274):
-   each arm holds only its value, the condition holds no block or `return`,
-   the `if` is not an `else if` and nothing follows it, and the other arm is
-   an exit of the same kinds the tail may be. A second arm of the same
-   variant refuses, since either arm may then build the pinned value
-   (`fixtures/err_tail_if_arm_same_variant_control`).
+   `if C1 { A } else if C2 { B } .. else { Z }` chain when no `return` builds
+   `Type::Variant` (#15274): each arm holds only its value, no condition
+   holds a block, `?` or `return`, the chain ends in a plain `else` and
+   nothing follows it, and every other arm is an exit of the same kinds the
+   tail may be, so the changed arm is the only source of the variant
+   whichever conditions hold (`fixtures/err_else_if_arm_exact_pin`,
+   `fixtures/err_else_if_final_arm_exact_pin`). A second arm of the same
+   variant or an opaque `Err(f())` arm refuses, since that arm may then build
+   the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_opaque_sibling_control`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must

@@ -10440,21 +10440,25 @@ fn err_variant_gate(
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
     let tail = collapse_whitespace(&inner_text[after_semicolon.max(after_brace)..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
-    // tail `if COND { A } else { B }`, and no `return` builds it. The other
-    // arm must then be an exit that cannot build the variant, like the tail
-    // beside an early return.
+    // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
+    // builds it. Every other arm must then be an exit that cannot build the
+    // variant, like the tail beside an early return, so the changed arm is
+    // the owner's only source of it whichever conditions hold.
     let tail_arm = || {
-        let [first, second] = tail_if_else_arms(inner)?;
+        let arms = tail_if_chain_arms(inner)?;
         let arm = |(start, end): (usize, usize)| collapse_whitespace(&inner_text[start..end]);
-        let (changed_arm, other_arm) = if arm(first) == changed {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        (arm(changed_arm) == changed
-            && spans_changed_line(changed_arm.0, changed_arm.1)
-            && other_exit(arm(other_arm).trim()))
-        .then_some(())
+        let mut changed_arms = 0usize;
+        for span in arms {
+            let value = arm(span);
+            if other_exit(value.trim()) {
+                continue;
+            }
+            if value != changed || !spans_changed_line(span.0, span.1) {
+                return None;
+            }
+            changed_arms += 1;
+        }
+        (changed_arms == 1).then_some(())
     };
     let exits_agree = match changed_returns {
         1 => other_exit(tail.trim()),
@@ -10468,21 +10472,23 @@ fn err_variant_gate(
     })
 }
 
-/// #15274: the two arm values of the owner's tail `if COND { A } else { B }`,
-/// as `(start, end)` spans of `inner` (comments and strings masked). `None`
-/// unless the last top-level item is exactly that one `if`/`else` (not an
-/// `else if` chain, not a `let` or statement), each arm is one expression
-/// with no `;`, `return` or nested block, and the condition has no block
-/// or `return` that could leave the function or build another exit.
-fn tail_if_else_arms(inner: &str) -> Option<[(usize, usize); 2]> {
+/// #15274: the arm values of the owner's tail `if C1 { A } else if C2 { B }
+/// .. else { Z }` chain, as `(start, end)` spans of `inner` (comments and
+/// strings masked), in source order. `None` unless the last top-level item is
+/// exactly that chain ending in a plain `else` (not a `let` or statement),
+/// each arm is one expression with no `;`, `return` or nested block, and no
+/// condition has a block, `?` or `return` that could leave the function or
+/// build another exit.
+fn tail_if_chain_arms(inner: &str) -> Option<Vec<(usize, usize)>> {
     let (_, tail_start) = top_level_tail_starts(inner);
-    // The tail `if` is the last top-level `if` that no `else` precedes; an
-    // earlier guard `if c { return ..; }` ends before it.
+    // The chain head is the last top-level `if` that no `else` precedes; an
+    // earlier guard `if c { return ..; }` ends before it, and each later
+    // `else if` belongs to the chain.
     let mut depth = 0usize;
     let mut candidate = None;
     let words = whole_word_offsets(inner, "if");
     for (offset, byte) in inner.bytes().enumerate() {
-        if depth == 0 && words.contains(&offset) {
+        if depth == 0 && words.contains(&offset) && !inner[..offset].trim_end().ends_with("else") {
             candidate = Some(offset);
         }
         match byte {
@@ -10491,34 +10497,11 @@ fn tail_if_else_arms(inner: &str) -> Option<[(usize, usize); 2]> {
             _ => {}
         }
     }
-    let at = candidate?;
-    if inner[..at].trim_end().ends_with("else") {
-        return None;
-    }
+    let mut at = candidate?;
     // Everything before the `if` must be complete statements: a `;` or a
     // block's `}` ends it, so the `if` is not the value of a `let` or call.
     let before = inner[..at].trim_end();
     if !(before.is_empty() || before.ends_with(';') || before.ends_with('}')) {
-        return None;
-    }
-    let then_open = at + inner[at..].find('{')?;
-    let condition = &inner[at + "if".len()..then_open];
-    if condition.trim().is_empty()
-        || condition.contains(['{', '}', ';', '?'])
-        || !whole_word_offsets(condition, "return").is_empty()
-    {
-        return None;
-    }
-    let then_close = matching_close(inner, then_open, b'{', b'}')?;
-    let rest = inner[then_close + 1..].trim_start();
-    let else_open = then_close + 1 + (inner[then_close + 1..].len() - rest.len());
-    let rest = rest.strip_prefix("else")?.trim_start();
-    if !rest.starts_with('{') {
-        return None;
-    }
-    let else_open = else_open + (inner[else_open..].len() - rest.len());
-    let else_close = matching_close(inner, else_open, b'{', b'}')?;
-    if !inner[else_close + 1..].trim().is_empty() || tail_start != else_close + 1 {
         return None;
     }
     let arm = |open: usize, close: usize| {
@@ -10530,7 +10513,37 @@ fn tail_if_else_arms(inner: &str) -> Option<[(usize, usize); 2]> {
             && whole_word_offsets(text, "return").is_empty())
         .then_some((start, end))
     };
-    Some([arm(then_open, then_close)?, arm(else_open, else_close)?])
+    let mut arms = Vec::new();
+    loop {
+        let then_open = at + inner[at..].find('{')?;
+        let condition = &inner[at + "if".len()..then_open];
+        if condition.trim().is_empty()
+            || condition.contains(['{', '}', ';', '?'])
+            || !whole_word_offsets(condition, "return").is_empty()
+        {
+            return None;
+        }
+        let then_close = matching_close(inner, then_open, b'{', b'}')?;
+        arms.push(arm(then_open, then_close)?);
+        let rest = inner[then_close + 1..].trim_start();
+        let after_else = then_close + 1 + (inner[then_close + 1..].len() - rest.len());
+        let rest = rest.strip_prefix("else")?;
+        let next = rest.trim_start();
+        let next_at = after_else + "else".len() + (rest.len() - next.len());
+        if starts_with_word(next, "if") {
+            at = next_at;
+            continue;
+        }
+        if !next.starts_with('{') {
+            return None;
+        }
+        let else_close = matching_close(inner, next_at, b'{', b'}')?;
+        if !inner[else_close + 1..].trim().is_empty() || tail_start != else_close + 1 {
+            return None;
+        }
+        arms.push(arm(next_at, else_close)?);
+        return Some(arms);
+    }
 }
 
 /// Whether `text` starts with the whole word `word`.
