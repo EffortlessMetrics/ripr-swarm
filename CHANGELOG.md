@@ -4549,8 +4549,8 @@ entries below are the complete record.
   the `dynamic_dispatch` limit rather than `no_static_path`. A `def name(`
   header in a test is no longer read as a call of `name`. Replays of
   packaging and cachetools bug fixes moved 25 false `no_static_path` or
-  wrongly related findings; each flagged line's mutants were killed by the
-  project's own suite (#4533).
+  wrongly related findings; each flagged line failed under the project's
+  own suite in the replay (#4533).
 - `ripr doctor` in a TypeScript repository no longer recommends `ripr check`
   without saying TypeScript is off: it names the enable step beside the
   first command, because `check` skips files of a language that is not
@@ -6897,7 +6897,7 @@ entries below are the complete record.
 - Python: `unittest` classes that inherit `TestCase` through another class in
   the same file (`class ZoneInfoGettzTest(GettzTest)`), and test methods on a
   mixin such a class inherits, are now collected, under the subclass that
-  runs them. On dateutil a change killed by
+  runs them. On dateutil a change that fails
   `ZoneInfoGettzTest.testZoneInfoNewInstance` was `no_static_path` (#4562).
 - Python: a related test that replaces the owner with `patch.object(...)`
   (context manager or decorator) now gives the same `mocked_module`
@@ -9539,13 +9539,11 @@ entries below are the complete record.
   is in progress. Git refuses that commit during a merge or cherry-pick, and
   during a conflicted revert it ends the revert. They now name the operation
   with its own `--continue` and `--abort` commands and offer `git status`
-  instead. A rebase stop keeps the commit step (#16440, #16570).
-- `ripr check`, `ripr pilot`, `ripr agent status` and the editor no longer
-  print a `git commit -- <files>` step that Git refuses when a rebase stop
+  instead. A plain rebase stop keeps the commit step; when the rebase stop
   also has a merge or pick in progress (for example `git rebase -r` stopped
-  on a merge, or a `git cherry-pick` run at an edit stop). They name the
+  on a merge, or a `git cherry-pick` run at an edit stop), they name the
   merge, the cherry-pick, or the rebase when the pick is the rebase's own,
-  with its `--continue` and `--abort` commands instead (#16440).
+  with its `--continue` and `--abort` commands instead (#16440, #16570).
 - Point installed CLI users to hosted documentation for analysis modes, badge adoption, output schemas, and exit codes. (#16442)
 - `xtask::cargo_job_cap::host_memory_bytes()` now detects native Windows host/Job-Object memory via a bounded, `OnceLock`-cached PowerShell probe chain without `unsafe` or new dependencies, extending the `< 24 GiB` Cargo job cap in local `precommit` and qualified archive packaging/installation (`candidate_harness/archive.rs`) to constrained Windows runners while keeping high-RAM Windows hosts uncapped (#15216, #16451).
 - A TypeScript or JavaScript test that calls the changed function through a renamed import (`import { discount as d }`, `const { discount: d } = require(...)`) and pins the exact changed boundary (`expect(d(100)).toBe(100)`) now reads `exposed`, the same as the test written with `discount(100)`. It used to read `weakly_exposed`, and the advice asked for the assertion the test already had. An off-boundary call through the alias, an alias the test or its enclosing `describe` shadows, and an expected side that calls the alias keep the earlier verdict (#16452).
