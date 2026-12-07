@@ -36,6 +36,34 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
     );
 }
 
+#[test]
+fn no_path_verdict_with_an_untraced_reach_path_does_not_claim_no_related_test() {
+    let mut finding = sample_perl_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.related_tests.clear();
+    finding.stop_reasons = vec![StopReason::TransitiveReachUnresolved];
+    let text = render_verdict_explanation(&finding, None);
+    assert!(
+        text.contains(
+            "ripr linked no test to this change; a test may reach it through a call path ripr does not trace."
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ripr found no test related to this change"),
+        "{text}"
+    );
+
+    // Discriminating control: without an untraced-reach stop reason the
+    // finding keeps the plain no-related-test line.
+    finding.stop_reasons.clear();
+    let text = render_verdict_explanation(&finding, None);
+    assert!(
+        text.contains("ripr found no test related to this change."),
+        "{text}"
+    );
+}
+
 fn row(oracle: &str, strength: OracleStrength, miss: RelatedTestMiss) -> RelatedTest {
     RelatedTest {
         name: "parses_empty".to_string(),
