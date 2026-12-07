@@ -134,6 +134,72 @@ pub(crate) struct CiSummaryInput {
     pub(crate) configured_languages: Vec<String>,
 }
 
+fn single_report(doc: &Doc) -> Option<&Value> {
+    match doc.values.as_slice() {
+        [report] if !doc.broken && report.is_object() => Some(report),
+        _ => None,
+    }
+}
+
+/// A panel carries a copy of its chosen issue. An independently selected gate
+/// or guidance issue can remain useful even when the saved first action ages.
+fn current_front_panel(
+    doc: &Doc,
+    root: &Path,
+    first_action: Option<&Doc>,
+    stale_action: bool,
+    event_base: Option<&str>,
+) -> Option<()> {
+    use crate::output::first_useful_action::{
+        checkout_ledger_path, same_artifact_path, saved_python_action_is_stale,
+    };
+    let panel = single_report(doc)?;
+    let issue = panel.get("top_issue")?;
+    if issue.is_null() {
+        return (panel["kind"] == "pr_review_front_panel").then_some(());
+    }
+    let source = issue["source"].as_str()?;
+    let input = match source {
+        "first_useful_action" => "first_action",
+        "gap_decision_ledger" => "ledger",
+        "pr_guidance" | "gate_decision" | "baseline_delta" | "assistant_health" => source,
+        _ => return None,
+    };
+    let path = issue["source_artifact"].as_str()?.trim();
+    let declared = panel["inputs"][input].as_str()?;
+    if path.is_empty() || !same_artifact_path(root, path, declared) {
+        return None;
+    }
+    if input != "first_action" {
+        return Some(());
+    }
+    let other;
+    let action = if same_artifact_path(root, path, FIRST_ACTION_JSON) {
+        if stale_action {
+            return None;
+        }
+        single_report(first_action?)?
+    } else {
+        let text =
+            crate::bounded_input::read_artifact_text(checkout_ledger_path(root, path)?).ok()?;
+        other = serde_json::from_str(&text).ok()?;
+        if saved_python_action_is_stale(&other, root, event_base) {
+            return None;
+        }
+        &other
+    };
+    // A newer action at the same path cannot authenticate an older selection.
+    (action["kind"] == "first_useful_action"
+        && action["status"] == "actionable"
+        && action["selected"].is_object()
+        && issue["canonical_gap_id"] == action["selected"]["canonical_gap_id"]
+        && issue["seam_id"] == action["selected"]["seam_id"]
+        && issue["verify_command"] == action["commands"]["verify"]
+        && issue["repair_command"] == action["commands"]["repair"]
+        && issue["related_test"] == action["target"]["related_test"])
+        .then_some(())
+}
+
 /// Render the job front page or the detailed local preview.
 pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
     let read = |name: &str| {
@@ -164,7 +230,20 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             )
         })
     });
+    let front_panel = read(FRONT_PANEL_JSON);
+    let withhold_panel = match &front_panel {
+        Some(doc) => current_front_panel(
+            doc,
+            &input.root,
+            first_action.as_ref(),
+            stale_action,
+            event_base.as_deref(),
+        )
+        .is_none(),
+        None => input.root.join(FRONT_PANEL_MD).is_file(),
+    };
     let mut summary = Summary {
+        withhold_panel,
         stale_start,
         stale_action,
         root: input.root.clone(),
@@ -203,6 +282,29 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             // spot with no repair route leaves it to the packet to carry.
             summary.carried_repair_start(doc);
         }
+        if let Some(packet) = start_here.as_ref().filter(|_| !stale_start) {
+            if let Some(report) = single_report(packet)
+                && report["status"] == "actionable"
+                && report["selected"]["state"] == "top_gap"
+                && report["selected"]["language"] == "python"
+            {
+                let selected = &report["selected"];
+                let verify = match selected.get("command_context") {
+                    Some(context) => &context["verify"]["bash"],
+                    None => &selected["verify_command"],
+                };
+                summary.python_test_start(&selected["repair"]["target_file"], verify);
+            }
+        } else if !stale_action
+            && let Some(action) = first_action.as_ref().and_then(single_report)
+            && action["status"] == "actionable"
+            && action["selected"]["source"] == "gap_ledger"
+            && action["selected"]["canonical_gap_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("gap:python:"))
+        {
+            summary.python_test_start(&action["target"]["file"], &action["commands"]["verify"]);
+        }
         if stale_action {
             summary.line("- Saved first action: stale. Refresh the Python gap ledger and rerun first-action.");
         }
@@ -223,7 +325,8 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         ] {
             if summary.is_file(path)
                 && !(stale_start && path == START_HERE_MD
-                    || stale_action && path == FIRST_ACTION_MD)
+                    || stale_action && path == FIRST_ACTION_MD
+                    || withhold_panel && path == FRONT_PANEL_MD)
             {
                 summary.full_report(path);
             }
@@ -238,7 +341,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         first_action.as_ref(),
     );
     summary.language_preview(&input.configured_languages);
-    summary.front_panel();
+    summary.front_panel(front_panel.as_ref());
     summary.recommended_next_test(first_action.as_ref());
     summary.top_recommendation();
     summary.agent_review_packet(start_here.as_ref().filter(|_| !stale_start));
@@ -355,6 +458,7 @@ impl ProofLabels {
 }
 
 struct Summary {
+    withhold_panel: bool,
     stale_start: bool,
     stale_action: bool,
     root: PathBuf,
@@ -531,6 +635,19 @@ impl Summary {
         }
     }
 
+    fn python_test_start(&mut self, target: &Value, verify: &Value) {
+        if let (Some(target), Some(verify)) = (target.as_str(), verify.as_str()) {
+            self.line(&format!(
+                "- Test target: {}",
+                code_span(&self.relative.value(target))
+            ));
+            self.line(&format!(
+                "- {VERIFY_AFTER_EDIT_LABEL}: {}",
+                code_span(&self.relative.value(verify))
+            ));
+        }
+    }
+
     fn compact_gate_status(&mut self, gate_mode: &str) {
         if !gate_mode.is_empty() {
             self.line("### Gate decision");
@@ -569,6 +686,8 @@ impl Summary {
         [
             (self.stale_start, START_HERE_MD),
             (self.stale_action, FIRST_ACTION_MD),
+            (self.withhold_panel, FRONT_PANEL_MD),
+            (self.withhold_panel, FRONT_PANEL_JSON),
         ]
         .iter()
         .any(|(stale, report)| {
@@ -603,7 +722,7 @@ impl Summary {
                     "- Start-here artifact: `{name}` in the `ripr-reports` artifact"
                 ));
             }
-        } else if self.is_file(FRONT_PANEL_MD) {
+        } else if !self.withhold_panel && self.is_file(FRONT_PANEL_MD) {
             self.line(
                 "- Start-here artifact: `ripr/reports/pr-review-front-panel.md` in the `ripr-reports` artifact",
             );
@@ -1079,15 +1198,20 @@ impl Summary {
         Some(Ok(values))
     }
 
-    fn front_panel(&mut self) {
+    fn front_panel(&mut self, panel: Option<&Doc>) {
         self.line("### PR review summary");
-        if !self.is_file(FRONT_PANEL_JSON) && !self.is_file(FRONT_PANEL_MD) {
+        if self.withhold_panel {
+            self.line("- Refresh the PR review summary. Its source could not be confirmed.");
+            self.blank();
+            return;
+        }
+        if panel.is_none() {
             self.line("PR review summary was not generated. It runs when existing PR guidance, first-useful-action, assistant proof, health, ledger, baseline, gate, calibration, coverage/grip, or receipt artifacts are available.");
             self.line("Safe next action: run `ripr pr-review front-panel --root . --pr-guidance target/ripr/review/comments.json --out target/ripr/reports/pr-review-front-panel.json --out-md target/ripr/reports/pr-review-front-panel.md` after attaching at least one explicit input.");
             self.blank();
             return;
         }
-        if let Some(doc) = self.doc(FRONT_PANEL_JSON) {
+        if let Some(doc) = panel {
             let field =
                 |paths: &[&str], default: &str| inline(&doc.field(paths, default, "unknown"));
             let count = |path: &str| inline(&doc.field(&[path], "0", "0"));
