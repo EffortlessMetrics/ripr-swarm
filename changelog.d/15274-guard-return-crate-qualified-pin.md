@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An integration test that pins a changed guard `return` through the package's own library path with no `use`, such as `assert_eq!(pkg::capped(4), 11)` after `return 10;` became `return 11;`, now reads `exposed`, as the same pin after a `use` already did. A pin whose input takes the tail, whose expected value neither version returns, or whose compared value the test rewrites stays `weakly_exposed` (#15274).
