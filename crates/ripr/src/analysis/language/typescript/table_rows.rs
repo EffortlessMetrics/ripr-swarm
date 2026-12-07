@@ -1043,7 +1043,7 @@ pub(crate) fn reparse_row_assertions(
             }
             _ => return None,
         };
-        return Some(collect_callback_assertions(
+        let mut assertions = collect_callback_assertions(
             statements,
             &SourceText::new(&synthesized),
             None,
@@ -1052,7 +1052,12 @@ pub(crate) fn reparse_row_assertions(
             // A discarded callback result (`forEach`) leaves an
             // expression-bodied assertion floating.
             expression_body && returns_to_runner,
-        ));
+        );
+        // Substitution preserves lines, not original byte offsets.
+        for assertion in &mut assertions {
+            assertion.observed_start = None;
+        }
+        return Some(assertions);
     }
     None
 }
