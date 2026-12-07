@@ -3358,6 +3358,63 @@ fn narrow_second_stage(
     Ok(kept)
 }
 
+/// Wraps a stage's consumer and measures live payloads at the boundaries:
+/// records the evidence pass has issued since the stage began and the
+/// consumer has not yet observed, plus the consumer's retained set. A caller
+/// that buffers windows between `evidence_for` and `observe` shows up here
+/// whatever its own bookkeeping says (#4292).
+struct LivePayloadMeter<'a, 'p> {
+    pass: &'a test_grip_evidence::EvidencePass<'p>,
+    inner: &'a mut dyn ScopedEvidenceConsumer,
+    issued_at_start: usize,
+    observed: usize,
+    peak: usize,
+}
+
+impl<'a, 'p> LivePayloadMeter<'a, 'p> {
+    fn begin(
+        pass: &'a test_grip_evidence::EvidencePass<'p>,
+        inner: &'a mut dyn ScopedEvidenceConsumer,
+    ) -> Self {
+        let peak = inner.retained_payloads();
+        Self {
+            issued_at_start: pass.issued_evidence(),
+            pass,
+            inner,
+            observed: 0,
+            peak,
+        }
+    }
+
+    fn sample(&mut self) {
+        let issued = self
+            .pass
+            .issued_evidence()
+            .saturating_sub(self.issued_at_start);
+        let outstanding = issued.saturating_sub(self.observed);
+        self.peak = self
+            .peak
+            .max(outstanding.saturating_add(self.inner.retained_payloads()));
+    }
+
+    fn observe(&mut self, ordinal: usize, entry: ClassifiedSeam) -> Result<(), String> {
+        self.sample();
+        self.inner.observe(ordinal, entry)?;
+        self.observed = self.observed.saturating_add(1);
+        self.sample();
+        Ok(())
+    }
+
+    fn retained_payloads(&self) -> usize {
+        self.inner.retained_payloads()
+    }
+
+    fn finish(mut self) -> usize {
+        self.sample();
+        self.peak
+    }
+}
+
 fn classify_evidence_windows(
     seams: &[RepoSeam],
     ordinals: &[usize],
@@ -3376,7 +3433,7 @@ fn classify_evidence_windows(
     // this recapture; `finish_evidence_pass` then recaptures before the
     // partial selection is returned (#12940).
     let mut evaluated = 0usize;
-    let mut peak_live = consumer.retained_payloads();
+    let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3386,21 +3443,17 @@ fn classify_evidence_windows(
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
-        peak_live = peak_live.max(window.len() + consumer.retained_payloads());
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
                 "review evidence window is incomplete; no complete guidance is available".into(),
             );
         }
-        let mut unobserved = window.len();
         for (ordinal, entry) in window.iter().copied().zip(classified) {
             if entry.seam.id() != seams[ordinal].id() {
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
-            unobserved -= 1;
-            peak_live = peak_live.max(unobserved + consumer.retained_payloads());
             #[cfg(test)]
             evaluation_probe::after_observe();
         }
@@ -3426,8 +3479,10 @@ fn classify_evidence_windows(
     }
     // Its own phase: `review_evidence_window` lines report evaluated and
     // retained counts, and readers of that phase parse every line for them.
-    // The peak counts the current window's unobserved payloads plus the
-    // consumer's retained ones; nothing else is buffered across windows.
+    // The peak is measured at the producer/consumer boundary (see
+    // `LivePayloadMeter`), not from this loop's window counts, so buffering
+    // windows anywhere between the two raises it (#4292).
+    let peak_live = consumer.finish();
     trace_latency_phase(
         "review_evidence_live",
         &format!("peak_live_payloads_{peak_live}_width_{window_size}"),

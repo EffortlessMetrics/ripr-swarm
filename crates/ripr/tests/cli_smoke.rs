@@ -38804,10 +38804,12 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
-        // Live payloads (current window + anything buffered + the consumer's
-        // retained set) stay within one window plus the retained cap at every
-        // stage. A design that holds every window until a terminal check
-        // holds all 80 seams here, past the bound at every width (#4292).
+        // Live payloads (evidence the pass issued that the consumer has not
+        // yet observed, plus the consumer's retained set) stay within one
+        // window plus the retained cap at every stage. The count is taken at
+        // the producer/consumer boundary, so a design that holds every window
+        // until a terminal check, before or after classification, holds all
+        // 80 seams here, past the bound at every width (#4292).
         let width = width.parse::<usize>()?;
         let mut stages = 0;
         let mut max_peak = 0;
