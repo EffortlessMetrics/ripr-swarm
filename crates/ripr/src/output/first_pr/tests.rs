@@ -4249,7 +4249,16 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
             )),
         "{markdown}"
     );
-    check_first_pr(&repo, &options)?;
+    // The hand-built ledger names no analysis outcome or source stamps, so
+    // `--check` cannot confirm the saved Python repair for this checkout.
+    let refusal = match check_first_pr(&repo, &options) {
+        Ok(()) => return Err("check accepted an unconfirmable saved Python repair".to_string()),
+        Err(err) => err,
+    };
+    assert!(
+        refusal.contains("stale_evidence; the saved Python repair could not be confirmed"),
+        "{refusal}"
+    );
 
     // Provenance: the before report is the one the ledger was built from,
     // never the default path merely because it exists.
@@ -4305,7 +4314,7 @@ fn python_check_output_materializes_gap_ledger_for_start_here() -> Result<(), St
     run_git_setup(&repo, &["commit", "-m", "change pricing"])?;
     write_json(
         &repo.join(DEFAULT_CHECK_OUTPUT),
-        check_output_with_python_repair_card(&repo),
+        current_check_output_with_python_repair_card(&repo)?,
     )?;
 
     let options = FirstPrOptions {
@@ -5322,9 +5331,55 @@ fn ledger_with_python_repairable_gap() -> Value {
     })
 }
 
+/// Commit id for `rev` in the fixture repo, read with the plain repository
+/// git runner so the fixture does not borrow the production resolver it is
+/// checked against.
+fn fixture_commit(root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    crate::git::run_git(root, &["rev-parse", "--verify", "--quiet", &spec])
+        .ok()
+        .filter(|commit| !commit.is_empty())
+}
+
+/// The base/head identity a live `ripr check --json` run records
+/// (`output::json::report::analyzed_revisions_json`). A saved Python repair is
+/// only current when this provenance matches the requested range.
+fn check_output_revisions(root: &Path) -> Value {
+    json!({
+        "base": "origin/main",
+        "base_commit": fixture_commit(root, "origin/main"),
+        "head": {"source": "commit", "commit": fixture_commit(root, "HEAD")},
+    })
+}
+
+/// A check report `first-pr --check` can confirm: live base/head identity
+/// plus a source stamp over the changed file and its named test, as a live
+/// `ripr check --json` run records them.
+fn current_check_output_with_python_repair_card(root: &Path) -> Result<Value, String> {
+    fs::create_dir_all(root.join("tests")).map_err(|err| format!("mkdir tests: {err}"))?;
+    fs::write(
+        root.join("tests/test_pricing.py"),
+        "from app.pricing import calculate_discount\n\n\ndef test_calculate_discount():\n    assert calculate_discount(10, 5)\n",
+    )
+    .map_err(|err| format!("write tests/test_pricing.py: {err}"))?;
+    let paths = ["app/pricing.py", "tests/test_pricing.py"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let stamp = crate::output::gap_source_subject::stamp_source_subject(root, &paths)?;
+    let mut check = check_output_with_python_repair_card(root);
+    check["source_subject"] =
+        serde_json::to_value(stamp).map_err(|err| format!("source stamp: {err}"))?;
+    Ok(check)
+}
+
 fn check_output_with_python_repair_card(root: &Path) -> Value {
+    let revisions = check_output_revisions(root);
     json!({
         "root": root,
+        "base": revisions["base"],
+        "base_commit": revisions["base_commit"],
+        "head": revisions["head"],
         "schema_version": "0.1",
         "tool": "ripr",
         "findings": [
