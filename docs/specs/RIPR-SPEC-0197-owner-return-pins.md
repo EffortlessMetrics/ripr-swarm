@@ -2414,6 +2414,14 @@ idx + 1 });` got no pin and read as a gap although
    the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_opaque_sibling_control`).
+   The gate reads only the new owner, so every error-variant pin (early
+   return, tail arm or chain arm) also refuses when the diff removes lines
+   of the owner other than the changed line's own old text: a removed arm or
+   return may have built the pinned error at the test's input, and an
+   inserted arm or changed condition may route that input to it
+   (`fixtures/err_else_if_inserted_arm_control`,
+   `fixtures/err_tail_if_rerouted_condition_control`,
+   `fixtures/err_early_return_rerouted_condition_control`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must

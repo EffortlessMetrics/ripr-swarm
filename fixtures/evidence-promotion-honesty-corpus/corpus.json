@@ -25382,6 +25382,81 @@
       ]
     },
     {
+      "id": "rust_err_else_if_inserted_arm_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_else_if_inserted_arm_control",
+      "vector": "else_if_inserted_arm_control",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tail_if_rerouted_condition_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tail_if_rerouted_condition_control",
+      "vector": "tail_if_rerouted_condition_control",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_early_return_rerouted_condition_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_early_return_rerouted_condition_control",
+      "vector": "early_return_rerouted_condition_control",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_err_else_if_arm_ok_input_stays_weak",
       "language": "rust",
       "tier": "pure",

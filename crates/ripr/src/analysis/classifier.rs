@@ -432,14 +432,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             candidate_index.owner_pin_syntax(),
         )
     });
-    context.bare_name_tail_unpaired = bare_name_tail
-        && context.owner_sole_change.is_none()
+    context.owner_removes_unpaired = context.owner_sole_change.is_none()
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
             changed
                 .removed_lines
                 .iter()
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
+    context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,

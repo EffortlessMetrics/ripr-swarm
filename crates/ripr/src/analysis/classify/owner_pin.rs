@@ -5780,6 +5780,20 @@ impl OwnerReturnPin {
         }
     }
 
+    /// #15274 (#17301 review 7491260436): whether an error-variant pin
+    /// ([`ReturnPathGate::ErrVariant`]) may read the new owner alone. Its
+    /// gate shows the changed arm is the new owner's only source of the
+    /// variant; when the diff also removes other lines of the owner
+    /// (`removes_unpaired`), a removed arm or early return may have built
+    /// the pinned error at the test's input, so the old owner is not
+    /// established. Every other gate answers `true`.
+    pub(in crate::analysis) fn err_variant_old_owner_established(
+        &self,
+        removes_unpaired: bool,
+    ) -> bool {
+        !(removes_unpaired && matches!(self.path, ReturnPathGate::ErrVariant { .. }))
+    }
+
     /// #16968: whether this is a guard-return / tail-branch pin
     /// ([`ReturnPathGate::ClosedGuardReturn`]) on a bare-callable owner whose
     /// two versions provably return different values for the literal
