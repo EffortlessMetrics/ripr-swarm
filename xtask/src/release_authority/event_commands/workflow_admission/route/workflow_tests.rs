@@ -355,8 +355,40 @@ fn check_writer_job(
     Ok(gates)
 }
 
+/// Applies the text rules to every parsed key and string scalar. A YAML
+/// double-quoted escape keeps the file ASCII while the value GitHub evaluates
+/// holds any character (`"\u017Fecrets"` parses to `\u{17f}ecrets`), or
+/// spells forbidden text that the raw file never shows.
+fn check_parsed_text(value: &Yaml) -> Result<(), String> {
+    let check_text = |text: &str| -> Result<(), String> {
+        if let Some(found) = text.chars().find(|c| !c.is_ascii()) {
+            return Err(format!(
+                "{WORKFLOW} must be ASCII after YAML parsing; found {found:?}"
+            ));
+        }
+        match FORBIDDEN.iter().find(|forbidden| text.contains(*forbidden)) {
+            Some(forbidden) => Err(format!("{WORKFLOW} must not use `{forbidden}`")),
+            None => Ok(()),
+        }
+    };
+    match value {
+        Yaml::String(text) => check_text(text),
+        Yaml::Array(items) => items.iter().try_for_each(check_parsed_text),
+        Yaml::Hash(hash) => hash.iter().try_for_each(|(key, item)| {
+            check_parsed_text(key)?;
+            check_parsed_text(item)
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// The whole contract; tests run it on the real file and on mutated copies.
 fn check(workflow: &str, usage: &str) -> Result<(), String> {
+    // GitHub matches context names case-insensitively beyond ASCII (U+017F
+    // upper-cases to `S`), so an ASCII-only file keeps the `secrets` fold exact.
+    if let Some(found) = workflow.chars().find(|c| !c.is_ascii()) {
+        return Err(format!("{WORKFLOW} must be ASCII; found {found:?}"));
+    }
     for forbidden in FORBIDDEN {
         if workflow.contains(forbidden) {
             return Err(format!("{WORKFLOW} must not use `{forbidden}`"));
@@ -369,6 +401,7 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
     {
         return Err("dispatch with only release_authorization may start the controller".into());
     }
+    check_parsed_text(doc)?;
     check_permissions(doc)?;
     check_keys(doc, &mut Vec::new())?;
     let grants = secret_grants(doc)?;
@@ -656,6 +689,49 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             ),
         ),
         ("build after credentials", build_late(&workflow)),
+        (
+            "long-s secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "${{ \u{17f}ecrets.CARGO_REGISTRY_TOKEN }}"),
+                1,
+            ),
+        ),
+        (
+            "escaped long-s secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "\"${{ \\u017Fecrets.CARGO_REGISTRY_TOKEN }}\"",
+                ),
+                1,
+            ),
+        ),
+        (
+            "escaped long-s secrets object on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "\"${{ toJSON(\\u017Fecrets) }}\""),
+                1,
+            ),
+        ),
+        (
+            "escaped long-s env key on an admission step",
+            workflow.replacen(
+                reverify,
+                &format!("{reverify}\n          \"\\u017FECRETS_X\": y"),
+                1,
+            ),
+        ),
+        (
+            "escaped environment-file name on an admission step",
+            workflow.replacen(
+                reverify,
+                &format!("{reverify}\n          X: \"\\x47ITHUB_ENV\""),
+                1,
+            ),
+        ),
         (
             "uppercase secrets context on an admission step",
             workflow.replacen(
