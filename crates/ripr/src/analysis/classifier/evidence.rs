@@ -1112,7 +1112,8 @@ impl ClassifiedProbeEvidence {
             // #14387: a guard-return pin reads the old owner as the new one
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
-            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()));
+            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            .filter(|pin| pin.err_variant_old_owner_established(context.owner_removes_unpaired));
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
         // with the same variant names) makes a direct call ambiguous; a
