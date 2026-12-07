@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
+
+A test whose one owner call the shared arm reading reads as selecting an
+enum-variant arm now starts a match-arm repair, which bumps the analyzer cache
+schema to 1.243 (1.242 is claimed in flight by #17103). The portable
+unchanged-attempt snapshots now carry generation 1.243. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.241 for seam-column arm reading (#16945)
 
 A seam now takes only the match arm its column sits in, and the emptiness arm
@@ -2162,3 +2171,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — boundary_gap (42)
+
+Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`

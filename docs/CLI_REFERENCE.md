@@ -396,7 +396,7 @@ Examples:
 Run the before/edit/after repair transaction and its verification phase for one named gap.
 
 Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID --base REF --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
        ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
        ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
@@ -429,22 +429,29 @@ Options:
                        resolves to that seam. `--phase after` keeps exact seam
                        IDs. An unmapped ID refuses with the `ripr pilot`
                        recovery route.
-  --gap-id ID          Start a repair for one canonical Python or TypeScript
-                       preview gap printed by `ripr check`; exclusive with
-                       `--seam-id` and requires `--base`. The before phase
-                       re-runs the diff-scoped check, refuses unless the
+  --gap-id ID          Start a repair for one canonical gap printed by
+                       `ripr check`; exclusive with `--seam-id`. A Rust gap
+                       id is the same canonical identity `--seam-id` already
+                       resolves, so it starts the existing Rust seam repair
+                       transaction and does not require `--base`. A Python or
+                       TypeScript preview gap requires `--base`: the before
+                       phase re-runs the diff-scoped check, refuses unless the
                        finding's repair packet is ready, and records the
                        check-findings snapshot. Run
                        `--attempt ID --phase after` after committing the
-                       focused test: it re-runs the check against the recorded
-                       base commit, reports the gap closed only when it reads
-                       exposed (otherwise it refuses and the attempt stays
-                       retryable), then enforces the edit cage. It records
-                       advisory static movement and an attempt receipt without
-                       running the focused test. Run the suggested test command
-                       and keep the repair only if that test passes.
+                       focused test: a Python or TypeScript attempt re-runs
+                       the check against the recorded base commit and reports
+                       the gap closed only when it reads exposed (otherwise it
+                       refuses and the attempt stays retryable), then enforces
+                       the edit cage. It records advisory static movement and
+                       an attempt receipt without running the focused test.
+                       Run the suggested test command and keep the repair only
+                       if that test passes.
   --base REF           The Git base the diff-scoped check compares against;
-                       required with, and valid only for, `--gap-id`.
+                       valid only with `--gap-id`, and required for a Python
+                       or TypeScript gap. For a Rust gap it is optional and
+                       feeds the seam admission check for the same comparison;
+                       an unresolvable ref refuses before an attempt starts.
   --attempt ID         Select one durable repair attempt; valid for `after`
                        and `verify` (verify accepts only `--attempt`).
   --phase before|after|verify
@@ -1802,9 +1809,9 @@ Usage: ripr completions <bash|zsh|fish|powershell>
 Options:
   --help  Show this help.
 
-The script completes ripr command names and the word after a command, such as
-`cache status`. It does not complete flags. It prints to stdout and changes
-nothing on your machine.
+The script completes ripr command names, subcommands such as `cache status`,
+per-command flags, and closed flag values (for example `--format` and `--ci`).
+It prints to stdout and changes nothing on your machine.
 
 Try it in the current shell:
   bash        source <(ripr completions bash)
@@ -1858,7 +1865,7 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -3020,7 +3027,7 @@ Examples:
 ```text
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus --repo-exposure-summary <path> | --gap-ledger <path> [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).

@@ -978,11 +978,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             let root_arg = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
             );
-            if matches!(surface, SeamIdSurface::Repair)
-                && let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id)
-            {
+            // A static_unknown finding or gap ID is current but never gains a
+            // seam, so every surface names that terminal state and the
+            // inspection route instead of calling the ID stale (#17156).
+            if let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id) {
+                let state = match surface {
+                    SeamIdSurface::Repair => "cannot start a repair",
+                    SeamIdSurface::Card | SeamIdSurface::Packet => "names no seam",
+                };
                 return Err(SeamIdTranslateError::Refused(format!(
-                    "{label} --seam-id `{seam_id}` cannot start a repair: {hint}"
+                    "{label} --seam-id `{seam_id}` {state}: {hint}"
                 )));
             }
             let list = format!("`ripr pilot --root {root_arg}` to list current repair IDs");
@@ -1023,6 +1028,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             } else if seam_id.starts_with("probe:") || seam_id.starts_with("repo-probe:") {
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; the `ripr check` finding ID is stale or maps to no current seam; run {list}"
+                )
+            } else if seam_id.starts_with("gap:") {
+                // #16355: a `gap:` value is the canonical gap ID shape, so the
+                // reader likely copied it from `ripr check --format json` or a
+                // log. Say which spellings this flag takes instead of only
+                // pointing at another listing. The explanation stays outside
+                // backticks so `RefusalRemedy::from_prose` keeps the pilot
+                // listing as the one instructed step.
+                format!(
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown). This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
                 )
             } else {
                 format!(
@@ -2793,6 +2808,18 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
+                crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
+                    .map_err(|error| {
+                        format!(
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started. Pass a Git ref that exists in this repository to `--base` (or omit `--base` for a Rust gap id) and rerun `ripr agent repair`."
+                        )
+                    })?;
+            }
             if let Some(reason) = app::task_first::changed_seam_no_path_start_refusal(
                 &before_input.root,
                 base.as_deref(),
