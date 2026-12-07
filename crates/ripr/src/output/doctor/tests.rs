@@ -4415,8 +4415,8 @@ fn output_location_failure_outranks_the_pilot_routes() {
 #[test]
 fn outside_work_tree_evidence_withholds_pilot_when_output_is_refused() {
     let root = Path::new("/work/my app");
-    let usable = outside_work_tree_evidence(root, false);
-    let refused = outside_work_tree_evidence(root, true);
+    let usable = outside_work_tree_evidence(root, false, false);
+    let refused = outside_work_tree_evidence(root, true, false);
     assert!(usable.contains("not inside a Git work tree"), "{usable}");
     let quoted_root = crate::agent::loop_commands::shell_arg(&human_path(root));
     assert!(
@@ -4502,4 +4502,21 @@ fn doctor_no_analyzable_source_outranks_git_state_routes() {
         DoctorFirstCommand::MissingRoot,
         "a root failure still outranks the no-source verdict"
     );
+}
+
+/// #17269 follow-up: outside Git, a root that holds only source ripr does
+/// not analyze must not be sent to `ripr pilot`, which reads the same source
+/// and has nothing to analyze there. A Rust root keeps the pilot route.
+#[test]
+fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
+    let root = Path::new("/work/go-app");
+    let go_only = outside_work_tree_evidence(root, false, true);
+    assert!(go_only.contains("not inside a Git work tree"), "{go_only}");
+    assert!(!go_only.contains("ripr pilot --root"), "{go_only}");
+    assert!(
+        go_only.contains("holds only source ripr does not analyze"),
+        "{go_only}"
+    );
+    let rust = outside_work_tree_evidence(root, false, false);
+    assert!(rust.contains("ripr pilot --root"), "{rust}");
 }
