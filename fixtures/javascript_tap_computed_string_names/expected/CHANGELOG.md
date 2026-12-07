@@ -74,6 +74,17 @@ Updated:
 ## Pending — javascript_tap_computed_string_names (7)
 
 Reason:
+RIPR-SPEC-0088 (#16710). The computed-name TAP tests use stringify from a destructured CommonJS require. The existing output oracle remains exposed. This binding provides no proved ES import declaration for a call-based repair.
+
+Command:
+`cargo xtask goldens bless javascript_tap_computed_string_names --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — javascript_tap_computed_string_names (8)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:

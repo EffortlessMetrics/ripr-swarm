@@ -265,6 +265,9 @@ mod typescript_partial_star;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_private_methods.rs"]
 mod typescript_private_methods;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_repair_owner_alias.rs"]
+mod typescript_repair_owner_alias;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/unknown_explain.rs"]
 mod unknown_explain;

@@ -14,8 +14,8 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // module-private class methods (#15928): an envelope written without
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
-    // "17" records export completeness and plain require bindings (#16493).
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "17");
+    // "18" retains the selected assertion argument offset for repair binding.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "18");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
@@ -221,5 +221,53 @@ fn tampered_envelope_fails_integrity() -> Result<(), String> {
         refused_by_key_or_digest > 0,
         "no flip reached the key or digest check"
     );
+    Ok(())
+}
+
+#[test]
+fn current_schema_round_trips_the_selected_argument_offset() -> Result<(), String> {
+    // A warm run must read the same repair-binding offset a cold run
+    // extracted; a serializer that dropped it would withhold a packet only
+    // when the cache is warm.
+    let root = super::super::tests::ts_unique_tempdir("ts-fact-observed-start")?;
+    let store = TypeScriptFileFactStore::at(&root);
+    let relative = Path::new("test/a.test.ts");
+    let source = "import { it, expect } from 'vitest';\nimport { discount as d } from '../src/price';\nit('checks', () => { expect(d(200)).toBe(180); });\n";
+    let extraction = super::super::tests_extract::extract_tests_with_expansion(relative, source);
+    let start = extraction
+        .0
+        .first()
+        .and_then(|test| test.assertions.first())
+        .and_then(|assertion| assertion.observed_start)
+        .ok_or("extraction recorded no selected argument offset")?;
+    assert_eq!(
+        source.get(start as usize..start as usize + 6),
+        Some("d(200)")
+    );
+    let key = TypeScriptFileFactKey::with_alias_digest(relative, source, &root, (0, 0));
+    let facts = FileFacts {
+        parse_error: None,
+        owners: Vec::new(),
+        export_facts: super::super::related_tests::ModuleExportFacts::default(),
+        phase_two: super::super::owners::PhaseTwoFacts::default(),
+    };
+    let envelope = TypeScriptFileFactEnvelope::new(&key, facts, Some(extraction), None);
+    let digest = envelope.expected_digest()?;
+    let bytes = seam_cache::encode_integrity_body(&envelope, digest)?;
+    std::fs::create_dir_all(store.dir_path()).map_err(|err| err.to_string())?;
+    let entry = store.entry_path(relative, source);
+    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    let loaded = store.load(&key);
+    let _ = std::fs::remove_dir_all(&root);
+    let CacheLoad::Hit(persisted) = loaded else {
+        return Err("a current-schema envelope must be a hit".to_string());
+    };
+    let reloaded = persisted
+        .test_extraction
+        .as_ref()
+        .and_then(|extraction| extraction.0.first())
+        .and_then(|test| test.assertions.first())
+        .and_then(|assertion| assertion.observed_start);
+    assert_eq!(reloaded, Some(start));
     Ok(())
 }

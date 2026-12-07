@@ -1477,6 +1477,35 @@ impl ReExportIndex {
         }
     }
 
+    /// A same-named member of the declaring ES module must actually export
+    /// this callable. A private function, a class method or a forwarded name
+    /// does not become that member just because the module path matches.
+    pub(super) fn direct_named_callable_export(
+        &self,
+        owner: &TypeScriptOwner,
+        test: &TypeScriptTest,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> bool {
+        if owner.commonjs_whole_function
+            || !matches!(
+                owner.owner_kind,
+                OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
+            )
+        {
+            return false;
+        }
+        let module = normalized_module_path(&owner.file);
+        let Some(mocks) = self.mocked_module_names(test, alias_map, workspace_root) else {
+            return false;
+        };
+        !self.ambiguous_modules.contains(&module)
+            && matches!(
+                self.resolve_export(&module, &owner.name, 0, &mut Vec::new(), &|m| mock_names_module(test, &mocks, m)),
+                ExportResolution::Found(target, name) if target == module && name == owner.name
+            )
+    }
+
     /// Return whether `test` importing `imported_name` from `import_source`
     /// reaches `owner` through the bounded re-export chain (or through a
     /// directory specifier that resolves to the owner's `index` module). A
@@ -7373,6 +7402,8 @@ fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
 /// (an LSP session sees filesystem changes on its next run).
 #[derive(Default)]
 struct RunResolverCache {
+    sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
+    stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
     out_dir_maps: HashMap<PathBuf, Option<TsOutDirMap>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
@@ -7500,6 +7531,123 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Names with exactly one binding anywhere in a parsed test file. Counting
+/// nested and type declarations can only send a call to the site-specific check.
+pub(super) fn sole_repair_binding(file: &Path, source: &str, local: &str) -> bool {
+    let names = run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.sole_repair_bindings,
+        || {
+            let names = parse_on_worker(file, source, |file, source, allocator| {
+                use oxc_ast_visit::Visit;
+                #[derive(Default)]
+                struct Bindings<'a> {
+                    seen: HashSet<&'a str>,
+                    repeated: HashSet<&'a str>,
+                }
+                impl<'a> Visit<'a> for Bindings<'a> {
+                    fn visit_binding_identifier(
+                        &mut self,
+                        id: &oxc_ast::ast::BindingIdentifier<'a>,
+                    ) {
+                        if !self.seen.insert(id.name.as_str()) {
+                            self.repeated.insert(id.name.as_str());
+                        }
+                    }
+                }
+                let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                if !parsed.errors.is_empty() || tests_extract::file_is_opaque(source) {
+                    return HashSet::new();
+                }
+                let mut bindings = Bindings::default();
+                bindings.visit_program(&parsed.program);
+                bindings
+                    .seen
+                    .difference(&bindings.repeated)
+                    .map(|name| (*name).to_owned())
+                    .collect()
+            });
+            std::sync::Arc::new(names.unwrap_or_default())
+        },
+    );
+    names.contains(local)
+}
+
+/// A live ES export still has to hold the changed callable. Scan writes in
+/// nested functions too: one of them can run during module initialization.
+pub(super) fn stable_repair_callable(owner: &TypeScriptOwner, source: &str) -> bool {
+    let names = run_memoized(
+        &owner.file,
+        |cache| &mut cache.stable_repair_callables,
+        || {
+            std::sync::Arc::new(
+                parse_on_worker(&owner.file, source, |file, source, allocator| {
+                    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                    let mut names = HashSet::new();
+                    if !parsed.errors.is_empty() || tests_extract::file_is_opaque(source) {
+                        return names;
+                    }
+                    let body = &parsed.program.body;
+                    let Some(reassigned) =
+                        super::repair_export_writes::module_writes(&parsed.program)
+                    else {
+                        return names;
+                    };
+                    for statement in body {
+                        let declaration = match statement {
+                            Statement::ExportNamedDeclaration(export) => {
+                                export.declaration.as_ref()
+                            }
+                            Statement::ExportDefaultDeclaration(export) => {
+                                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                                    &export.declaration
+                                    && let Some(id) = &function.id
+                                    && function.body.is_some()
+                                {
+                                    names.insert(id.name.to_string());
+                                }
+                                continue;
+                            }
+                            other => other.as_declaration(),
+                        };
+                        match declaration {
+                            Some(Declaration::FunctionDeclaration(function))
+                                if function.body.is_some() =>
+                            {
+                                if let Some(id) = &function.id {
+                                    names.insert(id.name.to_string());
+                                }
+                            }
+                            Some(Declaration::VariableDeclaration(decl))
+                                if decl.kind.is_const() =>
+                            {
+                                for item in &decl.declarations {
+                                    if let BindingPattern::BindingIdentifier(id) = &item.id
+                                        && matches!(
+                                            item.init,
+                                            Some(
+                                                Expression::FunctionExpression(_)
+                                                    | Expression::ArrowFunctionExpression(_)
+                                            )
+                                        )
+                                    {
+                                        names.insert(id.name.to_string());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    names.retain(|name| !reassigned.contains(name.as_str()));
+                    names
+                })
+                .unwrap_or_default(),
+            )
+        },
+    );
+    names.contains(&owner.name)
 }
 
 /// Per-run memo of one config directory's snapshot-config verdict.

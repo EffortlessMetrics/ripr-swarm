@@ -819,6 +819,17 @@ Updated:
 ## Pending — typescript_related_test_matching (38)
 
 Reason:
+RIPR-SPEC-0088 (#16710). The selected assertion calls pricing.applyDiscount through the namespace imported from src/pricing.ts. Record this qualified callable even though there are also named, type-only and other-module imports.
+
+Command:
+`cargo xtask goldens bless typescript_related_test_matching --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_related_test_matching (39)
+
+Reason:
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
