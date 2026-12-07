@@ -264,8 +264,10 @@ answer.
 
 Repair takes no check mode, so it reads the whole workspace like the default
 check does. In `--no-unchanged-tests` and `--mode instant`, check leaves the
-unchanged `app` test out, prints "no test path" and offers no start, while
-repair names the noticed change; neither starts. An explicit `ripr repair
+unchanged `app` test out of its index, so it abstains: the finding reads unclear
+(`static_unknown`) with a partial-index reach limitation instead of "no test
+path", and offers no start, while repair names the noticed change; neither
+starts. An explicit `ripr repair
 <id>` start goes through the seam gate alone and is unchanged.
 
 ## Known limits
@@ -282,8 +284,16 @@ repair names the noticed change; neither starts. An explicit `ripr repair
   a package's library sources, is outside it, so repair keeps the seam producer's
   answer there.
 - `--no-unchanged-tests` and `--mode instant` leave the unchanged `app` test
-  out of check's evidence, so check keeps the earlier no-path reading there
-  (repair, which has no mode, reads the workspace whole).
+  out of check's evidence, so check reads unclear (`static_unknown`) with a
+  partial-index reach limitation there rather than a no-path reading (repair,
+  which has no mode, reads the workspace whole). The abstention recognizes
+  unindexed test files by path (`tests/`, `tests.rs`, `*_test.rs`,
+  `*_tests.rs`, `test_*.rs`) and, when none matches, reads the other unindexed
+  Rust files for an attribute that names a test (`#[cfg(test)]`, `#[test]`,
+  `#[tokio::test]`, `#[rstest]` and the like), so an inline test module in an
+  unchanged source file also triggers it. An unreadable file counts as one
+  that may hold tests. A workspace whose unindexed files hold no test
+  attribute keeps the no-path reading.
 - Not followed: a glob import, an aliased or nested import, a re-exported
   path (`pub use`), a module path through a non-public or attributed module, a
   method or associated function, a chain longer than the existing hop bound
