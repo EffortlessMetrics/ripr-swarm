@@ -1053,11 +1053,11 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // gap evidence reads the changed code (+74; the sentence first said
     // "not the pre-change value", which ruled out a value the change had
     // left alone). The two deltas add. The first-use flow (refresh, list,
-    // one read; status is not a prerequisite) is -3: its longer flow
+    // one read; status is not a prerequisite) nets zero: its longer flow
     // sentence is paid for by dropping the INSTRUCTIONS copy of "Refresh
     // after edits" (the refresh description carries it) and the status
     // description's contradicting "Call this first".
-    assert_eq!(total, 10844);
+    assert_eq!(total, 10847);
     Ok(())
 }
 
