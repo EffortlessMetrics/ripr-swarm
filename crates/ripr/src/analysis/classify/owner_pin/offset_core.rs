@@ -20,8 +20,8 @@ use super::{
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
-use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasArgList, HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Standard collections whose inherent `len()` returns `usize`.
@@ -331,7 +331,7 @@ fn enumerate_indices(
         let plain = pattern.ref_token().is_none()
             && pattern.mut_token().is_none()
             && pattern.at_token().is_none();
-        let first_of_enumerate = pattern
+        let for_expr = pattern
             .syntax()
             .parent()
             .and_then(ast::TuplePat::cast)
@@ -341,7 +341,22 @@ fn enumerate_indices(
                     .next()
                     .is_some_and(|first| first.syntax() == pattern.syntax())
             })
-            .and_then(|tuple| tuple.syntax().parent().and_then(ast::ForExpr::cast))
+            .and_then(|tuple| tuple.syntax().parent().and_then(ast::ForExpr::cast));
+        // Every spelling of the name must sit inside the loop: a payload
+        // after it may read a glob-imported or outer `idx` instead
+        // (#17258 review 4821214993).
+        let inside_loop = for_expr.as_ref().is_some_and(|expr| {
+            let range = expr.syntax().text_range();
+            root.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| {
+                    token.kind() == SyntaxKind::IDENT
+                        && token.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                })
+                .all(|token| range.contains_range(token.text_range()))
+        });
+        let first_of_enumerate = for_expr
             .and_then(|expr| expr.iterable())
             .and_then(|iterable| match iterable {
                 ast::Expr::MethodCallExpr(call) => Some(call),
@@ -373,7 +388,7 @@ fn enumerate_indices(
                         _ => false,
                     }
             });
-        if plain && first_of_enumerate && declared_once(&name) {
+        if plain && inside_loop && first_of_enumerate && declared_once(&name) {
             names.insert(name);
         }
     }

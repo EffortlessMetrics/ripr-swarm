@@ -198,6 +198,11 @@ fn an_enumerate_index_is_an_integer_term() {
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        const idx: Score = Score(5);\n    }\n}",
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        static idx: Score = Score(5);\n    }\n}",
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        use crate::scores::idx;\n    }\n}",
+        // 4821214993: a payload after the loop may read a glob-imported or
+        // file-level `idx`, not the loop index.
+        "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        use super::*;\n        Err(E::V(idx + 2))\n    }\n}",
+        "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    Err(E::V(idx + 2))\n}",
+        "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    Err(E::V(r#idx + 2))\n}",
     ] {
         assert!(!reads(definition), "{definition}");
     }

@@ -1225,9 +1225,38 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
         let operand = value.strip_prefix('-').map_or(value, str::trim_start);
         numeric_literal(operand)
             || operand.len() == value.len()
-                && !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
+                && !without_turbofish(operand)
+                    .contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
             || is_integer(value)
     })
+}
+
+/// `text` with every `::<..>` generic argument list removed, so a path such
+/// as `Limits::<u8>::MAX` is not read as a comparison (#17258 review
+/// 4821491061). An unbalanced list keeps the rest, angle brackets included.
+fn without_turbofish(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("::<") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let mut depth = 1usize;
+        let close = after.char_indices().find_map(|(offset, ch)| {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        let Some(close) = close else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `text` split at the commas outside any `[..]`.
