@@ -30,10 +30,11 @@ pub(crate) fn after_observe() {
     }
 }
 
-type BeforeOuterGuard = Box<dyn FnOnce(usize)>;
+/// A one-shot test action given the number of paths the pass captured.
+type CapturedPathsAction = Box<dyn FnOnce(usize)>;
 
 thread_local! {
-    static BEFORE_OUTER_GUARD: Cell<Option<BeforeOuterGuard>> = const { Cell::new(None) };
+    static BEFORE_OUTER_GUARD: Cell<Option<CapturedPathsAction>> = const { Cell::new(None) };
 }
 
 pub(crate) fn on_next_outer_guard(action: impl FnOnce(usize) + 'static) {
@@ -49,7 +50,7 @@ pub(crate) fn before_outer_guard(captured_paths: usize) {
 thread_local! {
     static STAGE_RECAPTURES: Cell<usize> = const { Cell::new(0) };
     static SUFFICIENT_RETURNS: Cell<usize> = const { Cell::new(0) };
-    static BEFORE_STAGE_RECAPTURE: Cell<Option<Box<dyn FnOnce(usize)>>> = const { Cell::new(None) };
+    static BEFORE_STAGE_RECAPTURE: Cell<Option<CapturedPathsAction>> = const { Cell::new(None) };
 }
 
 pub(crate) fn record_sufficient_return() {
