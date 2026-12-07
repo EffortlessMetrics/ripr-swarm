@@ -20,7 +20,9 @@ use super::{
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
-use std::collections::BTreeMap;
+use ra_ap_syntax::ast::{self, HasArgList, HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Standard collections whose inherent `len()` returns `usize`.
 const COLLECTIONS: &[&str] = &[
@@ -68,12 +70,19 @@ pub(in crate::analysis) fn offset_core_is_primitive_integer(
     );
     let type_unbound =
         |name: &str| !bindings.shadows(name) && type_name_unbound(name, owner, index);
+    let indices = enumerate_indices(&owner.body, &|receiver, source| {
+        signature
+            .params
+            .get(receiver)
+            .is_some_and(|ty| std_sequence_source(ty, source, &type_unbound))
+    });
     core_is_integer(
         core,
         &signature.params,
         fields.as_ref(),
         &signature.body,
         &type_unbound,
+        &indices,
     )
 }
 
@@ -130,6 +139,7 @@ fn core_is_integer(
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
     type_unbound: &dyn Fn(&str) -> bool,
+    indices: &BTreeSet<String>,
 ) -> bool {
     let terms = split_arithmetic(core);
     !terms.is_empty()
@@ -145,9 +155,10 @@ fn core_is_integer(
                     fields,
                     body,
                     type_unbound,
+                    indices,
                 );
             }
-            term_is_integer(term, params, fields, body, type_unbound)
+            term_is_integer(term, params, fields, body, type_unbound, indices)
         })
 }
 
@@ -157,8 +168,12 @@ fn term_is_integer(
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
     type_unbound: &dyn Fn(&str) -> bool,
+    indices: &BTreeSet<String>,
 ) -> bool {
     if crate::analysis::classify::boundary_pairing::is_whole_decimal_literal(term) {
+        return true;
+    }
+    if indices.contains(term) {
         return true;
     }
     if is_identifier(term) {
@@ -183,9 +198,82 @@ fn term_is_integer(
         && !may_rebind(receiver, body)
 }
 
-/// Whether `ty` is `str`, a slice or array, or one of [`COLLECTIONS`] under a
-/// name the workspace does not rebind, behind any references.
-fn collection_type(ty: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
+/// Inherent iterator sources of `str` and of a slice. A trait method cannot
+/// shadow an inherent one on the same receiver type, and the std iterators
+/// they return implement `Iterator`, whose `enumerate` any other trait's
+/// by-value `enumerate` would make ambiguous rather than replace.
+const STR_SOURCES: &[&str] = &[
+    "lines",
+    "chars",
+    "bytes",
+    "char_indices",
+    "split_whitespace",
+    "split_ascii_whitespace",
+];
+const SHARED_SLICE_SOURCES: &[&str] = &["iter", "windows", "chunks", "chunks_exact"];
+
+/// #17258 review 7473573674: whether `<receiver>.<source>()` is an inherent
+/// std iterator source because the receiver's declared type `ty` is exactly
+/// one shared reference to `str` (a name the workspace does not rebind) or
+/// to a slice, or one `&mut` slice with `iter_mut`. The inherent method's
+/// receiver type then equals the parameter's own type, so method lookup
+/// finds it in its first, by-value step, where an inherent method wins over
+/// any trait. A `&&[T]`, a `&mut [T]` with `iter`, a `&mut str`, a `Vec`,
+/// an array or a workspace type refuses: a trait `fn iter(self)`
+/// implemented for that exact type is found before the deref to the slice
+/// (7474753880), and a trait may supply its own `iter` or `enumerate` for
+/// the others.
+fn std_sequence_source(ty: &str, source: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
+    let Some(rest) = ty.trim().strip_prefix('&') else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let rest = match rest.strip_prefix('\'') {
+        Some(lifetime) => lifetime
+            .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            .trim_start(),
+        None => rest,
+    };
+    let (mutable, target) = match rest.strip_prefix("mut ") {
+        Some(target) => (true, target.trim()),
+        None => (false, rest.trim()),
+    };
+    if target == "str" {
+        return !mutable && type_unbound("str") && STR_SOURCES.contains(&source);
+    }
+    let slice = target
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|element| !has_outer_length(element));
+    slice
+        && if mutable {
+            source == "iter_mut"
+        } else {
+            SHARED_SLICE_SOURCES.contains(&source)
+        }
+}
+
+/// `name` without a raw-identifier `r#` prefix.
+fn unraw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// Whether `element` has a `;` outside every bracket: `u8; 4` is an
+/// array's, `[u8; 4]` belongs to the element (#17258 review 4822743581).
+fn has_outer_length(element: &str) -> bool {
+    let mut depth = 0usize;
+    element.chars().any(|ch| {
+        match ch {
+            '[' | '(' | '<' => depth += 1,
+            ']' | ')' | '>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        ch == ';' && depth == 0
+    })
+}
+
+/// `ty` without its leading `&`, `&'a` and `&mut` layers.
+fn strip_references(ty: &str) -> &str {
     let mut ty = ty.trim();
     while let Some(rest) = ty.strip_prefix('&') {
         let rest = rest.trim_start();
@@ -197,6 +285,140 @@ fn collection_type(ty: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
         };
         ty = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
     }
+    ty
+}
+
+/// #17227 review: the names the owner binds only as the index of a
+/// `for (index, item) in <receiver>.<source>(..).enumerate()` loop where
+/// `std_source(receiver, source)` holds (the caller anchors it on the
+/// receiver's declared std type, #17258 review 7473573674).
+/// `Iterator::enumerate` yields `usize` whatever the iterator, so no user
+/// operator can apply to the index itself. The index and the receiver must
+/// each be declared exactly once in the whole definition (no other
+/// parameter, `let`, closure, match, loop, `const`, `static` or nested item
+/// names them; the index is not `ref`, `mut` or `@`), and no macro or `use`
+/// may spell either, since a macro can expand to a binding the parse does
+/// not show. Anything unparsed answers no names.
+fn enumerate_indices(
+    definition: &str,
+    std_source: &dyn Fn(&str, &str) -> bool,
+) -> BTreeSet<String> {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(definition) else {
+        return BTreeSet::new();
+    };
+    let root = parse.tree();
+    let patterns: Vec<ast::IdentPat> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .collect();
+    let macro_text: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .map(|tree| tree.syntax().text().to_string())
+        .collect();
+    let declared: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::AnyHasName::cast)
+        .filter_map(|item| item.name())
+        .map(|name| unraw(name.text()).to_string())
+        .collect();
+    let use_text: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .map(|item| item.syntax().text().to_string())
+        .collect();
+    // Any named item counts, not only patterns: a block `const idx` or
+    // nested `fn idx` after the loop is not the index (#17258 review
+    // 4820835895), and neither is a name a macro or `use` spells.
+    // `r#idx` and `idx` are one binding name (#17258 review 4822826547).
+    let declared_once = |name: &str| {
+        let name = unraw(name);
+        declared.iter().filter(|declared| *declared == name).count() == 1
+            && !macro_text
+                .iter()
+                .chain(&use_text)
+                .any(|text| !whole_word_offsets(text, name).is_empty())
+    };
+    let mut names = BTreeSet::new();
+    for pattern in &patterns {
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let plain = pattern.ref_token().is_none()
+            && pattern.mut_token().is_none()
+            && pattern.at_token().is_none();
+        let for_expr = pattern
+            .syntax()
+            .parent()
+            .and_then(ast::TuplePat::cast)
+            .filter(|tuple| {
+                tuple
+                    .fields()
+                    .next()
+                    .is_some_and(|first| first.syntax() == pattern.syntax())
+            })
+            .and_then(|tuple| tuple.syntax().parent().and_then(ast::ForExpr::cast));
+        // Every spelling of the name must sit inside the loop: a payload
+        // after it may read a glob-imported or outer `idx` instead
+        // (#17258 review 4821214993).
+        let inside_loop = for_expr.as_ref().is_some_and(|expr| {
+            let range = expr.syntax().text_range();
+            root.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| {
+                    token.kind() == SyntaxKind::IDENT && unraw(token.text()) == unraw(&name)
+                })
+                .all(|token| range.contains_range(token.text_range()))
+        });
+        let first_of_enumerate = for_expr
+            .and_then(|expr| expr.iterable())
+            .and_then(|iterable| match iterable {
+                ast::Expr::MethodCallExpr(call) => Some(call),
+                _ => None,
+            })
+            .is_some_and(|call| {
+                call.name_ref()
+                    .is_some_and(|name| name.text() == "enumerate")
+                    && call
+                        .arg_list()
+                        .is_some_and(|args| args.args().next().is_none())
+                    && match call.receiver() {
+                        Some(ast::Expr::MethodCallExpr(source)) => source
+                            .name_ref()
+                            .zip(source.receiver().and_then(|receiver| {
+                                match receiver {
+                                    ast::Expr::PathExpr(path) => path
+                                        .path()
+                                        .filter(|path| path.qualifier().is_none())
+                                        .and_then(|path| path.segment())
+                                        .and_then(|segment| segment.name_ref()),
+                                    _ => None,
+                                }
+                            }))
+                            .is_some_and(|(source, receiver)| {
+                                let receiver = receiver.text().to_string();
+                                std_source(&receiver, source.text()) && declared_once(&receiver)
+                            }),
+                        _ => false,
+                    }
+            });
+        if plain && inside_loop && first_of_enumerate && declared_once(&name) {
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// Whether `ty` is `str`, a slice or array, or one of [`COLLECTIONS`] under a
+/// name the workspace does not rebind, behind any references.
+fn collection_type(ty: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
+    let ty = strip_references(ty);
     if ty == "str" || ty.starts_with('[') {
         return true;
     }

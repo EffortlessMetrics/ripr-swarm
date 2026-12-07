@@ -1168,6 +1168,7 @@ fn constructs_its_error_on_its_line(
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
             || call_free_tuple_variant(inner))
+        && operator_operands_are_integer(inner, offset_core_is_integer)
         || offset_payload_change(inner, probe.before.as_deref())
             .is_some_and(|core| offset_core_is_integer(&core));
     call_free
@@ -1175,6 +1176,148 @@ fn constructs_its_error_on_its_line(
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
                 && declared_error_variant(&variant)
         })
+}
+
+/// #17227: a call-free payload value that applies an operator (`Full(n + 1)`,
+/// `V { line: idx * 2 }`) is built-in arithmetic only when its operands are
+/// primitive integers: `n: Count` with `type Count = Score`, or a
+/// `let n = Score(n);` rebinding, may route `+` through a user `Add` that maps
+/// both versions to one value. Each such value must pass the shared
+/// integer-core evidence (`offset_core_is_integer`); a value with no operator
+/// (`Full(n)`, `Full(2)`, `V { line }`) needs none.
+fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool) -> bool {
+    let inner = inner.trim();
+    let values = match (inner.find('('), inner.find('{')) {
+        (Some(open), _) => inner[open + 1..].strip_suffix(')'),
+        (None, Some(open)) => inner[open + 1..].strip_suffix('}'),
+        (None, None) => Some(inner),
+    };
+    let Some(values) = values else {
+        return false;
+    };
+    bracket_level_items(values).into_iter().all(|value| {
+        // Only a `field: value` label is dropped: the text before the `:`
+        // must be one identifier and the `:` not half of a `::` path
+        // (`Full(n & Mask::M)` stays whole, #17258 review 4821473391).
+        let value = match value.split_once(':') {
+            Some((field, value)) if !value.starts_with(':') && field_label(field.trim()) => value,
+            _ => value,
+        }
+        .trim();
+        // An array value (`[-2, 3]`) is asked about element by element.
+        if let Some(elements) = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            return operator_operands_are_integer(elements, is_integer);
+        }
+        // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
+        // negates a primitive, which no overload can define.
+        let operand = value.strip_prefix('-').map_or(value, str::trim_start);
+        numeric_literal(operand)
+            || operand.len() == value.len()
+                && !without_turbofish(operand)
+                    .contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
+            || is_integer(value)
+    })
+}
+
+/// Whether `text` is one field label: a Rust identifier, raw (`r#type`) or
+/// Unicode with combining marks (#17258 reviews 4822743587, 4823046030), or
+/// a tuple index (`0`).
+fn field_label(text: &str) -> bool {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|first| first == '_' || unicode_ident::is_xid_start(first))
+        && chars.all(unicode_ident::is_xid_continue);
+    identifier || !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `text` with every `::<..>` generic argument list removed, so a path such
+/// as `Limits::<u8>::MAX` is not read as a comparison (#17258 review
+/// 4821491061). An unbalanced list keeps the rest, angle brackets included.
+fn without_turbofish(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("::<") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let mut depth = 1usize;
+        let close = after.char_indices().find_map(|(offset, ch)| {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        let Some(close) = close else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` split at the commas outside any `[..]`.
+fn bracket_level_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    // Generic arguments after `::<` hold commas too (`Limits::<u8, u16>::MAX`,
+    // #17258 review 4822844995); a bare `<` is a comparison and opens none.
+    let mut generics = 0usize;
+    let mut start = 0;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '<' if generics > 0 || text[..offset].ends_with("::") => generics += 1,
+            '>' if generics > 0 => generics -= 1,
+            ',' if depth == 0 && generics == 0 => {
+                items.push(&text[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&text[start..]);
+    items
+}
+
+/// Whether `text` is one numeric literal: digits with any alphanumeric, `_`
+/// or `.` bytes (`2`, `0x2_i32`, `2.5`), or a decimal float whose exponent
+/// carries a sign (`2e-5`, `1.5E+3_f64`). The sign is read only between a
+/// digit-only mantissa and a digit-led exponent, so `0x2e-5` (hex minus five)
+/// and `2usize-x` stay arithmetic.
+fn numeric_literal(text: &str) -> bool {
+    let plain = |part: &str| {
+        part.starts_with(|ch: char| ch.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+    };
+    match text.find(['+', '-']) {
+        None => plain(text),
+        Some(sign) => {
+            let mantissa = &text[..sign];
+            let exponent = &text[sign + 1..];
+            mantissa.strip_suffix(['e', 'E']).is_some_and(|digits| {
+                digits.starts_with(|ch: char| ch.is_ascii_digit())
+                    && digits
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'_' || byte == b'.')
+            }) && exponent.starts_with(|ch: char| ch.is_ascii_digit())
+                && exponent
+                    .trim_end_matches("f32")
+                    .trim_end_matches("f64")
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'_')
+        }
+    }
 }
 
 /// A tuple-variant construction `Type::Variant(a, b)` whose arguments are

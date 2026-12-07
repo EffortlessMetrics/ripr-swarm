@@ -133,14 +133,25 @@ fn bare_repository_evidence(root: &Path) -> String {
 }
 
 /// Evidence for a root outside a Git work tree. It names the whole-repository
-/// pilot route only when the output location lets pilot run (#14114).
-fn outside_work_tree_evidence(root: &Path, output_location_refused: bool) -> String {
+/// pilot route only when the output location lets pilot run (#14114), and
+/// not for a root that holds only source ripr does not analyze, where pilot
+/// has nothing to read either (#17269).
+fn outside_work_tree_evidence(
+    root: &Path,
+    output_location_refused: bool,
+    only_unanalyzed_source: bool,
+) -> String {
     let state = format!(
         "not inside a Git work tree at {}; the diff-scoped commands read committed history \
          and cannot run here.",
         human_path(root)
     );
-    if output_location_refused {
+    if only_unanalyzed_source {
+        format!(
+            "{state} Whole-repository exploration with `ripr pilot` has nothing to read here \
+             either: the root holds only source ripr does not analyze"
+        )
+    } else if output_location_refused {
         format!(
             "{state} Whole-repository exploration with `ripr pilot` is refused here too until \
              the output location below is fixed"
@@ -2372,7 +2383,15 @@ fn evaluate_doctor_core_with_probe_for_profile(
             Some(WorkTreeProbe::Outside) => report.add_check(
                 "git_repository",
                 DoctorStatus::Fail,
-                Some(outside_work_tree_evidence(root, output_refusal.is_some())),
+                Some(outside_work_tree_evidence(
+                    root,
+                    output_refusal.is_some(),
+                    matches!(
+                        &rust_scope,
+                        RustToolchainScope::NotInScope(reason)
+                            if reason.contains(ONLY_UNANALYZED_SOURCE_MARK)
+                    ),
+                )),
             ),
             Some(WorkTreeProbe::Bare) => report.add_check(
                 "git_repository",
