@@ -13138,6 +13138,22 @@ entries below are the complete record.
   versions; it reads `weakly_exposed` and names an input that tells them
   apart, such as `137` (#16973).
 - `ripr gate evaluate` refusals now name `gate evaluate` and point to `ripr gate evaluate --help` (the implicit `ripr gate --flag` form keeps `gate`), and `ripr --bogus` / `ripr help --bogus` under `--json` report the `cli_refusal` code `unknown_argument`, matching their "unknown option" prose, instead of `unknown_command`. Exit codes are unchanged (#17247).
+- `ripr review-comments` no longer times out with no guidance when related-test and same-file seams cannot all be evaluated in time on a large workspace. That stage now stops on its own share of `--timeout-ms` and the run completes with the seams on changed lines and in changed owner functions, disclosed as `analysis_scope.budget_stopped_seams`, a `review_guidance_budget_partial` warning and receipt limitation, and a Markdown line saying it is not an all-clear for the rest. `ripr gate` warns on a nonzero `budget_stopped_seams`, so a stopped review never reads `pass` ([#12940](https://github.com/EffortlessMetrics/ripr-swarm/issues/12940)).
+- Python preview: a `raise ValueError(...)` changed to `raise InvalidVersion(...)` no longer reads `exposed` from `pytest.raises(InvalidVersion, match=...)` when `InvalidVersion` is imported from a module that binds it as an alias of a builtin (`InvalidVersion = ValueError`). That context passes against both raises. The exact context now credits the swap only when the defining module binds the class by a class statement of its own over builtin exceptions; otherwise the finding is `weakly_exposed` and says why (#15356).
+- A changed Rust trait default no longer gets direct owner credit from a call
+  that runs an override through a plain `Box::new(Square(..))` binding, a
+  trait-qualified `Shape::area(&*s)` call, or a method-call factory
+  (`factory.make()`) declared to return `dyn Shape` or `impl Shape`. The same
+  shapes on a type that keeps the default keep their credit (#15752).
+- TypeScript repair guidance withholds an assertion when a named import alias and a same-spelling local helper make its target ambiguous (#16708).
+- TypeScript repair guidance treats a type-only `import type X = require(...)` or `import type X = A.B` as erased, so a call argument naming it no longer gets a repair packet (#16708).
+- `ripr explain` no longer says "ripr found no test related to this change" for a no-path finding whose tests may reach it through a call path ripr does not trace; it now says no test was linked and that a test may reach it that way, matching the `Why no path` line. TypeScript preview advisories on `static_unknown` evidence no longer say "no new assertion is needed"; they say the evidence cannot show whether one is needed and to check by hand (#17084).
+- `ripr agent stub` now adds `-p <package>` to its printed run command when
+  the root package is left out of its workspace's `default-members`. Before,
+  Cargo looked for the test in the default members. A new 2015-edition
+  integration stub now reads its edition through an explicit
+  `package.workspace` pointer, the same way test-target registration does
+  (#17235).
 
 ### Docs
 
@@ -15405,6 +15421,8 @@ entries below are the complete record.
 - Retired the version-only release asset uploader that could create a release or overwrite an existing asset ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
 - `cargo xtask termination-qualification` uses a fixed display size for its child liveness check so a terminal-size warning from `ps` cannot make a terminated child appear to be running (#16284).
 - Added a bounded TypeScript real-mutant calibration slice (#12901): 19 real mutant edits across comparison, arithmetic and constant operators on three authored TypeScript verdict-corpus subjects, each executed against the subject's own node:test suite and scored against `ripr check --diff` verdicts, with a committed receipt under `benchmarks/mutation_spot_check/` reporting honest precision/recall counts (unknown, weak and incomplete verdicts unscored, never successes; denominators disclosed).
+- Add the `release-publication.yml` controller workflow for ripr#1646: eligibility runs the live route verifier, and one statically named environment job per reviewed route repeats admission under a release-identity concurrency group before its start record and single channel writer. It ships as a no-publication canary; its start and writer steps carry a literal `if: false`, and policy tests bind the file to the reviewed route table and refuse any secret reference outside those steps' own env (#17124).
+- Native qualification recognizes the skipped gate-failure and test-failure stop jobs on successful merge groups, allowing their dependency seeds to proceed to the remaining eligibility checks. (#17114)
 
 ### Removed
 
