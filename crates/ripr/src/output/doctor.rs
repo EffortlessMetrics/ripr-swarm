@@ -116,6 +116,11 @@ fn record_output_location_refusal(report: &mut DoctorReport, refusal: &str) {
 
 /// Evidence for a bare repository root (#15297): the repair is a checked-out
 /// work tree, so no `git init` and no whole-repository route is named.
+/// Marks the skipped `cargo_toml` evidence of a root that holds only source
+/// ripr does not analyze, so the first-command selection reads the same fact
+/// the check line printed (#17269).
+const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+
 const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no work tree";
 
 fn bare_repository_evidence(root: &Path) -> String {
@@ -192,6 +197,10 @@ pub(crate) enum DoctorFirstCommand {
     /// `ripr check` would hit the same prerequisite, so name the repairs
     /// above rather than a check command (#8168).
     FailedPrerequisites,
+    /// The root holds only source in languages ripr does not analyze (a Go
+    /// or Java repository, #17269). `ripr check` runs there but can only
+    /// report every change as not analyzed, so no command is recommended.
+    NoAnalyzableSource,
     SavedDiff,
     Worktree,
     DefaultCheck,
@@ -298,6 +307,17 @@ impl DoctorFirstCommand {
             // #5259: the work tree is real but `HEAD` is unborn, so no base
             // can resolve; the diff-scoped first commands would all fail.
             Self::UnbornHead
+        } else if !failed_prerequisites
+            && report.checks.iter().any(|check| {
+                check.name == "cargo_toml"
+                    && check.status == DoctorCheckStatus::Skipped
+                    && check
+                        .evidence
+                        .as_deref()
+                        .is_some_and(|evidence| evidence.contains(ONLY_UNANALYZED_SOURCE_MARK))
+            })
+        {
+            Self::NoAnalyzableSource
         } else if report.checks.iter().any(|check| {
             matches!(check.name.as_str(), "git_default_base" | "git_base")
                 && check.status == DoctorCheckStatus::Advisory
@@ -329,7 +349,8 @@ impl DoctorFirstCommand {
             | Self::UnbornHead
             | Self::DamagedRefs
             | Self::InvalidConfig
-            | Self::FailedPrerequisites => None,
+            | Self::FailedPrerequisites
+            | Self::NoAnalyzableSource => None,
         }
     }
 
@@ -380,6 +401,10 @@ impl DoctorFirstCommand {
             ],
             Self::FailedPrerequisites => vec![
                 "- Recommended first command: fix the `!` checks above, then rerun `ripr doctor`"
+                    .to_string(),
+            ],
+            Self::NoAnalyzableSource => vec![
+                "- Recommended first command: none for this root; ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews, so run it in a project in one of those languages (or pass `--root` to one)"
                     .to_string(),
             ],
             Self::DamagedRefs => vec![
@@ -1582,7 +1607,8 @@ pub(crate) fn doctor_recovery_for_first_command(
         | DoctorFirstCommand::NoDefaultBase
         | DoctorFirstCommand::SavedDiff
         | DoctorFirstCommand::Worktree
-        | DoctorFirstCommand::DefaultCheck => return None,
+        | DoctorFirstCommand::DefaultCheck
+        | DoctorFirstCommand::NoAnalyzableSource => return None,
     };
     Some(NextActionDoctorRecovery {
         check_name,
@@ -1772,6 +1798,34 @@ pub(crate) fn rust_toolchain_scope(
     RustToolchainScope::NotInScope(format!(
         "Rust not detected at this root (no Cargo.toml or .rs files); in scope: {}",
         others.join(", ")
+    ))
+}
+
+/// A root with no `Cargo.toml`, no detected language and only source in
+/// languages ripr does not analyze (a Go or Java repository) is not a Rust
+/// project. Demanding `cargo init` there, and saying no check can run, is
+/// false: `ripr check` runs and reports that source as not analyzed (#17269).
+/// The walk runs only on that narrow path, so other roots pay nothing.
+fn only_unanalyzed_source_scope(
+    root: &Path,
+    detected: &[LanguageId],
+    cargo_manifest_found: bool,
+    scope: RustToolchainScope,
+) -> RustToolchainScope {
+    if scope != RustToolchainScope::Required || cargo_manifest_found || !detected.is_empty() {
+        return scope;
+    }
+    let unanalyzed = crate::analysis::workspace_unanalyzed_source_languages(root);
+    if unanalyzed.is_empty() {
+        return scope;
+    }
+    let found = unanalyzed
+        .iter()
+        .map(|(language, count)| format!("{language} ({count} file(s))"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    RustToolchainScope::NotInScope(format!(
+        "Rust not detected at this root (no Cargo.toml or .rs files); {ONLY_UNANALYZED_SOURCE_MARK}: {found}"
     ))
 }
 
@@ -2178,6 +2232,7 @@ fn evaluate_doctor_core_with_probe_for_profile(
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
     let rust_scope = rust_toolchain_scope(&config_human, detected, located.is_some());
+    let rust_scope = only_unanalyzed_source_scope(root, detected, located.is_some(), rust_scope);
     let root_started = std::time::Instant::now();
     let root_path = DoctorRootPath::classify(root);
     let (root_status, root_evidence) = root_path.root_directory_evidence(root);

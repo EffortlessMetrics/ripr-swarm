@@ -1320,7 +1320,8 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
         | output::doctor::DoctorFirstCommand::DamagedRefs
-        | output::doctor::DoctorFirstCommand::FailedPrerequisites => {}
+        | output::doctor::DoctorFirstCommand::FailedPrerequisites
+        | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}

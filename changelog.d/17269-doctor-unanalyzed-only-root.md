@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr doctor` on a repository that holds only source ripr does not analyze (for example a Go module) no longer fails with "no Cargo.toml found" and a `cargo init` fix, or says no check command can run. It skips the Rust checks with a reason naming the unanalyzed languages and recommends no command, matching what `ripr check` reports there. A root with no source at all keeps the Cargo.toml failure (#17269).
