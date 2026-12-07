@@ -37,10 +37,14 @@
 //!   file; or
 //! - `$name` where every matcher binding of `name` in the definition is
 //!   `:ident` (the real `bitflags` crate's `impl $crate::Flags for
-//!   $PublicBitFlags`), and the std head reaches no local macro: no call of a
-//!   local macro (by name or `use ... as` rename) and no local definition
-//!   spells the head as a token. An identifier is one name, so only such a
-//!   call could make the expansion implement the trait for the std type.
+//!   $PublicBitFlags`), and the std head reaches no local macro under any
+//!   name. No call of a local macro (by name or `use ... as` rename) spells
+//!   the head, a type alias that may denote it (`type Bytes = Vec<u8>;` in
+//!   any scope, `type Bytes = V<u8>;` after `use std::vec::Vec as V;`, an
+//!   alias reaching a path outside the crate), a rename of either, or a name
+//!   imported from outside the crate; and no local definition spells the
+//!   head or such an alias. An identifier is one name, so only such a call
+//!   could make the expansion implement the trait for the std type.
 //!
 //! An impl whose generics are lifetimes only (`impl<'de>`) is read like one
 //! without generics; any type or const parameter keeps the credit. The trait
@@ -99,7 +103,8 @@ fn tokens_may_implement_for_std(
         }
         // `$name` bound only as `:ident` expands to one identifier, so the
         // self type is a std type only when that identifier is the std head.
-        // The head reaches no local macro, so no expansion binds it.
+        // The head reaches no local macro under any name, so no expansion
+        // binds it.
         SelfType::Metavariable(name) => {
             metavariable_binds_only_ident(tokens, name) && !head_reaches_macro()
         }
@@ -148,9 +153,49 @@ fn tokens_may_implement_for_std(
     })
 }
 
-/// Whether a non-trivia token of the macro at `node` is exactly `token`.
-pub(super) fn macro_spells_token(node: &SyntaxNode, token: &str) -> bool {
-    macro_tokens(node).iter().any(|spelled| spelled == token)
+/// Whether a non-trivia token of the macro at `node`, outside `#[...]`
+/// attributes, not the name a `struct`/`enum`/`union` declares and not a
+/// later path segment, is one of `names`.
+pub(super) fn macro_spells_any(
+    node: &SyntaxNode,
+    names: &std::collections::BTreeSet<String>,
+) -> bool {
+    let tokens = macro_tokens(node);
+    let mut attribute_depth: Option<usize> = None;
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "[" | "(" | "{" => {
+                if token == "[" && attribute_depth.is_none() && at > 0 && tokens[at - 1] == "#" {
+                    attribute_depth = Some(depth);
+                }
+                depth += 1;
+            }
+            "]" | ")" | "}" => {
+                depth = depth.saturating_sub(1);
+                if attribute_depth == Some(depth) {
+                    attribute_depth = None;
+                }
+            }
+            // `struct Flags` declares a fresh type of that name, which
+            // shadows any import, so it cannot be an alias. `$crate::Bits` or
+            // `m::Bytes` names an item through a path; it is not the bare
+            // alias in scope.
+            _ if attribute_depth.is_none()
+                && names.contains(token)
+                && !(at > 0
+                    && matches!(
+                        tokens[at - 1].as_str(),
+                        "struct" | "enum" | "union" | "type"
+                    ))
+                && !(at > 1 && tokens[at - 1] == ":" && tokens[at - 2] == ":") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Non-trivia tokens of the macro, with punctuation split into single

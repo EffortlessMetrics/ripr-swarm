@@ -197,8 +197,9 @@ fn cases() {
 }
 "#;
 
-/// `METAVAR_LIB` plus a second `$name:ident` macro that a call binds to `Vec`:
-/// `impl Flags for Vec<u8>` is real, so a `Vec` receiver may run the default.
+/// `METAVAR_LIB` plus two `$name:ident` macros that a call can bind to `Vec`
+/// or a name for `Vec<u8>`: `impl Flags for Vec<u8>` is then real, so a `Vec`
+/// receiver may run the default.
 fn ident_bound_to_vec_lib(call: &str) -> String {
     METAVAR_LIB.replace(
         "#[cfg(test)]",
@@ -207,6 +208,17 @@ fn ident_bound_to_vec_lib(call: &str) -> String {
 macro_rules! impl_bits {{
     ($head:ident) => {{
         impl $crate::Flags for $head<u8> {{
+            fn bits(&self) -> u8 {{
+                self.len() as u8
+            }}
+        }}
+    }};
+}}
+
+#[macro_export]
+macro_rules! impl_bytes {{
+    ($t:ident) => {{
+        impl $crate::Flags for $t {{
             fn bits(&self) -> u8 {{
                 self.len() as u8
             }}
@@ -723,24 +735,53 @@ fn ty_metavariable_self_type_keeps_direct_owner_call() -> Result<(), String> {
 }
 
 /// Negative control: a local call binds an `$name:ident` self type to `Vec`
-/// (`impl Flags for Vec<u8>`), directly or through a renamed import of the
-/// macro, so the `Vec` receiver keeps its credit.
+/// (`impl Flags for Vec<u8>`), directly, through a renamed import of the
+/// macro, or through a name for `Vec<u8>` (a type alias in any scope, a
+/// `use ... as` rename, a dependency import), so the `Vec` receiver keeps its
+/// credit.
 #[test]
 fn ident_metavariable_bound_to_vec_keeps_direct_owner_call() -> Result<(), String> {
-    for call in [
-        "impl_bits!(Vec);",
-        "use crate::impl_bits as more_bits;\nmore_bits!(Vec);",
+    let mut failures = Vec::new();
+    for (call, in_test) in [
+        ("impl_bits!(Vec);", ""),
+        ("use crate::impl_bits as more_bits;\nmore_bits!(Vec);", ""),
+        // #17274 review: the std type reaches the matcher under another name.
+        ("pub type Bytes = Vec<u8>;\nimpl_bytes!(Bytes);", ""),
+        (
+            "use std::vec::Vec as V;\npub type Bytes = V<u8>;\nimpl_bytes!(Bytes);",
+            "",
+        ),
+        ("use std::vec::Vec as V;\nimpl_bits!(V);", ""),
+        (
+            "pub type Bytes = std::vec::Vec<u8>;\nimpl_bytes!(Bytes);",
+            "",
+        ),
+        ("use bytes_dep::Bytes;\nimpl_bytes!(Bytes);", ""),
+        (
+            "",
+            "    type Bytes = Vec<u8>;\n    crate::impl_bytes!(Bytes);\n",
+        ),
     ] {
         let lib = ident_bound_to_vec_lib(call);
-        let finding = Fixture::create(&lib, METAVAR_CONTAINS)?.contains_finding()?;
+        let contains =
+            METAVAR_CONTAINS.replace("fn cases() {\n", &format!("fn cases() {{\n{in_test}"));
+        if !in_test.is_empty() && !contains.contains(in_test) {
+            return Err("setup: test-local alias not inserted".to_string());
+        }
+        let call = if call.is_empty() { in_test } else { call };
+        let finding = Fixture::create(&lib, &contains)?.contains_finding()?;
         if cases_reason(&finding) != Some(RelationReason::DirectOwnerCall) {
-            return Err(format!(
+            failures.push(format!(
                 "an ident bound to Vec by `{call}` must keep direct_owner_call, got {}",
                 dump(&finding)
             ));
         }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 /// Negative control: the macro also spells `impl Flags for Vec<u8>`, so a
