@@ -162,10 +162,12 @@ RIPR therefore gives those tests no credit. The instant and
 count them as unindexed tests that could still run.
 
 An explicit target selection runs them: `cargo test --lib` runs a
-`test = false` library's unit tests, `--examples` and `--example <name>` run
-example tests, `--benches` runs bench and library tests, and `--all-targets`
-runs all of them (checked with cargo 1.97). If CI runs one of those
-invocations, a finding can read `no_static_path` or withhold credit
+`test = false` library's unit tests, `--bins` and `--bin <name>` run a
+`test = false` binary's tests, `--examples` and `--example <name>` run
+example tests, `--benches` runs bench, library and binary tests, and
+`--all-targets` runs all of them. `--test <name>` also runs a
+`[[test]] test = false` target, which `--all-targets` does not (checked with
+cargo 1.97). If CI runs one of those invocations, a finding can read `no_static_path` or withhold credit
 although a test that CI runs exercises the changed behavior. Check those
 targets' tests before adding a duplicate. A setting that selects the modeled
 invocation is tracked as #17280's follow-up.
