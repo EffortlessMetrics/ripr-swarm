@@ -915,7 +915,28 @@ fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremi
         ("autobenches", "bench"),
     ]
     .iter()
-    .any(|(key, section)| !crate::analysis::workspace::discovers_targets(&value, key, section));
+    .any(|(key, section)| {
+        !crate::analysis::workspace::discovers_targets(
+            &value,
+            || {
+                let package = value.get("package")?.as_table()?;
+                crate::analysis::workspace::inherited_workspace_edition(
+                    package_dir,
+                    package,
+                    |dir| {
+                        crate::bounded_input::read_metadata_toml(
+                            workspace_root.join(dir).join("Cargo.toml"),
+                        )
+                        .ok()?
+                        .parse::<toml::Table>()
+                        .ok()
+                    },
+                )
+            },
+            key,
+            section,
+        )
+    });
     let probe = undiscovered_roots
         || value.get("lib").is_some_and(switches_off)
         || value.get("example").is_some()
