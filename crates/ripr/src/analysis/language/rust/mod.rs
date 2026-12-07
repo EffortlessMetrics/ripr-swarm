@@ -3325,16 +3325,11 @@ impl RustAdapter {
         let unindexed_test_reach_possible =
             dependent_scope.is_none() && partial_index_from_selection && !workspace_index_complete;
         // An unchanged source file with an inline `#[cfg(test)]` module is the
-        // common Rust layout, so names alone cannot decide. Test paths decide
-        // at once; otherwise unindexed files are read for test attributes, and
-        // only when a finding would otherwise read a definite no-path.
-        let unindexed_test_paths_present = unindexed_test_reach_possible
-            && analyzable_rust_files.iter().any(|path| {
-                !index_file_set.contains(path)
-                    && rust_index::path_may_hold_unindexed_rust_tests(path)
-            });
-        let mut unindexed_tests_present: Option<bool> =
-            unindexed_test_paths_present.then_some(true);
+        // common Rust layout, so names alone cannot decide. Unindexed files
+        // are read for test attributes only when a finding would otherwise
+        // read a definite no-path. A default example or bench root whose
+        // tests `cargo test` never runs is no such file (#14972, #15262).
+        let mut unindexed_tests_present: Option<bool> = None;
         let partial_index_reach_scope_note =
             partial_index_reach_scope_note(options.mode, options.include_unchanged_tests);
 
@@ -3861,12 +3856,18 @@ impl RustAdapter {
                     && finding.class == ExposureClass::NoStaticPath
                     && finding.static_limit_kind.is_none()
                     && *unindexed_tests_present.get_or_insert_with(|| {
-                        analyzable_rust_files
+                        let holders: Vec<&PathBuf> = analyzable_rust_files
                             .iter()
                             .filter(|path| !index_file_set.contains(path))
-                            .any(|path| {
+                            .filter(|path| {
                                 rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
                             })
+                            .collect();
+                        let skipped = crate::analysis::facts::unindexed_files_in_skipped_targets(
+                            &options.root,
+                            holders.iter().copied(),
+                        );
+                        holders.iter().any(|path| !skipped.contains(*path))
                     })
                 {
                     classifier::withhold_unindexed_test_reach_as_unknown(
