@@ -189,6 +189,7 @@ impl Fixture {
             &json!({
                 "status": "ready",
                 "summary": {"headline": "one gap", "top_issue_state": "open"},
+                "artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
                 "inputs": {"pr_guidance": super::COMMENTS_JSON},
                 "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "path": "src/a.rs", "line": 4, "classification": "weakly_exposed", "repair_command": REPAIR, "agent_command": REPAIR},
                 "policy": {"mode": "visible-only", "decision": "pass"},
@@ -882,7 +883,8 @@ fn checkout_paths_become_the_repository_root_in_copied_commands() -> TestResult 
     let sibling = format!("{checkout}-other/notes.md");
     fixture.json(
         "target/ripr/reports/pr-review-front-panel.json",
-        &json!({"inputs": {"pr_guidance": super::COMMENTS_JSON}, "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "verify_command": verify}}),
+        &json!({"artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
+                "inputs": {"pr_guidance": super::COMMENTS_JSON}, "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "verify_command": verify}}),
     )?;
     fixture.write(
         "target/ripr/reports/pr-review-front-panel.md",

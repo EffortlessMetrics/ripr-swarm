@@ -165,117 +165,175 @@ fn compact_python_test_and_verify_follow_the_available_selection() -> Result<()>
     Ok(())
 }
 
+/// Check both the dedicated panel section and every navigation route on the page.
+fn assert_panel(root: &Path, markdown: bool, expected_text: Option<&str>) -> Result<()> {
+    for full in [true, false] {
+        let mut args = vec!["reports", "ci-summary", "--root", "."];
+        if full {
+            args.push("--full");
+        }
+        let page = run(root, &args)?;
+        if full {
+            let (_, rest) = page
+                .split_once("### PR review summary")
+                .ok_or("missing panel section")?;
+            let (panel, _) = rest
+                .split_once("### Recommended next test")
+                .ok_or("missing next section")?;
+            if let Some(text) = expected_text {
+                assert!(panel.contains(text), "{panel}");
+            } else {
+                assert!(!panel.contains("PR review at a glance"), "{panel}");
+            }
+        }
+        let linked = page
+            .lines()
+            .any(|line| line.contains(PANEL_MD) && !line.contains("--out-md"));
+        assert_eq!(linked, markdown, "{page}");
+    }
+    Ok(())
+}
+
+fn index_panel(root: &Path) -> Result<()> {
+    fs::write(
+        root.join("target/ripr/reports/index.json"),
+        serde_json::to_vec(&json!({"summary": {"start_here": format!("target/{PANEL_MD}")}}))?,
+    )?;
+    Ok(())
+}
+
 #[test]
-fn summary_withholds_copied_front_panel_when_its_source_changes_or_disappears() -> Result<()> {
+fn front_panel_follows_the_named_action_through_edits_and_removal() -> Result<()> {
     let temp = fixture()?;
     let root = temp.path();
+    index_panel(root)?;
     let panel = report(root, PANEL)?;
     assert_eq!(panel["top_issue"]["source"], "first_useful_action");
     let verify = panel["top_issue"]["verify_command"]
         .as_str()
         .ok_or("missing panel verify")?;
-    fs::write(
-        root.join("target/ripr/reports/index.json"),
-        serde_json::to_vec(&json!({"summary": {"start_here": format!("target/{PANEL_MD}")}}))?,
+    assert_panel(root, true, Some(verify))?;
+    let original = fs::read(root.join(TEST))?;
+    fs::write(root.join(TEST), "# changed since the panel was written\n")?;
+    assert_panel(root, false, None)?;
+
+    fs::write(root.join(TEST), original)?;
+    fs::copy(root.join(ACTION), root.join("target/other-action.json"))?;
+    run(
+        root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            "target/other-action.json",
+        ],
     )?;
-    let original_test = fs::read(root.join(TEST))?;
-    for state in [
-        "fresh",
-        "stale",
-        "wrong-source",
-        "alternate-source",
-        "malformed-source",
-        "missing",
-        "unknown",
-        "markdown-only",
-        "independent",
+    fs::remove_file(root.join(ACTION))?;
+    assert_panel(root, true, Some(verify))?;
+    fs::write(root.join("target/other-action.json"), "{")?;
+    assert_panel(root, false, None)?;
+    fs::remove_file(root.join("target/other-action.json"))?;
+    assert_panel(root, false, None)
+}
+
+#[test]
+fn unknown_action_or_panel_provenance_withholds_the_copy() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    index_panel(root)?;
+    let panel = report(root, PANEL)?;
+    let original = fs::read(root.join(ACTION))?;
+    let mut action = report(root, ACTION)?;
+    action["selected"]
+        .as_object_mut()
+        .ok_or("missing selection")?
+        .remove("source");
+    fs::write(root.join(ACTION), serde_json::to_vec(&action)?)?;
+    assert_panel(root, false, None)?;
+    fs::write(root.join(ACTION), original)?;
+    for (key, value) in [
+        ("source", Value::Null),
+        ("source_artifact", json!("target/other-action.json")),
     ] {
-        match state {
-            "wrong-source" => {
-                fs::write(root.join(TEST), &original_test)?;
-                let mut changed = panel.clone();
-                changed["top_issue"]["source_artifact"] = json!("target/missing-action.json");
-                fs::write(root.join(PANEL), serde_json::to_vec(&changed)?)?;
-            }
-            "alternate-source" => {
-                fs::copy(root.join(ACTION), root.join("target/other-action.json"))?;
-                run(
-                    root,
-                    &[
-                        "pr-review",
-                        "front-panel",
-                        "--root",
-                        ".",
-                        "--first-action",
-                        "target/other-action.json",
-                    ],
-                )?;
-                fs::remove_file(root.join(ACTION))?;
-            }
-            "malformed-source" => fs::write(root.join("target/other-action.json"), "{")?,
-            "stale" => {
-                fs::write(root.join(PANEL), serde_json::to_vec(&panel)?)?;
-                fs::write(root.join(TEST), "def test_boundary():\n    assert False\n")?;
-            }
-            "missing" => {
-                fs::write(root.join(PANEL), serde_json::to_vec(&panel)?)?;
-            }
-            "unknown" => {
-                let mut changed = panel.clone();
-                changed["top_issue"]["source"] = Value::Null;
-                fs::write(root.join(PANEL), serde_json::to_vec(&changed)?)?;
-            }
-            "markdown-only" => fs::remove_file(root.join(PANEL))?,
-            "independent" => {
-                let gate = json!({"status":"acknowledged", "decisions":[{"decision":"acknowledged", "repair_route":{"repair_command":"independent-repair"}}]});
-                fs::write(root.join("target/gate.json"), serde_json::to_vec(&gate)?)?;
-                run(
-                    root,
-                    &[
-                        "pr-review",
-                        "front-panel",
-                        "--root",
-                        ".",
-                        "--gate-decision",
-                        "target/gate.json",
-                    ],
-                )?;
-                assert_eq!(report(root, PANEL)?["top_issue"]["source"], "gate_decision");
-            }
-            _ => {}
-        }
-        let visible = matches!(state, "fresh" | "alternate-source" | "independent");
-        for full in [true, false] {
-            let mut args = vec!["reports", "ci-summary", "--root", "."];
-            if full {
-                args.push("--full");
-            }
-            let page = run(root, &args)?;
-            if full {
-                let panel_text = page
-                    .split_once("### PR review summary")
-                    .ok_or("missing panel")?
-                    .1
-                    .split("### Recommended next test")
-                    .next()
-                    .ok_or("missing next section")?;
-                assert_eq!(
-                    panel_text.contains(verify),
-                    matches!(state, "fresh" | "alternate-source"),
-                    "{state}: {panel_text}"
-                );
-                assert_eq!(
-                    panel_text.contains("independent-repair"),
-                    state == "independent",
-                    "{state}: {panel_text}"
-                );
-            }
-            assert_eq!(
-                page.contains(PANEL_MD),
-                visible,
-                "{state} full={full}: {page}"
-            );
-        }
+        let mut changed = panel.clone();
+        changed["top_issue"][key] = value;
+        fs::write(root.join(PANEL), serde_json::to_vec(&changed)?)?;
+        assert_panel(root, false, None)?;
     }
+    fs::remove_file(root.join(PANEL))?;
+    assert_panel(root, false, None)?;
+    fs::remove_file(root.join(PANEL).with_extension("md"))?;
+    assert_panel(root, false, None)
+}
+
+#[test]
+fn independent_gate_panel_links_only_its_own_markdown() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    index_panel(root)?;
+    fs::write(root.join(TEST), "# changed since the panel was written\n")?;
+    let gate = json!({"status":"acknowledged", "decisions":[{"decision":"acknowledged", "repair_route":{"repair_command":"independent-repair"}}]});
+    fs::write(root.join("target/gate.json"), serde_json::to_vec(&gate)?)?;
+    for default_md in [false, true] {
+        let mut args = vec![
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--gate-decision",
+            "target/gate.json",
+        ];
+        if !default_md {
+            args.extend(["--out-md", "target/new-panel.md"]);
+        }
+        run(root, &args)?;
+        assert_eq!(report(root, PANEL)?["top_issue"]["source"], "gate_decision");
+        assert_panel(root, default_md, Some("independent-repair"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn blocked_gate_keeps_its_panel_with_an_empty_first_action() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    fs::write(root.join("target/no-guidance.json"), r#"{"comments":[]}"#)?;
+    run(
+        root,
+        &[
+            "first-action",
+            "--root",
+            ".",
+            "--pr-guidance",
+            "target/no-guidance.json",
+        ],
+    )?;
+    assert!(report(root, ACTION)?["selected"].is_null());
+    fs::write(root.join("target/gate.json"), r#"{"status":"blocked"}"#)?;
+    run(
+        root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            ACTION,
+            "--gate-decision",
+            "target/gate.json",
+        ],
+    )?;
+    assert_eq!(
+        report(root, PANEL)?["top_issue"]["source"],
+        "first_useful_action"
+    );
+    let page = run(root, &["reports", "ci-summary", "--root", ".", "--full"])?;
+    assert!(
+        page.contains("Configured gate blocked one new policy-eligible gap."),
+        "{page}"
+    );
+    assert!(page.contains(PANEL_MD));
     Ok(())
 }
