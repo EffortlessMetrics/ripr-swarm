@@ -185,6 +185,10 @@ fn an_enumerate_index_is_an_integer_term() {
         // workspace type whose own `enumerate` yields a capping `Score`.
         "fn f(xs: &Coll) {\n    for (idx, v) in xs.enumerate() {}\n}",
         "fn f(xs: &[u8]) {\n    for (idx, v) in xs.iter().map(step).enumerate() {}\n}",
+        // 4820835895: a block item after the loop is another `idx`.
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        const idx: Score = Score(5);\n    }\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        static idx: Score = Score(5);\n    }\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        use crate::scores::idx;\n    }\n}",
     ] {
         assert!(!reads(definition), "{definition}");
     }

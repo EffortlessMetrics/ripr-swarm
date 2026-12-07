@@ -1204,14 +1204,43 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
         // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
         // negates a primitive, which no overload can define.
         let operand = value.strip_prefix('-').map_or(value, str::trim_start);
-        let numeric_literal = operand.starts_with(|ch: char| ch.is_ascii_digit())
-            && operand
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
-        !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
-            && (operand.len() == value.len() || numeric_literal)
+        numeric_literal(operand)
+            || operand.len() == value.len()
+                && !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
             || is_integer(value)
     })
+}
+
+/// Whether `text` is one numeric literal: digits with any alphanumeric, `_`
+/// or `.` bytes (`2`, `0x2_i32`, `2.5`), or a decimal float whose exponent
+/// carries a sign (`2e-5`, `1.5E+3_f64`). The sign is read only between a
+/// digit-only mantissa and a digit-led exponent, so `0x2e-5` (hex minus five)
+/// and `2usize-x` stay arithmetic.
+fn numeric_literal(text: &str) -> bool {
+    let plain = |part: &str| {
+        part.starts_with(|ch: char| ch.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+    };
+    match text.find(['+', '-']) {
+        None => plain(text),
+        Some(sign) => {
+            let mantissa = &text[..sign];
+            let exponent = &text[sign + 1..];
+            mantissa.strip_suffix(['e', 'E']).is_some_and(|digits| {
+                digits.starts_with(|ch: char| ch.is_ascii_digit())
+                    && digits
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'_' || byte == b'.')
+            }) && exponent.starts_with(|ch: char| ch.is_ascii_digit())
+                && exponent
+                    .trim_end_matches("f32")
+                    .trim_end_matches("f64")
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'_')
+        }
+    }
 }
 
 /// A tuple-variant construction `Type::Variant(a, b)` whose arguments are

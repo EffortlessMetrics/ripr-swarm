@@ -262,6 +262,19 @@ fn enumerate_indices(definition: &str) -> BTreeSet<String> {
         .filter_map(|call| call.token_tree())
         .map(|tree| tree.syntax().text().to_string())
         .collect();
+    let declared: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::AnyHasName::cast)
+        .filter_map(|item| item.name())
+        .map(|name| name.text().to_string())
+        .collect();
+    let use_text: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .map(|item| item.syntax().text().to_string())
+        .collect();
     let mut names = BTreeSet::new();
     for pattern in &patterns {
         let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
@@ -299,17 +312,17 @@ fn enumerate_indices(definition: &str) -> BTreeSet<String> {
                             .is_some_and(|name| STD_ITERATOR_SOURCES.iter().any(|source| name.text() == *source))
                     )
             });
-        let bound_once = patterns
+        // Any named item counts, not only patterns: a block `const idx`
+        // or nested `fn idx` after the loop is not the index (#17258
+        // review 4820835895), and neither is a name a `use` brings in.
+        let bound_once = declared
             .iter()
-            .filter(|other| {
-                other
-                    .name()
-                    .is_some_and(|other| other.text() == name.as_str())
-            })
+            .filter(|declared| *declared == &name)
             .count()
             == 1;
         let in_macro = macro_text
             .iter()
+            .chain(&use_text)
             .any(|text| !whole_word_offsets(text, &name).is_empty());
         if plain && first_of_enumerate && bound_once && !in_macro {
             names.insert(name);
