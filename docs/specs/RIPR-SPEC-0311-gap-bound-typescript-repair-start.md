@@ -79,7 +79,11 @@ existed with no way to begin the attempt.
    for a TypeScript or JavaScript preview finding it will not route names the
    preview authority's packet state (`why_not_actionable`) instead of "no gap
    ID", since the finding carries its canonical gap. Pinned by
-   `crates/ripr/tests/typescript_preview_refusal_circle.rs`.
+   `crates/ripr/tests/typescript_preview_refusal_circle.rs`. Python preview
+   findings with no canonical gap and no complete repair packet likewise name
+   their packet state (static limitation or no-repair-card reason) and point at
+   `Safe next action` instead of claiming "no gap ID" (#17046). Pinned by
+   `crates/ripr/tests/python_preview_refusal_circle.rs`.
 4. Acceptance writes `before.check-findings.json` and `gap-repair-packet.json`
    (packet `seam_id` is the gap id) and a manifest with `seam_id` = gap id and
    `gap_binding.base`. The edit cage is derived from the packet's test

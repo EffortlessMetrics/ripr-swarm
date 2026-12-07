@@ -38,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/input --diff <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/diff.patch --mode fast probe:src_lib.rs:predicate:cc103dbf
   ripr context --root <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/input --diff <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/diff.patch --mode fast --at probe:src_lib.rs:predicate:cc103dbf
-  (spot id, for repair)
-  ripr repair 9f0fd434343533ce --root <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/input
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/rust_predicate_tail_if_path_arms_far_input/input --at src/lib.rs:8 --kind predicate
 

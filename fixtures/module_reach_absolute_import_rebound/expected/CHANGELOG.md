@@ -247,3 +247,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_absolute_import_rebound (20)
+
+Reason:
+RIPR-SPEC-0114: a no_static_path finding whose producer names an untraced test path says so in the Summary count and Why line instead of claiming no test reaches the change
+
+Command:
+`cargo xtask goldens bless module_reach_absolute_import_rebound --reason "..."`
+
+Updated:
+- `expected/human.txt`
