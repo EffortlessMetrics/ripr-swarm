@@ -82,7 +82,11 @@ impl Finding {
         if self.related_tests.len() == 1 {
             return true;
         }
-        let unconfirmed = matches!(
+        // A Perl miss is evidence only (RIPR-SPEC-0224, #5510): the packet
+        // facts behind it never reach a projected decision, so it cannot
+        // remove a row here either.
+        let unconfirmed = !self.perl_miss_is_evidence_only()
+            && matches!(
             row.miss,
             Some(
                 RelatedTestMiss::ObservationUnconfirmed
@@ -98,6 +102,24 @@ impl Finding {
                 OracleStrength::Unknown | OracleStrength::None
             );
         !unconfirmed && !ungraded
+    }
+
+    /// Perl rows keep their recorded miss out of display selection; only the
+    /// observation tier that every picker shares still reads it (#14483).
+    pub(super) fn perl_miss_is_evidence_only(&self) -> bool {
+        matches!(self.language, Some(LanguageId::Perl))
+    }
+
+    /// The display rank of one row of this finding. A Perl row's miss does
+    /// not order it ([`Self::perl_miss_is_evidence_only`]).
+    pub(super) fn headline_row_rank(&self, row: &RelatedTest) -> (u8, bool, bool, u8) {
+        let (tier, graded, no_miss, strength) = row.headline_rank();
+        (
+            tier,
+            graded,
+            no_miss || self.perl_miss_is_evidence_only(),
+            strength,
+        )
     }
 
     /// Explain abstention without treating every matched row as retained.

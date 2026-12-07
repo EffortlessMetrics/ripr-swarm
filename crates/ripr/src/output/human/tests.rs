@@ -10574,9 +10574,10 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
     }
 }
 
-/// #5510: the human digest names the first related test with the shared
-/// sentence when that row owns a miss, and with no reason when the first
-/// row is the packet-backed finding's advisory row.
+/// #5510, #15347: the human digest names the selected related test with its
+/// shared sentence. A Perl miss is evidence only, so the unconfirmed direct row
+/// stays selected over the oracle-free advisory row in either order, and the
+/// advisory row never borrows its reason.
 #[cfg(feature = "lang-perl")]
 #[test]
 fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10606,10 +10607,13 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         Path::new("."),
     );
     assert!(
-        digest.contains(&format!(" {}\n", advisory.name)),
+        digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
     );
-    assert!(!digest.contains(&why), "{digest}");
+    assert!(
+        !digest.contains(&format!(" {}\n", advisory.name)),
+        "{digest}"
+    );
     Ok(())
 }
 

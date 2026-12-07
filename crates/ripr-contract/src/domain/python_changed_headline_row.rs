@@ -24,11 +24,11 @@ pub fn python_headline_related_test(finding: &Finding) -> Option<&RelatedTest> {
     let first = finding
         .oracle_related_tests()
         .filter(|row| eligible(row))
-        .min_by_key(|row| Reverse(row.headline_rank()))?;
+        .min_by_key(|row| Reverse(finding.headline_row_rank(row)))?;
     if !matches!(finding.language, Some(LanguageId::Python)) {
         return Some(first);
     }
-    let rank = first.headline_rank();
+    let rank = finding.headline_row_rank(first);
     let changed: Vec<(String, usize)> = finding
         .evidence
         .iter()
@@ -47,7 +47,7 @@ pub fn python_headline_related_test(finding: &Finding) -> Option<&RelatedTest> {
         .find(|test| {
             let file = test.file.to_string_lossy().replace('\\', "/");
             eligible(test)
-                && test.headline_rank() == rank
+                && finding.headline_row_rank(test) == rank
                 && changed
                     .iter()
                     .any(|(changed_file, line)| *line == test.line && *changed_file == file)
