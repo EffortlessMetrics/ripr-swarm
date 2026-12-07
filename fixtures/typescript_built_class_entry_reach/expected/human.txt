@@ -25,7 +25,8 @@ Start here:
     assertions, so whether a test checks the changed behavior is not established either way
   Related test: tests/serialize.test.ts:5 serialize orders object keys
   Next step — TypeScript preview advisory: the related test reaches the changed owner only through a
-    same-module caller, so no new assertion is needed on that evidence; no repair packet is emitted
+    same-module caller, so that evidence cannot show whether a new assertion is needed; check that
+    path by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

@@ -64,6 +64,11 @@ document should branch on `exit`, not on free-text `stop_states`. External
 standalone interruption (130 or native signal termination) is separate from
 that completion metadata.
 
+Every catalogued command answers `--help` with exit `0` and an unknown flag
+with exit `2` and empty stdout (one `cli_refusal` document under its JSON
+spelling). `crates/ripr/tests/cli_exit_code_contract.rs` checks this for every
+`help --json` row and pins the set of commands that may exit `3`.
+
 Error and panic diagnostics on stderr are best effort. If a stderr reader
 closes after a JSON refusal has been written, the command retains that stdout
 document and its original exit `2` or `3`. A failed panic diagnostic still

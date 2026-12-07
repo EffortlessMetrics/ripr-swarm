@@ -419,12 +419,7 @@ fn refuse_json_envelope_checked_with_format(
         },
         &error,
     );
-    match rendered {
-        Ok(document) => {
-            write_stdout_refusal_json(crate::output::compact_json::finish(document, &format))?
-        }
-        Err(render) => return Err(render),
-    }
+    write_stdout_refusal_json(crate::output::compact_json::finish(rendered?, &format))?;
     Ok(error.to_string())
 }
 
