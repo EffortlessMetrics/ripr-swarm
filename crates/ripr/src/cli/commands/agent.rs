@@ -2816,7 +2816,7 @@ fn run_agent_repair_phase(
                 crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
                     .map_err(|error| {
                         format!(
-                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started."
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started. Pass a Git ref that exists in this repository to `--base` (or omit `--base` for a Rust gap id) and rerun `ripr agent repair`."
                         )
                     })?;
             }
