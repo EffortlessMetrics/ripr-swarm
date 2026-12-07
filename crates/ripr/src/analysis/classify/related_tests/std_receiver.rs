@@ -642,7 +642,12 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             let foreign_glob = nodes()
                 .filter_map(ast::UseTree::cast)
                 .filter(|tree| tree.star_token().is_some())
-                .any(|tree| use_tree_root(&tree).is_some_and(|root| foreign_root(&root)));
+                .filter_map(|tree| use_tree_root(&tree))
+                // The standard library exports no alias of a std collection,
+                // so `use std::io::prelude::*` brings no such name.
+                .any(|root| {
+                    foreign_root(&root) && !matches!(root.as_str(), "std" | "core" | "alloc")
+                });
             let definitions: Vec<(String, SyntaxNode)> = if foreign_glob {
                 nodes()
                     .filter_map(ast::MacroRules::cast)
@@ -653,23 +658,9 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             } else {
                 Vec::new()
             };
-            let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
-                let Some(arguments) = call.token_tree() else {
-                    return false;
-                };
-                let call_declares = |name: &str| {
-                    arguments
-                        .syntax()
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .filter(|token| !token.kind().is_trivia())
-                        .collect::<Vec<_>>()
-                        .windows(2)
-                        .any(|pair| {
-                            matches!(pair[0].text(), "struct" | "enum" | "union")
-                                && pair[1].text() == name
-                        })
-                };
+            // The local definitions a call of `called` (by name or `use ...
+            // as` rename) may expand.
+            let defines = |called: &str| -> Vec<&SyntaxNode> {
                 definitions
                     .iter()
                     .filter(|(name, _)| {
@@ -678,14 +669,62 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
                                 .iter()
                                 .any(|(original, renamed)| original == name && renamed == called)
                     })
-                    .flat_map(|(_, definition)| {
+                    .map(|(_, definition)| definition)
+                    .collect()
+            };
+            let local_calls: Vec<(String, ast::TokenTree)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroCall::cast)
+                    .filter_map(|call| {
+                        let called = call.path()?.segment()?.name_ref()?.text().to_string();
+                        local.contains(&called).then_some(())?;
+                        Some((called, call.token_tree()?))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // A type a local call declares through a `struct $name` arm
+            // (`decl!(Marker);`) has no ADT node, but it is declared all the
+            // same.
+            let macro_declared: BTreeSet<String> = local_calls
+                .iter()
+                .flat_map(|(called, arguments)| {
+                    defines(called).into_iter().flat_map(|definition| {
+                        macro_impl::ident_declared_types(definition, arguments.syntax())
+                    })
+                })
+                .collect();
+            let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
+                let Some(arguments) = call.token_tree() else {
+                    return false;
+                };
+                let tokens: Vec<_> = arguments
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .collect();
+                let call_declares = |name: &str| {
+                    tokens.windows(2).any(|pair| {
+                        matches!(pair[0].text(), "struct" | "enum" | "union")
+                            && pair[1].text() == name
+                    })
+                };
+                defines(called)
+                    .into_iter()
+                    .flat_map(|definition| {
                         macro_impl::ident_self_type_bindings(
                             definition,
                             arguments.syntax(),
                             trait_name,
                         )
                     })
-                    .any(|bound| !declared_items.contains(&bound) && !call_declares(&bound))
+                    .any(|bound| {
+                        !declared_items.contains(&bound)
+                            && !macro_declared.contains(&bound)
+                            && !call_declares(&bound)
+                    })
             };
             nodes().any(|node| {
                 if foreign_glob

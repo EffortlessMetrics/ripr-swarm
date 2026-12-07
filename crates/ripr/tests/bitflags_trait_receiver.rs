@@ -882,8 +882,9 @@ fn source_level_testflags_vec_receiver_is_not_direct_owner_call() -> Result<(), 
 /// #17277 controls: a glob import from a dependency restores the credit only
 /// for an identifier a local call binds to the `$name:ident` self type that
 /// the workspace does not declare. A declared type, a type the arm itself
-/// declares (`test_flags!`), a glob from a local module and a crate with no
-/// foreign glob all stay name-only.
+/// declares (`test_flags!`) or another local macro declares (`decl!`), an
+/// arm that aliases a user type (`type $t = Marker;`), a glob from a local
+/// module or from std, and a crate with no foreign glob all stay name-only.
 #[test]
 fn dependency_glob_restores_credit_only_for_an_undeclared_binding() -> Result<(), String> {
     let mut failures = Vec::new();
@@ -892,6 +893,13 @@ fn dependency_glob_restores_credit_only_for_an_undeclared_binding() -> Result<()
         "use depb::*;",
         "mod local { pub struct Bytes; }\nuse local::*;\nimpl_bytes!(Bytes);",
         "impl_bytes!(Bytes);",
+        // #17290 review: a std glob brings no alias of a std collection.
+        "use std::fmt::*;\nmacro_rules! decl { ($n:ident) => { pub struct $n; }; }\ndecl!(Marker);\nimpl_bytes!(Marker);",
+        // #17290 review: a type another local macro declares is declared.
+        "use depb::*;\nmacro_rules! decl { ($n:ident) => { pub struct $n; }; }\ndecl!(Marker);\nimpl_bytes!(Marker);",
+        // #17290 review: an arm that aliases a user type before implementing.
+        "use depb::*;\npub struct Marker;\nmacro_rules! alias_impl { ($t:ident) => { type $t = Marker; impl $crate::Flags for $t { fn bits(&self) -> u8 { 0 } } }; }\nalias_impl!(Mk);",
+        "use std::fmt::*;\npub struct Marker;\nimpl_bytes!(Marker);",
     ] {
         let finding =
             Fixture::create(&ident_bound_to_vec_lib(call), METAVAR_CONTAINS)?.contains_finding()?;

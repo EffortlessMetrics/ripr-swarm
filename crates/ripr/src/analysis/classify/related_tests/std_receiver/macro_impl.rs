@@ -204,12 +204,56 @@ pub(super) fn macro_spells_any(
 /// whose matcher is a flat run of literal tokens and `$x:ident` bindings are
 /// read: a repetition, `$crate` or any other fragment leaves that arm
 /// unread, so a forwarding macro such as bitflags' binds nothing here. An
-/// arm that declares `struct $name` (or `enum`/`union`) binds a fresh type,
-/// so it is skipped too.
+/// arm that declares `struct $name` (or `enum`, `union` or `type`) makes the
+/// bound identifier a fresh type or a local alias, so it is skipped too.
 pub(super) fn ident_self_type_bindings(
     definition: &SyntaxNode,
     arguments: &SyntaxNode,
     trait_name: &str,
+) -> Vec<String> {
+    flat_arm_bindings(definition, arguments, |transcriber| {
+        transcriber
+            .iter()
+            .enumerate()
+            .filter(|(at, token)| *token == trait_name && !qualified_trait_use(transcriber, *at))
+            .filter_map(|(at, _)| match impl_header_self_type(transcriber, at)? {
+                SelfType::Metavariable(name) => Some(name.to_string()),
+                SelfType::Named(_) => None,
+            })
+            .filter(|name| !arm_declares(transcriber, name, &["struct", "enum", "union", "type"]))
+            .collect()
+    })
+}
+
+/// The identifiers a call's `arguments` bind, through a flat `$x:ident` arm
+/// of `definition`, to a `struct|enum|union $name` the arm declares: types a
+/// local macro call declares, which no indexed ADT node shows (#17277).
+pub(super) fn ident_declared_types(definition: &SyntaxNode, arguments: &SyntaxNode) -> Vec<String> {
+    flat_arm_bindings(definition, arguments, |transcriber| {
+        transcriber
+            .windows(3)
+            .filter(|window| {
+                matches!(window[0].as_str(), "struct" | "enum" | "union") && window[1] == "$"
+            })
+            .map(|window| window[2].clone())
+            .collect()
+    })
+}
+
+/// Whether `transcriber` declares `$name` after one of `keywords`.
+fn arm_declares(transcriber: &[String], name: &str, keywords: &[&str]) -> bool {
+    transcriber.windows(3).any(|window| {
+        keywords.contains(&window[0].as_str()) && window[1] == "$" && window[2] == name
+    })
+}
+
+/// For each arm of the `macro_rules!` item `definition`, the token `arguments`
+/// binds to one of the metavariables `wanted` picks from that arm's
+/// transcriber, when the arm's matcher is flat (see [`flat_ident_binding`]).
+fn flat_arm_bindings(
+    definition: &SyntaxNode,
+    arguments: &SyntaxNode,
+    wanted: impl Fn(&[String]) -> Vec<String>,
 ) -> Vec<String> {
     let Some(body) = ast::MacroRules::cast(definition.clone()).and_then(|rules| rules.token_tree())
     else {
@@ -229,33 +273,15 @@ pub(super) fn ident_self_type_bindings(
         .as_chunks::<2>()
         .0
         .iter()
-        .filter_map(|arm| {
+        .flat_map(|arm| {
             let matcher = macro_tokens(&arm[0]);
-            let matcher = matcher.get(1..matcher.len().saturating_sub(1))?;
-            let transcriber = macro_tokens(&arm[1]);
-            let self_types: Vec<&str> = transcriber
+            let Some(matcher) = matcher.get(1..matcher.len().saturating_sub(1)) else {
+                return Vec::new();
+            };
+            wanted(&macro_tokens(&arm[1]))
                 .iter()
-                .enumerate()
-                .filter(|(at, token)| {
-                    *token == trait_name && !qualified_trait_use(&transcriber, *at)
-                })
-                .filter_map(|(at, _)| match impl_header_self_type(&transcriber, at)? {
-                    SelfType::Metavariable(name) => Some(name),
-                    SelfType::Named(_) => None,
-                })
-                // An arm that declares `struct $name` makes the bound
-                // identifier a fresh type, never an alias.
-                .filter(|name| {
-                    !transcriber.windows(3).any(|window| {
-                        matches!(window[0].as_str(), "struct" | "enum" | "union")
-                            && window[1] == "$"
-                            && window[2] == *name
-                    })
-                })
-                .collect();
-            self_types
-                .iter()
-                .find_map(|name| flat_ident_binding(matcher, call, name))
+                .filter_map(|name| flat_ident_binding(matcher, call, name))
+                .collect()
         })
         .collect()
 }
