@@ -20,7 +20,9 @@
 //! so when some impl overrides the method, the default keeps its credit
 //! only if every binding boxes a readable type that none of the overrides
 //! is for. A binding from a factory declared to return `dyn Trait` or
-//! `impl Trait` hides its type the same way. The calls of a same-file
+//! `impl Trait` (a path or method call) hides its type the same way; a
+//! plain `Box::new(value)` binding has the value's type, and a
+//! trait-qualified `Trait::method(&*s)` reads `s` like a method receiver. The calls of a same-file
 //! assertion helper whose facts the test carries are read in the helper's
 //! own body, its parameters typed by their annotations.
 
@@ -208,11 +210,14 @@ fn trait_object_call_may_run_override(
     override_ids: &[&str],
     index: &RustIndex,
 ) -> bool {
-    let Some(boxed_types) =
-        crate::analysis::classify::owner_pin::dyn_box::trait_object_receiver_types(
-            test, masked, at, trait_name, index,
-        )
-    else {
+    use crate::analysis::classify::owner_pin::dyn_box;
+    let boxed_types = match trait_qualified_receiver(masked, at, trait_name) {
+        Some(receiver) => {
+            dyn_box::local_receiver_types(test, masked, receiver, at, trait_name, index)
+        }
+        None => dyn_box::trait_object_receiver_types(test, masked, at, trait_name, index),
+    };
+    let Some(boxed_types) = boxed_types else {
         return false;
     };
     let override_types: Option<Vec<String>> = override_ids
@@ -227,6 +232,44 @@ fn trait_object_call_may_run_override(
             declared_once(ty, index) && !override_types.iter().any(|other| other == ty)
         })
     })
+}
+
+/// #15752: the plain local a trait-qualified call `Shape::area(&*s)` (also
+/// `&**s`, `&s`, `s`) at byte `at` of `text` passes as its first argument.
+/// The value behind it is `Self`, so its bindings type the call the way a
+/// method-call receiver's do.
+fn trait_qualified_receiver<'t>(text: &'t str, at: usize, trait_name: &str) -> Option<&'t str> {
+    if at < 2
+        || text.get(at - 2..at) != Some("::")
+        || ident_ending_at(text, at - 2) != Some(trait_name)
+    {
+        return None;
+    }
+    let name_end = at
+        + text[at..]
+            .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .unwrap_or(text.len() - at);
+    let (start, end) = first_argument_span(text, name_end)?;
+    let mut argument = text[start..end].trim();
+    loop {
+        let before = argument;
+        argument = argument.strip_prefix('&').unwrap_or(argument).trim_start();
+        argument = argument.strip_prefix('*').unwrap_or(argument).trim_start();
+        if let Some(rest) = argument.strip_prefix("mut")
+            && rest.starts_with(char::is_whitespace)
+        {
+            argument = rest.trim_start();
+        }
+        if argument == before {
+            break;
+        }
+    }
+    (!argument.is_empty()
+        && argument
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_')
+        && !argument.starts_with(|character: char| character.is_ascii_digit()))
+    .then_some(argument)
 }
 
 /// `Counter::advance(&Fast)`: a trait-qualified call whose first argument is
