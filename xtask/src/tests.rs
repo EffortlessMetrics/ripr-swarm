@@ -296,6 +296,46 @@ pub(crate) fn temp_dir(name: &str) -> PathBuf {
     }
 }
 
+/// A scratch-path suffix no other live caller in any process receives (#17292).
+///
+/// A clock stamp alone collides when nextest starts test processes at the same
+/// instant on a coarse clock; the process id separates processes and the shared
+/// sequence separates threads, and the stamp keeps a recycled process id off a
+/// directory an earlier run left behind.
+pub(crate) fn unique_temp_suffix() -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    temp_suffix_at(stamp)
+}
+
+fn temp_suffix_at(stamp: u128) -> String {
+    let sequence = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{sequence}-{stamp}", std::process::id())
+}
+
+#[test]
+fn temp_suffix_is_distinct_for_parallel_callers_with_one_clock_reading() -> Result<(), String> {
+    let suffixes = std::thread::scope(|scope| {
+        let handles = (0..32)
+            .map(|_| scope.spawn(|| temp_suffix_at(7)))
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_panic| "suffix thread panicked".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let distinct = suffixes.iter().collect::<BTreeSet<_>>();
+    if distinct.len() != suffixes.len() {
+        return Err(format!("parallel callers shared a suffix: {suffixes:?}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn temp_dir_same_stamp_allocations_claim_distinct_exclusive_roots() -> Result<(), String> {
     let stamp = SystemTime::now()

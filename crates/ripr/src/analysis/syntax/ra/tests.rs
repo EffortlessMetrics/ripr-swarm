@@ -77,7 +77,6 @@ fn early_error() -> Result<(), String> {
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// #14882 review: the expect-test comparison's snapshot ceiling must not
 /// restore credit to a compared value that is still an unfilled
@@ -398,7 +397,7 @@ fn parser_symbol_id_keeps_raw_byte_files_distinct() -> Result<(), Box<dyn Error>
 }
 
 fn temp_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     fs::create_dir_all(&dir)?;
     Ok(dir)
