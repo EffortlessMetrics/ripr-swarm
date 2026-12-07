@@ -645,7 +645,26 @@ mod recent_premise {
         // start's own surface check is asked too (#16645), so a dirty
         // selected test file names its commit instead of a start that
         // refuses.
-        let files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        let mut files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        // #16499: the premise reads the worktree against HEAD, so an
+        // index-only edit to the seam's selected inline target (staged, its
+        // worktree copy back at HEAD) names no file there, yet the start
+        // refuses it (`require_inline_target_at_head` reads the index too).
+        // Ask the same held-target predicate `ripr check` and `ripr pilot`
+        // use. Its hazard (`StagedDiffers`) then withholds both the commit
+        // and the start: a path commit would record the worktree copy and
+        // drop the staged edit.
+        if let Some(held) = crate::app::task_first::held_inline_start_file(
+            root,
+            seam_id,
+            std::slice::from_ref(entry),
+        ) && !files.contains(&held)
+        {
+            files.push(held);
+        }
+        // A held target whose name breaks a line gets the same withheld
+        // start as a dirty premise file of that kind (#16381).
+        let files = crate::app::repair_attempt::refuse_line_break_paths(files)?;
         // #16518: the hazards are read only when a commit would be printed.
         let hazards = if files.is_empty() {
             Vec::new()
@@ -1336,7 +1355,11 @@ fn push_gap_repair_ready_actions(
         .filter(|command| !command.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            if string_at(context.data, &["typescript_package_root"]).is_some() {
+            if string_at(context.data, &["typescript_package_root"]).is_some()
+                // A present `verify_cwd`, even blank, means the command is
+                // spelled relative to a nested project: never copy it bare.
+                || context.data.get("verify_cwd").is_some()
+            {
                 None
             } else {
                 first_safe_command_at(
@@ -1719,7 +1742,7 @@ fn python_agent_packet_target(
     if !workspace_path_is_safe(snapshot.root.as_path(), gap_ledger) {
         return None;
     }
-    first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    gap_verify_command(snapshot.root.as_path(), data)?;
     first_safe_receipt_command(snapshot.root.as_path(), data)?;
     let mut target = gap_repair_packet_target(params, snapshot, diagnostic, artifact)?;
     let object = target.as_object_mut()?;
@@ -1758,8 +1781,7 @@ fn first_repair_packet_target(
             return None;
         }
     }
-    let verify_command =
-        first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    let verify_command = gap_verify_command(snapshot.root.as_path(), data)?;
     let receipt_command = first_safe_receipt_command(snapshot.root.as_path(), data)?;
     let packet = first_repair_packet_text(data, repair_route, &verify_command, &receipt_command)?;
     let mut target = serde_json::Map::new();
@@ -1911,8 +1933,7 @@ fn python_repair_card_target(snapshot: &AnalysisSnapshot, data: &Value) -> Optio
     {
         return None;
     }
-    let verify_command =
-        first_safe_command_at(snapshot.root.as_path(), data, &["verification_commands"])?;
+    let verify_command = gap_verify_command(snapshot.root.as_path(), data)?;
     let receipt_command = first_safe_receipt_command(snapshot.root.as_path(), data);
     let card = python_repair_card_text(data, route, &verify_command, receipt_command.as_deref())?;
     let mut target = serde_json::Map::new();
@@ -2051,6 +2072,7 @@ fn python_pytest_skeleton_target(snapshot: &AnalysisSnapshot, data: &Value) -> O
         return None;
     }
     let test_name = python_test_name_for_skeleton(data, route, &verify_command);
+    let verify_display = gap_verify_command(snapshot.root.as_path(), data)?;
     let assertion = route
         .get("assertion_shape")
         .and_then(non_empty_string)
@@ -2066,7 +2088,7 @@ fn python_pytest_skeleton_target(snapshot: &AnalysisSnapshot, data: &Value) -> O
     if let Some(changed_behavior) = route.get("changed_behavior").and_then(non_empty_string) {
         lines.push(format!("# Changed behavior: {changed_behavior}"));
     }
-    lines.push(format!("# Verify: {verify_command}"));
+    lines.push(format!("# Verify: {verify_display}"));
     lines.push(
         "# Boundary: preview static evidence; do not edit production code from this skeleton."
             .to_string(),
@@ -2368,6 +2390,18 @@ fn gap_command_target(
         }
     }
     target
+}
+
+/// The verify command a copied gap packet, card or skeleton shows. A nested
+/// Python record (`verify_cwd`, #15500) spells its command relative to that
+/// directory, so only the rooted clipboard form the diagnostic carries is
+/// shown; without one (the directory is not confined under the root) the
+/// command is withheld rather than copied bare.
+fn gap_verify_command(root: &Path, data: &Value) -> Option<String> {
+    if data.get("verify_cwd").is_some() {
+        return string_at(data, &["verify_command_clipboard"]).map(str::to_string);
+    }
+    first_safe_command_at(root, data, &["verification_commands"])
 }
 
 fn first_safe_command_at(root: &Path, data: &Value, path: &[&str]) -> Option<String> {
@@ -2879,6 +2913,7 @@ fn is_delivery_limitation(diagnostic: &Diagnostic) -> bool {
         Some(tower_lsp_server::ls_types::NumberOrString::String(code))
             if code == super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE

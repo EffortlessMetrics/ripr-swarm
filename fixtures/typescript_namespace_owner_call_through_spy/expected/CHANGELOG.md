@@ -44,3 +44,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_namespace_owner_call_through_spy (5)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The Jest hook installs a call-through spy, and the test observes 90 at the threshold. Preserve the exposed finding and record the unresolved callable witness for repair through this hook.
+
+Command:
+`cargo xtask goldens bless typescript_namespace_owner_call_through_spy --reason "..."`
+
+Updated:
+- `expected/check.json`

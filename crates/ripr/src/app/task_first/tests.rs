@@ -1665,17 +1665,23 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
     );
     assert_eq!(
         seam_commit_step_refusal(&output(None, false), &dirty),
-        Some("could not establish which revisions the check analyzed")
+        Some(crate::app::navigation::RepairRouteRefusal::PatchHasNoRevisions)
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(false)), false), &dirty),
         Some(
-            "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            }
         )
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(true)), true), &dirty),
-        Some("the working tree contains source or test changes that were not analyzed")
+        Some(
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the working tree contains source or test changes that were not analyzed"
+            }
+        )
     );
 }
 

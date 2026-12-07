@@ -506,9 +506,120 @@ index 0000000..1111111 100644
         test_harnesses: Vec::new(),
     })?;
     assert!(instant.findings.iter().any(|finding| {
-        finding.class == crate::domain::ExposureClass::NoStaticPath
-            && finding.related_tests.is_empty()
+        finding.class == crate::domain::ExposureClass::StaticUnknown
+            && finding.ripr.reach.state == crate::domain::StageState::Unknown
+            && finding
+                .stop_reasons
+                .contains(&crate::domain::StopReason::TransitiveReachUnresolved)
+            && finding.static_limit_kind
+                == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+            && finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("partial_index_reach:"))
     }));
+    Ok(())
+}
+
+/// #5316: the common Rust layout keeps tests in an inline `#[cfg(test)]`
+/// module of an ordinary source file. Instant mode leaves that unchanged file
+/// out of the index, so a definite `no_static_path` would claim a search that
+/// never ran there. The control file without test attributes keeps no-path.
+fn instant_reach_with_unchanged_sibling(
+    name: &str,
+    sibling: &str,
+) -> Result<Vec<crate::domain::Finding>, String> {
+    let root = temp_dir(name);
+    fs::create_dir_all(root.join("src"))
+        .map_err(|error| format!("failed to create src directory: {error}"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='x'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|error| format!("failed to write Cargo.toml: {error}"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod pricing;\npub mod checkout;\n",
+    )
+    .map_err(|error| format!("failed to write src/lib.rs: {error}"))?;
+    fs::write(
+        root.join("src/pricing.rs"),
+        "pub fn price(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n",
+    )
+    .map_err(|error| format!("failed to write src/pricing.rs: {error}"))?;
+    fs::write(root.join("src/checkout.rs"), sibling)
+        .map_err(|error| format!("failed to write src/checkout.rs: {error}"))?;
+    fs::write(
+        root.join("diff.patch"),
+        r#"diff --git a/src/pricing.rs b/src/pricing.rs
+index 0000000..1111111 100644
+--- a/src/pricing.rs
++++ b/src/pricing.rs
+@@ -1,3 +1,3 @@
+ pub fn price(amount: i32, threshold: i32) -> i32 {
++    if amount >= threshold { amount - 10 } else { amount }
+ }
+"#,
+    )
+    .map_err(|error| format!("failed to write diff.patch: {error}"))?;
+    let out = run_analysis(&AnalysisOptions {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: AnalysisMode::Instant,
+        include_unchanged_tests: true,
+        resolve_tsconfig_paths: false,
+        perl_facts_path: None,
+        perl_producer_failure: None,
+        git_timeout: None,
+        git_candidate: None,
+        resolved_subject_identity: None,
+        open_rust_index_paths: Default::default(),
+        production_like_targets: Default::default(),
+        test_harnesses: Vec::new(),
+    })?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(out.findings)
+}
+
+#[test]
+fn instant_mode_abstains_when_an_unindexed_source_file_holds_inline_tests() -> Result<(), String> {
+    let inline = instant_reach_with_unchanged_sibling(
+        "instant-inline-tests",
+        "pub fn total() -> i32 { crate::pricing::price(10000, 100) }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn total_is_positive() {\n        assert!(crate::pricing::price(10000, 100) > 0);\n    }\n}\n",
+    )?;
+    assert!(
+        !inline.is_empty(),
+        "the changed predicate must produce a finding"
+    );
+    assert!(
+        inline
+            .iter()
+            .all(|finding| finding.class != crate::domain::ExposureClass::NoStaticPath),
+        "an unsearched inline test module must not leave a definite no-path: {inline:?}"
+    );
+    assert!(inline.iter().any(|finding| {
+        finding.class == crate::domain::ExposureClass::StaticUnknown
+            && finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("partial_index_reach:"))
+    }));
+
+    let control = instant_reach_with_unchanged_sibling(
+        "instant-no-inline-tests",
+        "pub fn total() -> i32 { crate::pricing::price(10000, 100) }\n",
+    )?;
+    assert!(
+        control.iter().any(|finding| {
+            finding.class == crate::domain::ExposureClass::NoStaticPath
+                && !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.starts_with("partial_index_reach:"))
+        }),
+        "a workspace with no test anywhere keeps its no-path reading: {control:?}"
+    );
     Ok(())
 }
 

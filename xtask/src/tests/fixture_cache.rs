@@ -188,7 +188,7 @@ fn snapshot(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
     Ok(files)
 }
 
-// These tests hold the shared `target/debug/.cargo-lock` and need the child's
+// These tests hold the shared profile's first exclusive lock and need the child's
 // plain `cargo build -p ripr` to block on it, so a Test Analytics-wide
 // RIPR_FIXTURE_BINARY_ISOLATE=1 (#11602) must not reach them: "0" turns it off.
 fn child(case: &Case, timeout: Duration) -> Result<crate::run::TimedOutput, String> {
@@ -442,7 +442,114 @@ fn owned_cargo_waiter(key: &str, marker: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-// Linux Cargo's artifact lock uses flock, as does File::lock. The ownership
+/// Cargo 1.96+ acquires its exclusive build lock before the artifact lock. If
+/// another Cargo owns that first lock while waiting on our artifact lock, the
+/// observed child cannot reach the artifact lock at all. Hold the first lock so
+/// every owned child can be observed directly, retaining the WRITE predicate.
+#[cfg(target_os = "linux")]
+fn contention_lock_spec(version: &str) -> Result<(&'static str, &'static str), String> {
+    let invalid = || format!("unrecognized Cargo version for contention lock: {version:?}");
+    let release = version
+        .strip_prefix("cargo 1.")
+        .and_then(|tail| tail.split_whitespace().next())
+        .ok_or_else(invalid)?;
+    let (minor, patch) = release.split_once('.').ok_or_else(invalid)?;
+    let minor = minor
+        .parse::<u32>()
+        .map_err(|error| format!("{}: minor version: {error}", invalid()))?;
+    patch
+        .split('-')
+        .next()
+        .ok_or_else(invalid)?
+        .parse::<u32>()
+        .map_err(|error| format!("{}: patch version: {error}", invalid()))?;
+    Ok(if minor >= 96 {
+        (
+            ".cargo-build-lock",
+            "Blocking waiting for file lock on build directory",
+        )
+    } else {
+        (
+            ".cargo-lock",
+            "Blocking waiting for file lock on artifact directory",
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+struct CargoContentionLock {
+    path: PathBuf,
+    wait_diagnostic: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+fn cargo_contention_lock(binary: &Path) -> Result<CargoContentionLock, String> {
+    let measured = crate::run::capture_output_measured(
+        "cargo",
+        &["--version".to_string()],
+        Some(&repo_root()?),
+        &[],
+        Duration::from_secs(10),
+        "fixture contention-lock Cargo identity",
+    )?;
+    let output = measured.output;
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return Err(format!(
+            "read fixture Cargo version: status {:?}, timed_out={}, stderr={}",
+            output.status, output.timed_out, output.stderr
+        ));
+    }
+    let (name, wait_diagnostic) = contention_lock_spec(output.stdout.trim())?;
+    let path = binary.parent().ok_or("binary needs parent")?.join(name);
+    Ok(CargoContentionLock {
+        path,
+        wait_diagnostic,
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fixture_contention_lock_tracks_the_active_cargo_version() -> Result<(), String> {
+    for version in ["cargo 1.94.0 (fixture)", "cargo 1.95.0 (fixture)"] {
+        assert_eq!(
+            contention_lock_spec(version)?,
+            (
+                ".cargo-lock",
+                "Blocking waiting for file lock on artifact directory",
+            )
+        );
+    }
+    for version in [
+        "cargo 1.96.0 (fixture)",
+        "cargo 1.99.1 (fixture)",
+        "cargo 1.100.0 (fixture)",
+        "cargo 1.100.1 (fixture)",
+    ] {
+        assert_eq!(
+            contention_lock_spec(version)?,
+            (
+                ".cargo-build-lock",
+                "Blocking waiting for file lock on build directory",
+            )
+        );
+    }
+    for invalid in [
+        "",
+        "rustc 1.100.0",
+        "cargo 1.100",
+        "cargo 1.invalid.0",
+        "cargo 1.100.invalid",
+        "cargo 1.4294967296.0",
+        "cargo 1.100.4294967296",
+        "cargo 2.0.0",
+        "cargo nightly",
+    ] {
+        assert!(contention_lock_spec(invalid).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+// Linux Cargo's directory locks use flock, as does File::lock. The ownership
 // repair and the two binding tests are platform independent; this specific
 // native contention discriminator is Linux evidence.
 #[cfg(target_os = "linux")]
@@ -458,28 +565,34 @@ fn fixture_cache_processes_keep_owned_facts_and_outputs_during_cargo_contention(
     assert!(outputs.values().all(|bytes| !bytes.is_empty()));
     let b = Case::new("concurrent-b")?;
     let stale = b.seed_stale()?;
+    let c = Case::new("concurrent-c")?;
+    let other_stale = c.seed_stale()?;
     std::thread::scope(|scope| -> Result<(), String> {
         // Define after entering the scope: unwind releases the lock before
         // scope autojoin, and owners outside the scope clean only after reap.
         let binary = repo_root()?.join(crate::ripr_debug_binary());
-        let lock_path = binary
-            .parent()
-            .ok_or("binary needs parent")?
-            .join(".cargo-lock");
+        let selected = cargo_contention_lock(&binary)?;
+        let lock_path = &selected.path;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&lock_path)
+            .open(lock_path)
             .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
         lock.lock()
             .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
         let key = held_lock_key(&lock)?;
         let marker = child_pid_path(&b)?;
+        let other_marker = child_pid_path(&c)?;
         let peer = scope.spawn(|| child(&b, crate::run::tool_build_timeout()?));
+        let other = scope.spawn(|| child(&c, crate::run::tool_build_timeout()?));
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut blocked = false;
-        while !peer.is_finished() && Instant::now() < deadline {
-            if !stale.exists() && owned_cargo_waiter(&key, &marker)? {
+        while !peer.is_finished() && !other.is_finished() && Instant::now() < deadline {
+            if !stale.exists()
+                && !other_stale.exists()
+                && owned_cargo_waiter(&key, &marker)?
+                && owned_cargo_waiter(&key, &other_marker)?
+            {
                 blocked = true;
                 break;
             }
@@ -487,15 +600,16 @@ fn fixture_cache_processes_keep_owned_facts_and_outputs_during_cargo_contention(
         }
         assert!(
             blocked,
-            "owned Cargo process must reach its native artifact FLOCK wait"
+            "both owned Cargo processes must reach the held native FLOCK {}",
+            lock_path.display()
         );
         assert!(
-            !stale.exists(),
-            "peer must reach the real runner's pre-build clear"
+            !stale.exists() && !other_stale.exists(),
+            "both peers must reach the real runner's pre-build clear"
         );
         assert!(
-            !peer.is_finished(),
-            "peer must still be waiting under the native Cargo lock"
+            !peer.is_finished() && !other.is_finished(),
+            "both peers must still be waiting under the native Cargo lock"
         );
         assert!(
             a.cache.is_dir(),
@@ -512,31 +626,39 @@ fn fixture_cache_processes_keep_owned_facts_and_outputs_during_cargo_contention(
             "competing fixture process must preserve the first run's outputs"
         );
         assert!(
-            !b.output.join("check.json").exists(),
-            "peer may not publish before the current-binary build"
+            !b.output.join("check.json").exists() && !c.output.join("check.json").exists(),
+            "neither peer may publish before the current-binary build"
         );
-        // The owned native Cargo waiter is observed before snapshots/unlock;
-        // captured stderr below independently retains Cargo's diagnostic.
+        // Both distinct owned process groups must wait on this exact inode.
+        // Holding a later artifact lock lets one Cargo monopolize the earlier
+        // build lock and would prevent this simultaneous positive observation.
+        // Captured stderr independently retains each native wait diagnostic.
         lock.unlock().map_err(|e| e.to_string())?;
         let result = peer
             .join()
             .map_err(|error| format!("fixture process driver panicked: {error:?}"))??;
+        let other_result = other
+            .join()
+            .map_err(|error| format!("second fixture process driver panicked: {error:?}"))??;
         assert_child(&result);
-        assert!(
-            result
-                .stderr
-                .contains("Blocking waiting for file lock on artifact directory"),
-            "native Cargo lock wait must be observed: {}",
-            describe(&result)
-        );
+        assert_child(&other_result);
+        for captured in [&result, &other_result] {
+            assert!(
+                captured.stderr.contains(selected.wait_diagnostic),
+                "native Cargo lock wait must be observed: {}",
+                describe(captured)
+            );
+        }
         assert!(!snapshot(&b.cache)?.is_empty());
+        assert!(!snapshot(&c.cache)?.is_empty());
         assert_eq!(snapshot(&a.cache)?, facts);
         assert_eq!(snapshot(&a.output)?, outputs);
         eprintln!(
-            "#7300 native contention: both real processes exit 0; first facts={} outputs={}; Cargo lock wait observed; peer facts={}",
+            "#7300 native contention: three real processes exit 0; first facts={} outputs={}; two owned Cargo lock waiters observed; peer facts={} and {}",
             facts.len(),
             outputs.len(),
-            snapshot(&b.cache)?.len()
+            snapshot(&b.cache)?.len(),
+            snapshot(&c.cache)?.len()
         );
         Ok(())
     })
@@ -644,14 +766,12 @@ fn fixture_cache_aborted_process_is_reaped_before_owned_cleanup_and_recovers() -
         let stale = aborted.seed_stale()?;
         let paths = aborted.owned.clone();
         let binary = repo_root()?.join(crate::ripr_debug_binary());
-        let lock_path = binary
-            .parent()
-            .ok_or("binary needs parent")?
-            .join(".cargo-lock");
+        let selected = cargo_contention_lock(&binary)?;
+        let lock_path = &selected.path;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&lock_path)
+            .open(lock_path)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let key = held_lock_key(&lock)?;
@@ -710,9 +830,7 @@ fn fixture_cache_aborted_process_is_reaped_before_owned_cleanup_and_recovers() -
             "aborted process must have reached the real runner clear"
         );
         assert!(
-            result
-                .stderr
-                .contains("Blocking waiting for file lock on artifact directory"),
+            result.stderr.contains(selected.wait_diagnostic),
             "abort must reach native Cargo contention: {}",
             describe(&result)
         );
@@ -809,15 +927,11 @@ fn fixture_cache_wrong_waiter_owner_fails_closed_then_recovers() -> Result<(), S
         let stale = case.seed_stale()?;
         let paths = case.owned.clone();
         let binary = repo_root()?.join(crate::ripr_debug_binary());
+        let selected = cargo_contention_lock(&binary)?;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(
-                binary
-                    .parent()
-                    .ok_or("binary needs parent")?
-                    .join(".cargo-lock"),
-            )
+            .open(&selected.path)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let key = held_lock_key(&lock)?;
@@ -867,17 +981,14 @@ fn fixture_cache_wrong_waiter_owner_fails_closed_then_recovers() -> Result<(), S
         };
         assert!(
             actual_waiter_observed,
-            "must independently observe the real owned waiter"
+            "must independently observe the real owned waiter: {error}"
         );
         assert!(error.contains("readiness observation failed: actual native Cargo waiter rejected for wrong process owner"), "{error}");
         assert!(
             error.contains("reaped status=") && error.contains("timed_out=true"),
             "{error}"
         );
-        assert!(
-            error.contains("Blocking waiting for file lock on artifact directory"),
-            "{error}"
-        );
+        assert!(error.contains(selected.wait_diagnostic), "{error}");
         assert!(
             !owned_cargo_waiter(&key, &actual_marker)?,
             "reaped capture group may not retain Cargo waiter"
@@ -906,15 +1017,11 @@ fn fixture_cache_late_readiness_cannot_grant_a_fresh_abort_phase() -> Result<(),
         let stale = case.seed_stale()?;
         let paths = case.owned.clone();
         let binary = repo_root()?.join(crate::ripr_debug_binary());
+        let selected = cargo_contention_lock(&binary)?;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(
-                binary
-                    .parent()
-                    .ok_or("binary needs parent")?
-                    .join(".cargo-lock"),
-            )
+            .open(&selected.path)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let key = held_lock_key(&lock)?;
@@ -965,7 +1072,7 @@ fn fixture_cache_late_readiness_cannot_grant_a_fresh_abort_phase() -> Result<(),
         };
         assert!(
             actual_waiter_observed,
-            "must observe actual owned Cargo before delaying its probe"
+            "must observe actual owned Cargo before delaying its probe: {error}"
         );
         assert!(
             error.contains("readiness not observed within startup budget"),
@@ -975,10 +1082,7 @@ fn fixture_cache_late_readiness_cannot_grant_a_fresh_abort_phase() -> Result<(),
             error.contains("reaped status=") && error.contains("timed_out=true"),
             "{error}"
         );
-        assert!(
-            error.contains("Blocking waiting for file lock on artifact directory"),
-            "{error}"
-        );
+        assert!(error.contains(selected.wait_diagnostic), "{error}");
         assert!(!owned_cargo_waiter(&key, &marker)?);
         assert!(snapshot(&case.output)?.is_empty());
         assert_eq!(snapshot(&warm.cache)?, facts);

@@ -1201,7 +1201,7 @@ docs-only qualification retains its docs gate. Cancellation prevents obsolete
 requests from starting either hosted producer.
 
 For admitted non-docs qualification, the admission job first installs and
-verifies Rust 1.95.0 with rustfmt in its isolated toolchain home, then requires
+verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
 H admission and docs-only qualification skip this toolchain and formatting work.
@@ -1425,15 +1425,18 @@ run the Rust-only tests. The Windows advisory lane runs the
 same command on Windows. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
-The CI workflow also has an explicit MSRV job that pins Rust `1.95.0` and runs:
+The CI workflow also has an explicit MSRV job that sets
+`RUSTUP_TOOLCHAIN=1.95.0` and runs:
 
 ```bash
-cargo check --workspace --all-targets
+cargo +1.95.0 check --locked --workspace --all-targets
 ```
 
-The `release-proof` job pins the declared `1.95.0` toolchain; the MSRV job
-duplicates that baseline and runs on manual dispatch or a validated callable
-selection with `run_msrv`. It has no independent PR subscription.
+The `release-proof` and `rust-only-features` jobs select the Rust `1.100.0`
+build/release compiler. The MSRV job checks the retained `1.95` source minimum
+independently of the repository's newer toolchain pin. It runs on manual
+dispatch or a validated callable selection with `run_msrv` and has no
+independent PR subscription.
 
 The legacy workflow's `release-proof`, `rust-only-features`, and `msrv` jobs
 run on `ubuntu-latest`. They carry release-surface and baseline proof and must not
@@ -1634,12 +1637,14 @@ The coverage workflow currently runs:
 ```bash
 cargo llvm-cov clean --workspace
 cargo build -p ripr
-cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STRIP=debuginfo target/debug/repo-policy run-coverage
 ```
 
-The plain `cargo build -p ripr` comes first because tests that spawn the
-binary resolve a pre-built `target/debug/ripr` and never start a nested build,
-while `cargo llvm-cov` builds into its own target directory.
+The workflow prepares the diagnostic adapter and locked fixtures before these
+steps. The ordinary build serves fixtures that request `target/debug/ripr`.
+The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The four analyzer-spawning xtask harnesses select its instrumented normal
+binary through `RIPR_TEST_BINARY`.
 
 It uploads `lcov.info` as the `rust-lcov` GitHub Actions artifact and uploads
 the same file to Codecov with the `rust` flag and `rust-workspace` upload name.
@@ -3348,7 +3353,7 @@ accept explicit `workflow_dispatch` only; their PR, main-push and daily schedule
 are retired. Codecov upload remains non-blocking.
 
 The `future-clippy` job runs on `ubuntu-latest` with installation and invocation
-pinned to Rust `1.95.0`. Selected lint findings remain advisory warnings. A
+pinned to Rust `1.100.0`. Selected lint findings remain advisory warnings. A
 missing component, compilation failure, failed log capture, or absent Cargo
 artifact/completion evidence fails that job instead of appearing as a completed
 scan. Its always-run summary and artifact retain the source SHA, run ID and
@@ -3361,9 +3366,9 @@ recorded in [Clippy policy](CLIPPY_POLICY.md).
 The same workflow's separate `stable-repo-policy` job executes the marked
 [focused toolchain-upgrade recipe](ci/coverage.md#validate-locally) after running
 its workflow controls. It starts with the stable SDK first on `PATH` and an
-absolute stable `RUSTC`, so the recipe must switch to the repository pin and back
-to stable. The recipe explicitly installs the pin, refreshes stable, and selects
-matching LLVM tools. The job requires ordered successful pinned/stable diagnostics,
+absolute stable `RUSTC`, so the recipe must switch to the previous 1.95.0
+baseline and back to stable. The recipe explicitly installs that baseline,
+refreshes stable, and selects matching LLVM tools. The job requires ordered successful baseline/stable diagnostics,
 stable `frontdoor` fixtures and strict package Clippy, with nonempty test summaries,
 genuine profile observations, and completion tied to the current run. Missing or
 malformed recipe boundaries, omitted checks, native failures and stale evidence

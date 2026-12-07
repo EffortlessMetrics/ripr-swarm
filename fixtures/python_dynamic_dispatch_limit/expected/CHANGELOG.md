@@ -791,3 +791,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dynamic_dispatch_limit (37)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_dynamic_dispatch_limit --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

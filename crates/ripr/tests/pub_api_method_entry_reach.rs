@@ -660,3 +660,70 @@ fn a_grouped_self_import_does_not_borrow_a_test_only_data_declaration() -> Resul
     let tests = format!("use verreq::Extra;\n{}", api_tests(LITERAL_RECEIVER));
     assert_unrelated(&TempRepo::create(&lib, &tests)?)
 }
+
+/// #16976: the receiver is built by another associated fn of the entry's own
+/// impl. `VersionReq::parse(..)` returning `Self`, and `..unwrap()` on one
+/// returning `Result<Self, _>`, type the receiver through the shared
+/// owner-pin receiver reader, so the test reaches the helper. Was
+/// no_static_path on dtolnay/semver.
+#[test]
+fn an_associated_constructor_receiver_reaches_the_helper() -> Result<(), String> {
+    for (label, constructor, initializer) in [
+        (
+            "self",
+            "pub fn parse(major: u64) -> Self { VersionReq { comparators: vec![Comparator { major }] } }",
+            "VersionReq::parse(1)",
+        ),
+        (
+            "unwrapped result",
+            "pub fn parse(major: u64) -> Result<VersionReq, String> { Ok(VersionReq { comparators: vec![Comparator { major }] }) }",
+            "VersionReq::parse(1).unwrap()",
+        ),
+    ] {
+        let lib = format!("{LIB}\nimpl VersionReq {{\n    {constructor}\n}}\n");
+        let tests = api_tests(&format!(
+            "#[test]\nfn parsed_receiver() {{\n    let req = {initializer};\n    assert!(req.matches(&Version {{ major: 5 }}));\n    assert!(!req.matches(&Version {{ major: 0 }}));\n}}\n"
+        ));
+        let findings = TempRepo::create(&lib, &tests)?.findings()?;
+        assert_eq!(
+            tests_by(&findings, RelationReason::HelperOwnerCall),
+            ["parsed_receiver"],
+            "{label}: {findings:?}"
+        );
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}
+
+/// #16976 controls: an associated fn of the impl that returns another type
+/// (including a foreign type with the same base name inside a `Result`), or an
+/// `Option<Self>` that is never unwrapped, does not type the receiver.
+#[test]
+fn an_associated_fn_that_does_not_return_the_type_stays_unrelated() -> Result<(), String> {
+    for (label, constructor, initializer) in [
+        (
+            "other type",
+            "pub fn first(major: u64) -> Comparator { Comparator { major } }",
+            "VersionReq::first(1)",
+        ),
+        (
+            "foreign result",
+            "pub fn parse(major: u64) -> Result<other_crate::VersionReq, String> { let _ = major; Err(String::new()) }",
+            "VersionReq::parse(1).unwrap()",
+        ),
+        (
+            "option kept",
+            "pub fn maybe(major: u64) -> Option<Self> { Some(VersionReq { comparators: vec![Comparator { major }] }) }",
+            "VersionReq::maybe(1)",
+        ),
+    ] {
+        let lib = format!("{LIB}\nimpl VersionReq {{\n    {constructor}\n}}\n");
+        let tests = api_tests(&format!(
+            "#[test]\nfn other_receiver() {{\n    let req = {initializer};\n    assert!(req.matches(&Version {{ major: 5 }}));\n}}\n"
+        ));
+        let findings = TempRepo::create(&lib, &tests)?.findings()?;
+        assert!(call_related(&findings).is_empty(), "{label}: {findings:?}");
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}

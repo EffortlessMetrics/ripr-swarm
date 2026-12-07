@@ -481,3 +481,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_effect_owner_alias (39)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The assertion calls discount, the test-local import name for emitReceipt from src/receipt.ts. Retain that callable spelling alongside the existing weak effect observation.
+
+Command:
+`cargo xtask goldens bless typescript_effect_owner_alias --reason "..."`
+
+Updated:
+- `expected/check.json`
