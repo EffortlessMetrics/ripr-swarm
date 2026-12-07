@@ -87,15 +87,15 @@ impl Finding {
         // remove a row here either.
         let unconfirmed = !self.perl_miss_is_evidence_only()
             && matches!(
-            row.miss,
-            Some(
-                RelatedTestMiss::ObservationUnconfirmed
-                    | RelatedTestMiss::AssertionNotObserving
-                    | RelatedTestMiss::AssertionAdmissionUnproven
-                    | RelatedTestMiss::AssertionInert
-                    | RelatedTestMiss::AssertionNotCredited
-            )
-        );
+                row.miss,
+                Some(
+                    RelatedTestMiss::ObservationUnconfirmed
+                        | RelatedTestMiss::AssertionNotObserving
+                        | RelatedTestMiss::AssertionAdmissionUnproven
+                        | RelatedTestMiss::AssertionInert
+                        | RelatedTestMiss::AssertionNotCredited
+                )
+            );
         let ungraded = row.oracle_kind == OracleKind::Unknown
             && matches!(
                 row.oracle_strength,
