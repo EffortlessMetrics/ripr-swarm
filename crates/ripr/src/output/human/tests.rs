@@ -8123,7 +8123,7 @@ fn bounded_evidence_legend_keeps_empty_full_and_json_surfaces() -> Result<(), St
 /// compact token keeps the full evidence line's semantic and must not
 /// read `discriminator yes` in that case.
 #[test]
-fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
+fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result<(), String> {
     let mut finding = sample_finding();
     finding.ripr.reveal.discriminate =
         stage(StageState::Yes, Confidence::High, "strong oracle grade");
@@ -8153,7 +8153,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
     );
 
     let legend = super::sections::evidence_legend_block(&crate::config::RiprConfig::default())
-        .expect("first-run legend block must render");
+        .ok_or("the default config is a first run, so the legend block must render")?;
     assert!(
         legend.contains("missing = a needed test input or assertion is absent"),
         "{legend}"
@@ -8213,6 +8213,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         Path::new("."),
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
+    Ok(())
 }
 
 // RIPR-SPEC-0115: a transitive-reach witness line in `evidence` (recognized
