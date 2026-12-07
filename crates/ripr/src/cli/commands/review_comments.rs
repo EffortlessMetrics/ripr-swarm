@@ -1038,6 +1038,20 @@ fn review_comments_with_admission(
             output::review_comments::DEFAULT_REVIEW_MAX_SUMMARY_ITEMS
         ));
     }
+    let budget_stopped_seams = selection_builder.second_stage_stopped();
+    if let Some(pending) = budget_stopped_seams {
+        // #12940: the related-test and same-file stage ran out of its share of
+        // the budget. The selection holds only changed-line and changed-owner
+        // seams (the first-stage selection).
+        receipt.guidance_budget_partial(pending);
+        selection.warnings.push(format!(
+            "review_guidance_budget_partial: the review budget ran out before {pending} \
+             related-test and same-file seams were evaluated; only seams on changed lines and \
+             in changed owner functions are listed, so this is not an all-clear for the rest. \
+             Next step: {}",
+            receipt.timeout_repair_route("canonical_analysis")
+        ));
+    }
     // #6832 disclosure: the base/head review-comments path is seam-scoped.
     // Preview-language findings are not seams, so they are never projected as
     // comments here; without this warning an empty report is indistinguishable
@@ -1082,6 +1096,7 @@ fn review_comments_with_admission(
             &working_set,
             &scoped_inventory,
         );
+    analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
     analysis_scope.excluded_languages = excluded_languages
         .iter()
         .map(|child| {

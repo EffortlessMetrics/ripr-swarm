@@ -19,8 +19,9 @@ use crate::analysis::seams::{
     CrlfPairPositions, ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
 };
 use crate::analysis::test_stub::{
-    RustTestStub, TestStubPlacement, TestStubRefusal, rust_test_stub,
-    rust_test_stub_for_classified_seam, rust_test_stub_for_selected_classified_seam,
+    RustTestStub, TestStubPlacement, TestStubRefusal, normalize_components, package_edition,
+    rust_test_stub, rust_test_stub_for_classified_seam,
+    rust_test_stub_for_selected_classified_seam,
 };
 use crate::app::CheckOutput;
 use crate::app::agent_brief::AgentBriefPolicy;
@@ -2108,71 +2109,6 @@ fn lookup_inner(root: &Path, manifest: &Path, stub: &RustTestStub) -> Option<Tar
     Some(Name(inferred.to_string()))
 }
 
-/// The package's effective edition year: its own `edition`, or the workspace
-/// root's `[workspace.package] edition` for `edition.workspace = true`, or 2015
-/// when absent. `None` when it cannot be resolved.
-fn package_edition(root: &Path, manifest: &Path, package: &toml::Table) -> Option<u32> {
-    let parse = |value: &toml::Value| value.as_str()?.trim().parse::<u32>().ok();
-    match package.get("edition") {
-        None => Some(2015),
-        Some(value @ toml::Value::String(_)) => parse(value),
-        Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
-            let start = manifest.parent().unwrap_or(Path::new(""));
-            // Cargo reads only one workspace: the explicit `package.workspace`
-            // pointer, else the first ancestor (the manifest's own directory
-            // included) that has a `[workspace]` table. If that workspace has
-            // no `[workspace.package] edition`, the inheritance is invalid.
-            let workspace_manifest = |dir: &Path| -> Option<toml::Table> {
-                crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
-                    .ok()?
-                    .parse::<toml::Table>()
-                    .ok()
-            };
-            let workspace_dir: PathBuf = match package.get("workspace") {
-                Some(pointer) => {
-                    let pointed = start.join(pointer.as_str()?);
-                    let pointed = pointed.strip_prefix(".").unwrap_or(&pointed);
-                    PathBuf::from(normalize_components(pointed)?)
-                }
-                None => start
-                    .ancestors()
-                    .find(|dir| {
-                        workspace_manifest(dir)
-                            .is_some_and(|parsed| parsed.contains_key("workspace"))
-                    })?
-                    .to_path_buf(),
-            };
-            let parsed = workspace_manifest(&workspace_dir)?;
-            parsed
-                .get("workspace")?
-                .as_table()?
-                .get("package")?
-                .as_table()?
-                .get("edition")
-                .and_then(parse)
-        }
-        Some(_) => None,
-    }
-}
-
-/// `/`-joined components of a relative path with `.` and in-package `..`
-/// resolved lexically; `None` for a `..` that escapes, roots or prefixes.
-fn normalize_components(path: &Path) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
-            std::path::Component::CurDir => {}
-            // Lexical `..` stays inside the package or the path is unusable.
-            std::path::Component::ParentDir => {
-                parts.pop()?;
-            }
-            _ => return None,
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// The command that runs just this test after the stub is in place.
 /// `manifest` is the package manifest as the caller should spell it and
 /// `target` the effective cargo test target from [`integration_target_name`].
@@ -2244,22 +2180,55 @@ pub(crate) fn test_target_registration(
     })
 }
 
+/// `package` adds an explicit `-p` (#17235) for a manifest whose package
+/// Cargo would not select by default: see [`package_outside_default_members`].
 pub(crate) fn run_command(
     manifest: &str,
+    package: Option<&str>,
     stub: &RustTestStub,
     target: Option<&str>,
 ) -> Option<String> {
+    let select = package
+        .map(|package| format!(" -p {}", shell_arg(package)))
+        .unwrap_or_default();
     match &stub.placement {
         TestStubPlacement::NewIntegrationFile { .. }
         | TestStubPlacement::ExistingIntegrationFile { .. } => Some(format!(
-            "cargo test --manifest-path {manifest} --test {} {}",
+            "cargo test --manifest-path {manifest}{select} --test {} {}",
             target?, stub.test_name
         )),
         _ => Some(format!(
-            "cargo test --manifest-path {manifest} {}",
+            "cargo test --manifest-path {manifest}{select} {}",
             stub.test_name
         )),
     }
+}
+
+/// The package name to pass as `-p` when running through `manifest` (#17235).
+/// A manifest that defines both a package and a workspace selects the
+/// workspace's `default-members` when no package is named; if that list
+/// leaves the root package out, a run would not reach the root package's
+/// tests. `None` when Cargo already selects the package (no `[workspace]`,
+/// no `default-members`, or a list that names the root) or when the manifest
+/// cannot be read.
+pub(crate) fn package_outside_default_members(root: &Path, manifest: &Path) -> Option<String> {
+    let parsed = crate::bounded_input::read_metadata_toml(root.join(manifest))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let name = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
+    let defaults = parsed
+        .get("workspace")?
+        .as_table()?
+        .get("default-members")?
+        .as_array()?;
+    let names_root = defaults.iter().any(|member| {
+        member
+            .as_str()
+            .and_then(|member| normalize_components(Path::new(member)))
+            .is_some_and(|member| member.is_empty())
+    });
+    (!names_root && !name.is_empty()).then(|| name.to_string())
 }
 
 /// The native command that runs one named Rust test in `test_file` (#14320),
@@ -2295,7 +2264,13 @@ pub(crate) fn focused_test_run_command(
         receiver_setup: None,
         input_setup: None,
     };
-    run_command(&resolved.manifest_arg, &integration, Some(&resolved.target))
+    let package = package_outside_default_members(root, &resolved.manifest);
+    run_command(
+        &resolved.manifest_arg,
+        package.as_deref(),
+        &integration,
+        Some(&resolved.target),
+    )
 }
 
 /// The command that produces a new-test proposal's focused result (#16186):

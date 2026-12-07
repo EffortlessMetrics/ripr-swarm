@@ -57251,3 +57251,31 @@ fn pr_triage_mixed_rollup_keeps_unknown_visible_alongside_other_results() -> Res
     }));
     Ok(())
 }
+
+#[test]
+fn literal_disabled_workflow_step_is_not_ci_enforced() {
+    // #1646: the publication canary keeps its start and writer steps behind a
+    // literal `if: false`; those commands never run, while the same command on
+    // an active step stays enforced.
+    let workflow = r#"
+jobs:
+  crates-io:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify
+        run: |
+          cargo xtask release-authority verify-publication-route --out x
+      - name: Publish
+        if: false
+        run: |
+          cargo xtask release-authority publish-crates-io --out y
+"#;
+    let enforced = ci_enforced_xtask_invocations(workflow);
+    let invocation = |sub: &str| ("release-authority".to_string(), sub.to_string());
+    assert!(enforced.contains(&invocation("verify-publication-route")));
+    assert!(!enforced.contains(&invocation("publish-crates-io")));
+    let active = workflow.replace("        if: false\n", "");
+    assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
+    let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
+    assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
+}

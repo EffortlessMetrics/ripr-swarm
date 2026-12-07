@@ -69,3 +69,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_line_call_inputs_masked (7)
+
+Reason:
+RIPR-SPEC-0094: #17066 an owner value passed to a one-argument helper that never reads it is masked, so the ignored test's oracle is weak
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
+
+Updated:
+- `expected/check.json`

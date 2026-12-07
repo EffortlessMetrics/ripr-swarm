@@ -112,6 +112,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#5830: `subtotal` in `tax(subtotal)` matched an unrelated
     /// `subtotal(3, 100)` test).
     pub(in crate::analysis) owner_parameters: &'a [String],
+    /// #17066: whether the test's own file declares the bare one-argument
+    /// helper `(test, name)` and its body never reads the parameter
+    /// (`owner_value_sink::helper_ignores_its_argument`). An owner call passed
+    /// to such a helper is masked for a predicate probe.
+    pub(in crate::analysis) owner_value_helper_ignores_argument:
+        &'a dyn Fn(&TestSummary, &str) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -237,6 +243,7 @@ fn reveal_evidence_closed_constant(
             assertion_pins_other_function: &|_, _| false,
             closed_constant_call,
             owner_parameters: &[],
+            owner_value_helper_ignores_argument: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -290,6 +297,7 @@ fn reveal_evidence_with_exit(
             assertion_pins_other_function: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
+            owner_value_helper_ignores_argument: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -363,6 +371,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_pins_other_function,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
+            owner_value_helper_ignores_argument: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3428,8 +3437,16 @@ fn analyze_related_assertions(
                 // that field or the whole record.
                 let owner_value_masked = predicate_family
                     && match_context.owner_callee.is_some_and(|owner| {
-                        owner_field_value_flow(test, &assertion.text, owner, predicate_field, None)
-                            == OwnerValueFlow::Masked
+                        owner_field_value_flow(
+                            test,
+                            &assertion.text,
+                            owner,
+                            predicate_field,
+                            None,
+                            &|name| {
+                                (return_admission.owner_value_helper_ignores_argument)(test, name)
+                            },
+                        ) == OwnerValueFlow::Masked
                     });
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
