@@ -292,6 +292,22 @@ fn independent_gate_panel_links_only_its_own_markdown() -> Result<()> {
         assert_eq!(report(root, PANEL)?["top_issue"]["source"], "gate_decision");
         assert_panel(root, default_md, Some("independent-repair"))?;
     }
+    // The opposite writer can leave the default gate JSON beside Python Markdown.
+    run(
+        root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            ACTION,
+            "--out",
+            "target/other-panel.json",
+        ],
+    )?;
+    assert_eq!(report(root, PANEL)?["top_issue"]["source"], "gate_decision");
+    assert_panel(root, false, Some("independent-repair"))?;
     Ok(())
 }
 

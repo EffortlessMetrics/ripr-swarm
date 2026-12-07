@@ -156,68 +156,149 @@ fn stale_saved_action(action: &Value, root: &Path, event_base: Option<&str>) -> 
         )
 }
 
-/// A panel carries a copy of its chosen issue. An independently selected gate
-/// or guidance issue can remain useful even when the saved first action ages.
-fn current_front_panel(
+/// Replay the existing panel producer against its declared checkout inputs.
+/// The JSON and Markdown destinations are independent CLI options. Comparing
+/// rendered Markdown bytes keeps a different writer's copy out of navigation.
+fn panel_input(
+    root: &Path,
+    panel: &Value,
+    out_md: &str,
+) -> crate::output::pr_review_front_panel::PrReviewFrontPanelInput {
+    use crate::output::pr_review_front_panel::{PanelInputError, PrReviewFrontPanelInput};
+    let path = |key: &str| panel["inputs"][key].as_str().map(str::to_owned);
+    let load = |key: &str| {
+        let name = path(key)?;
+        Some(
+            match crate::output::first_useful_action::checkout_ledger_path(root, &name) {
+                Some(path) => {
+                    crate::bounded_input::read_artifact_text(path).map_err(|err| PanelInputError {
+                        not_found: err.kind() == std::io::ErrorKind::NotFound,
+                        message: err.to_string(),
+                    })
+                }
+                None => Err(PanelInputError {
+                    not_found: true,
+                    message: format!("Unavailable checkout input: {name}"),
+                }),
+            },
+        )
+    };
+    let read = |key| load(key).map(|result| result.map_err(|err| err.message));
+    PrReviewFrontPanelInput {
+        root: panel["root"].as_str().unwrap_or_default().to_owned(),
+        generated_at: panel["generated_at"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        out_md_path: out_md.to_owned(),
+        pr_guidance_path: path("pr_guidance"),
+        first_action_path: path("first_action"),
+        assistant_proof_path: path("assistant_proof"),
+        assistant_health_path: path("assistant_health"),
+        ledger_path: path("ledger"),
+        baseline_delta_path: path("baseline_delta"),
+        zero_status_path: path("zero_status"),
+        gate_decision_path: path("gate_decision"),
+        recommendation_calibration_path: path("recommendation_calibration"),
+        mutation_calibration_path: path("mutation_calibration"),
+        coverage_frontier_path: path("coverage_frontier"),
+        receipt_path: path("receipt"),
+        pr_guidance_json: read("pr_guidance"),
+        first_action_json: read("first_action"),
+        assistant_proof_json: load("assistant_proof"),
+        assistant_health_json: read("assistant_health"),
+        ledger_json: read("ledger"),
+        baseline_delta_json: read("baseline_delta"),
+        zero_status_json: read("zero_status"),
+        gate_decision_json: read("gate_decision"),
+        recommendation_calibration_json: read("recommendation_calibration"),
+        mutation_calibration_json: read("mutation_calibration"),
+        coverage_frontier_json: read("coverage_frontier"),
+        receipt_json: read("receipt"),
+    }
+}
+
+#[derive(Default)]
+struct PanelPresentation {
+    json: bool,
+    markdown: bool,
+}
+
+fn panel_presentation(
     doc: &Doc,
     root: &Path,
-    first_action: Option<&Doc>,
-    stale_action: bool,
     event_base: Option<&str>,
-) -> Option<()> {
-    use crate::output::first_useful_action::{checkout_ledger_path, same_artifact_path};
+) -> Option<PanelPresentation> {
+    use crate::output::first_useful_action::same_artifact_path;
+    use crate::output::pr_review_front_panel::{
+        build_pr_review_front_panel_report, render_pr_review_front_panel_json,
+        render_pr_review_front_panel_markdown,
+    };
     let panel = single_report(doc)?;
     let issue = panel.get("top_issue")?;
-    if issue.is_null() {
-        return (panel["kind"] == "pr_review_front_panel").then_some(());
-    }
-    let source = issue["source"].as_str()?;
-    let input = match source {
-        "first_useful_action" => "first_action",
-        "gap_decision_ledger" => "ledger",
-        "pr_guidance" | "gate_decision" | "baseline_delta" | "assistant_health" => source,
-        _ => return None,
-    };
-    let path = issue["source_artifact"].as_str()?;
-    let declared = panel["inputs"][input].as_str()?;
-    if path.trim().is_empty() || !same_artifact_path(root, path, declared) {
-        return None;
-    }
-    if input != "first_action" {
-        return Some(());
-    }
-    let other;
-    let action = if same_artifact_path(root, path, FIRST_ACTION_JSON) {
-        if stale_action {
+    let from_action = if issue.is_null() {
+        if panel["kind"] != "pr_review_front_panel" {
             return None;
         }
-        single_report(first_action?)?
+        false
     } else {
-        let text =
-            crate::bounded_input::read_artifact_text(checkout_ledger_path(root, path)?).ok()?;
-        other = serde_json::from_str(&text).ok()?;
-        if stale_saved_action(&other, root, event_base) {
+        let source = issue["source"].as_str()?;
+        let input = match source {
+            "first_useful_action" => "first_action",
+            "gap_decision_ledger" => "ledger",
+            "pr_guidance" | "gate_decision" | "baseline_delta" | "assistant_health" => source,
+            _ => return None,
+        };
+        let path = issue["source_artifact"].as_str()?;
+        if path.trim().is_empty()
+            || !same_artifact_path(root, path, panel["inputs"][input].as_str()?)
+        {
             return None;
         }
-        &other
+        input == "first_action"
     };
-    // A newer action at the same path cannot authenticate an older selection.
-    (action["kind"] == "first_useful_action"
-        && (action["status"] == "actionable" && action["selected"].is_object()
-            || panel["policy"]["decision"] == "blocked"
-                && action["status"]
-                    .as_str()
-                    .is_some_and(|status| status != "stale")
-                && action.get("selected") == Some(&Value::Null))
-        && issue["canonical_gap_id"] == action["selected"]["canonical_gap_id"]
-        && issue["seam_id"] == action["selected"]["seam_id"]
-        && issue["verify_command"] == action["commands"]["verify"]
-        && issue["repair_command"] == action["commands"]["repair"]
-        && issue["related_test"] == action["target"]["related_test"]
-        && issue["path"] == action["selected"]["path"]
-        && issue["line"] == action["selected"]["line"]
-        && issue["missing_discriminator"] == action["selected"]["missing_discriminator"])
-        .then_some(())
+    let md_path = panel["artifacts"]
+        .as_array()
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item["group"] == "start_here" && item["label"] == "PR review front panel"
+            })
+        })
+        .and_then(|item| item["path"].as_str());
+    let markdown = md_path
+        .filter(|path| same_artifact_path(root, path, FRONT_PANEL_MD))
+        .and_then(|path| crate::output::first_useful_action::checkout_ledger_path(root, path))
+        .and_then(|path| crate::bounded_input::read(path).ok());
+    let json_only = PanelPresentation {
+        json: true,
+        markdown: false,
+    };
+    if !from_action && markdown.is_none() {
+        return Some(json_only);
+    }
+    let input = panel_input(root, panel, md_path.unwrap_or(FRONT_PANEL_MD));
+    if from_action {
+        let text = input.first_action_json.as_ref()?.as_ref().ok()?;
+        let action: Value = serde_json::from_str(text).ok()?;
+        if action["kind"] != "first_useful_action"
+            || action["status"] == "stale"
+            || stale_saved_action(&action, root, event_base)
+        {
+            return None;
+        }
+    }
+    let rebuilt = build_pr_review_front_panel_report(input);
+    let json: Value =
+        serde_json::from_str(&render_pr_review_front_panel_json(&rebuilt).ok()?).ok()?;
+    if json["top_issue"] != *issue {
+        return (!from_action).then_some(json_only);
+    }
+    Some(PanelPresentation {
+        json: true,
+        markdown: markdown.is_some_and(|saved| {
+            saved == render_pr_review_front_panel_markdown(&rebuilt).as_bytes()
+        }),
+    })
 }
 
 /// Render the job front page or the detailed local preview.
@@ -247,39 +328,12 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             .any(|action| stale_saved_action(action, &input.root, event_base.as_deref()))
     });
     let front_panel = read(FRONT_PANEL_JSON);
-    let withhold_panel = match &front_panel {
-        Some(doc) => current_front_panel(
-            doc,
-            &input.root,
-            first_action.as_ref(),
-            stale_action,
-            event_base.as_deref(),
-        )
-        .is_none(),
-        None => true,
-    };
-    // The producer may write its JSON and Markdown to independent paths.
-    let panel_markdown = !withhold_panel
-        && front_panel
-            .as_ref()
-            .and_then(single_report)
-            .and_then(|panel| panel["artifacts"].as_array())
-            .is_some_and(|artifacts| {
-                artifacts.iter().any(|artifact| {
-                    artifact["group"] == "start_here"
-                        && artifact["label"] == "PR review front panel"
-                        && artifact["path"].as_str().is_some_and(|path| {
-                            crate::output::first_useful_action::same_artifact_path(
-                                &input.root,
-                                path,
-                                FRONT_PANEL_MD,
-                            )
-                        })
-                })
-            });
+    let panel = front_panel
+        .as_ref()
+        .and_then(|doc| panel_presentation(doc, &input.root, event_base.as_deref()))
+        .unwrap_or_default();
     let mut summary = Summary {
-        panel_markdown,
-        withhold_panel,
+        panel,
         stale_start,
         stale_action,
         root: input.root.clone(),
@@ -360,7 +414,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             if summary.is_file(path)
                 && !(stale_start && path == START_HERE_MD
                     || stale_action && path == FIRST_ACTION_MD
-                    || !panel_markdown && path == FRONT_PANEL_MD)
+                    || !summary.panel.markdown && path == FRONT_PANEL_MD)
             {
                 summary.full_report(path);
             }
@@ -492,8 +546,7 @@ impl ProofLabels {
 }
 
 struct Summary {
-    panel_markdown: bool,
-    withhold_panel: bool,
+    panel: PanelPresentation,
     stale_start: bool,
     stale_action: bool,
     root: PathBuf,
@@ -721,8 +774,8 @@ impl Summary {
         [
             (self.stale_start, START_HERE_MD),
             (self.stale_action, FIRST_ACTION_MD),
-            (!self.panel_markdown, FRONT_PANEL_MD),
-            (self.withhold_panel, FRONT_PANEL_JSON),
+            (!self.panel.markdown, FRONT_PANEL_MD),
+            (!self.panel.json, FRONT_PANEL_JSON),
         ]
         .iter()
         .any(|(stale, report)| {
@@ -760,7 +813,7 @@ impl Summary {
                     "- Start-here artifact: `{name}` in the `ripr-reports` artifact"
                 ));
             }
-        } else if self.panel_markdown && self.is_file(FRONT_PANEL_MD) {
+        } else if self.panel.markdown && self.is_file(FRONT_PANEL_MD) {
             self.line(
                 "- Start-here artifact: `ripr/reports/pr-review-front-panel.md` in the `ripr-reports` artifact",
             );
@@ -1244,7 +1297,7 @@ impl Summary {
             self.blank();
             return;
         }
-        if self.withhold_panel {
+        if !self.panel.json {
             self.line("- Refresh the PR review summary. Its source could not be confirmed.");
             self.blank();
             return;
@@ -1326,7 +1379,7 @@ impl Summary {
             self.line("- Pass/fail authority remains `ripr gate evaluate` when an explicit gate mode is configured.");
             self.blank();
         }
-        if self.panel_markdown && self.is_file(FRONT_PANEL_MD) {
+        if self.panel.markdown && self.is_file(FRONT_PANEL_MD) {
             self.full_report(FRONT_PANEL_MD);
         }
         self.blank();
