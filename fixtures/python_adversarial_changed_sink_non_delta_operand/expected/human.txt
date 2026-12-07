@@ -42,7 +42,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/input --diff <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/diff.patch --mode fast probe:src_account.py:python_preview:c7d70a2d
   ripr context --root <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/input --diff <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/diff.patch --mode fast --at probe:src_account.py:python_preview:c7d70a2d
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `decorator_indirection`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

@@ -10575,6 +10575,11 @@ id = "RIPR-SPEC-0266"
 name = "bounded coverage binary-ID diagnostics"
 spec = "docs/specs/RIPR-SPEC-0266-coverage-binary-id-diagnostics.md"
 tests = [
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs::cargo_unit_outputs_match_exact_ids_and_preserve_ambiguity",
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs::cargo_unit_discovery_never_descends_outside_supported_layout",
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs::cargo_unit_discovery_refuses_symlinks_at_every_level",
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs::cargo_unit_discovery_shares_scan_caps",
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs::cargo_unit_discovery_bounds_unavailable_root_samples",
   "tools/repo-policy/src/coverage_diagnostics/binary_ids_tests.rs::raw_binary_ids_are_exact_and_unknown_layouts_are_explicit",
   "tools/repo-policy/src/coverage_diagnostics/binary_ids_tests.rs::raw_v11_ids_start_after_the_extended_header",
   "tools/repo-policy/src/coverage_diagnostics/linux.rs::raw_profile_version_mismatch_capture_requires_known_warning_and_exact_path",
@@ -10595,6 +10600,7 @@ fixtures = []
 code = [
   "tools/repo-policy/src/coverage_diagnostics/memory.rs",
   "tools/repo-policy/src/coverage_diagnostics/binary_ids.rs",
+  "tools/repo-policy/src/coverage_diagnostics/binary_ids_cargo_tests.rs",
   "tools/repo-policy/src/coverage_diagnostics/binary_ids_tests.rs",
   "tools/repo-policy/src/coverage_diagnostics.rs",
   "tools/repo-policy/src/coverage_diagnostics/linux.rs",
@@ -16434,6 +16440,18 @@ tests = [
 fixtures = [
   "fixtures/err_tuple_payload_exact_pin",
   "fixtures/err_tuple_payload_call_control",
+  "fixtures/guard_return_literal_parameter_tail_exact_pin",
+  "fixtures/guard_return_literal_parameter_tail_input_control",
+  "fixtures/err_tail_if_arm_exact_pin",
+  "fixtures/err_tail_if_arm_same_variant_control",
+  "fixtures/err_offset_payload_exact_pin",
+  "fixtures/err_offset_payload_method_control",
+  "fixtures/err_offset_payload_overloaded_add_control",
+  "fixtures/err_offset_payload_dependency_type_control",
+  "fixtures/err_offset_payload_operator_macro_control",
+  "fixtures/err_offset_payload_add_variant_exact_pin",
+  "fixtures/err_offset_payload_generic_collection_control",
+  "fixtures/err_offset_payload_generic_integer_control",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
   "fixtures/rust_polling_helper_primitive_shadow",
@@ -20563,6 +20581,12 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::owner_references_count_only_code_words",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_renamed_registration_root_withdraws_exposed_like_its_test_spelling",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_renamed_registration_root_keeps_exposed_when_entered_or_unread",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::literal_test_file_constants_do_not_block_an_unentered_guard",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::test_file_constants_keep_exposed_when_entered_or_unread",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_body_binding_of_a_literal_name_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::the_constant_gate_reads_the_committed_test_file",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::the_recursion_check_reads_the_committed_owner",
+  "fixtures/typescript_guard_skipped_beside_test_constants",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::reads_destructured_options_parameters",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::option_defaults_and_literal_objects_decide_the_guard",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_reassigned_or_shadowed_option_local_is_not_read",
@@ -22568,6 +22592,15 @@ id = "RIPR-SPEC-0295"
 name = "Doctor suppresses PATH-mismatch warning for Cargo build outputs"
 spec = "docs/specs/RIPR-SPEC-0295-doctor-cargo-build-path-warning.md"
 tests = [
+  "crates/ripr/src/output/doctor_binary.rs::tests::cargo_1_100_build_output_preserves_identity_and_warnings",
+  "crates/ripr/src/output/doctor_binary.rs::tests::cargo_1_100_build_output_requires_all_profile_markers",
+  "crates/ripr/src/output/doctor_binary.rs::tests::cargo_build_output_running_binary_suppresses_path_mismatch_warning",
+  "crates/ripr/src/output/doctor_binary.rs::tests::different_installed_ripr_on_path_warns_without_build_output_claim",
+  "crates/ripr/src/output/doctor_binary.rs::tests::missing_path_ripr_with_launching_config_warns_advisory_only",
+  "crates/ripr/src/output/doctor_binary.rs::tests::only_server_definitions_count_as_launching_configs",
+  "crates/ripr/src/output/doctor_binary.rs::tests::launching_config_with_ripr_on_path_stays_quiet",
+  "crates/ripr/src/output/doctor_binary.rs::tests::missing_path_ripr_without_launching_config_stays_quiet",
+  "crates/ripr/src/cli/commands/doctor.rs::tests::default_screen_warns_when_config_launches_ripr_missing_from_path",
   "crates/ripr/src/output/doctor_binary/tests.rs::cargo_build_output_running_binary_suppresses_path_mismatch_warning",
   "crates/ripr/src/output/doctor_binary/tests.rs::different_installed_ripr_on_path_warns_without_build_output_claim",
   "crates/ripr/src/output/doctor_binary/tests.rs::missing_path_ripr_with_launching_config_warns_advisory_only",

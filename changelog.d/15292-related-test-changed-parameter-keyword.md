@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A Python finding now names a related test that actually passes the changed input. For `if age > max_age:` ripr used to list the first test by file name, even one that never passes `max_age`, and suggested strengthening that test. Among equally strong related tests, one that passes a parameter the changed line reads by keyword (`max_age=10`) now leads the related-test list, the `Related test` line and the suggested test. The verdict is unchanged (#15292).

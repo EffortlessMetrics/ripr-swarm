@@ -1,7 +1,9 @@
 # GitHub release transaction
 
 Owner: [ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
-Status: decision core, read-only observer, driver and offline rehearsal. Nothing here writes to GitHub.
+Status: decision core, read-only observer, driver, offline rehearsal and the live
+transport behind `release-authority publish-github`. No real release has been
+published with it.
 
 The transaction publishes one release and one exact set of assets for one
 release candidate. The exact annotated tag must already be reserved by
@@ -26,6 +28,8 @@ already present is exact.
 | `origin.rs` | Actual retained origins and complete member-byte custody, requiring sealed ship inputs |
 | `origin_archive.rs` | Closed bounded ZIP capture without filesystem extraction |
 | `origin_http.rs` | Fixed-host, bounded GET adapter through the existing process owner |
+| `http.rs` | Bounded `gh api` exchanges: fixed-host GETs and the three release writes |
+| `live.rs` | The live transport: revalidate, read, write one step with custody bytes |
 
 `cargo xtask release-github-transaction-observe --request <request.json>`
 reads GitHub and prints the inventory. `cargo xtask
@@ -53,14 +57,65 @@ custody together with actual execution admission and fresh revalidation.
 
 The legacy `release-upload-assets` command has been retired. Its version
 argument and the contents of a local `dist/` directory could previously
-trigger release creation and replacement of existing assets. The live
-transport still requires verified workflow authority, durable attempt
-reservation and exact retained subjects under
-[ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
-The public `release-server-binaries.yml` must switch its upload job to the
-verified transaction in the same public cutover that retires its legacy
-caller. The source workflow cutover is owned by
+trigger release creation and replacement of existing assets. The public
+`release-server-binaries.yml` must switch its upload job to the live
+transport below in the same public cutover that retires its legacy caller.
+The source workflow cutover is owned by
 [ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
+
+## Live transport
+
+`cargo xtask release-authority publish-github` is the only way to write. It
+takes the same arguments as `record-publication-start` and runs in the same
+admitted environment job, after that command has recorded this run's
+execution start. See
+[GitHub publication](RELEASE_PUBLICATION_ROUTES.md#github-publication) for the
+job contract. The command:
+
+1. Observes the admitted workflow event, the sealed ship inputs and the
+   captured retained bytes exactly as the start checkpoint does.
+2. Requires a GitHub route, `RIPR_RELEASE_ENVIRONMENT` equal to the route's
+   environment, and this run's own durable execution start.
+3. Projects the authenticated packet onto the transaction's authorization:
+   profile, request ID, source commit, tag ref, the reserved tag object
+   derived by ripr#1652, allowed operations and the exact subject set. A
+   packet with a crate subject or no tag event is refused.
+4. Selects the GitHub body and public subjects from the captured bytes. No
+   path, directory, glob or rebuild is read.
+5. Drives the transaction. Before every write it re-reads the whole admission
+   (event, start, record validity and selected inputs); a change refuses that
+   write with `refused_before_write`.
+
+Writes use the route's publication credential (`RIPR_GITHUB_RELEASE_TOKEN`)
+as `GH_TOKEN` for the `gh` child only, for the transaction's reads as well,
+so draft visibility is that token's. The control token in the job's own
+`GH_TOKEN` revalidates admission and is never used to publish.
+
+| Step | Request | Accepted answer |
+| --- | --- | --- |
+| Create the draft | `POST /repos/<repo>/releases` with tag, title, captured body, `draft: true`, the prerelease flag, `make_latest: "false"` and no target | `201`, a draft on the request's tag |
+| Upload a subject | `POST uploads.github.com/repos/<repo>/releases/<draft id>/assets?name=<name>`, the captured bytes on standard input | `201`, same name and size |
+| Finalize | `PATCH /repos/<repo>/releases/<id>` with `draft: false`, the prerelease flag and `make_latest` (`"true"` only for stable) | `200`, not a draft, same id |
+
+The draft ID for an upload comes only from the read that decided the upload.
+Any other answer, or no complete answer, ends the run
+`write_outcome_unknown`; nothing is retried. A rerun resumes from a fresh read.
+The receipt `<out>/github-publication-receipt.json`
+(`ripr.release.github_publication.receipt.v1`) carries the authorization,
+request, run, execution-start comment, channel, provenance policy and the
+transaction receipt. The command exits zero only when a fresh read shows the
+release complete.
+
+Finalization requires a verified provenance attestation on every subject,
+unless the verified ship policy records the explicit
+`no_signed_source_provenance_attestation` nonclaim. That nonclaim reaches the
+decision core only through the sealed ship inputs; no request, authorization
+file or flag can select it.
+
+Not established: a live write against GitHub. The write shapes follow GitHub's
+REST documentation and are checked against a stateful in-process GitHub, not
+the service. The consumption record is not yet updated with channel results;
+a run's outcome is in its receipt and on GitHub itself.
 
 ## Observation
 
@@ -283,6 +338,18 @@ The absent-tag control supplies tag-creation authority and still requires a
 refusal, while the same request with the exact reservation can create a draft.
 The preparation-refusal control checks both the receipt and the actual write
 hook: neither can count or attempt a write after that refusal.
+
+The live transport tests in `live_tests.rs` run the real observer, decision
+core, driver and custody against a stateful in-process GitHub: a fresh
+publication writes exactly the custody bytes in four writes and then only
+reads; a lost answer at each of the four writes is never retried and a rerun
+completes without a duplicate; a revalidation refusal stops before the write
+it guards; an answer for another release is an unknown outcome; an
+unreserved tag or a foreign asset is never written over; and required
+provenance keeps an unattested release a draft. Removing the revalidation
+call, or making the nonclaim require attestations, makes these controls go
+red. `github_publish_tests.rs` checks that the packet projection names its
+own request in the real decision core and no other.
 
 The decision tests use stand-in inventories. The observer tests use scripted
 HTTP answers and check each row of the observation table, including that a
