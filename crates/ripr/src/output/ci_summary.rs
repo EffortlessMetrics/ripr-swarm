@@ -136,7 +136,37 @@ pub(crate) struct CiSummaryInput {
 
 /// Render the job front page or the detailed local preview.
 pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
+    let read = |name: &str| {
+        let path = input.root.join(name);
+        path.is_file().then(|| Doc::read(&path))
+    };
+    let start_here = read(START_HERE_JSON);
+    let first_action = read(FIRST_ACTION_JSON);
+    let event_base = (!input.base_ref.is_empty()).then(|| format!("origin/{}", input.base_ref));
+    let stale_start = start_here.as_ref().is_some_and(|doc| {
+        doc.values.iter().any(|packet| {
+            crate::output::first_pr::saved_python_repair_is_stale(
+                packet,
+                &input.root,
+                event_base.as_deref().map(|base| (base, "HEAD")),
+                |locator| {
+                    crate::output::first_useful_action::checkout_ledger_path(&input.root, locator)
+                },
+            )
+        })
+    });
+    let stale_action = first_action.as_ref().is_some_and(|doc| {
+        doc.values.iter().any(|action| {
+            crate::output::first_useful_action::saved_python_action_is_stale(
+                action,
+                &input.root,
+                event_base.as_deref(),
+            )
+        })
+    });
     let mut summary = Summary {
+        stale_start,
+        stale_action,
         root: input.root.clone(),
         relative: repo_relative_for(&input.root),
         out: Vec::new(),
@@ -148,7 +178,11 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
     if summary.headline(&input.gate_mode, compact) && compact {
         summary.analysis_refusal_status();
         summary.pilot_deadline();
-        if let Some(doc) = summary.doc(START_HERE_JSON) {
+        if summary.stale_start {
+            summary.line(
+                "- Start-here packet: stale. Refresh the Python gap ledger and rerun first-pr.",
+            );
+        } else if let Some(doc) = &start_here {
             if doc.optional(&["status"]) == "blocked" {
                 let reason = doc.optional(&["selected.message"]);
                 summary.line("- Start-here packet: blocked.");
@@ -167,7 +201,10 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             }
             // The full page shows this start in its First-run status; a first
             // spot with no repair route leaves it to the packet to carry.
-            summary.carried_repair_start(&doc);
+            summary.carried_repair_start(doc);
+        }
+        if stale_action {
+            summary.line("- Saved first action: stale. Refresh the Python gap ledger and rerun first-action.");
         }
         summary.blank();
         summary.line("### Reports in the `ripr-reports` artifact");
@@ -184,19 +221,27 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             GATE_MD,
             "target/ripr/review/comment-publish-plan.md",
         ] {
-            if summary.is_file(path) {
+            if summary.is_file(path)
+                && !(stale_start && path == START_HERE_MD
+                    || stale_action && path == FIRST_ACTION_MD)
+            {
                 summary.full_report(path);
             }
         }
         return summary.out;
     }
     summary.start_here();
-    summary.first_run_status(&input.base_ref, &input.event_name);
+    summary.first_run_status(
+        &input.base_ref,
+        &input.event_name,
+        start_here.as_ref(),
+        first_action.as_ref(),
+    );
     summary.language_preview(&input.configured_languages);
     summary.front_panel();
-    summary.recommended_next_test();
+    summary.recommended_next_test(first_action.as_ref());
     summary.top_recommendation();
-    summary.agent_review_packet();
+    summary.agent_review_packet(start_here.as_ref().filter(|_| !stale_start));
     summary.artifact_packet();
     summary.uploaded_artifacts();
     summary.evidence_ledger();
@@ -310,6 +355,8 @@ impl ProofLabels {
 }
 
 struct Summary {
+    stale_start: bool,
+    stale_action: bool,
     root: PathBuf,
     relative: RepoRelative,
     out: Vec<u8>,
@@ -518,8 +565,25 @@ impl Summary {
         self.blank();
     }
 
+    fn stale_index_start(&self, path: &str) -> bool {
+        [
+            (self.stale_start, START_HERE_MD),
+            (self.stale_action, FIRST_ACTION_MD),
+        ]
+        .iter()
+        .any(|(stale, report)| {
+            *stale
+                && crate::output::first_useful_action::same_artifact_path(&self.root, path, report)
+        })
+    }
+
     fn start_here(&mut self) {
         self.line("### Start here");
+        if self.stale_start {
+            self.line("- The saved Python start-here packet is stale.");
+            self.blank();
+            return;
+        }
         self.line("- Open `ripr/reports/start-here.md` in the `ripr-reports` artifact (Artifacts on this run's summary page) first when it exists.");
         self.line(
             "- Then open `ripr/reports/index.md` in the same artifact to navigate deeper evidence artifacts.",
@@ -529,7 +593,9 @@ impl Summary {
         } else if let Some(index) = self.doc(INDEX_JSON) {
             let path =
                 inline(&index.field(&["summary.start_here"], "not_available", "not_available"));
-            if path == "not_available" {
+            if self.stale_index_start(&path) {
+                self.line("- The indexed first-run report is stale.");
+            } else if path == "not_available" {
                 self.line("- Start-here artifact: `not_available`");
             } else {
                 let name = artifact_path(&path);
@@ -607,7 +673,13 @@ impl Summary {
         );
     }
 
-    fn first_run_status(&mut self, base_ref: &str, event_name: &str) {
+    fn first_run_status(
+        &mut self,
+        base_ref: &str,
+        event_name: &str,
+        start_here: Option<&Doc>,
+        first_action: Option<&Doc>,
+    ) {
         self.line("#### First-run status");
         self.no_pull_request(event_name);
         // #11161: when the producer refused to run, the downstream packets
@@ -620,10 +692,16 @@ impl Summary {
         // states), and a non-refusal envelope adds nothing either.
         self.analysis_refusal_status();
         self.pilot_deadline();
-        if let Some(doc) = self.doc(START_HERE_JSON) {
-            self.start_here_status(&doc);
-        } else if let Some(doc) = self.doc(FIRST_ACTION_JSON) {
-            self.first_action_status(&doc);
+        if self.stale_start {
+            self.line("- Status: `stale`");
+            self.line("- Safe next action: refresh the Python gap ledger and rerun first-pr.");
+        } else if let Some(doc) = start_here {
+            self.start_here_status(doc);
+        } else if self.stale_action {
+            self.line("- Status: `stale`");
+            self.line("- Safe next action: refresh the Python gap ledger and rerun first-action.");
+        } else if let Some(doc) = first_action {
+            self.first_action_status(doc);
         } else {
             self.line("- Status: `missing_start_here`");
             self.line("- State: `missing_artifact`");
@@ -1092,7 +1170,7 @@ impl Summary {
         self.blank();
     }
 
-    fn recommended_next_test(&mut self) {
+    fn recommended_next_test(&mut self, first_action: Option<&Doc>) {
         self.line("### Recommended next test");
         if !self.is_file(FIRST_ACTION_JSON) && !self.is_file(FIRST_ACTION_MD) {
             self.line("Recommended next test was not generated. It runs when existing PR guidance, assistant proof, ledger, baseline, receipt, gate, coverage/grip, or editor context artifacts are available.");
@@ -1100,7 +1178,12 @@ impl Summary {
             self.blank();
             return;
         }
-        if let Some(doc) = self.doc(FIRST_ACTION_JSON) {
+        if self.stale_action {
+            self.line("- The saved Python first action is stale. Refresh its inputs before choosing a test.");
+            self.blank();
+            return;
+        }
+        if let Some(doc) = first_action {
             let field =
                 |paths: &[&str], default: &str| inline(&doc.field(paths, default, "unknown"));
             let command = |path: &str| {
@@ -1167,7 +1250,7 @@ impl Summary {
     /// CI runs before any test edit, so no receipt exists yet (#3906, N5).
     /// The packet then leads with the carried repair start and its after
     /// phase instead of the low-level post-edit loop.
-    fn agent_review_packet(&mut self) {
+    fn agent_review_packet(&mut self, start_here: Option<&Doc>) {
         self.line("### Agent review packet");
         let movement = self
             .doc(WORKFLOW_AGENT_REVIEW_SUMMARY_ARTIFACT)
@@ -1188,8 +1271,7 @@ impl Summary {
             ));
         } else if movement == "missing_artifact" {
             self.line(&format!("- Receipt: {NO_RECEIPT_BEFORE_REPAIR}"));
-            let repair = self
-                .doc(START_HERE_JSON)
+            let repair = start_here
                 .map(|doc| doc.optional(&["selected.repair_command"]))
                 .unwrap_or_default();
             if repair.is_empty() {
@@ -1253,7 +1335,11 @@ impl Summary {
             self.line("#### Uploaded artifacts at a glance");
             self.line(&format!("- Status: `{status}`"));
             self.line(&format!("- Entries: total=`{entries}`, available=`{available}`, missing_expected=`{missing}`, warnings=`{warnings}`, failures=`{failures}`"));
-            self.line(&format!("- Start here: `{start}`"));
+            if self.stale_index_start(&start) {
+                self.line("- The index points to a stale first-run report.");
+            } else {
+                self.line(&format!("- Start here: `{start}`"));
+            }
             self.line(&format!("- Gate authority: `{gate}`"));
             self.line(&format!("- Missing expected: `{missing_labels}`"));
             self.line(&format!("- Warning kinds: `{warning_kinds}`"));
