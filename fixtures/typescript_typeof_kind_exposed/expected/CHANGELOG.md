@@ -117,3 +117,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_typeof_kind_exposed (11)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_typeof_kind_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`

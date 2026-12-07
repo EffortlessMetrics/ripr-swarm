@@ -606,7 +606,7 @@ fn has_identifier(text: &str, name: &str) -> bool {
 /// from text with string, char and comment contents erased, so a comma or
 /// bracket inside a literal cannot split an argument; the arguments
 /// themselves keep their source text.
-fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
+pub(super) fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
     let tokens = call.token_tree()?.syntax().text().to_string();
     let masked = mask_comments_and_strings(&tokens);
     // Masking preserves length, and the token tree keeps its one-byte
@@ -1700,7 +1700,7 @@ fn is_discarded_read(reference: &ast::NameRef) -> bool {
 }
 
 /// `text` parsed as one expression.
-fn parse_expression(text: &str) -> Option<ast::Expr> {
+pub(super) fn parse_expression(text: &str) -> Option<ast::Expr> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {text}\n; }}");
     let parse = parse_clean_source_file_memoized(&wrapped)?;
     parse

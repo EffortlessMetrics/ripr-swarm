@@ -59,7 +59,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"message_max = \"Longer than the maximum length {max}.\"","line":6}
       ],
-      "evidence": ["owner: Length", "owner_kind: class", "test_framework: pytest (test_too_long)", "test_verify_command: python -m pytest tests/test_t.py::test_too_long (test_too_long)", "related_test_relation: syntactic_call (test_too_long)", "test_oracle: exact_error_variant strong (test_too_long)", "test_oracle_shape: exception_assertion (test_too_long)", "test_framework: pytest (test_within_limit)", "test_verify_command: python -m pytest tests/test_t.py::test_within_limit (test_within_limit)", "related_test_relation: syntactic_call (test_within_limit)", "test_oracle: exact_value strong (test_within_limit)"],
+      "evidence": ["owner: Length", "owner_kind: class", "related_test_observer: tests/test_t.py:10", "test_framework: pytest (test_too_long)", "test_verify_command: python -m pytest tests/test_t.py::test_too_long (test_too_long)", "related_test_relation: syntactic_call (test_too_long)", "test_oracle: exact_error_variant strong (test_too_long)", "test_oracle_shape: exception_assertion (test_too_long)", "test_framework: pytest (test_within_limit)", "test_verify_command: python -m pytest tests/test_t.py::test_within_limit (test_within_limit)", "related_test_relation: syntactic_call (test_within_limit)", "test_oracle: exact_value strong (test_within_limit)"],
       "missing": ["Related Python test reaches `Length` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
       },
@@ -93,7 +93,7 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
+      "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
       "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",

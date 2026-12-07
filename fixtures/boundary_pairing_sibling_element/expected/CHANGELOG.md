@@ -262,3 +262,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_pairing_sibling_element (21)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless boundary_pairing_sibling_element --reason "..."`
+
+Updated:
+- `expected/check.json`

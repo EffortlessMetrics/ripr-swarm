@@ -778,3 +778,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_tothrow_exact_oracle (52)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_tothrow_exact_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

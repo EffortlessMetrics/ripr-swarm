@@ -1004,3 +1004,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_probe_facts (50)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

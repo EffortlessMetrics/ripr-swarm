@@ -24,3 +24,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_slice_comparison_witness_control (3)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_slice_comparison_witness_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
