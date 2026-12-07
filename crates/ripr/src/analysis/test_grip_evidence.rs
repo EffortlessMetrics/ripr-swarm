@@ -889,6 +889,11 @@ impl<'index> EvidencePass<'index> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn tracked_path_count(&self) -> usize {
+        self.pass_filesystem.tracked_path_count()
+    }
+
     /// Recapture every path admitted during this pass and emit the latency
     /// receipt naming `pass_capture_terminal` granularity (#4292).
     pub(crate) fn finalize_filesystem_currentness(&self) -> bool {

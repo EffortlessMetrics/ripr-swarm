@@ -1,4 +1,5 @@
-//! Native review-comments → gate → baseline parser-declined control.
+//! Native review-comments → gate → baseline controls for changed files nothing
+//! was judged for: parser-declined, absent from the working tree, static-limited.
 #![cfg(feature = "lang-rust")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -571,5 +572,146 @@ fn static_limited_seams_never_read_as_gate_pass() -> Result<(), String> {
         markdown.contains("Decision: advisory") && markdown.contains("## Warnings"),
         "{markdown}"
     );
+    Ok(())
+}
+
+/// #17231: a changed file absent from the working tree the review read
+/// (sparse checkout, local delete) yields zero comments because nothing was
+/// read, so the gate must not read `pass`; `calibrated-gate` blocks it the way
+/// it blocks a file the parser declined, with or without a gap ledger.
+#[test]
+fn a_changed_file_absent_from_the_worktree_never_reads_as_gate_pass() -> Result<(), String> {
+    let root = temp_fixture("absent-changed")?;
+    let _fixture = Fixture(root.clone());
+    let base = init_fixture(&root)?;
+    write(&root, "src/lib.rs", "pub fn unrelated() {}\n")?;
+    fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "change"])?;
+    let review = |out: &str| {
+        run(
+            &root,
+            &[
+                "review-comments",
+                "--root",
+                ".",
+                "--base",
+                &base,
+                "--head",
+                "HEAD",
+                "--out",
+                out,
+            ],
+        )
+    };
+    let gate = |review: &str, mode: &str, extra: &[&str]| {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            review,
+            "--mode",
+            mode,
+            "--out",
+            "gate.json",
+            "--out-md",
+            "gate.md",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_status(&root, &args)?;
+        Ok::<_, String>((output, read(&root, "gate.json")?))
+    };
+
+    // Control: the same change with the file present is a clean pass, and its
+    // decision is the empty baseline calibrated-gate needs.
+    review("present-review.json")?;
+    let (present, present_gate) = gate("present-review.json", "acknowledgeable", &[])?;
+    assert_eq!(present.status.code(), Some(0), "{present_gate}");
+    assert_eq!(present_gate["status"], "pass", "{present_gate}");
+    std::fs::copy(root.join("gate.json"), root.join("present-gate.json"))
+        .map_err(|e| e.to_string())?;
+    run(
+        &root,
+        &[
+            "baseline",
+            "create",
+            "--from",
+            "present-gate.json",
+            "--out",
+            "baseline.json",
+        ],
+    )?;
+
+    // The committed change, deleted locally: the producer discloses it and
+    // has no comment to give.
+    std::fs::remove_file(root.join("src/lib.rs")).map_err(|e| e.to_string())?;
+    review("absent-review.json")?;
+    let absent_review = read(&root, "absent-review.json")?;
+    assert_eq!(
+        absent_review["analysis_scope"]["absent_changed_files"],
+        serde_json::json!(["src/lib.rs"]),
+        "{absent_review}"
+    );
+    assert_eq!(
+        absent_review["comments"],
+        serde_json::json!([]),
+        "{absent_review}"
+    );
+
+    let (advisory, advisory_gate) = gate("absent-review.json", "acknowledgeable", &[])?;
+    assert_eq!(advisory_gate["status"], "advisory", "{advisory_gate}");
+    assert_eq!(advisory_gate["summary"]["evaluated"], 0, "{advisory_gate}");
+    assert_ne!(advisory.status.code(), Some(3), "{advisory_gate}");
+    let warnings = advisory_gate["warnings"].to_string();
+    assert!(
+        warnings.contains("absent_changed_files") && warnings.contains("src/lib.rs"),
+        "{warnings}"
+    );
+    let markdown = std::fs::read_to_string(root.join("gate.md")).map_err(|e| e.to_string())?;
+    assert!(markdown.contains("absent_changed_files"), "{markdown}");
+
+    let calibrated = ["--baseline", "baseline.json"];
+    let (blocked, blocked_gate) = gate("absent-review.json", "calibrated-gate", &calibrated)?;
+    assert_eq!(blocked_gate["status"], "blocked", "{blocked_gate}");
+    assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("a changed file is absent from the working tree")
+            && stderr.contains("src/lib.rs"),
+        "{stderr}"
+    );
+
+    // With a gap ledger the ledger owns candidates and coverage, but it cannot
+    // have read the absent file either, so the disclosure is carried over.
+    write(&root, "records.json", "[]")?;
+    run(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--records",
+            "records.json",
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    let with_ledger = ["--baseline", "baseline.json", "--gap-ledger", "ledger.json"];
+    let (ledger_blocked, ledger_gate) =
+        gate("absent-review.json", "calibrated-gate", &with_ledger)?;
+    assert_eq!(ledger_blocked.status.code(), Some(3), "{ledger_gate}");
+    assert_eq!(
+        ledger_gate["analysis_scope"]["scope"],
+        "gap_ledger_artifact"
+    );
+    assert_eq!(
+        ledger_gate["analysis_scope"]["absent_changed_files"],
+        serde_json::json!(["src/lib.rs"]),
+        "{ledger_gate}"
+    );
+    let (ledger_clean, ledger_clean_gate) =
+        gate("present-review.json", "calibrated-gate", &with_ledger)?;
+    assert_eq!(ledger_clean.status.code(), Some(0), "{ledger_clean_gate}");
+    assert_eq!(ledger_clean_gate["status"], "pass", "{ledger_clean_gate}");
     Ok(())
 }

@@ -3193,6 +3193,8 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
         &StageProgress::default(),
     )?;
     if consumer.first_stage_sufficient() {
+        #[cfg(test)]
+        evaluation_probe::record_sufficient_return();
         trace_latency_phase(
             "evidence_for_seams",
             "review_scope_first_stage_sufficient",
@@ -3272,6 +3274,8 @@ fn finish_evidence_pass(
     pass: &test_grip_evidence::EvidencePass<'_>,
     evaluated: usize,
 ) -> Result<(usize, usize, Vec<AnalysisLimitation>), String> {
+    #[cfg(test)]
+    evaluation_probe::before_outer_guard(pass.tracked_path_count());
     if !pass.finalize_filesystem_currentness() {
         return Err(
             "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
@@ -3362,13 +3366,17 @@ fn classify_evidence_windows(
     window_size: usize,
     progress: &StageProgress,
 ) -> Result<usize, String> {
+    // Each window is classified and handed to the consumer before the next one
+    // is built, so live payloads stay within one window plus the consumer's
+    // retained set. Observations are provisional: the pass recaptures every
+    // admitted path below before this stage returns, and on a changed
+    // generation the error discards the consumer, so no complete guidance
+    // (nor the first-stage sufficiency or narrowing decision) can rest on a
+    // stale window (#4292). A second stage stopped by its own budget skips
+    // this recapture; `finish_evidence_pass` then recaptures before the
+    // partial selection is returned (#12940).
     let mut evaluated = 0usize;
-    struct PendingWindow {
-        ordinals: Vec<usize>,
-        seams: Vec<RepoSeam>,
-        evidence: Vec<test_grip_evidence::TestGripEvidence>,
-    }
-    let mut pending = Vec::new();
+    let mut peak_live = consumer.retained_payloads();
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3376,52 +3384,38 @@ fn classify_evidence_windows(
             .map(|ordinal| seams[*ordinal].clone())
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
-        cancellation::checkpoint()?;
-        pending.push(PendingWindow {
-            ordinals: window.to_vec(),
-            seams: window_seams,
-            evidence,
-        });
         pass.clear_window_memos();
-        // Its own phase: `review_evidence_window` lines report evaluated and
-        // retained counts, and readers of that phase parse every line for them.
-        trace_latency_phase(
-            "review_evidence_build",
-            &format!("built_window_{}_pending_{}", window.len(), pending.len()),
-            Duration::ZERO,
-        );
-    }
-    if !pass.finalize_filesystem_currentness() {
-        return Err(
-            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
-                .into(),
-        );
-    }
-    for batch in pending {
-        let classified = seam_classification::classify_seams_owned(batch.seams, batch.evidence);
-        if classified.len() != batch.ordinals.len() {
+        cancellation::checkpoint()?;
+        peak_live = peak_live.max(window.len() + consumer.retained_payloads());
+        let classified = seam_classification::classify_seams_owned(window_seams, evidence);
+        if classified.len() != window.len() {
             return Err(
                 "review evidence window is incomplete; no complete guidance is available".into(),
             );
         }
-        for (ordinal, entry) in batch.ordinals.iter().copied().zip(classified) {
+        let mut unobserved = window.len();
+        for (ordinal, entry) in window.iter().copied().zip(classified) {
             if entry.seam.id() != seams[ordinal].id() {
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
+            unobserved -= 1;
+            peak_live = peak_live.max(unobserved + consumer.retained_payloads());
+            #[cfg(test)]
+            evaluation_probe::after_observe();
         }
         evaluated = evaluated
-            .checked_add(batch.ordinals.len())
+            .checked_add(window.len())
             .ok_or("review evidence evaluation count overflow")?;
         progress
             .pending
-            .set(progress.pending.get().saturating_sub(batch.ordinals.len()));
+            .set(progress.pending.get().saturating_sub(window.len()));
         progress.evaluated.set(evaluated);
         trace_latency_phase(
             "review_evidence_window",
             &format!(
                 "evaluated_{evaluated}_window_{}_retained_{}",
-                batch.ordinals.len(),
+                window.len(),
                 consumer.retained_payloads()
             ),
             Duration::ZERO,
@@ -3429,6 +3423,23 @@ fn classify_evidence_windows(
         // No partially completed window can cross the caller's cancellation
         // boundary as a complete aggregate, even after its payloads were moved.
         cancellation::checkpoint()?;
+    }
+    // Its own phase: `review_evidence_window` lines report evaluated and
+    // retained counts, and readers of that phase parse every line for them.
+    // The peak counts the current window's unobserved payloads plus the
+    // consumer's retained ones; nothing else is buffered across windows.
+    trace_latency_phase(
+        "review_evidence_live",
+        &format!("peak_live_payloads_{peak_live}_width_{window_size}"),
+        Duration::ZERO,
+    );
+    #[cfg(test)]
+    evaluation_probe::before_stage_recapture(pass.tracked_path_count());
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
     }
     Ok(evaluated)
 }

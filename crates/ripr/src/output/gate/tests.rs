@@ -6600,6 +6600,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #17231: a changed file absent from the working tree follows the
+    // parser_declined_files list rule: empty is silent, a listed file warns
+    // with its name, anything that is not a list of strings is malformed.
+    let with_absent = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["absent_changed_files"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    let empty = with_absent(json!([]))?;
+    assert_eq!(empty["status"], "pass", "{empty}");
+    assert_eq!(empty["warnings"], json!([]), "{empty}");
+    let absent = with_absent(json!(["src/gone.rs"]))?;
+    assert_eq!(absent["status"], "advisory", "{absent}");
+    assert_eq!(absent["summary"]["evaluated"], 0, "{absent}");
+    assert!(
+        absent["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("absent_changed_files") && w.contains("`src/gone.rs`")),
+        "{absent}"
+    );
+    for malformed in [json!("src/gone.rs"), json!([7]), json!({"a": 1})] {
+        let gate = with_absent(malformed)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed absent_changed_files")),
+            "{gate}"
+        );
+    }
+
     let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
     let plain: Value = serde_json::from_str(&e2e_gate_json(Some(&shallow_doc), None)?)
         .map_err(|e| e.to_string())?;
