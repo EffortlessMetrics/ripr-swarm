@@ -654,3 +654,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unwrap_err_variant_single_line (55)
+
+Reason:
+RIPR-SPEC-0197: the outermost literal offset payload witness (#15274) completes propagation; the exact pin tells TooLong(13) from TooLong(12)
+
+Command:
+`cargo xtask goldens bless unwrap_err_variant_single_line --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

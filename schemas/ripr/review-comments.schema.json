@@ -563,7 +563,10 @@
             "enable_language",
             "increase_configured_limit",
             "retry",
-            "inspect_failure"
+            "inspect_failure",
+            "declare_handwritten_files",
+            "declare_preview_excluded_patterns",
+            "rename_generated_marked_source"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }
@@ -665,6 +668,11 @@
         },
         "unevaluated_seams": {
           "description": "Present only when seams on changed lines and in changed owner functions filled every review slot and the rest of the scope was not evaluated.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "budget_stopped_seams": {
+          "description": "Present only when the review budget stopped the related-test and same-file stage: the count of seams that stage still had to evaluate. The guidance then lists only seams on changed lines and in changed owner functions (#12940).",
           "type": "integer",
           "minimum": 1
         },

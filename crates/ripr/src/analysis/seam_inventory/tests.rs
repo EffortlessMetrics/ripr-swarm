@@ -1,5 +1,7 @@
 #[path = "default_cap_tests.rs"]
 mod default_cap;
+#[path = "second_stage_budget_tests.rs"]
+mod second_stage_budget;
 
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;

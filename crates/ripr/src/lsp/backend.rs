@@ -246,6 +246,11 @@ pub(super) struct Backend {
     /// snapshot: a byte-identical repeated degradation warns once, a new
     /// signature warns again, and a cleared signature logs one recovery line.
     last_component_degradation: Mutex<Option<String>>,
+    /// The filtered-findings disclosure covered by the last completed
+    /// refresh: how many canonical findings the actionable profile withheld.
+    /// A repeated identical count discloses once; a changed count discloses
+    /// again, and a run with nothing filtered clears the state.
+    last_profile_filtered_notice: Mutex<Option<String>>,
     /// #12416: the scope sentence covered by the last deduplicated
     /// empty-scope INFO disclosure. Compared per committed snapshot: a
     /// byte-identical repeated empty scope discloses once, a changed
@@ -441,6 +446,7 @@ impl Backend {
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
             last_component_degradation: Mutex::new(None),
+            last_profile_filtered_notice: Mutex::new(None),
             last_scope_outcome: Mutex::new(None),
             pull_delivery_disclosure_logged_for: Mutex::new(None),
             last_analysis_failure_shown: Mutex::new(None),
@@ -1141,6 +1147,17 @@ impl Backend {
         // Retain the typed component outcomes for the deduplicated
         // degradation warning emitted after a successful commit (#1997).
         let component_outcomes = snapshot.component_outcomes.clone();
+        // Retain the profile-filtered disclosure inputs for after the commit:
+        // how many canonical findings the diagnostic profile withholds, on a
+        // run whose status is otherwise complete.
+        let profile_filtered = (
+            snapshot.diagnostic_profile,
+            super::diagnostics::profile_filtered_finding_count(
+                &snapshot.findings,
+                snapshot.diagnostic_profile,
+            ),
+            workspace_status_run_status(&snapshot),
+        );
         // #13441: the empty-scope marker payload of the snapshot being
         // replaced, compared with the new one after commit. A payload change
         // (different base or empty-scope cause) is a marker-state change too.
@@ -1331,6 +1348,7 @@ impl Backend {
         self.request_code_lens_refresh_if_view_changed(lens_view)
             .await;
         self.log_component_degradations(&component_outcomes).await;
+        self.log_profile_filtered_findings(profile_filtered).await;
         self.disclose_unavailable_languages_to_generic_client()
             .await;
         self.log_refresh_completed(
@@ -6087,6 +6105,47 @@ impl Backend {
                 )
                 .await;
         }
+    }
+
+    /// Emit the deduplicated filtered-findings disclosure for one committed
+    /// snapshot: analysis completed, but the actionable diagnostic profile
+    /// withheld findings, so a quiet editor must not read as zero findings.
+    /// Fires only on a complete (`full`) run status, distinct from zero
+    /// findings, incomplete, failed, unsupported and stale states; offers the
+    /// full-profile route the hover guidance names.
+    async fn log_profile_filtered_findings(
+        &self,
+        (profile, filtered_count, run_status): (LspDiagnosticProfile, usize, &'static str),
+    ) {
+        let signature = (profile == LspDiagnosticProfile::Actionable
+            && filtered_count > 0
+            && run_status == "full")
+            .then(|| format!("{}:{filtered_count}", profile.as_str()));
+        // Only a qualifying run moves the dedup state: a non-qualifying run
+        // (incomplete, failed, stale) must not clear it, or a flaky sequence
+        // would disclose the same count again. A complete run with nothing
+        // filtered is the one genuine clear.
+        let clears = filtered_count == 0 && run_status == "full";
+        if signature.is_none() && !clears {
+            return;
+        }
+        let previous = {
+            let Ok(mut last) = self.last_profile_filtered_notice.lock() else {
+                return;
+            };
+            std::mem::replace(&mut *last, signature.clone())
+        };
+        if signature.is_none() || previous == signature {
+            return;
+        }
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!(
+                    "ripr: analysis complete; {filtered_count} finding(s) are hidden by the actionable diagnostic profile (it publishes only repair-ready findings). Set diagnosticProfile to full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in ripr.toml) to publish them, or hover a changed line for per-finding detail"
+                ),
+            )
+            .await;
     }
 
     /// Decide whether this refresh must emit the deduplicated empty-scope
