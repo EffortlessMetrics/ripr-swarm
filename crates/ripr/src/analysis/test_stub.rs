@@ -2703,57 +2703,15 @@ pub(crate) fn package_edition(root: &Path, manifest: &Path, package: &toml::Tabl
         Some(value @ toml::Value::String(_)) => parse(value),
         Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
             let start = manifest.parent().unwrap_or(Path::new(""));
-            // Cargo reads only one workspace: the explicit `package.workspace`
-            // pointer, else the first ancestor (the manifest's own directory
-            // included) that has a `[workspace]` table. If that workspace has
-            // no `[workspace.package] edition`, the inheritance is invalid.
-            let workspace_manifest = |dir: &Path| -> Option<toml::Table> {
+            super::workspace::inherited_workspace_edition(start, package, |dir| {
                 crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
                     .ok()?
                     .parse::<toml::Table>()
                     .ok()
-            };
-            let workspace_dir: PathBuf = match package.get("workspace") {
-                Some(pointer) => {
-                    let pointed = start.join(pointer.as_str()?);
-                    let pointed = pointed.strip_prefix(".").unwrap_or(&pointed);
-                    PathBuf::from(normalize_components(pointed)?)
-                }
-                None => start
-                    .ancestors()
-                    .find(|dir| {
-                        workspace_manifest(dir)
-                            .is_some_and(|parsed| parsed.contains_key("workspace"))
-                    })?
-                    .to_path_buf(),
-            };
-            let parsed = workspace_manifest(&workspace_dir)?;
-            parsed
-                .get("workspace")?
-                .as_table()?
-                .get("package")?
-                .as_table()?
-                .get("edition")
-                .and_then(parse)
+            })
         }
         Some(_) => None,
     }
 }
 
-/// `/`-joined components of a relative path with `.` and in-package `..`
-/// resolved lexically; `None` for a `..` that escapes, roots or prefixes.
-pub(crate) fn normalize_components(path: &Path) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
-            std::path::Component::CurDir => {}
-            // Lexical `..` stays inside the package or the path is unusable.
-            std::path::Component::ParentDir => {
-                parts.pop()?;
-            }
-            _ => return None,
-        }
-    }
-    Some(parts.join("/"))
-}
+pub(crate) use super::workspace::normalize_components;
