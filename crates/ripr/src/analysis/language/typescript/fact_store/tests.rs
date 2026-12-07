@@ -251,14 +251,15 @@ fn current_schema_round_trips_the_selected_argument_offset() -> Result<(), Strin
         export_facts: super::super::related_tests::ModuleExportFacts::default(),
         phase_two: super::super::owners::PhaseTwoFacts::default(),
     };
-    let envelope = TypeScriptFileFactEnvelope::new(&key, facts, Some(extraction), None);
-    let digest = envelope.expected_digest()?;
-    let bytes = seam_cache::encode_integrity_body(&envelope, digest)?;
-    std::fs::create_dir_all(store.dir_path()).map_err(|err| err.to_string())?;
-    let entry = store.entry_path(relative, source);
-    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    // The production writer, so a writer that dropped the extraction fails here.
+    let stored = store.store(&key, &facts, Some(&extraction), None);
     let loaded = store.load(&key);
     let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stored,
+        Ok(true),
+        "the production writer must persist the entry"
+    );
     let CacheLoad::Hit(persisted) = loaded else {
         return Err("a current-schema envelope must be a hit".to_string());
     };
