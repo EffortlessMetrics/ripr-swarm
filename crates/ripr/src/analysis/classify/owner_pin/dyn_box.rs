@@ -256,8 +256,12 @@ fn local_receiver_types_at<'t>(
     if let [binding] = bindings.as_slice()
         && let Some(source) = moved_from(binding).filter(|source| *source != receiver)
         && let Some(moved_at) = (binding.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)
-        && depth < 4
     {
+        // A chain longer than the hop limit is unread, so its type is
+        // unknown rather than left to the paths that keep credit.
+        if depth >= MOVE_HOPS {
+            return Some(vec![None]);
+        }
         let mutable = binding_is_mut(masked_body, receiver);
         return local_receiver_types_at(
             test,
@@ -300,10 +304,31 @@ fn local_receiver_types_at<'t>(
     )
 }
 
-/// The local a `let` binding's text after the name moves or borrows from:
-/// exactly `= other`, `= &other` or `= &mut other`, with no annotation.
+/// How many `let t = s;` moves or borrows a receiver is followed through.
+const MOVE_HOPS: usize = 4;
+
+/// The local a `let` binding's text after the name moves, borrows or
+/// clones from: `= other`, `= &other`, `= &mut other`, `= other.clone()`,
+/// `= Rc::clone(&other)` (also `Arc::`), each also as the tail of a block
+/// (`= { other }`, `= { ..; other }`), with no annotation.
 fn moved_from(binding: &str) -> Option<&str> {
-    let value = binding.trim_start().strip_prefix('=')?.trim();
+    let mut value = binding.trim_start().strip_prefix('=')?.trim();
+    while let Some(inner) = value
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        value = inner.rsplit(';').next()?.trim();
+    }
+    for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
+        if let Some(argument) = value
+            .strip_prefix(pointer)
+            .and_then(|rest| rest.strip_prefix("::clone("))
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            value = argument.trim();
+        }
+    }
+    let value = value.strip_suffix(".clone()").map_or(value, str::trim_end);
     let value = value.strip_prefix('&').map_or(value, |rest| {
         let rest = rest.trim_start();
         rest.strip_prefix("mut")
@@ -486,9 +511,10 @@ fn plain_box_value(binding: &str) -> Option<&str> {
         (start, end) = (start + lead, end - tail);
         if masked.as_bytes().get(start) == Some(&b'{')
             && matching_close(&masked, start, b'{', b'}') == Some(end - 1)
-            && !masked[start + 1..end - 1].contains(';')
         {
-            (start, end) = (start + 1, end - 1);
+            // The block's value is its tail, after its last statement.
+            start = last_statement_end(&masked, start + 1, end - 1).unwrap_or(start + 1);
+            end -= 1;
             continue;
         }
         break;
@@ -522,6 +548,22 @@ fn plain_box_value(binding: &str) -> Option<&str> {
     Some(value)
 }
 
+/// The byte after the last `;` of `masked[from..to]` that is not nested in
+/// a bracket, if any.
+fn last_statement_end(masked: &str, from: usize, to: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut last = None;
+    for (offset, byte) in masked.as_bytes().get(from..to)?.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b';' if depth == 0 => last = Some(from + offset + 1),
+            _ => {}
+        }
+    }
+    last
+}
+
 /// The pointer (`Box`, `Rc` or `Arc`) a compact callee path constructs
 /// with `::new`, and its turbofish argument (`Box::<Square>::new`), when
 /// the path is the std constructor: bare, or through `std`/`alloc`.
@@ -543,6 +585,53 @@ fn smart_pointer_constructor(callee: &str) -> Option<(&'static str, Option<&str>
     .into_iter()
     .find(|(_, spellings)| spellings.contains(&path))
     .map(|(pointer, _)| (pointer, turbofish))
+}
+
+/// #15752: whether the method call whose name starts at byte `at` of
+/// `masked_body` has a receiver ripr cannot type from a `let`: an indexed
+/// element (`v[0].area()`), a field (`h.s.area()`), or a plain local with
+/// no readable `let` (a closure or pattern parameter).
+pub(in crate::analysis::classify) fn method_receiver_is_untyped(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+) -> bool {
+    let Some(dot) = at.checked_sub(1) else {
+        return false;
+    };
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return false;
+    }
+    let start = masked_body[..dot]
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let receiver = &masked_body[start..dot];
+    if receiver.is_empty() {
+        return masked_body[..dot].trim_end().ends_with(']');
+    }
+    if !is_plain_identifier(receiver) || masked_body[..start].ends_with("..") {
+        return false;
+    }
+    masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver)
+}
+
+/// #15752: whether `receiver` has no `let` binding in `test` that ripr can
+/// read: a closure, `for` or match pattern, or a parameter.
+pub(in crate::analysis::classify) fn receiver_is_untied(
+    test: &TestSummary,
+    receiver: &str,
+) -> bool {
+    receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
+}
+
+/// Whether the masked body of `test` names any of `types` as a whole word.
+pub(in crate::analysis::classify) fn names_any_type(test: &TestSummary, types: &[String]) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    types
+        .iter()
+        .any(|ty| !whole_word_offsets(&masked, ty).is_empty())
 }
 
 /// #15752: the types an indexed element (`v[0]`, `&*v[0]`) may hold in a
