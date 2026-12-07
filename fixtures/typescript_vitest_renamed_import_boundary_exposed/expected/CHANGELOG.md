@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_renamed_import_boundary_exposed (4)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The assertion at input 100 observes the changed discount export through its import alias applyDiscount. Preserve the exposed classification and record the alias as the proved callable.
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_boundary_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
