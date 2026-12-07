@@ -7,6 +7,8 @@
 //! `${{ secrets.NAME }}` step env value on a start or writer step, and those
 //! steps are gated by a literal condition that runtime state cannot change.
 
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+use yaml_rust2::scanner::{Marker, TScalarStyle};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::tests::packet;
@@ -355,8 +357,89 @@ fn check_writer_job(
     Ok(gates)
 }
 
+/// Applies the text rules to every parsed key and string scalar. A YAML
+/// double-quoted escape keeps the file ASCII while the value GitHub evaluates
+/// holds any character (`"\u017Fecrets"` parses to `\u{17f}ecrets`), or
+/// spells forbidden text that the raw file never shows.
+fn check_parsed_text(value: &Yaml) -> Result<(), String> {
+    let check_text = |text: &str| -> Result<(), String> {
+        if let Some(found) = text.chars().find(|c| !c.is_ascii()) {
+            return Err(format!(
+                "{WORKFLOW} must be ASCII after YAML parsing; found {found:?}"
+            ));
+        }
+        match FORBIDDEN.iter().find(|forbidden| text.contains(*forbidden)) {
+            Some(forbidden) => Err(format!("{WORKFLOW} must not use `{forbidden}`")),
+            None => Ok(()),
+        }
+    };
+    match value {
+        Yaml::String(text) => check_text(text),
+        Yaml::Array(items) => items.iter().try_for_each(check_parsed_text),
+        Yaml::Hash(hash) => hash.iter().try_for_each(|(key, item)| {
+            check_parsed_text(key)?;
+            check_parsed_text(item)
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses explicit tags and double-quoted scalars, read from parser events.
+/// A tag (`!!int ${{ .. }}`) turns a value into a node the string walkers skip,
+/// and a double-quoted escape (`"\x73ecrets"`) makes the parsed text differ
+/// from the raw text. Without both, the raw-text rules and the parsed walk
+/// see the same characters.
+fn check_scalar_forms(workflow: &str) -> Result<(), String> {
+    #[derive(Default)]
+    struct Forms(Vec<String>);
+    impl MarkedEventReceiver for Forms {
+        fn on_event(&mut self, event: Event, mark: Marker) {
+            let refusal = match event {
+                Event::Scalar(_, _, _, Some(tag))
+                | Event::SequenceStart(_, Some(tag))
+                | Event::MappingStart(_, Some(tag)) => {
+                    Some(format!("explicit tag `{}{}`", tag.handle, tag.suffix))
+                }
+                Event::Scalar(_, TScalarStyle::DoubleQuoted, _, None) => {
+                    Some("double-quoted scalar".to_string())
+                }
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                self.0.push(format!("{refusal} at line {}", mark.line()));
+            }
+        }
+    }
+    let mut forms = Forms::default();
+    Parser::new_from_str(workflow)
+        .load(&mut forms, true)
+        .map_err(|error| error.to_string())?;
+    match forms.0.first() {
+        Some(refusal) => Err(format!("{WORKFLOW} must not use an {refusal}")),
+        None => Ok(()),
+    }
+}
+
+/// Counts `secrets` mentions (ASCII case-folded) in parsed keys and strings.
+fn parsed_secrets_mentions(value: &Yaml) -> usize {
+    match value {
+        Yaml::String(text) => text.to_ascii_lowercase().matches("secrets").count(),
+        Yaml::Array(items) => items.iter().map(parsed_secrets_mentions).sum(),
+        Yaml::Hash(hash) => hash
+            .iter()
+            .map(|(key, item)| parsed_secrets_mentions(key) + parsed_secrets_mentions(item))
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// The whole contract; tests run it on the real file and on mutated copies.
 fn check(workflow: &str, usage: &str) -> Result<(), String> {
+    // GitHub matches context names case-insensitively beyond ASCII (U+017F
+    // upper-cases to `S`), so an ASCII-only file keeps the `secrets` fold exact.
+    if let Some(found) = workflow.chars().find(|c| !c.is_ascii()) {
+        return Err(format!("{WORKFLOW} must be ASCII; found {found:?}"));
+    }
     for forbidden in FORBIDDEN {
         if workflow.contains(forbidden) {
             return Err(format!("{WORKFLOW} must not use `{forbidden}`"));
@@ -368,6 +451,18 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
         || keys(&doc["on"]["workflow_dispatch"]["inputs"]) != ["release_authorization"]
     {
         return Err("dispatch with only release_authorization may start the controller".into());
+    }
+    check_scalar_forms(workflow)?;
+    check_parsed_text(doc)?;
+    // Every `secrets` in the file must reach the parsed walkers: a tag that
+    // turns a value into a number, boolean or null, or a comment, would
+    // otherwise hide a mention from `secret_grants`.
+    let raw = workflow.to_ascii_lowercase().matches("secrets").count();
+    if raw != parsed_secrets_mentions(doc) {
+        return Err(format!(
+            "{WORKFLOW} mentions `secrets` {raw} times but only {} reach the parsed walk",
+            parsed_secrets_mentions(doc)
+        ));
     }
     check_permissions(doc)?;
     check_keys(doc, &mut Vec::new())?;
@@ -656,6 +751,111 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             ),
         ),
         ("build after credentials", build_late(&workflow)),
+        (
+            "long-s secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "${{ \u{17f}ecrets.CARGO_REGISTRY_TOKEN }}"),
+                1,
+            ),
+        ),
+        (
+            "!!int-tagged secrets value balanced by an escaped grant",
+            workflow
+                .replacen(
+                    reverify,
+                    &reverify.replace(
+                        "${{ github.token }}",
+                        "!!int ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+                    ),
+                    1,
+                )
+                .replacen(
+                    control,
+                    "          GH_TOKEN: \"${{ \\x73ecrets.RIPR_RELEASE_CONTROL_TOKEN }}\"\n",
+                    1,
+                ),
+        ),
+        (
+            "escaped grant alone",
+            workflow.replacen(
+                control,
+                "          GH_TOKEN: \"${{ \\x73ecrets.RIPR_RELEASE_CONTROL_TOKEN }}\"\n",
+                1,
+            ),
+        ),
+        (
+            "!!int-tagged secrets value on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "!!int ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+                ),
+                1,
+            ),
+        ),
+        (
+            "!!bool-tagged secrets value on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "!!bool ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+                ),
+                1,
+            ),
+        ),
+        (
+            "!!null-tagged secrets value on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "!!null ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+                ),
+                1,
+            ),
+        ),
+        (
+            "secrets mention in a comment",
+            format!("# ${{ secrets.CARGO_REGISTRY_TOKEN }}\n{workflow}"),
+        ),
+        (
+            "escaped long-s secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace(
+                    "${{ github.token }}",
+                    "\"${{ \\u017Fecrets.CARGO_REGISTRY_TOKEN }}\"",
+                ),
+                1,
+            ),
+        ),
+        (
+            "escaped long-s secrets object on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "\"${{ toJSON(\\u017Fecrets) }}\""),
+                1,
+            ),
+        ),
+        (
+            "escaped long-s env key on an admission step",
+            workflow.replacen(
+                reverify,
+                &format!("{reverify}\n          \"\\u017FECRETS_X\": y"),
+                1,
+            ),
+        ),
+        (
+            "escaped environment-file name on an admission step",
+            workflow.replacen(
+                reverify,
+                &format!("{reverify}\n          X: \"\\x47ITHUB_ENV\""),
+                1,
+            ),
+        ),
         (
             "uppercase secrets context on an admission step",
             workflow.replacen(

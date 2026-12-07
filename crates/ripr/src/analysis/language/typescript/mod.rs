@@ -1201,6 +1201,14 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
+        // A second binding of an owner's module through a barrel counts for
+        // RIPR-SPEC-0243 rule 5 like one that names the module (#14083 A4).
+        reexport_index.record_barrel_reached_modules(
+            &mut all_tests,
+            alias_map_ref,
+            Some(&options.root),
+        );
+
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the

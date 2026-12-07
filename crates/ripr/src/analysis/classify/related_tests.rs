@@ -1906,14 +1906,19 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && method_entry_hops.iter().any(|entry| {
-                method_entry_uses_plain_receiver(test, &entry.caller.name, &entry.self_type, index)
+                method_entry_uses_plain_receiver(test, entry.caller, &entry.self_type, index)
                     && entry.identity.binds_inherent_entry_type(test, index)
-                    && method_call_resolves_to_impl(
+                    && (method_call_resolves_to_impl(
                         test,
                         &entry.caller.name,
                         &entry.self_type,
                         None,
                     )
+                        // #16976: a receiver built by another associated fn
+                        // of the impl (`Req::parse("3")`, `..unwrap()`) is
+                        // typed by the shared owner-pin receiver reader the
+                        // #9638 method-entry route already uses.
+                        || method_entry_receivers_typed(test, entry.caller, index))
                     && !impl_identity_is_shadowed(
                         test,
                         entry.caller,
@@ -6784,11 +6789,12 @@ fn matching_open(bytes: &[u8], close: usize, open_byte: u8, close_byte: u8) -> O
 /// their final type segment; neither establishes this entry's type identity.
 fn method_entry_uses_plain_receiver(
     test: &TestSummary,
-    method: &str,
+    entry: &FunctionSummary,
     self_type: &str,
     index: &RustIndex,
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    let method = entry.name.as_str();
     if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, index) {
         return false;
     }
@@ -6811,6 +6817,10 @@ fn method_entry_uses_plain_receiver(
     // descendants, but they must not lend a different receiver's type.
     let mut bindings = BTreeSet::new();
     let mut typed_receivers = BTreeSet::new();
+    // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
+    // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
+    // receiver's own construction, not a UFCS call of the entry.
+    let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut lets = 0;
     for binding in statements
         .syntax()
@@ -6838,7 +6848,29 @@ fn method_entry_uses_plain_receiver(
                 Some(ast::Expr::RecordExpr(record)) => record
                     .path()
                     .is_some_and(|path| path.syntax().text().to_string().trim() == self_type),
-                _ => false,
+                Some(initializer) => {
+                    let receiver = name.text().trim_start_matches("r#").to_string();
+                    let constructed =
+                        constructor_initializer_names_type(&initializer, self_type, method)
+                            && super::owner_pin::test_receiver_named_type(
+                                test,
+                                &receiver,
+                                super::owner_pin::OwnerScope::new(
+                                    &entry.name,
+                                    entry.start_line,
+                                    &entry.file,
+                                ),
+                                index,
+                            )
+                            .as_deref()
+                                == Some(self_type);
+                    if constructed {
+                        let range = initializer.syntax().text_range();
+                        constructor_spans.push(range.start().into()..range.end().into());
+                    }
+                    constructed
+                }
+                None => false,
             },
         };
         if plain_type {
@@ -6914,8 +6946,74 @@ fn method_entry_uses_plain_receiver(
     body.match_indices(self_type).all(|(at, _)| {
         let before = body[..at].trim_end();
         let after = body[at + self_type.len()..].trim_start();
-        !before.ends_with("::") && !after.starts_with("::")
+        (!before.ends_with("::") && !after.starts_with("::"))
+            || constructor_spans.iter().any(|span| span.contains(&at))
     })
+}
+
+/// #16976: every call line of the test that names `entry` has its receivers
+/// typed as the entry's impl type by [`super::helper_transfer::receivers_are_entry_type`],
+/// and at least one such line exists.
+fn method_entry_receivers_typed(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let mut lines = test
+        .calls
+        .iter()
+        .filter(|call| call.name == entry.name)
+        .peekable();
+    lines.peek().is_some()
+        && lines.all(|call| {
+            super::helper_transfer::receivers_are_entry_type(index, test, entry, &call.text)
+        })
+}
+
+/// #16976: whether a receiver `let` initializer is a plain associated-function
+/// call on the entry's own impl type (`Req::parse("3")`), optionally unwrapped
+/// once (`Req::parse("3").unwrap()`, `.expect(..)`). The path must be exactly
+/// `<self_type>::<name>` with a name other than the entry method, so the
+/// initializer cannot be a UFCS call of the entry itself. The receiver's type
+/// is still decided by the shared owner-pin receiver reader; this only admits
+/// the shape, and the reader's answer must name the impl type.
+fn constructor_initializer_names_type(
+    initializer: &ra_ap_syntax::ast::Expr,
+    self_type: &str,
+    method: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs};
+    let call = match initializer {
+        ast::Expr::CallExpr(call) => call.clone(),
+        ast::Expr::MethodCallExpr(unwrap) => {
+            let unwraps = unwrap
+                .name_ref()
+                .is_some_and(|name| name.text() == "unwrap" || name.text() == "expect");
+            match unwrap.receiver() {
+                Some(ast::Expr::CallExpr(call)) if unwraps => call,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let Some(qualifier) = path.qualifier() else {
+        return false;
+    };
+    let Some(segment) = path.segment() else {
+        return false;
+    };
+    qualifier.qualifier().is_none()
+        && qualifier.syntax().text().to_string().trim() == self_type
+        && segment.generic_arg_list().is_none()
+        && segment
+            .name_ref()
+            .is_some_and(|name| name.text().trim_start_matches("r#") != method)
 }
 
 /// Whether a test invokes `method` on a receiver bound to `impl_type`
