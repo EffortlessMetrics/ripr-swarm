@@ -17,7 +17,7 @@ Start here:
   Language: typescript
   Language status: preview
   Static exposure: weak (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
   Why weak: test reach to this change is not established
   Changed behavior: throw new RangeError("read limit exceeded");
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `check`; verify the
@@ -47,7 +47,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast probe:src_limits.ts:typescript_preview:c71c6b41
   ripr context --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast --at probe:src_limits.ts:typescript_preview:c71c6b41
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 Hidden:
   11 lower-priority finding(s) omitted from default human output (TypeScript preview: 11).

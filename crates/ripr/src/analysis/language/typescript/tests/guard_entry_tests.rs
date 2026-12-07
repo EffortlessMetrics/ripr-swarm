@@ -772,3 +772,801 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "trailing-comma",
+            "{ kind: 7, }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::Exposed),
+        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        (
+            "spread",
+            "{ kind: 7, ...opts }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "getter",
+            "{ get kind() { return 'paper'; } }",
+            "5",
+            ExposureClass::Exposed,
+        ),
+        (
+            "undefined-binding",
+            "{ kind: undefined }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
+            "  expect(",
+            "  const opts = { kind: 7 };\n  const key = 'kind';\n  expect(",
+        );
+        let finding = finding_at(
+            &format!("member-{label}"),
+            source,
+            3,
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+
+    let commented = source.replace("  if", "  /* type check */ if");
+    let skipped = finding_at(
+        "member-comment-before-if",
+        &commented,
+        3,
+        "    return opts.kind.length;",
+        "    return opts.kind.length + 1;",
+        &test_with(&[("price({ kind: 7 })", "2")]),
+    )?;
+    assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed);
+
+    // A prior statement can mutate the literal through an alias. Even the
+    // same guard text at entry cannot prove the value at its second read.
+    for prefix in [
+        "  const alias = opts;\n  alias.kind = 'paper';\n",
+        "  `${opts.kind = 'paper'}`\n",
+        "  if (typeof opts.kind === 'string') {}\n  Object.assign(opts, { kind: 'paper' });\n",
+    ] {
+        let mutated = source.replacen("  if", &format!("{prefix}  if"), 1);
+        let finding = finding_at(
+            "member-after-write",
+            &mutated,
+            3 + prefix.lines().count(),
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test_with(&[("price({ kind: 7 })", "5")]),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
+    let derived = "  const k = x && x.kind;\n  if (k === 'a') {\n";
+    let rebound = "  if (typeof x === 'object') {\n    x = x.kind;\n";
+    for (label, before_guard, guarded, argument, expected, class) in [
+        (
+            "derived-skips",
+            "",
+            derived,
+            "{ kind: 'b' }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "derived-enters",
+            "",
+            derived,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-prior-write",
+            "  x.kind = 'a';\n",
+            derived,
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-other-receiver",
+            "  const other = { kind: 'a' };\n",
+            "  const k = x && other.kind;\n  if (k === 'a') {\n",
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-skips",
+            "",
+            rebound,
+            "7",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "rebound-enters",
+            "",
+            rebound,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-earlier",
+            "  x = { kind: 'a' };\n",
+            rebound,
+            "7",
+            "1",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let old = if guarded == rebound {
+            "    return x.length;"
+        } else {
+            "    return x.kind.length;"
+        };
+        let new = old.replace(".length;", ".length + 1;");
+        let source = format!(
+            "export function price(x: any): number {{\n{before_guard}{guarded}{new}\n  }}\n  return 2;\n}}\n"
+        );
+        let line = before_guard.lines().count() + guarded.lines().count() + 2;
+        let finding = finding_at(
+            label,
+            &source,
+            line,
+            old,
+            &new,
+            &test_with(&[(&format!("price({argument})"), expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// #15261: a first-level guard reads a parameter's own property and locals
+/// derived from it when only inert declarations precede it.
+fn member_guard(
+    label: &str,
+    params: &str,
+    prefix: &str,
+    guard: &str,
+    calls: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let source = format!(
+        "const M = 1;\nexport function price({params}): number {{\n{prefix}  if ({guard}) {{\n    return M + 1;\n  }}\n  return 2;\n}}\n"
+    );
+    let line = prefix.lines().count() + 4;
+    finding_at(
+        label,
+        &source,
+        line,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(calls),
+    )
+}
+
+#[test]
+fn first_level_guard_reads_members_and_derived_locals_after_inert_declarations()
+-> Result<(), String> {
+    let pre = "  const base = 2;\n";
+    for (label, params, prefix, guard, skip, enter) in [
+        (
+            "member-eq",
+            "opts: any",
+            "",
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-eq-after-const",
+            "opts: any",
+            pre,
+            "opts.kind === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "member-typeof-after-const",
+            "opts: any",
+            pre,
+            "typeof opts.kind === 'string'",
+            "{ kind: 7 }",
+            "{ kind: 's' }",
+        ),
+        (
+            "member-is-array",
+            "opts: any",
+            "",
+            "Array.isArray(opts.items)",
+            "{ items: 7 }",
+            "{ items: [] }",
+        ),
+        (
+            "member-truthy",
+            "opts: any",
+            "",
+            "opts.flag",
+            "{ flag: false, other: 1 }",
+            "{ flag: true }",
+        ),
+        (
+            "derived-plain",
+            "x: any",
+            "  const n = x.kind;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-and-after-const",
+            "x: any",
+            "  const n = x && x.kind;\n  let m = 3;\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
+            "derived-typeof",
+            "x: any",
+            "  const v: unknown = x.value;\n",
+            "typeof v === 'string'",
+            "{ value: 7 }",
+            "{ value: 's' }",
+        ),
+        (
+            "derived-destructure",
+            "x: any",
+            "  const { kind, size: n } = x;\n",
+            "kind === 'a' && n > 1",
+            "{ kind: 'a', size: 1 }",
+            "{ kind: 'a', size: 2 }",
+        ),
+        (
+            "rebound-later-after-let",
+            "x: any",
+            "  let flag = false;\n",
+            "typeof x === 'object'",
+            "7",
+            "{ kind: 'a' }",
+        ),
+    ] {
+        let skipped = member_guard(
+            &format!("{label}-skip"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({skip})"), "2")],
+        )?;
+        assert_eq!(
+            skipped.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            skipped.missing
+        );
+        let entered = member_guard(
+            &format!("{label}-enter"),
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({enter})"), "1")],
+        )?;
+        assert_eq!(
+            entered.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            entered.missing
+        );
+    }
+    // The second parameter's property decides; the first's does not.
+    let second = member_guard(
+        "second-param",
+        "a: any, b: any",
+        "  const n = b.kind;\n",
+        "n === 'a'",
+        &[("price({ kind: 'b' }, { kind: 'a' })", "1")],
+    )?;
+    assert_eq!(second.class, ExposureClass::Exposed, "{:?}", second.missing);
+    Ok(())
+}
+
+#[test]
+fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<(), String> {
+    let guard = "opts.kind === 'a'";
+    for (label, params, prefix, argument) in [
+        (
+            "prefix-write",
+            "opts: any",
+            "  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "prefix-call",
+            "opts: any",
+            "  Object.assign(opts, { kind: 'a' });\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "let-then-write",
+            "opts: any",
+            "  let n = opts.kind;\n  opts.kind = 'a';\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-write",
+            "opts: any",
+            "  const n = opts.kind\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "var-redeclare",
+            "opts: any",
+            "  var opts = { kind: 'a' };\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "earlier-if",
+            "opts: any",
+            "  if (opts) {\n    opts.kind = 'a';\n  }\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-runs",
+            "opts: any, _: any = (opts.kind = 'a')",
+            "",
+            "{ kind: 'b' }",
+        ),
+        (
+            "default-undefined",
+            "opts: any = { kind: 'a' }",
+            "",
+            "undefined",
+        ),
+        ("getter", "opts: any", "", "{ get kind() { return 'a'; } }"),
+        ("spread", "opts: any", "", "{ kind: 'b', ...{ kind: 'a' } }"),
+        ("duplicate-key", "opts: any", "", "{ kind: 'b', kind: 'a' }"),
+        ("inherited", "opts: any", "", "{ __proto__: { kind: 'a' } }"),
+        ("absent", "opts: any", "", "{}"),
+        ("undefined-binding", "opts: any", "", "{ kind: undefined }"),
+    ] {
+        let finding = member_guard(
+            label,
+            params,
+            prefix,
+            guard,
+            &[(&format!("price({argument})"), "1")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A local that is not a projection of a parameter, or is reassigned.
+    for (label, prefix, guard) in [
+        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
+        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+        (
+            "reassigned",
+            "  let n = opts.kind;\n  n = 'a';\n",
+            "n === 'a'",
+        ),
+        ("nested-member", "", "opts.inner.kind === 'a'"),
+    ] {
+        let finding = member_guard(
+            label,
+            "opts: any",
+            prefix,
+            guard,
+            &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A hoisted function replaces the parameter before the guard reads it.
+    let source = "const M = 1;\nexport function price(x: any): number {\n  if (typeof x === 'function') {\n    return M + 1;\n  }\n  return 2;\n  function x() {}\n}\n";
+    let hoisted = finding_at(
+        "hoisted",
+        source,
+        4,
+        "    return M;",
+        "    return M + 1;",
+        &test_with(&[("price(5)", "1")]),
+    )?;
+    assert_eq!(
+        hoisted.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        hoisted.missing
+    );
+    Ok(())
+}
+
+fn test_with_prelude(prelude: &str, calls: &[(&str, &str)]) -> String {
+    test_with(calls).replacen("test(\"price\"", &format!("{prelude}test(\"price\""), 1)
+}
+
+#[test]
+fn literal_test_file_constants_do_not_block_an_unentered_guard() -> Result<(), String> {
+    // #15261 follow-up: a file-level literal constant cannot change what a
+    // test passes the owner, so a skipping call still withdraws `exposed`.
+    for (label, test) in [
+        (
+            "const-empty-object",
+            test_with_prelude("const extra: any = {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-empty-array",
+            test_with_prelude("const seen: number[] = [];\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-primitive-read-in-body",
+            test_with_prelude("const EXPECTED = 20;\n", &[("price(2)", "EXPECTED")]),
+        ),
+        (
+            "const-primitives",
+            test_with_prelude(
+                "const LABEL = 'unused';\nconst RATE: number = -1.5;\nconst BIG = 10n;\nconst NONE = null;\nconst ON = true;\n",
+                &[("price(3, 'FULL')", "30")],
+            ),
+        ),
+    ] {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("`coupon === 'HALF'`")
+                    && line.contains("no related test call enters")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let options = options_else_arm(
+        "const-options-skip",
+        &test_with_prelude("const extra: any = {};\n", &[("price(2)", "\"ordered2\"")]),
+    )?;
+    assert_eq!(
+        options.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        options.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), String> {
+    let cases: Vec<(&str, String)> = vec![
+        // Entering calls keep the credit beside an inert constant.
+        (
+            "const-enter",
+            test_with_prelude("const extra: any = {};\n", &[("price(3, 'HALF')", "10")]),
+        ),
+        (
+            "const-mixed",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("price(2)", "20"), ("price(3, 'HALF')", "10")],
+            ),
+        ),
+        // A constant argument is not read as its literal, either way.
+        (
+            "const-arg-enters",
+            test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
+        ),
+        (
+            "const-arg-other",
+            test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]),
+        ),
+        // Shadowing a name the reader treats as a known literal.
+        (
+            "const-undefined-shadow",
+            test_with_prelude(
+                "const undefined = 'HALF';\n",
+                &[("price(3, undefined)", "10")],
+            ),
+        ),
+        (
+            "const-nan-shadow",
+            test_with_prelude("const NaN = 'HALF';\n", &[("price(3, NaN)", "10")]),
+        ),
+        // A mutable constant the file names again may reach the owner.
+        (
+            "const-object-mutated",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("(extra.c = 'HALF')", "'HALF'"), ("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-object-with-entry",
+            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
+        ),
+        // Initializers or statements that can run code, or are not read.
+        (
+            "const-template",
+            test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-call",
+            test_with_prelude("const C = String(1);\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-arrow",
+            test_with_prelude(
+                "const go = () => price(3, 'HALF');\n",
+                &[("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-function-type",
+            test_with_prelude("const f: () => void = () => {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-two-declarators",
+            test_with_prelude("const a = 1, b = 2;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "let-literal",
+            test_with_prelude("let K = 1;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-no-semicolon",
+            test_with_prelude("const K = 1\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-trailing-comment",
+            test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hidden-statement",
+            test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hex",
+            test_with_prelude("const K = 0x10;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-string-names-owner",
+            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_binding_of_a_literal_name_keeps_exposed() -> Result<(), String> {
+    // `undefined`, `NaN` and `Infinity` bound inside the body are local values:
+    // `price(3, undefined)` then passes `'HALF'` and enters the arm, with or
+    // without a file-level constant beside the test.
+    for (label, prelude, binding, argument) in [
+        (
+            "body-undefined",
+            "",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        (
+            "body-undefined-beside-const",
+            "const EXPECTED = 10;\n",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        ("body-nan", "", "let NaN = 'HALF';", "NaN"),
+        ("body-infinity", "", "var Infinity = 'HALF';", "Infinity"),
+    ] {
+        let test = format!(
+            "import {{ price }} from \"../src/price\";\n{prelude}test(\"price\", () => {{\n  {binding}\n  expect(price(3, {argument})).toBe(10);\n}});\n"
+        );
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // Without the binding the same argument is the literal and skips the arm.
+    let skip = then_arm(
+        "body-no-binding",
+        &test_with_prelude(
+            "const EXPECTED = 30;\n",
+            &[("price(3, undefined)", "EXPECTED")],
+        ),
+    )?;
+    assert_eq!(
+        skip.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        skip.missing
+    );
+    Ok(())
+}
+
+/// The class of the changed-arm finding when the working tree holds
+/// `worktree_test` and the committed overlay serves `committed_test` for the
+/// same path, as a dirty tree under committed-history analysis does.
+fn committed_then_arm(
+    label: &str,
+    worktree_test: &str,
+    committed_test: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), worktree_test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("tests/price.test.ts", Some(committed_test))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+const COMMITTED_SHADOW_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst undefined = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const WORKTREE_CONSTANT_TEST: &str = "import { price } from \"../src/price\";\nconst COUPON = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const COMMITTED_SKIP_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst EXPECTED = 20;\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+const WORKTREE_HOOK_TEST: &str = "import { price } from \"../src/price\";\nbeforeAll(() => {});\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+
+/// Under committed-history analysis the constant gate reads HEAD's test file,
+/// the same text as the parsed bodies: HEAD's `undefined` shadow keeps the
+/// entering call `exposed` though the working tree declares a harmless
+/// constant instead, and HEAD's inert constant withholds although the
+/// working tree adds a hook.
+#[test]
+fn the_constant_gate_reads_the_committed_test_file() -> Result<(), String> {
+    assert_eq!(
+        committed_then_arm(
+            "committed-shadow",
+            WORKTREE_CONSTANT_TEST,
+            COMMITTED_SHADOW_TEST
+        )?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        committed_then_arm("committed-skip", WORKTREE_HOOK_TEST, COMMITTED_SKIP_TEST)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}
+
+const COMMITTED_RECURSIVE_PRICE: &[u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  if (coupon === undefined) {\n    return price(qty, 'HALF');\n  }\n  return total;\n}\n";
+
+/// The class of the changed-arm finding when the committed overlay serves
+/// `committed_owner` for the owner module and the working tree holds the
+/// nonrecursive owner.
+fn committed_owner_then_arm(
+    label: &str,
+    committed_owner: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let test = test_with_prelude("const EXPECTED = 15;\n", &[("price(3)", "EXPECTED")]);
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), &test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("src/price.ts", Some(committed_owner))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// The recursion check reads the owner module from the analyzed snapshot:
+/// HEAD's `price(qty, 'HALF')` re-entry keeps `price(3)` `exposed` beside an
+/// inert test constant, though the working tree owner no longer recurses.
+/// The same owner without recursion at HEAD still withholds.
+#[test]
+fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
+    assert_eq!(
+        committed_owner_then_arm("committed-recursive-owner", COMMITTED_RECURSIVE_PRICE)?,
+        ExposureClass::Exposed
+    );
+    let plain: &'static [u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  return total;\n}\n";
+    assert_eq!(
+        committed_owner_then_arm("committed-plain-owner", plain)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}

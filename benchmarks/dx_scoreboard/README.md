@@ -55,7 +55,34 @@ trend; `cargo-no-rust` pins its first parent as the base because its commit is a
 Entries may set `ceilings`, a table of hard bounds on that repository's own samples by metric id (only measured per-repository `lower_is_better` metrics). With `--gate`, a sample above its ceiling, a ceilinged row that ran without producing a value, or a row the run selected with no sample of its ceilinged metric fails the run whatever the baseline holds, including when the baseline is from another runner class or absent; a relative regression margin alone would let a row creep back over a bar it was cut under. `ripr-swarm` (11 s, 720 MB warm check) and `ripr-swarm-2026-10` (60 s, 1,200 MB warm check; 300 s, 2,048 MB cold pilot) carry ratchet ceilings set just above measured values, not goals; the ratchet goals for this repository (not the global metric targets) are a 10 s, 768 MB warm check and a 60 s cold pilot, and a PR that earns a gain lowers them. `pandas-python` and `django-python` carry a 2000 ms `speed.warm_check_ms` and a 512 MiB `speed.warm_check_peak_rss_mb` ceiling (#10914).
 
 Entries may set `language` (`rust` when absent; `python`, `typescript` or `perl`), which the report carries on each repository row so a non-Rust edit is its own population. `click-python` (small), `poetry-python` (larger), `pandas-python` (about 1500 `.py` files and 23k tests, the large-workspace row from #10750) and `django-python` (2,937 `.py` files, a 27-file edit) pin single-parent commits that edit Python and its test; all four complete under `--mode draft`. The editor-refresh samples stay `not_measured` for them, because that instrument opens a changed Rust file. Django fits under the 4,000-file Python workspace cap since #10468. `defu-typescript` pins a single-parent TypeScript edit and completes. `ky-typescript` (about 100 files) pins a single-parent edit to `source/utils/merge.ts` and its test and its warm `ripr check --base HEAD~1 --format json --mode draft` completes with findings on that diff, since the partial-extraction disclosure is scoped to test files that can reach the diff (#10436); other typed limitations can still make a different diff partial, and it has no changed Rust file, so its editor-refresh samples stay `not_measured`. `h3-typescript` pins a single-parent edit to `src/tracing.ts` and its test (a Vitest suite repository) and completes with findings now that links to non-source files (#10614) and `describe.skipIf/runIf` suites (#10629) no longer make it partial. `execa-typescript` pins a single-parent JavaScript edit (`lib/transform/generator.js` and its ava test), which the same adapter analyzes, and completes with findings; the commits that were partial there were partial only because `.d.ts` files were parsed as ordinary TypeScript (#10812). `destr-typescript` pins a single-parent edit to `src/index.ts` and its Vitest test and completes with findings. `zod-typescript` pins a single-parent edit to `packages/zod/src/v4/core/schemas.ts` and its union test and completes with findings now that a tooling directory alias (#10836) and text that only mentions the aliased path (#10901) no longer count as skipped links; other zod commits can still show typed limitations such as conditional assertion credit, so only the pinned diff is claimed. `valibot-typescript` pins a single-parent source-only edit to six object-schema files under `library/` (no test changes) and completes with findings; it stresses the workspace package table (#10943) and, with `library/` below the root, nested detection (#10941). `remeda-typescript` pins a single-parent edit to `packages/remeda/src/funnel.ts` and its test and completes with findings; without a `ripr.toml` only nested detection (#10941) selects the adapter for its `packages/remeda` layout, and its latest upstream commits are over the 2,000-line TypeScript diff budget, so only the pinned diff is claimed. `hono-typescript` pins a single-parent edit to `src/middleware/serve-static/index.ts` and its test and completes with five findings (about 3.7 s cold and 0.6 s warm on a release build of f7d3a66); it stresses reach scoping of the test-extraction disclosure against nested tsconfig `extends`/`references`, a lint rule named `no-this-alias` in the vite config, and a package self-import (#10954), and other hono commits are still partial when the diff reaches the unindexed `src/jsx/dom` tests, so only the pinned diff is claimed. `vscode-typescript` (heavy; 5,328 files, a three-file edit in `src/vs/platform/agentHost`) is the large TypeScript workspace: its `ceilings` of 90 s and 1 GiB are a regression gate above the measured second run (48.6 s, 457 MiB on 4 cores), not the 2 s target, and cover the quadratic persisted-facts failure of #11676. Its pinned diff is `partial_with_limitations` from ten typed `language_scope_unsupported` limitations (unindexed test shapes, files refused by the TypeScript read caps, read-budget exhaustion), so the row declares `expected_partial = "language_scope_unsupported"` like `typescript-compiler` (#12743). `typescript-compiler` (heavy) pins a diff to the TypeScript compiler's own repository, with `ceilings` of 5 s and 256 MiB above the measured 2.6 s warm / 62 MiB. The pinned diff no longer reaches the 20,000-entry workspace-walk cap (the baseline prune of #11984), but its analysis is `partial_with_limitations`: three typed `language_scope_unsupported` limitations (a skipped generated baseline, unindexed test shapes and an unparseable test fixture). The row declares `expected_partial = "language_scope_unsupported"`, so a warm-check sample is admitted only when the outcome is that typed partial result and every limitation is of that kind; a complete result, or any other limitation beside it, fails the row (#12052). `expected_partial` may also name a static limit (`typescript_workspace_discovery_truncated`), which additionally needs its typed cause (`diff_scope_oversized`) and a finding that names the limit. The admitted sample reads as an expected partial outcome in its detail and is never scanned for contradictions, so the row's contradiction sample is `not_measured` with that reason: the scan is outside the row's declared scope, not a measurement that stopped short, and a new expected-partial row is therefore not a lost completion (#10809). A contradiction the pilot scan finds on such a row, an unadmitted warm run, or any other unscanned document keeps the sample `incomplete`, so it still fails a new row closed. `expected_partial` is the only way a partial analysis enters the speed population. Perl is blocked on its adapter and exporter not being available to the scoreboard's binary (#10338).
-Checkouts live under `target/ripr/dx-scoreboard/corpus/`; cloning is opt-in:
+### Git setup for corpus runs
+
+Corpus preparation requires Git 2.45 or later for the global
+`--no-lazy-fetch` option. This option prevents Git from fetching missing
+objects on demand. The separate
+[source-promotion preflight](../../docs/SOURCE_PROMOTION_PREFLIGHT.md) requires
+Git 2.38 or later for `merge-tree --write-tree`.
+
+The scoreboard resolves `git` from its process's `PATH`. From the repository
+root, replace the example directory with the directory that contains an
+installed Git 2.45+ executable. The subshell selects it for this run and
+starts the scoreboard only if the capability probe succeeds.
+
+```bash
+(
+  git_bin_dir="/absolute/path/to/git-bin"
+  git_bin_dir=$(CDPATH= cd -P -- "$git_bin_dir" && pwd -P) || exit
+  export PATH="$git_bin_dir:$PATH"
+  test "$(command -v git)" = "${git_bin_dir%/}/git" &&
+    git --version &&
+    git --no-lazy-fetch status --porcelain --untracked-files=no &&
+    cargo xtask dx-scoreboard --boards speed
+)
+```
+
+Checkouts live under `target/ripr/dx-scoreboard/corpus/`. The example uses
+existing checkouts. With the same Git selection, add `--clone` to opt in to
+cloning and fetching the corpus.
 
 ```bash
 cargo xtask dx-scoreboard --clone                  # all boards, light corpus
@@ -114,8 +141,7 @@ New `--clone` corpus caches include full Git objects; this costs more network
 and disk space than a blob-filtered clone. If an existing partial cache lacks
 objects for the selected pin or base, `--clone` allows an unfiltered refetch;
 without it the instrument fails instead of fetching missing objects.
-Corpus preparation requires Git's `--no-lazy-fetch` global option; if the
-installed Git does not support it, preparation fails with the Git error.
+An unsupported `--no-lazy-fetch` option fails preparation with the Git error.
 
 ### Terminal evidence after cleanup
 
@@ -400,6 +426,16 @@ A repository that completes again after an incomplete baseline sample has no
 value to compare, so it is listed as "completed again" and left out of the
 compared worst.
 
+For a lost completion, the JSON gate entry gives the reason and omits the
+aggregate `baseline`, `current` and `allowed_worsening` fields. The Markdown
+baseline cell names the same failure. If a matched repository also exceeded
+its own allowance, both formats retain that repository's compared values and
+allowance. Runner-dependent values require matching runner classes.
+
+If a regression between common-case rates is smaller than the report's
+four-decimal precision and the displayed rates coincide, the gate gives the
+two fractions and their allowance. The Markdown table shows the same counts.
+
 Built-in measured per-repository metrics pair numeric samples only when the
 retained `corpus` entries agree on URL, full head SHA, effective base,
 language and `expected_partial` (#13177). The producer records `HEAD~1`
@@ -446,6 +482,36 @@ model from `/proc/cpuinfo` (for example
 more than one CPU model, and wall time on identical code differed by about
 1.7x between runs, so the model is part of the key. Counts and line totals
 compare across runners.
+
+The nine built-in measured speed metrics also require the same recorded build
+compiler. The additive `rustc` report field binds its release, full compiler
+commit, compiler host and LLVM version; the Markdown header prints that identity.
+It describes the compiler that built the measured binary, independently of the
+source MSRV declared by `rust-version`.
+
+The default path always invokes Cargo to check freshness and obtains the binary
+from its `compiler-artifact` message. It joins that package's compiler record
+from `build-script-executed` and requires successful build completion. The build
+script observes Cargo's resolved `RUSTC`, including configuration overrides;
+Cargo retains that record when it reuses an up-to-date artifact. The build keeps
+the dependency graph locked and uses the shared tool-build timeout (15 minutes,
+overridable with `RIPR_TOOL_BUILD_TIMEOUT_SECS`) independently of the measurement
+timeout. It uses the shared subprocess capture owner with the native Cargo
+adapter's 8 MiB stdout and 1 MiB stderr budgets. Invalid or
+incomplete artifact/completion evidence refuses the measurement; unavailable
+compiler evidence alone leaves the compiler identity unrecorded.
+This does not require clearing caches or rebuilding otherwise-fresh code.
+
+An explicit `--ripr-bin`, a missing or malformed compiler record, or ambiguous
+compiler evidence leaves the identity unrecorded. The current `rustc` on `PATH`
+cannot establish how another binary was built. Legacy reports remain readable
+under scoreboard v1, but absent identities never compare, including with each
+other. Compiler changes or unavailable identities list measured speed as
+uncompared; current values and target judgments remain visible. Completion
+loss, failed instruments and hard ceilings still fail independently. Ingested
+metrics retain their producer-specific comparison contracts. Historical
+baselines are not stamped with today's compiler; a new comparable baseline
+requires a new measured report and the usual review.
 
 `metrics/dx-scoreboard/baseline.json` is the committed baseline. To move it,
 commit a newer report after reviewing why the numbers changed. A baseline
@@ -636,3 +702,98 @@ It pins the actual retained regression, 58/203 to 74/203 (+16/203, above the
 unchanged 0.02 margin), separately from 55/162 added abstentions and the whole
 129/365 value. It is a regression-test witness, not a new baseline. The repair
 does not make that gate green or change analyzer classifications (#7553).
+
+## Bounded resident sessions (#12906)
+
+The opt-in resident-session instrument lives beside the existing scoreboard
+instruments. It builds without the analyzer dependency graph and never builds,
+downloads or installs the selected analyzer:
+
+```sh
+cargo run --locked -p xtask --no-default-features --features resident-session \
+  --example resident_session -- /absolute/path/to/ripr /new/evidence/directory
+```
+
+Use an already qualified executable appropriate to the question. Its full
+SHA-256 is recorded and checked again at completion. The evidence directory
+must not exist. It retains the small generated Rust repository, cache directories,
+per-operation resident/reference snapshots and `resident-session.json`.
+A failed rehearsal exits nonzero and writes `status: failed`; it is not a
+partial performance pass. Compare runs only with the same workload, fixture
+file hashes, host class, effective analyzer/configuration and cache regime.
+
+This first bounded slice requests explicit analysis on LSP and MCP. Each
+resident process observes initial load, an unchanged request, a real predicate
+edit, a test-only assertion edit, two returns to the initial source state,
+process teardown/restart and one second of idle settling. A fresh server runs
+against the identical saved state after each measured operation. Nonempty
+initial subjects, internally bound current snapshots, complete small-fixture
+lists and equal full semantic projections are required. MCP additionally reads
+every selected item through snapshot-bound `ripr_get_gap` (at most 16). An
+inline-detail omission must be recovered by that full-evidence read; any item
+omission, other overflow or failed detail read refuses the measurement. Only independently
+validated session-generation strings, the generation-sensitive complete-evidence
+digest (after checking current status/list agreement), and the document pull
+`resultId` token are normalized. Full raw snapshots remain in each operation
+receipt; diagnostic payloads and canonical finding identities are compared. Both predicate and test-only edits must change semantic collections. Replaying
+prior findings with the current response metadata must fail the same parity
+check; a changed input hash alone cannot satisfy the negative control. No claim is made about
+request cancellation, interrupted refresh supersession, didSave scheduling or
+large-workspace residency; those remain #12906 follow-ons and the existing
+implementation owners retain their work.
+
+Linux `VmRSS` is sampled on the exact resident server PID at 20 ms intervals
+while requests run and during a fixed 100 ms settling interval. Each row
+retains raw samples, sample count, sampled operation peak and settled current
+RSS in bytes. Initial-load and restart observations include initialization.
+Request wall time and total observation wall time (including settling) are
+separate fields; each row also reports its retained-RSS delta from the first. These are direct-process resident observations, not allocated
+heap, lifetime `VmHWM`, CPU, or aggregate descendant memory. Between-sample
+peaks can be missed. Reference processes are not sampled as resident work;
+they reuse the surface's private disk cache and therefore warm that cache
+between measured operations. The report does not call later operations cold.
+No universal memory or latency guarantee is inferred from this tiny fixture.
+
+The whole run has a fixed 180-second deadline, a 1 GiB direct-child RSS limit
+and a 3 GiB host available-memory reserve. It refuses on unsupported platforms
+or unavailable observations. These are instrument safety bounds, not product
+budgets. Child groups are signaled and primary children reaped on exit; this
+is not a claim about descendants that deliberately escape their group.
+
+Run the measurement control without RIPR:
+
+```sh
+cargo run --locked -p xtask --no-default-features --features resident-session \
+  --example resident_session -- --self-test
+cargo test --locked -p xtask --no-default-features --features resident-session \
+  --example resident_session
+```
+
+The control starts a separate synthetic measured child, records settled RSS,
+then touches and retains 32 MiB in that same PID. The retained-growth evaluator
+must reject it against a 16 MiB control threshold. Allocating memory in the
+driver cannot satisfy this control. This proves the observer/control path,
+not that a real RIPR session leaks or meets a memory target.
+
+A second synthetic control starts an owned same-group grandchild inheriting
+stdin/stdout, then exercises the actual `Session::finish` path. Within two
+seconds the primary must be reaped, the grandchild terminal (absent or zombie,
+not a descendant-reaping claim), and both pipe threads joined. A deliberately
+wrong primary-only termination must fail that same predicate while the
+still-live grandchild retains stdout; actual group cleanup then repairs it.
+The control grandchild also has a five-second lifetime ceiling. This qualifies
+only the instrument's owned same-group teardown path, not escaped descendants,
+Windows containment, or analyzer cancellation.
+
+The retained [three-run summary](testdata/12906-resident-session-rehearsal.json)
+uses an exact-source Linux CI wheel payload without another analyzer build. All
+54 operation/reference comparisons completed, including semantic changes in
+both production and test-only edits. The summary retains per-operation memory
+observations, fixture states, operation witnesses, source/binary digests and
+negative-control results. The [complete sampled-memory receipt](https://github.com/EffortlessMetrics/ripr-swarm/blob/a1d031580d760b242e44ae3325ab170c6579cb90/benchmarks/dx_scoreboard/testdata/12906-resident-session-rehearsal.json)
+is preserved unchanged at that commit, retained by the dedicated
+`evidence/12906-resident-rehearsal-a1d03158` branch. Its SHA-256 is recorded in
+the summary. This separates verbose raw evidence from the reviewable source
+change; the instrument still writes every raw sample and full operation receipt.
+These small-fixture observations qualify the instrument path only. They do
+not add a scoreboard baseline or establish a memory/latency product budget.

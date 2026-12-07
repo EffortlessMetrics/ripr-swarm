@@ -2774,7 +2774,13 @@ fn generated_capture_step_uses_pinned_diff_contract() -> Result<(), Box<dyn Erro
             "packet capture must pin {pin}; got:\n{packet}"
         );
     }
-    let shared = body("run_git_diff_bytes")?;
+    // Since #14230 the shared loader is a first read plus an optional text
+    // read of binary-rendered source files; both go through one argv.
+    assert!(
+        body("run_git_diff_bytes")?.contains("run_git_diff_once("),
+        "the shared loader must read through the pinned argv"
+    );
+    let shared = body("run_git_diff_once")?;
     for pin in [
         "\"--no-ext-diff\"",
         "\"--no-textconv\"",
@@ -4452,6 +4458,25 @@ mod archive_replay {
         Ok((install, version, base))
     }
 
+    /// Whether the test double's `unzip` extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    pub(super) fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     pub(super) fn tools_present() -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         ["bash", "unzip", "sha256sum", "tar"]
@@ -4722,23 +4747,31 @@ fn generated_install_windows_zip_route_replays_securely() -> Result<(), Box<dyn 
     }
 
     // A symlink entry named ripr.exe passes the listing but is not a regular
-    // file once extracted.
+    // file once extracted. The link points at a regular file inside the
+    // archive root: the installer refuses any link (`-L`) whatever its
+    // target, and some hosts' `unzip` saves a link that leads outside the
+    // folder as a plain file holding its target, which would test nothing.
     let link = Case::new("zip-symlink", &version)?;
     link.serve_verified(
         &asset,
-        &zip_bytes(&[Entry {
-            name: "ripr.exe",
-            data: b"/bin/sh",
-            mode: 0o120_777,
-        }])?,
+        &zip_bytes(&[
+            file("ripr-real", good_exe.as_bytes()),
+            Entry {
+                name: "ripr.exe",
+                data: b"ripr-real",
+                mode: 0o120_777,
+            },
+        ])?,
     )?;
     let run = link.run(&install, "Windows", "X64")?;
     let out = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(run.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("did not extract a regular file named ripr.exe"),
-        "{out}"
-    );
+    if archive_replay::symlink_materialized(&link.temp.join("ripr-bin/ripr.exe"))? {
+        assert_eq!(run.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains("did not extract a regular file named ripr.exe"),
+            "{out}"
+        );
+    }
     assert!(link.cargo_calls().is_empty());
 
     // Falsifier 3: a checksum published for another target's archive does not

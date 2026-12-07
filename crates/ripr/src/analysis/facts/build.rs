@@ -62,6 +62,26 @@ pub(crate) fn build_index_from_loaded_files_with_cache(
     )
 }
 
+/// Run a loaded-source fixture through the analysis phases with a private cache,
+/// independent of both the caller's cache directory and any enabled process memo.
+#[cfg(test)]
+pub(super) fn build_fixture_index(
+    root: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+) -> Result<RustIndex, String> {
+    let cache = RepoFileFactCache::at_dir(root.join("cache"));
+    let cached = build_index_with_file_fact_cache_batches(
+        root,
+        files.chunks(PARSE_BATCH_FILES).map(Ok),
+        &RaRustSyntaxAdapter,
+        &LexicalRustSyntaxAdapter,
+        &cache,
+        None,
+        KnownFilePaths::default,
+    )?;
+    Ok(super::post_process_cached_index(cached, root, &[])?.index)
+}
+
 fn build_index_from_loaded_files_with_cache_and_adapters(
     root: &Path,
     files: &[(PathBuf, Vec<u8>)],
@@ -1034,6 +1054,15 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
 /// so one stray fixture used to fail every `ripr check` in the workspace. The
 /// text is decoded lossily and `not_utf8` is set so the caller keeps it on
 /// lexical fallback and discloses `rust_source_not_utf8`.
+///
+/// rustc also reads each `\r\n` as `\n` (#14230). A Windows checkout with
+/// `core.autocrlf` holds CRLF on disk while `git diff` hands ripr LF lines,
+/// so the index reads the file as rustc and the diff do: otherwise a
+/// multi-line oracle or value carried `\r` into every output, and the base
+/// side rebuilt from the LF diff never matched the CRLF current item, which
+/// silently dropped baseline-agreement withholding and read `exposed` where
+/// Linux reads `weakly_exposed`. A lone `\r` is left as it is. Line numbers
+/// are unchanged.
 pub(crate) struct RustSourceText<'a> {
     pub(crate) text: std::borrow::Cow<'a, str>,
     pub(crate) not_utf8: bool,
@@ -1043,6 +1072,11 @@ pub(crate) fn rust_source_text(bytes: &[u8]) -> RustSourceText<'_> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let not_utf8 = matches!(text, std::borrow::Cow::Owned(_));
+    let text = if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        text
+    };
     RustSourceText { text, not_utf8 }
 }
 

@@ -6097,46 +6097,7 @@ fn release_server_manifest_rejects_prerelease_version_before_descriptor() -> Res
     Ok(())
 }
 
-/// The `ripr` binary this test run was built against, as an absolute path.
-/// Resolve-only: a nested `cargo build` would contend on the build lock the
-/// outer test run holds. Order: the `RIPR_TEST_BINARY` override (a runner that
-/// keeps its binaries outside `target/`, such as an archived run, sets it),
-/// then the active `CARGO_TARGET_DIR`, then the repository `target/`, in the
-/// profile this test build itself uses (`--release` places it under `release`).
-pub(crate) fn ripr_worktree_binary() -> Result<String, String> {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let file_name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
-    let mut candidates = Vec::new();
-    if let Ok(override_path) = std::env::var("RIPR_TEST_BINARY") {
-        candidates.push(PathBuf::from(override_path));
-    }
-    if let Ok(target_root) = std::env::var("CARGO_TARGET_DIR") {
-        candidates.push(Path::new(&target_root).join(profile).join(&file_name));
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("xtask manifest has no repository parent")?;
-    candidates.push(root.join("target").join(profile).join(&file_name));
-    for candidate in &candidates {
-        if candidate.is_file() {
-            return std::path::absolute(candidate)
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| format!("resolve worktree ripr binary: {error}"));
-        }
-    }
-    let attempted = candidates
-        .iter()
-        .map(|candidate| candidate.display().to_string())
-        .collect::<Vec<_>>()
-        .join("`, `");
-    Err(format!(
-        "no built ripr binary found (looked at `{attempted}`); run `cargo build -p ripr` first (tests resolve the binary and never spawn a nested build)"
-    ))
-}
+pub(crate) use crate::test_binary::resolve_built_ripr_binary_from_env as ripr_worktree_binary;
 
 pub(crate) fn with_temp_cwd<T>(name: &str, f: impl FnOnce(&Path) -> T) -> T {
     let lock = acquire_test_cwd_write_guard();
@@ -6692,6 +6653,14 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#13906")),
+            "{path}"
+        );
+    }
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
@@ -6729,6 +6698,12 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(
         non_rust_programming_retention_reason(
             "benchmarks/mutation_spot_check/run_python_calibration.py"
+        )
+        .is_some()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "benchmarks/mutation_spot_check/run_typescript_calibration.py"
         )
         .is_some()
     );
@@ -7014,6 +6989,8 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/ci/dependency-seed.py",
         "tools/ci/test_dependency_seed.py",
         "tools/ci/test_queue_group_current.py",
+        "tools/ci/guide-help.py",
+        "tools/ci/test_guide_help.py",
     ] {
         let enforced_reason = non_rust_programming_retention_reason(path)
             .ok_or_else(|| format!("approved boundary must be enforced-retained: {path}"))?;
@@ -7077,6 +7054,10 @@ fn rust_conversion_candidates_keep_neighboring_unapproved_paths_actionable() -> 
         "tools/ci/nested/test_queue_group_current.py",
         "tools/ci/test_queue_group_current.py.extra.py",
         "tools/ci/test_queue_group_current.sh",
+        "tools/ci/guide-help-extra.py",
+        "tools/ci/test_guide_help_extra.py",
+        "tools/ci/nested/guide-help.py",
+        "tools/ci/guide-help.py.extra.py",
         "benchmarks/muse-plugin/fixtures/typescript-weak-assertion/src/other.rb",
         "scripts/check.py",
     ] {
@@ -11714,7 +11695,12 @@ fn critic_flags_golden_changes_without_blessing_reason() {
 fn precommit_report_points_to_review_ready_gate() {
     let body = precommit_report_body();
 
-    assert!(body.contains("cargo fmt --check"));
+    assert!(
+        body.lines()
+            .any(|line| line
+                == "- Workspace formatting checked in bounded `rustfmt --check` batches.")
+    );
+    assert!(!body.lines().any(|line| line == "- `cargo fmt --check`"));
     assert!(body.contains("cargo xtask check-pr"));
 }
 
@@ -31405,11 +31391,6 @@ fn command_catalog_classifies_core_workflow_commands() -> Result<(), String> {
     assert_eq!(find("badges")?.mutability, "mutating");
     assert_eq!(find("badges --check")?.mutability, "non_mutating_check");
     assert!(find("goldens bless <name> --reason <reason>")?.judgment_required);
-    assert_eq!(
-        find("release-upload-assets --version <version>")?.mutability,
-        "external_state_mutating"
-    );
-    assert!(find("release-upload-assets --version <version>")?.judgment_required);
     Ok(())
 }
 
@@ -31433,6 +31414,20 @@ fn commands_report_json_and_markdown_are_structured() -> Result<(), String> {
     assert!(markdown.contains("# ripr command mutability catalog"));
     assert!(markdown.contains("Status: pass"));
     assert!(markdown.contains("| `check-pr` | `non_mutating_check` |"));
+    let json_notes = value["commands"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["command"] == "precommit"))
+        .and_then(|row| row["notes"].as_str())
+        .ok_or("missing precommit notes in JSON catalog")?;
+    let markdown_row = markdown
+        .lines()
+        .find(|line| line.starts_with("| `precommit` |"))
+        .ok_or("missing precommit row in Markdown catalog")?;
+    let help = help_message(&["precommit".to_string()])?;
+    for row in [json_notes, markdown_row, help.as_str()] {
+        assert!(row.contains("bounded rustfmt batches on native Windows"));
+        assert!(row.contains("On Unix, cargo fmt --check"));
+    }
     Ok(())
 }
 
@@ -31449,7 +31444,9 @@ fn command_catalog_pins_ci_enforced_classification() -> Result<(), String> {
     assert!(ci_enforced("check-static-language")?);
     assert!(ci_enforced("goldens check")?);
     assert!(ci_enforced("check-doc-index")?);
-    assert!(!ci_enforced("release-upload-assets --version <version>")?);
+    assert!(!ci_enforced(
+        "release-github-transaction-observe --request <request.json>"
+    )?);
     assert!(ci_enforced("release-readiness --version <version>")?);
     // Issue #2258: the routed-rust lanes invoke `cargo xtask precommit` as the
     // shared required gate table, so precommit and every gate it runs are
@@ -49463,14 +49460,17 @@ fn packaged_license_txt(mit: &str, apache: &str) -> String {
 fn vsix_license_notices_accept_license_txt_containing_both_notices() -> Result<(), String> {
     with_temp_cwd("vsix-license-accept", |root| {
         let notices = complete_license_notices();
-        let vsix = root.join("licensed.vsix");
+        let vsix = root.join("ripr-0.11.0.vsix");
         let license_txt = packaged_license_txt(COMPLETE_MIT_NOTICE, COMPLETE_APACHE_NOTICE);
         write_packaging_test_vsix(
             &vsix,
             &[
                 ("[Content_Types].xml", "<Types/>"),
-                ("extension.vsixmanifest", "<PackageManifest/>"),
-                ("extension/package.json", "{}"),
+                (
+                    "extension.vsixmanifest",
+                    r#"<PackageManifest><Metadata><Identity Version="0.11.0"/></Metadata></PackageManifest>"#,
+                ),
+                ("extension/package.json", r#"{"version":"0.11.0"}"#),
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
@@ -49811,7 +49811,7 @@ fn verify_packaged_vsix_accepts_real_repository_notice_bytes() -> Result<(), Str
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
-        super::verify_packaged_vsix(&vsix, &notices)?;
+        super::verify_packaged_vsix_license_notices(&vsix, &notices)?;
         Ok(())
     })
 }
@@ -49895,6 +49895,9 @@ fn vscode_verify_vsix_reuses_sealed_archive_license_check() -> Result<(), String
             error.contains("named for version 0.10.0") && error.contains("0.8.0"),
             "{error}"
         );
+
+        // Fresh packaging and standalone verification must reject the same sealed archive.
+        assert_eq!(super::verify_packaged_vsix(&stale, &notices), Err(error));
 
         // A matching Identity inside a comment or CDATA must not mask the real, stale one.
         let masked = root.join("ripr-0.11.2.vsix");
@@ -56974,18 +56977,64 @@ fn routed_rust_docs_gate_runs_capability_registry_checks() -> Result<(), String>
         .nth(1)
         .and_then(|rest| rest.split("\n  result:").next())
         .ok_or("routed-rust.yml must declare a docs-gate job before result")?;
-    for needle in [
+    let after_capture = docs_gate
+        .split_once("\n      - name: Capture authenticated docs qualification inventory\n")
+        .map(|(_, rest)| rest)
+        .ok_or("docs-gate must capture the authenticated qualification inventory")?;
+    let capture_step = after_capture
+        .split("\n      - ")
+        .next()
+        .ok_or("docs-gate must contain the inventory capture step")?;
+    let capability_step = after_capture
+        .split_once(
+            "\n      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)\n",
+        )
+        .and_then(|(_, rest)| rest.split("\n      - ").next())
+        .ok_or("docs-gate capability checks must follow the inventory capture step")?;
+    for (step, command) in [
+        (
+            capture_step,
+            "run: cargo policy qualification-scope capture",
+        ),
+        (
+            capability_step,
+            "cargo policy qualification-scope paths > \"$changed\"",
+        ),
+    ] {
+        for binding in [
+            "RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul",
+            "RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}",
+            "RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}",
+            "RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}",
+        ] {
+            if !step.lines().any(|line| line.trim() == binding) {
+                return Err(format!(
+                    "docs-gate inventory producer and capability consumer must bind `{binding}`"
+                ));
+            }
+        }
+        if !step.lines().any(|line| line.trim() == command) {
+            return Err(format!("docs-gate inventory step must execute `{command}`"));
+        }
+    }
+    for command in [
         "cargo xtask capability-docs --check",
         "cargo xtask check-capability-producers",
+    ] {
+        if !capability_step.lines().any(|line| line.trim() == command) {
+            return Err(format!(
+                "docs-gate capability step must execute `{command}`"
+            ));
+        }
+    }
+    for needle in [
         "docs/status/SUPPORT_TIERS.md",
         "docs/LANGUAGE_ADAPTER_PREVIEW.md",
-        "core.quotePath=false",
         "docs/specs/",
-        "--name-only -z",
         "read -r -d '' path",
     ] {
-        if !docs_gate.contains(needle) {
-            return Err(format!("docs-gate must contain `{needle}`"));
+        if !capability_step.contains(needle) {
+            return Err(format!("docs-gate capability step must contain `{needle}`"));
         }
     }
     for line in docs_gate.lines().map(str::trim) {
@@ -57201,4 +57250,32 @@ fn pr_triage_mixed_rollup_keeps_unknown_visible_alongside_other_results() -> Res
         })
     }));
     Ok(())
+}
+
+#[test]
+fn literal_disabled_workflow_step_is_not_ci_enforced() {
+    // #1646: the publication canary keeps its start and writer steps behind a
+    // literal `if: false`; those commands never run, while the same command on
+    // an active step stays enforced.
+    let workflow = r#"
+jobs:
+  crates-io:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify
+        run: |
+          cargo xtask release-authority verify-publication-route --out x
+      - name: Publish
+        if: false
+        run: |
+          cargo xtask release-authority publish-crates-io --out y
+"#;
+    let enforced = ci_enforced_xtask_invocations(workflow);
+    let invocation = |sub: &str| ("release-authority".to_string(), sub.to_string());
+    assert!(enforced.contains(&invocation("verify-publication-route")));
+    assert!(!enforced.contains(&invocation("publish-crates-io")));
+    let active = workflow.replace("        if: false\n", "");
+    assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
+    let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
+    assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
 }

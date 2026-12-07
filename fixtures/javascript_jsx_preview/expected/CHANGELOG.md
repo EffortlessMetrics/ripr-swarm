@@ -3,6 +3,18 @@
 ## Pending
 
 Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless javascript_jsx_preview --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending
+
+Reason:
 Add TypeScript preview fixture harness coverage for javascript_jsx_preview
 
 Command:
@@ -855,6 +867,28 @@ Updated:
 
 Reason:
 RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless javascript_jsx_preview --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_jsx_preview (43)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless javascript_jsx_preview --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_jsx_preview (44)
+
+Reason:
+RIPR-SPEC-0311: the not-ready repair refusal quotes the TypeScript packet reason in plain words (changed-behavior evidence, not probe evidence) (#16326)
 
 Command:
 `cargo xtask goldens bless javascript_jsx_preview --reason "..."`

@@ -3,6 +3,19 @@
 ## Pending
 
 Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending
+
+Reason:
 issue #2269: initial golden for TypeScript owner-module mock false-exposed guard fixture (RIPR-SPEC-0108)
 
 Command:
@@ -677,3 +690,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (42)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`

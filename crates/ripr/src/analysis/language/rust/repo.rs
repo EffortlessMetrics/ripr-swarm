@@ -77,6 +77,7 @@ impl RustAdapter {
                 &options.root,
                 analyzable_rust_files.iter().map(|path| path.as_path()),
             );
+            context.resolve_manifest_side_modules(&options.root, rust_config);
             context.production_like_targets = options.production_like_targets.clone();
             context.harness_targets = rust_index::validated_file_wide_harness_targets(
                 &options.root,
@@ -140,6 +141,7 @@ impl RustAdapter {
         let unindexed_manifests = BTreeSet::new();
         let dependency_edges = classify::DependencyEdgeContext {
             test_host_manifests: Default::default(),
+            functions_by_name: Default::default(),
             adjacency: &dependency_adjacency,
             manifest_dir_prefixes: &manifest_dir_prefixes,
             index: &index,

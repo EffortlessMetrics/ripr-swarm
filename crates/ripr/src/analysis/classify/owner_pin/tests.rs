@@ -92,6 +92,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 
 mod glob_prelude_macros;
 mod nested_json_pass_through;
+mod rebound_integer_memo;
 mod shared_macro_scan;
 mod shared_target_context;
 mod standalone_proptest_wrapper;
@@ -786,7 +787,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     const ENUM: &str = "pub enum Rule {\n    None,\n    Upper,\n    Tagged(u32),\n}\n";
     let decide = |name: &str, test_file: &str| {
         let index = index(&[(HELPERS, ENUM), (LIB, test_file)]);
-        imported_enum_variant_value(name, "Rule", Path::new(LIB), &index)
+        decide_imported_variant(name, "Rule", &index)
     };
     let glob = "use crate::Rule::*;\n#[test]\nfn t() { assert_eq!(Upper.apply(1), 1); }\n";
     assert!(decide("Upper", glob));
@@ -824,7 +825,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
         "Upper",
         "use crate::Rule::*;\n#[test]\nfn t() { let Upper = 1; }\n"
     ));
-    // A second glob (file-wide use scan) or a same-named parameter keeps the
+    // A second glob in scope or a same-named parameter keeps the
     // spelling ambiguous.
     assert!(!decide(
         "Upper",
@@ -832,7 +833,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     ));
     assert!(!decide(
         "Upper",
-        "use crate::Rule::*;\n#[test]\nfn t(Upper: u32) { assert_eq!(Upper.apply(1), 1); }\n"
+        "use crate::Rule::*;\n#[test]\nfn t() { fn helper(Upper: u32) {} }\n"
     ));
     assert!(!decide(
         "Upper",
@@ -840,12 +841,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     ));
     // Two declarations of the enum make it ambiguous.
     let two = index(&[(HELPERS, ENUM), (LIB, glob), ("src/other.rs", ENUM)]);
-    assert!(!imported_enum_variant_value(
-        "Upper",
-        "Rule",
-        Path::new(LIB),
-        &two
-    ));
+    assert!(!decide_imported_variant("Upper", "Rule", &two));
 }
 
 /// The sole declaring file of the enum is decided once per index: repeated
@@ -859,27 +855,12 @@ fn imported_enum_variant_value_reuses_the_declarer_decision_per_index() {
     let glob = "use crate::Rule::*;\n#[test]\nfn t() { assert_eq!(Upper.apply(1), 1); }\n";
     let one = index(&[(HELPERS, ENUM), (LIB, glob)]);
     for _ in 0..3 {
-        assert!(imported_enum_variant_value(
-            "Upper",
-            "Rule",
-            Path::new(LIB),
-            &one
-        ));
+        assert!(decide_imported_variant("Upper", "Rule", &one));
     }
     let two = index(&[(HELPERS, ENUM), (LIB, glob), ("src/other.rs", ENUM)]);
     for _ in 0..3 {
-        assert!(!imported_enum_variant_value(
-            "Upper",
-            "Rule",
-            Path::new(LIB),
-            &two
-        ));
-        assert!(!imported_enum_variant_value(
-            "Upper",
-            "Missing",
-            Path::new(LIB),
-            &two
-        ));
+        assert!(!decide_imported_variant("Upper", "Rule", &two));
+        assert!(!decide_imported_variant("Upper", "Missing", &two));
     }
     let stored = two
         .call_identity_memos
@@ -889,6 +870,14 @@ fn imported_enum_variant_value_reuses_the_declarer_decision_per_index() {
         .call_identity_memos
         .sole_type_declarer("Rule", || Some(PathBuf::from("recomputed")));
     assert_eq!(stored.as_deref(), Some(Path::new(HELPERS)));
+}
+
+fn decide_imported_variant(name: &str, enum_name: &str, index: &RustIndex) -> bool {
+    let test = index.tests().iter().find(|test| test.name == "t");
+    assert!(test.is_some(), "fixture did not produce a test");
+    test.is_some_and(|test| {
+        imported_enum_variant_value(name, enum_name, test, index, &OwnerPinSyntax::default())
+    })
 }
 
 /// #7172: per-assertion unit-struct pin admission must not rescan the
@@ -16030,4 +16019,116 @@ fn the_include_pair_stays_unbounded_in_owner_code() {
         "let n = include_bytes!(\"n\"); n.len()"
     ));
     assert!(assertion_context_macros().contains(&"include_str"));
+}
+
+/// #15274: a changed `Err(Type::Variant ..)` arm of the owner's tail
+/// `if COND { A } else { B }` takes the variant gate when no `return` builds
+/// it and the other arm cannot build it either.
+#[test]
+fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
+    let body = |then: &str, other: &str| {
+        format!(
+            "fn f(x: u32) -> Result<u32, E> {{\n    if x > 3 {{\n        {then}\n    }} else {{\n        {other}\n    }}\n}}"
+        )
+    };
+    let changed = "Err(E::TooMany(2))";
+    let line = 2;
+    for (text, reads) in [
+        (body(changed, "Ok(x)"), true),
+        (body(changed, "Err(E::Empty)"), true),
+        // The changed arm may be the `else` arm.
+        (
+            body("Ok(x)", changed).replace("if x > 3", "if x <= 3"),
+            false,
+        ),
+        // Another arm of the same variant, or an opaque error, may build it.
+        (body(changed, "Err(E::TooMany(x))"), false),
+        (body(changed, "Err(e(x))"), false),
+        // An arm holding a statement is not one value.
+        (body(changed, "let y = x; Ok(y)"), false),
+    ] {
+        let gate = return_path_gate(&text, changed, line);
+        assert_eq!(
+            matches!(&gate, Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+                if qualifier == "E" && variant == "TooMany"),
+            reads,
+            "{text}"
+        );
+    }
+    let else_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x <= 3 {\n        Ok(x)\n    } else {\n        Err(E::TooMany(2))\n    }\n}";
+    assert!(matches!(
+        return_path_gate(else_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { .. })
+    ));
+    for refused in [
+        // The changed text sits on another line than the probe.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            4,
+        ),
+        // An `else if` chain, a `return` building the variant, a `?`, and a
+        // tail `if` that is a `let` initializer all refuse.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x == 0 {\n        Err(E::Empty)\n    } else if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            4,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x == 9 {\n        return Err(E::TooMany(9));\n    }\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            5,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    g(x)?;\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            3,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    let r = if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    };\n    r\n}",
+            2,
+        ),
+    ] {
+        assert!(
+            !matches!(
+                return_path_gate(refused.0, changed, refused.1),
+                Some(ReturnPathGate::ErrVariant { .. })
+            ),
+            "{}",
+            refused.0
+        );
+    }
+}
+
+/// #15274: the propagation witness reads a guard `return <lit>;` beside a
+/// parameter tail through the closed subset, which needs the diff's old line.
+#[test]
+fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subset() {
+    let body = "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        return 11;\n    }\n    n\n}";
+    assert!(closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        Some("return 10")
+    ));
+    // No old line, a tail-branch value, or a body outside the subset (a
+    // closure) refuses.
+    assert!(!closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        None
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        11\n    } else {\n        n\n    }\n}",
+        "capped",
+        2,
+        "11",
+        Some("10")
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    let f = |x: u32| x;\n    if n > 3 {\n        return 11;\n    }\n    f(n)\n}",
+        "capped",
+        3,
+        "return 11",
+        Some("return 10")
+    ));
 }

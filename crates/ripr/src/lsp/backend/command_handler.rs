@@ -746,6 +746,7 @@ pub(super) fn collect_repair_packet_from_ledger(
     });
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
+        "verify_cwd": record.verify_cwd,
     });
     if let Some(clipboard) = crate::output::markdown::verify_command_clipboard_for_record(
         root,
@@ -772,10 +773,13 @@ pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
     // repair start it prints), not the whole-repo pilot or gap-ledger
     // recipes. `ripr repair <id>` resolves Rust seams only; Python and
     // TypeScript gaps start through the gap-bound command `check` prints.
+    // #16984: that route does not write either packet source, so the reason
+    // says so instead of reading as a way to make this command answer.
     format!(
         "{subject}: neither {DEFAULT_ACTIONABLE_GAPS_OUT} nor {DEFAULT_GAP_DECISION_LEDGER_OUT} \
-holds one; run `ripr check --root .` to list the gaps on your change, then run the repair \
-start it prints for one (`ripr repair <id> --root .` for Rust)"
+holds one, and this command reads only those files (`ripr check` writes neither); to repair \
+from the CLI instead, run `ripr check --root .` to list the gaps on your change, then run the \
+repair start it prints for one (`ripr repair <id> --root .` for Rust)"
     )
 }
 

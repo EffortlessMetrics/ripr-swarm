@@ -411,8 +411,9 @@ impl Package {
         syntax.fallible_dependencies.borrow_mut().insert(
             canonical,
             (
-                snapshot,
+                snapshot.clone(),
                 Some(AnyhowIdentity {
+                    config_digest: snapshot.clone(),
                     semantic_digest: "canonical-anyhow".into(),
                     validation_digest: "locked-config-snapshot".into(),
                     library_root,

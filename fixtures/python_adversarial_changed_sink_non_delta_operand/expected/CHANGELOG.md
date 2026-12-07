@@ -792,3 +792,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_adversarial_changed_sink_non_delta_operand (44)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_adversarial_changed_sink_non_delta_operand --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`

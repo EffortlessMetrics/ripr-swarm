@@ -151,3 +151,27 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_then_function_scoped_var_shadow (13)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_then_function_scoped_var_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_then_function_scoped_var_shadow (14)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless typescript_then_function_scoped_var_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

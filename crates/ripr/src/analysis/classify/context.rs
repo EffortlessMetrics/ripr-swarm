@@ -107,6 +107,7 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
     /// the owner without the tail line being the owner's only change
@@ -158,6 +159,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            byte_peek_change: None,
             bare_name_tail_unpaired: false,
         }
     }
@@ -243,7 +245,8 @@ impl<'a> ProbeContext<'a> {
     /// Whether the related test file `file` (indexed source `source`)
     /// imports `callee` from a foreign path; see
     /// `use_statements_import_foreign_callee_name`. Uses the run-scoped scan when
-    /// the classifier attached one.
+    /// the classifier attached one, else the index's own, so a context built
+    /// per seam still scans each test file once (#8664).
     pub(in crate::analysis) fn test_file_imports_foreign_callee_name(
         &self,
         file: &std::path::Path,
@@ -251,8 +254,9 @@ impl<'a> ProbeContext<'a> {
         callee: &str,
     ) -> bool {
         let names = self.own_crate_names(file, callee);
-        let local = FileUseStatements::default();
-        let memo = self.file_use_statements.unwrap_or(&local);
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)

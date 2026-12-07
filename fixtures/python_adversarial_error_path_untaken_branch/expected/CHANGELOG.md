@@ -804,3 +804,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_adversarial_error_path_untaken_branch (48)
+
+Reason:
+RIPR-SPEC-0028:superseded-alignment-reason-field
+
+Command:
+`cargo xtask goldens bless python_adversarial_error_path_untaken_branch --reason "..."`
+
+Updated:
+- `expected/check.json`

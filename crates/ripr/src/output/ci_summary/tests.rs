@@ -492,6 +492,18 @@ fn the_pilot_deadline_notice_stays_silent_without_a_timeout_partial() -> TestRes
             Some(r#"{"status":"complete","reason":"timeout"}"#),
         ),
         ("malformed", Some("{ not json")),
+        (
+            "timeout-before-truncated-document",
+            Some(r#"{"status":"partial","reason":"timeout"} {"#),
+        ),
+        (
+            "timeout-before-second-document",
+            Some(r#"{"status":"partial","reason":"timeout"} {}"#),
+        ),
+        (
+            "different-reason",
+            Some(r#"{"status":"partial","reason":"timeout\n"}"#),
+        ),
         ("absent", None),
     ] {
         let fixture = Fixture::new(&format!("pilot-quiet-{label}"))?;
@@ -642,6 +654,72 @@ fn given_changed_behavior_delimiters_when_rendered_then_one_literal_code_span() 
             assert_eq!(artifact["selected"]["changed_behavior"], source);
         }
     }
+    Ok(())
+}
+
+/// #16331: repair-card text quotes its discriminator in its own backticks.
+/// A backslash cannot escape a backtick inside a code span, so the old
+/// `\`` spelling closed the span at `` `years `` and left the instruction
+/// dangling; each producer-text row now takes the shared longer fence.
+#[test]
+fn given_card_text_with_backticks_when_rendered_then_rows_keep_one_code_span() -> TestResult {
+    let card = "Strengthen the existing related test in `tests/test_pricing.py`: `Assert the owner result at `years == 5` first`.";
+    let assertion = "assert loyalty(`years == 5`)";
+    let expected_card = format!("``{card}``");
+    let expected_assertion = "``assert loyalty(`years == 5`)``";
+    let fixture = Fixture::new("card-text-backticks")?;
+    fixture.json(
+        super::START_HERE_JSON,
+        &json!({"selected": {
+            "focused_proof_intent": card,
+            "missing_discriminator": assertion,
+            "repair": {"route": assertion},
+        }}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let first_run = block(&summary, "#### First-run status");
+    for row in [
+        format!("- Focused proof intent: {expected_card}"),
+        format!("- Missing discriminator: {expected_assertion}"),
+        format!("- Repair: {expected_assertion}"),
+    ] {
+        assert!(
+            first_run.lines().any(|line| line == row),
+            "start-here row {row:?} missing:\n{first_run}"
+        );
+    }
+    assert!(!first_run.contains("\\`"), "{first_run}");
+
+    let fixture = Fixture::new("card-text-backticks-first-action")?;
+    fixture.json(
+        super::FIRST_ACTION_JSON,
+        &json!({"selected": {
+            "focused_proof_intent": card,
+            "missing_discriminator": assertion,
+        }}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let first_run = block(&summary, "#### First-run status");
+    for row in [
+        format!("- Focused proof intent: {expected_card}"),
+        format!("- Missing discriminator: {expected_assertion}"),
+    ] {
+        assert!(
+            first_run.lines().any(|line| line == row),
+            "first-action row {row:?} missing:\n{first_run}"
+        );
+    }
+    // Plain text keeps the byte-identical single-backtick spelling.
+    let fixture = Fixture::new("card-text-plain")?;
+    fixture.json(
+        super::START_HERE_JSON,
+        &json!({"selected": {"focused_proof_intent": "Add one assertion."}}),
+    )?;
+    let summary = fixture.render(&[])?;
+    assert!(
+        summary.contains("- Focused proof intent: `Add one assertion.`\n"),
+        "{summary}"
+    );
     Ok(())
 }
 

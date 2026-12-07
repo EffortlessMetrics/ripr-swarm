@@ -6,6 +6,7 @@
   "publisher": "EffortlessMetrics",
   "preview": true,
   "license": "MIT OR Apache-2.0",
+  "packageManager": "npm@11.21.3",
   "icon": "icon.png",
   "repository": {
     "type": "git",
@@ -29,6 +30,8 @@
     "lsp"
   ],
   "engines": {
+    "node": ">=24",
+    "npm": ">=11",
     "vscode": "^1.91.0"
   },
   "extensionKind": [
@@ -52,6 +55,8 @@
     "workspaceContains:noxfile.py",
     "workspaceContains:tsconfig.json",
     "workspaceContains:jsconfig.json",
+    "workspaceContains:deno.json",
+    "workspaceContains:deno.jsonc",
     "onCommand:ripr.restartServer",
     "onCommand:ripr.refreshDiagnostics",
     "onCommand:ripr.showStatus",
@@ -97,11 +102,14 @@
     "@types/node": "^24.19.2",
     "@types/vscode": "~1.91.0",
     "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "mocha": "^10.8.2",
     "typescript": "^6.0.3"
   },
   "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.10"
+    },
     "glob": {
       "minimatch": {
         "brace-expansion": "^5.0.6"
@@ -415,51 +423,26 @@
     "menus": {
       "editor/context": [
         {
+          "submenu": "ripr.editorContext",
+          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
+          "group": "ripr@1"
+        }
+      ],
+      "ripr.editorContext": [
+        {
           "command": "ripr.copyRepairPacketAtCursor",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
           "group": "ripr@1"
         },
         {
-          "submenu": "ripr.editorContext",
+          "command": "ripr.showStatus",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
           "group": "ripr@2"
-        }
-      ],
-      "ripr.editorContext": [
-        {
-          "command": "ripr.copyTopRepairPacket",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@1"
-        },
-        {
-          "command": "ripr.copyTopVerifyCommand",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@2"
-        },
-        {
-          "command": "ripr.copyTopReceiptCommand",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@3"
         },
         {
           "command": "ripr.showTopLimitation",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@4"
-        },
-        {
-          "command": "ripr.showStatus",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@5"
-        },
-        {
-          "command": "ripr.showReceiptStatus",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@6"
-        },
-        {
-          "command": "ripr.showRouteQuality",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@7"
+          "group": "ripr@3"
         }
       ],
       "commandPalette": [
@@ -497,6 +480,86 @@
         },
         {
           "command": "ripr.copyAgentReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.startCurrentRepair",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyCurrentRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyRepoGapMap",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openFirstPrPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrSummary",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrVerifyCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrRegenerationGuidance",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyContext",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopVerifyCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openReport",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showTopLimitation",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showReceiptStatus",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showAttemptStatus",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openAttemptLedger",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showRouteQuality",
           "when": "false"
         }
       ]
@@ -540,13 +603,18 @@
           },
           {
             "id": "ripr.openRustFile",
-            "title": "Open a Rust file",
+            "title": "Open a supported source file",
             "description": "ripr analyzes the saved workspace in the background.\n[What happens on open](walkthrough/open-file.md)",
             "media": {
               "markdown": "walkthrough/open-file.md"
             },
             "completionEvents": [
-              "onContext:resourceLangId == rust"
+              "onContext:resourceLangId == rust",
+              "onContext:resourceLangId == python",
+              "onContext:resourceLangId == typescript",
+              "onContext:resourceLangId == typescriptreact",
+              "onContext:resourceLangId == javascript",
+              "onContext:resourceLangId == javascriptreact"
             ]
           },
           {

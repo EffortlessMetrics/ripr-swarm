@@ -110,7 +110,7 @@ pub(super) fn parse_replay_record_bytes(
         || record.spec != SPEC
     {
         return Err(format!(
-            "replay record `{display}` carries unknown identity (schema `{}`, kind `{}`, spec `{}`); re-run `cargo xtask python-judged-panel replay`",
+            "replay record `{display}` carries unknown identity (schema `{}`, kind `{}`, spec `{}`); re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
             record.schema_version, record.kind, record.spec
         ));
     }
@@ -151,14 +151,14 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
         let expected_file = format!("{}.json", stable_case_slug(&record.case_id));
         if file_name != expected_file {
             return Err(format!(
-                "replay record `{}` declares case `{}` but is not named `{expected_file}`; rename it or re-run `cargo xtask python-judged-panel replay`",
+                "replay record `{}` declares case `{}` but is not named `{expected_file}`; rename it or re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                 path.display(),
                 record.case_id
             ));
         }
         if views.contains_key(&record.case_id) {
             return Err(format!(
-                "replay record `{}` re-declares case `{}`, which already has a record in this set; keep one record per case and re-run `cargo xtask python-judged-panel replay`",
+                "replay record `{}` re-declares case `{}`, which already has a record in this set; keep one record per case and re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                 path.display(),
                 record.case_id
             ));
@@ -170,7 +170,7 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
             .map(str::to_string)
             .ok_or_else(|| {
                 format!(
-                    "replay record `{}` carries no binary identity; re-run `cargo xtask python-judged-panel replay`",
+                    "replay record `{}` carries no binary identity; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                     path.display()
                 )
             })?;
@@ -186,7 +186,7 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
         match &binary_identity {
             Some(existing) if *existing != identity => {
                 return Err(format!(
-                    "replay records under `{}` carry mixed binary identity (`{}` vs `{}`); re-run `cargo xtask python-judged-panel replay` so the record set has one as-of identity",
+                    "replay records under `{}` carry mixed binary identity (`{}` vs `{}`); re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]` so the record set has one as-of identity",
                     records_dir.display(),
                     existing.0,
                     identity.0
@@ -197,7 +197,7 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
         }
         let outcome = record.outcome.as_ref().ok_or_else(|| {
             format!(
-                "replay record `{}` carries no typed outcome; re-run `cargo xtask python-judged-panel replay`",
+                "replay record `{}` carries no typed outcome; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                 path.display()
             )
         })?;
@@ -206,21 +206,21 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
             .map(str::to_string)
             .ok_or_else(|| {
                 format!(
-                    "replay record `{}` carries unknown outcome kind; re-run `cargo xtask python-judged-panel replay`",
+                    "replay record `{}` carries unknown outcome kind; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                     path.display()
                 )
             })?;
         let candidate = text(outcome, "candidate_classification").map(str::to_string);
         let comparison = record.comparison.as_ref().ok_or_else(|| {
             format!(
-                "replay record `{}` carries no typed comparison; re-run `cargo xtask python-judged-panel replay`",
+                "replay record `{}` carries no typed comparison; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                 path.display()
             )
         })?;
         let comparison_kind = text(comparison, "kind").unwrap_or_default();
         if comparison_kind != "available" && comparison_kind != "comparison_unavailable" {
             return Err(format!(
-                "replay record `{}` carries unknown comparison kind; re-run `cargo xtask python-judged-panel replay`",
+                "replay record `{}` carries unknown comparison kind; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                 path.display()
             ));
         }
@@ -234,7 +234,7 @@ pub(super) fn read_replay_records(records_dir: &Path) -> Result<ReplayRecordSet,
             let kind = text(mismatch, "kind").unwrap_or_default();
             if !MISMATCH_VOCABULARY.contains(&kind) {
                 return Err(format!(
-                    "replay record `{}` carries unknown mismatch kind; re-run `cargo xtask python-judged-panel replay`",
+                    "replay record `{}` carries unknown mismatch kind; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`",
                     path.display()
                 ));
             }
@@ -279,18 +279,18 @@ fn require_anchor_echo(
     };
     if !anchor.is_object() {
         return Err(format!(
-            "replay record `{display}` carries a malformed anchor echo (expected an object with file, line, owner); re-run `cargo xtask python-judged-panel replay`"
+            "replay record `{display}` carries a malformed anchor echo (expected an object with file, line, owner); re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
         ));
     }
     let non_blank = |key: &str| -> Result<String, String> {
         let raw = text(anchor, key).ok_or_else(|| {
             format!(
-                "replay record `{display}` carries an anchor echo without a {key}; re-run `cargo xtask python-judged-panel replay`"
+                "replay record `{display}` carries an anchor echo without a {key}; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
             )
         })?;
         if raw.trim().is_empty() {
             return Err(format!(
-                "replay record `{display}` carries an anchor echo with a blank {key}; re-run `cargo xtask python-judged-panel replay`"
+                "replay record `{display}` carries an anchor echo with a blank {key}; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
             ));
         }
         Ok(raw.to_string())
@@ -299,7 +299,7 @@ fn require_anchor_echo(
         None | Some(Value::Null) => None,
         Some(value) => value.as_u64().map(Some).ok_or_else(|| {
             format!(
-                "replay record `{display}` carries a malformed anchor echo line (`{value}` is not an integer); re-run `cargo xtask python-judged-panel replay`"
+                "replay record `{display}` carries a malformed anchor echo line (`{value}` is not an integer); re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
             )
         })?,
     };
@@ -321,7 +321,7 @@ fn require_anchor_echo(
 fn require_sha256_digest(value: Option<&str>, what: &str, display: &str) -> Result<String, String> {
     let digest = value.ok_or_else(|| {
         format!(
-            "replay record `{display}` carries no {what}; re-run `cargo xtask python-judged-panel replay`"
+            "replay record `{display}` carries no {what}; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
         )
     })?;
     let lowercase_hex = digest
@@ -330,7 +330,7 @@ fn require_sha256_digest(value: Option<&str>, what: &str, display: &str) -> Resu
         .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
     if digest.len() != 64 || !lowercase_hex {
         return Err(format!(
-            "replay record `{display}` carries a malformed {what} (`{digest}` is not a 64-character lowercase hex sha256); re-run `cargo xtask python-judged-panel replay`"
+            "replay record `{display}` carries a malformed {what} (`{digest}` is not a 64-character lowercase hex sha256); re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`"
         ));
     }
     Ok(digest.to_string())

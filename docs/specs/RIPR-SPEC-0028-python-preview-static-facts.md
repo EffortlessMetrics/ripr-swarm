@@ -1459,6 +1459,25 @@ witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
 edit that also changes the text around the comparison (`n != 11 and on` ->
 `n != 10 or on`) stay outside this gate.
 
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
@@ -1940,7 +1959,15 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose resolved `ripr.toml` (its
+own or one inherited from an ancestor, as `ripr check` resolves it) explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+No config, a config enabling only another language, or a tooling-only
+`pyproject.toml` with no Python source does not admit the root, and the
+`wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a

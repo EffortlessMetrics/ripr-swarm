@@ -356,6 +356,12 @@ pub(crate) fn build_gate_decision_report(
         }
         warnings.extend(declined);
         warnings.extend(static_limited_scope_warning(scope));
+        // #12940: a review stopped by its budget listed only changed-line and
+        // changed-owner seams; warning-only like the static limitation, since
+        // the changed lines themselves were judged. With a gap ledger the
+        // scope is the ledger's, which owns candidates and coverage, so the
+        // review's stop is deliberately not carried over.
+        warnings.extend(budget_stopped_scope_warning(scope));
     }
     let policy = GatePolicy {
         mode: input.mode,
@@ -710,11 +716,16 @@ fn guidance_item_has_changed_reaching_test(item: &Value) -> bool {
 fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) -> GateCandidate {
     let nearby_test_changed = guidance_item_has_changed_reaching_test(item);
     let route_facts = normalize_route_source(GateRouteSource::ReviewCard(item));
+    let withheld_gap_id = (suppressed
+        && item["reason"] == super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+        .then(|| string_field(item.get("gap_id")))
+        .flatten();
     let source_id = item
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| item.get("dedupe_key").and_then(Value::as_str))
         .or_else(|| item.get("seam_id").and_then(Value::as_str))
+        .or(withheld_gap_id.as_deref())
         .unwrap_or("unknown")
         .to_string();
     let placement = GatePlacement {
@@ -753,7 +764,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
     GateCandidate {
         source: source.to_string(),
         source_id,
-        gap_id: None,
+        gap_id: withheld_gap_id,
         gap_kind: None,
         canonical_gap_id: route_facts.canonical_gap_id.clone(),
         seam_id: route_facts.seam_id.clone(),
@@ -1316,6 +1327,12 @@ fn gate_reason(
                 preserved as advisory, not resolved"
             .to_string();
     }
+    if candidate.suppressed
+        && candidate.suppression_reason.as_deref()
+            == Some(super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+    {
+        return super::review_comments::PACKAGE_ROOT_RECOVERY.to_string();
+    }
     if candidate.suppressed || candidate.configured_off {
         return format!(
             "configured-hidden or suppressed candidate preserved as `{}`",
@@ -1600,6 +1617,30 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
                  seams were withheld as static limitations is not established and \
                  the absence of a gate candidate is not evidence that the changes are \
                  tested; regenerate the gate input, then rerun"
+            .to_string(),
+    })
+}
+
+/// The gate warning for a review-comments scope whose second stage stopped
+/// on its budget (`budget_stopped_seams`, present only when nonzero, #12940):
+/// related-test and same-file seams were not evaluated, so the absence of a
+/// gate candidate for them is not a clean result. A value that is not a
+/// non-negative integer warns too.
+fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
+    let value = scope.get("budget_stopped_seams")?;
+    Some(match value.as_u64() {
+        Some(0) => return None,
+        Some(count) => format!(
+            "analysis_scope lists budget_stopped_seams: {count} scoped seam(s) were not \
+             evaluated because the review budget ran out; only seams on changed lines and in \
+             changed owner functions were judged, so the absence of a gate candidate for \
+             related-test or same-file seams is not evidence that the changes are tested; \
+             rerun `ripr review-comments` with a longer `--timeout-ms` to evaluate them"
+        ),
+        None => "analysis_scope has a malformed budget_stopped_seams, so how many scoped \
+                 seams the review budget left unevaluated is not established and the \
+                 absence of a gate candidate is not evidence that the changes are tested; \
+                 regenerate the gate input, then rerun"
             .to_string(),
     })
 }
@@ -2151,6 +2192,50 @@ pub(crate) fn discloses_incomplete_analysis_outcome(value: &Value) -> bool {
         .and_then(Value::as_bool)
         == Some(false)
         || discloses_bounded_analysis_document(value)
+}
+
+/// Languages whose changed source the producer excluded from the analysis
+/// denominator, as disclosed in `analysis_scope.excluded_languages[]` (#6589).
+/// The review-guidance producer copies these rows from the same unsupported
+/// outcome `check` reports; the gate decision and baseline delta carry the
+/// scope verbatim. A consumer that certifies a clean denominator (RIPR Zero,
+/// #6591) must treat any row as an incomplete changed scope, never as zero
+/// debt. Rows without a usable `language` are reported by
+/// [`discloses_malformed_excluded_languages`] instead.
+pub(crate) fn disclosed_excluded_languages(value: &Value) -> Vec<String> {
+    value
+        .pointer("/analysis_scope/excluded_languages")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("language").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|language| !language.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a present `analysis_scope.excluded_languages` member has a shape
+/// [`disclosed_excluded_languages`] cannot read: not an array, or an entry
+/// that is not an object naming a non-blank `language`. A corrupt exclusion
+/// list must never read as "nothing excluded".
+pub(crate) fn discloses_malformed_excluded_languages(value: &Value) -> bool {
+    let Some(member) = value.pointer("/analysis_scope/excluded_languages") else {
+        return false;
+    };
+    if member.is_null() {
+        return false;
+    }
+    let Some(rows) = member.as_array() else {
+        return true;
+    };
+    rows.iter().any(|row| {
+        row.get("language")
+            .and_then(Value::as_str)
+            .is_none_or(|language| language.trim().is_empty())
+    })
 }
 
 /// Whether the check document discloses `analysis_outcome.document_complete:

@@ -299,6 +299,7 @@ mod arm_activation;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
+mod call_failure;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -345,6 +346,7 @@ use classify::{
 };
 mod call_variant;
 mod connective_swap;
+mod constant_arithmetic;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -1591,6 +1593,8 @@ impl PythonAdapter {
         let mut docstring_ranges_by_file: BTreeMap<PathBuf, Vec<RangeInclusive<usize>>> =
             BTreeMap::new();
         let mut star_facts_by_file: BTreeMap<PathBuf, reexports::PrimedStarFacts> = BTreeMap::new();
+        let mut derived_bindings_by_file: BTreeMap<PathBuf, derived_expectation::FileBindings> =
+            BTreeMap::new();
         let mut foreign_prior_by_file: BTreeMap<PathBuf, module_value::PriorFileFacts> =
             BTreeMap::new();
         let mut import_ranges_by_file: BTreeMap<PathBuf, Vec<RangeInclusive<usize>>> =
@@ -1639,7 +1643,7 @@ impl PythonAdapter {
                     Some((relative, facts, lookup))
                 })
                 .collect();
-            for (relative, facts, lookup) in extracted {
+            for (relative, mut facts, lookup) in extracted {
                 lookup.count(&mut fact_cache_stats);
                 debug_assert!(source_fact_snapshot_observation(&facts) > 0);
                 if let Some(limitation) = parse_budget_limitation(relative, &facts)? {
@@ -1660,6 +1664,9 @@ impl PythonAdapter {
                 }
                 if let Some(star) = &facts.star_facts {
                     star_facts_by_file.insert(relative.clone(), star.clone());
+                }
+                if let Some(bindings) = facts.derived_bindings.take() {
+                    derived_bindings_by_file.insert(relative.clone(), bindings);
                 }
                 foreign_prior_by_file.insert(
                     relative.clone(),
@@ -1748,7 +1755,7 @@ impl PythonAdapter {
             unreadable_conftest,
         );
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
-            options.root.join(path).exists()
+            crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
         module_constants::apply_foreign_module_attribute_writes(
             &mut all_tests,
@@ -1766,9 +1773,12 @@ impl PythonAdapter {
         known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
-        derived_expectation::demote_derived_expectations(&mut all_tests, &all_owners, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
+        derived_expectation::demote_derived_expectations(
+            &mut all_tests,
+            &all_owners,
+            |file| workspace_read.sources.get(file).map(String::as_str),
+            |file| derived_bindings_by_file.get(file),
+        );
         // Rival src-layout modules are found by path, so an over-cap run still
         // sees every discovered module, read or not.
         related_tests::apply_src_module_ambiguity(
@@ -2442,6 +2452,31 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
+                    imported_raise_class_distinct: unshadowed_modules.contains(&changed.path)
+                        && added.text.trim_start().starts_with("raise ")
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                exception_variant::imported_raise_class_distinct(
+                                    &added.text,
+                                    old_line_text,
+                                    &changed.path,
+                                    &owner.imports,
+                                    &workspace_read.sources,
+                                    |file| {
+                                        let foreign = foreign_index.excluding(file);
+                                        import_identity::module_import_unshadowed(
+                                            &options.root,
+                                            file,
+                                            &workspace_read.sources,
+                                            &import_roots,
+                                            extension_names.as_ref(),
+                                            import_path_admission,
+                                            &foreign,
+                                        )
+                                        .then_some(foreign)
+                                    },
+                                )
+                            }),
                     compound_loop_edit: owner_for_changed_line(
                         &changed.path,
                         added.line,
@@ -2527,6 +2562,7 @@ impl PythonAdapter {
             docstring_ranges_by_file,
             import_ranges_by_file,
             star_facts_by_file,
+            derived_bindings_by_file,
         );
         teardown::free_in_background(facts);
         // #13801: the interpreter and confidence of the pytest verify route
@@ -2637,6 +2673,8 @@ mod source_facts_tests;
 mod call_variant_tests;
 #[cfg(test)]
 mod connective_swap_tests;
+#[cfg(test)]
+mod constant_arithmetic_tests;
 #[cfg(test)]
 mod default_equal_keyword_tests;
 #[cfg(test)]

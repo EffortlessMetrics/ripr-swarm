@@ -13,7 +13,10 @@ pub mod docs_gate;
 pub mod executable_files;
 mod identity;
 pub mod markdown_headings;
+pub mod positioning_language;
+pub mod product_gate_plan;
 pub mod python_wheel;
+pub mod qualification_scope;
 // Keep the shared matcher at its historical path for trusted-base compatibility.
 // Its bytes are included in source_identity.rs and the build-script watch set.
 #[path = "../../../xtask/src/policy/user_text.rs"]

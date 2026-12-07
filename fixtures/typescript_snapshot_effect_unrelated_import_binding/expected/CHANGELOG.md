@@ -84,3 +84,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_snapshot_effect_unrelated_import_binding (8)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The snapshot calls enqueue from src/other.ts. The changed src/lib.ts export is imported as real. Preserve the finding and record unresolved ownership for a repair of the changed export.
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_effect_unrelated_import_binding --reason "..."`
+
+Updated:
+- `expected/check.json`

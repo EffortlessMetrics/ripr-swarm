@@ -17,7 +17,7 @@ Start here:
   Language: typescript
   Language status: preview
   Static exposure: weak (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
   Why weak: test reach to this change is not established
   Changed behavior: if (amount >= threshold) {
   Missing check: Only heuristic TypeScript test links were found for `applyDiscount`; verify the
@@ -44,7 +44,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/input --diff <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/diff.patch --mode fast probe:src_discount.ts:typescript_preview:2396aec1
   ripr context --root <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/input --diff <cwd>/fixtures/typescript_adversarial_stubbed_namespace_owner/diff.patch --mode fast --at probe:src_discount.ts:typescript_preview:2396aec1
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (related-test link is heuristic-only and cannot safely borrow extracted assertions as proof); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

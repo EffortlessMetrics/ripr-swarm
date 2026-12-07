@@ -38,6 +38,8 @@ use super::{
     is_ident_byte, is_plain_identifier, matching_close, receiver_let_bindings, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::syntax::parse_clean_source_file;
+use ra_ap_syntax::{AstNode, ast};
 
 /// Method names a `Box<dyn Trait>` receiver may resolve on the `Box` (its
 /// inherent methods and its `Deref`, `AsRef` and `Borrow` family) or on a
@@ -147,21 +149,29 @@ pub(in crate::analysis::classify) fn boxed_receiver_calls_impl(
 /// whose name starts at byte `at` of `masked_body` (the test body, comments
 /// and strings masked), for the override refusal of a trait default.
 ///
-/// `None` when the call's receiver is not a plain local or test parameter
-/// that some binding spells as a `dyn trait_name` object (by any path, in
+/// `None` when the call's receiver is not a plain local, test parameter,
+/// indexed element or field that the test spells as a `dyn trait_name` object (by any path, in
 /// an annotation, a cast or a generic argument): the caller's other
 /// readings decide that call. Otherwise one entry per binding: the boxed
 /// value's own type name for an exact immutable `let r: Box<dyn trait_name>
 /// = Box::new(Value(..));`, and `None` for a binding whose boxed type this
 /// cannot read (another spelling, a non-`dyn` shadow, a `mut` receiver, a
 /// parameter, a `for` or closure pattern in a test that spells the
-/// object). The method runs on that value's vtable, so a `None` leaves
-/// open which impl answers.
+/// object, a call of a factory whose declared return spells `dyn
+/// trait_name` or `impl trait_name`). The method runs on that value's
+/// vtable (or the factory's hidden type), so a `None` leaves open which
+/// impl answers.
+///
+/// When the name is bound more than once, only the `let` live at the call
+/// is read, if a clean parse places it and its initializer does not read
+/// the name it shadows: `let s = Circle(3); s.area();` stays a call on
+/// `Circle` though a later `let s: Box<dyn Shape>` shadows it.
 pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
     test: &'t TestSummary,
     masked_body: &str,
     at: usize,
     trait_name: &str,
+    index: &RustIndex,
 ) -> Option<Vec<Option<&'t str>>> {
     let dot = at.checked_sub(1)?;
     if masked_body.as_bytes().get(dot) != Some(&b'.') {
@@ -173,9 +183,48 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
         .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
+    // #15752 residual: an indexed (`v[0].area()`) or field (`h.s.area()`)
+    // receiver in a test that spells the trait object may hold any value
+    // the test boxes as `dyn trait_name`, so its type is unknown. A method
+    // chain (`make().area()`) and a path stay with the caller's readings.
+    let indexed = receiver.is_empty() && masked_body[..dot].trim_end().ends_with(']');
+    // `0..s.area()` is a range over a plain local, not a field access.
+    let field = is_plain_identifier(receiver)
+        && masked_body[..start].ends_with('.')
+        && !masked_body[..start].ends_with("..");
+    if indexed || field {
+        return spells_trait_object(&test.body, trait_name).then(|| vec![None]);
+    }
     if !is_plain_identifier(receiver) || masked_body[..start].trim_end().ends_with(['.', ':']) {
         return None;
     }
+    local_receiver_types(test, masked_body, receiver, at, trait_name, index)
+}
+
+/// [`trait_object_receiver_types`] for a receiver already read as the plain
+/// local or parameter `receiver`, at the call whose name starts at byte
+/// `at`: the method-call receiver `s` of `s.area()`, or the first argument
+/// `&*s` of a trait-qualified `Shape::area(&*s)` (#15752).
+pub(in crate::analysis::classify) fn local_receiver_types<'t>(
+    test: &'t TestSummary,
+    masked_body: &str,
+    receiver: &str,
+    at: usize,
+    trait_name: &str,
+    index: &RustIndex,
+) -> Option<Vec<Option<&'t str>>> {
+    local_receiver_types_at(test, masked_body, receiver, at, trait_name, index, 0)
+}
+
+fn local_receiver_types_at<'t>(
+    test: &'t TestSummary,
+    masked_body: &str,
+    receiver: &str,
+    at: usize,
+    trait_name: &str,
+    index: &RustIndex,
+    depth: usize,
+) -> Option<Vec<Option<&'t str>>> {
     // A receiver ripr cannot tie to its `let` bindings (a `for` pattern, a
     // closure or test parameter, a match arm) may hold any value the test
     // spells as a `dyn trait_name` object, so its boxed type is unknown.
@@ -187,10 +236,50 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
             .is_some_and(|annotation| spells_trait_object(&annotation, trait_name))
             .then(|| vec![None]);
     }
-    if !bindings
-        .iter()
-        .any(|binding| spells_trait_object(binding, trait_name))
+    let bindings =
+        live_binding_at(&test.body, &bindings, receiver, at).map_or(bindings, |live| vec![live]);
+    // A moved-from source is read at the move; a lone binding after it (a
+    // later shadow of a parameter or pattern) does not type that value.
+    if depth > 0
+        && bindings.iter().any(|binding| {
+            (binding.as_ptr() as usize)
+                .checked_sub(test.body.as_ptr() as usize)
+                .is_none_or(|start| start >= at)
+        })
     {
+        return Some(vec![None]);
+    }
+    // `let t = s;` or `let r = &b;`: the call reaches the value `s` or `b`
+    // holds, so their bindings type it (a few hops at most). The source is
+    // read where it is moved or borrowed, not at the call: a later
+    // `let s = ..` shadows it only for code after it.
+    if let [binding] = bindings.as_slice()
+        && let Some(source) = moved_from(binding).filter(|source| *source != receiver)
+        && let Some(moved_at) = (binding.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)
+        && depth < 4
+    {
+        let mutable = binding_is_mut(masked_body, receiver);
+        return local_receiver_types_at(
+            test,
+            masked_body,
+            source,
+            moved_at,
+            trait_name,
+            index,
+            depth + 1,
+        )
+        .map(|types| {
+            types
+                .into_iter()
+                .map(|ty| ty.filter(|_| !mutable))
+                .collect()
+        });
+    }
+    if !bindings.iter().any(|binding| {
+        spells_trait_object(binding, trait_name)
+            || factory_returns_trait_value(binding, trait_name, index)
+            || plain_box_value(binding).is_some()
+    }) {
         return None;
     }
     let mutable = binding_is_mut(masked_body, receiver);
@@ -198,7 +287,9 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
         bindings
             .iter()
             .map(|binding| {
-                let value = dyn_box_value(binding, trait_name).filter(|_| !mutable)?;
+                let value = dyn_box_value(binding, trait_name)
+                    .or_else(|| plain_box_value(binding))
+                    .filter(|_| !mutable)?;
                 let head_len = value
                     .find(|character: char| !(character.is_alphanumeric() || character == '_'))
                     .unwrap_or(value.len());
@@ -209,14 +300,275 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
     )
 }
 
+/// The local a `let` binding's text after the name moves or borrows from:
+/// exactly `= other`, `= &other` or `= &mut other`, with no annotation.
+fn moved_from(binding: &str) -> Option<&str> {
+    let value = binding.trim_start().strip_prefix('=')?.trim();
+    let value = value.strip_prefix('&').map_or(value, |rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix("mut")
+            .filter(|after| after.starts_with(char::is_whitespace))
+            .map_or(rest, str::trim_start)
+    });
+    is_plain_identifier(value).then_some(value)
+}
+
+/// #15752: the one binding of `receiver` among `bindings` (slices of
+/// `body`, the text after the name in each `let`) that is live at the call
+/// starting at byte `at`: the last whose statement ends before the call,
+/// inside a block of a clean parse of `body` that also holds the call.
+/// `None` when there is only one binding, no parse, no such binding, or
+/// the live one's text reads `receiver` (`let s = s;`, `let s =
+/// Box::new(s);`), which carries the shadowed value's type forward.
+fn live_binding_at<'t>(
+    body: &'t str,
+    bindings: &[&'t str],
+    receiver: &str,
+    at: usize,
+) -> Option<&'t str> {
+    if bindings.len() < 2 {
+        return None;
+    }
+    let parse = parse_clean_source_file(body)?;
+    let root = parse.tree().syntax().clone();
+    let base = body.as_ptr() as usize;
+    let live = bindings
+        .iter()
+        .copied()
+        .filter(|binding| {
+            (binding.as_ptr() as usize)
+                .checked_sub(base)
+                .is_some_and(|start| {
+                    start + binding.len() < at && let_scope_holds(&root, start, at)
+                })
+        })
+        .max_by_key(|binding| binding.as_ptr() as usize)?;
+    let masked = mask_comments_and_strings(live);
+    whole_word_offsets(&masked, receiver)
+        .is_empty()
+        .then_some(live)
+}
+
+/// Whether the `let` statement covering byte `start` of the parsed body
+/// sits directly in a block whose span also covers byte `at`.
+fn let_scope_holds(root: &ra_ap_syntax::SyntaxNode, start: usize, at: usize) -> bool {
+    let Ok(start) = u32::try_from(start) else {
+        return false;
+    };
+    let Ok(at) = u32::try_from(at) else {
+        return false;
+    };
+    let Some(token) = root.token_at_offset(start.into()).right_biased() else {
+        return false;
+    };
+    let Some(statement) = token.parent_ancestors().find_map(ast::LetStmt::cast) else {
+        return false;
+    };
+    statement
+        .syntax()
+        .parent()
+        .and_then(ast::StmtList::cast)
+        .is_some_and(|list| list.syntax().text_range().contains(at.into()))
+}
+
+/// #15752: whether one `let` binding's text after the name (`= mk()`,
+/// `= Shapes::make()?`, `= mk().unwrap()`, `= factory.make()`) has no
+/// annotation and an initializer that ends in one call: of a plain path
+/// whose last segment names an indexed function without `self`, or a
+/// method call naming an indexed method, that declares a return spelling
+/// `dyn trait_name` or `impl trait_name`. The value's type is then hidden behind the trait,
+/// so any impl, an override included, may answer a call on it.
+fn factory_returns_trait_value(binding: &str, trait_name: &str, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(binding);
+    let Some(initializer) = masked.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let mut call = initializer.trim();
+    loop {
+        let before = call;
+        call = call.strip_suffix('?').unwrap_or(call).trim_end();
+        call = call.strip_suffix(".unwrap()").unwrap_or(call).trim_end();
+        if call.ends_with(')')
+            && let Some(open) = call.rfind(".expect(")
+            && matching_close(call, open + ".expect".len(), b'(', b')') == Some(call.len() - 1)
+        {
+            call = call[..open].trim_end();
+        }
+        if call == before {
+            break;
+        }
+    }
+    let Some(open) = final_call_open(call) else {
+        return false;
+    };
+    let callee = call[..open].trim_end();
+    let name_start = callee
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let name = &callee[name_start..];
+    if !is_plain_identifier(name) {
+        return false;
+    }
+    // `F.make()` or `Factory::new().make()`: a method call on any receiver
+    // names its method; otherwise the whole callee must be a plain path.
+    let method = callee[..name_start].trim_end().ends_with('.')
+        && !callee[..name_start].trim_end().ends_with("..");
+    if !method
+        && !callee
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':'))
+    {
+        return false;
+    }
+    index.functions().iter().any(|function| {
+        function.name == name
+            && function.item.has_self_param == method
+            && super::declared_return_type(&function.body).is_some_and(|returned| {
+                spells_trait_path(&returned, "dyn", trait_name)
+                    || spells_trait_path(&returned, "impl", trait_name)
+            })
+    })
+}
+
+/// The byte offset of the `(` that opens the call ending `call` (masked),
+/// when `call` ends in `)`.
+fn final_call_open(call: &str) -> Option<usize> {
+    let bytes = call.as_bytes();
+    if bytes.last() != Some(&b')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (offset, byte) in bytes.iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// #15752: the value of one `let` binding's text after the name whose
+/// initializer is one std smart-pointer constructor around it:
+/// `Box::new(value)`, `std::boxed::Box::new(value)`, `Box::<T>::new(value)`,
+/// `Rc::new(value)` or `Arc::new(value)` (also by their `std` paths),
+/// optionally inside a block `{ .. }` holding only that expression. An
+/// annotation, if any, must be the same pointer around `_` or the value's
+/// own type (`let s: Box<Square> = ..`), and so must a turbofish. The
+/// pointer derefs to the value, so a trait method call on it runs the
+/// value's impl.
+fn plain_box_value(binding: &str) -> Option<&str> {
+    let masked = mask_comments_and_strings(binding);
+    let trimmed_at = masked.len() - masked.trim_start().len();
+    let (annotation, equals) = match masked[trimmed_at..].strip_prefix(':') {
+        Some(rest) => {
+            let equals = trimmed_at + 1 + rest.find('=')?;
+            (Some(masked[trimmed_at + 1..equals].trim()), equals)
+        }
+        None => (None, trimmed_at),
+    };
+    if masked.as_bytes().get(equals) != Some(&b'=') {
+        return None;
+    }
+    // Peel `{ expr }` blocks that hold only the expression.
+    let (mut start, mut end) = (equals + 1, masked.len());
+    loop {
+        let inner = &masked[start..end];
+        let lead = inner.len() - inner.trim_start().len();
+        let tail = inner.len() - inner.trim_end().len();
+        (start, end) = (start + lead, end - tail);
+        if masked.as_bytes().get(start) == Some(&b'{')
+            && matching_close(&masked, start, b'{', b'}') == Some(end - 1)
+            && !masked[start + 1..end - 1].contains(';')
+        {
+            (start, end) = (start + 1, end - 1);
+            continue;
+        }
+        break;
+    }
+    let call = &masked[start..end];
+    let open = call.find('(')?;
+    if matching_close(&masked, start + open, b'(', b')') != Some(end - 1) {
+        return None;
+    }
+    let callee: String = call[..open].split_whitespace().collect();
+    let (pointer, turbofish) = smart_pointer_constructor(&callee)?;
+    let value = binding.get(start + open + 1..end - 1)?.trim();
+    let head_len = value
+        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .unwrap_or(value.len());
+    let head = &value[..head_len];
+    if value.is_empty() || turbofish.is_some_and(|ty| ty != head) {
+        return None;
+    }
+    if let Some(annotation) = annotation {
+        let compact: String = annotation.split_whitespace().collect();
+        let argument = compact
+            .strip_suffix('>')
+            .and_then(|rest| rest.split_once('<'))
+            .filter(|(path, _)| path.rsplit("::").next() == Some(pointer))
+            .map(|(_, argument)| argument)?;
+        if argument != "_" && argument != head {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+/// The pointer (`Box`, `Rc` or `Arc`) a compact callee path constructs
+/// with `::new`, and its turbofish argument (`Box::<Square>::new`), when
+/// the path is the std constructor: bare, or through `std`/`alloc`.
+fn smart_pointer_constructor(callee: &str) -> Option<(&'static str, Option<&str>)> {
+    let path = callee.strip_prefix("::").unwrap_or(callee);
+    let path = path.strip_suffix("::new")?;
+    let (path, turbofish) = match path.strip_suffix('>') {
+        Some(rest) => {
+            let (path, argument) = rest.split_once("::<")?;
+            (path, Some(argument))
+        }
+        None => (path, None),
+    };
+    [
+        ("Box", ["Box", "std::boxed::Box", "alloc::boxed::Box"]),
+        ("Rc", ["Rc", "std::rc::Rc", "alloc::rc::Rc"]),
+        ("Arc", ["Arc", "std::sync::Arc", "alloc::sync::Arc"]),
+    ]
+    .into_iter()
+    .find(|(_, spellings)| spellings.contains(&path))
+    .map(|(pointer, _)| (pointer, turbofish))
+}
+
+/// #15752: the types an indexed element (`v[0]`, `&*v[0]`) may hold in a
+/// test that spells `dyn trait_name`: one unknown entry, as for a method
+/// call on `v[0]`.
+pub(in crate::analysis::classify) fn element_receiver_types<'t>(
+    test: &TestSummary,
+    trait_name: &str,
+) -> Option<Vec<Option<&'t str>>> {
+    spells_trait_object(&test.body, trait_name).then(|| vec![None])
+}
+
 /// Whether `text` (masked) spells `dyn` followed by a path whose last
 /// segment is `trait_name`.
 fn spells_trait_object(text: &str, trait_name: &str) -> bool {
+    spells_trait_path(text, "dyn", trait_name)
+}
+
+/// Whether `text` (masked) spells `keyword` followed by a path whose last
+/// segment is `trait_name`.
+fn spells_trait_path(text: &str, keyword: &str, trait_name: &str) -> bool {
     let masked = mask_comments_and_strings(text);
-    whole_word_offsets(&masked, "dyn")
+    whole_word_offsets(&masked, keyword)
         .into_iter()
         .any(|offset| {
-            let after = masked[offset + "dyn".len()..].trim_start();
+            let after = masked[offset + keyword.len()..].trim_start();
             let path_len = after
                 .find(|character: char| {
                     !(character.is_alphanumeric() || matches!(character, '_' | ':'))

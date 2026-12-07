@@ -18,20 +18,20 @@ mod rust_project_facts;
 mod select;
 mod source_role;
 
-#[cfg(test)]
-pub(crate) use assertion_dependency::verified_proptest_identity;
 pub(crate) use assertion_dependency::{
-    AnyhowIdentity, JsonRootEligibilityMemo, LiteralJsonIdentity, MetadataProbeFailure,
-    config_snapshot_identity, eligible_json_root, eligible_manifest, eligible_proptest_root,
-    locked_at_audited_version, verified_anyhow_identity, verified_bolero_identity,
-    verified_json_identity, verified_proptest_identity_result,
+    AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
+    config_snapshot_identity, locked_at_audited_version,
+};
+#[cfg(test)]
+pub(crate) use assertion_dependency::{
+    verified_anyhow_identity, verified_bolero_identity, verified_proptest_identity,
 };
 pub(crate) use cargo_input_identity::cargo_input_identity;
 pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{
     CargoHarnessVerdict, ManifestInventory, context_for_files,
     declared_crate_root_paths_from_manifest, declared_crate_roots_for_files,
-    explicit_target_roots_are_covered, linked_production_roots,
+    explicit_target_roots_are_covered, linked_production_roots, manifest_side_module_identity,
 };
 pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{

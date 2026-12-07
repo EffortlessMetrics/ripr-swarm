@@ -107,6 +107,36 @@ fn analysis_complete(guidance: &Value) -> bool {
     guidance["analysis_outcome"]["analysis_complete"].as_bool() == Some(true)
 }
 
+/// A mismatch between the asserted pull-request head and the head the guidance
+/// producer resolved. Revision names and abbreviated recorded values are not
+/// evidence of a mismatch: the caller may pass an abbreviated SHA, but the
+/// producer's resolved value must be full before a prefix comparison means
+/// anything. This mirrors `pr-ledger record`'s subject-identity rule.
+pub(crate) fn head_identity_mismatch(guidance: &Value, head_sha: &str) -> Option<String> {
+    let recorded = guidance
+        .pointer("/run_receipt/head_sha")
+        .and_then(Value::as_str)
+        .filter(|value| is_full_sha(value))
+        .or_else(|| guidance.get("head").and_then(Value::as_str))?;
+    if !is_comparable_revision(head_sha) || !is_full_sha(recorded) {
+        return None;
+    }
+    if recorded[..head_sha.len()].eq_ignore_ascii_case(head_sha) {
+        return None;
+    }
+    Some(format!(
+        "pr identity mismatch: pr-comments summary received --head-sha `{head_sha}`, but the guidance producer subject resolved head `{recorded}`; regenerate review-comments for the pull request head or pass its actual --head-sha, then rerun"
+    ))
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_comparable_revision(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Id of the first marked comment the workflow bot posted.
 fn existing_summary_id(pages: &Value) -> Option<u64> {
     let pages = pages.as_array()?;
@@ -257,370 +287,4 @@ fn safe_url(url: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(file: &str, line: u64) -> Value {
-        json!({
-            "seam": { "file": file, "line": line },
-            "owner": "src/lib.rs::discount",
-            "kind": "predicate_boundary",
-            "missing_discriminator": "5 (equality boundary)",
-            "llm_guidance": { "repair_command": "ripr agent repair --root . --seam-id abc --phase before" },
-        })
-    }
-
-    fn guidance(rows: Vec<Value>) -> Value {
-        json!({ "comments": rows, "summary": { "summary_only": 0 }, "analysis_outcome": { "analysis_complete": true } })
-    }
-
-    const RUN: &str = "https://github.com/o/r/actions/runs/1";
-
-    #[test]
-    fn a_clean_pull_request_gets_no_comment() {
-        let request = summary_request(
-            &guidance(vec![]),
-            &json!([]),
-            "7",
-            "abcdef0123",
-            RUN,
-            &GateState::default(),
-        );
-        assert_eq!(request, None);
-    }
-
-    #[test]
-    fn an_incomplete_analysis_is_never_reported_as_clean() -> Result<(), String> {
-        let incomplete = json!({ "comments": [], "summary": { "summary_only": 0 }, "analysis_outcome": { "analysis_complete": false } });
-        let request = summary_request(
-            &incomplete,
-            &json!([]),
-            "7",
-            "ab",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected a comment")?;
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(body.contains("did not complete"));
-        assert!(!body.contains("found no weak-evidence"));
-        // An outcome the producer did not state is not a clean result either.
-        let missing = json!({ "comments": [], "summary": { "summary_only": 0 } });
-        assert!(
-            summary_request(&missing, &json!([]), "7", "ab", RUN, &GateState::default()).is_some()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_repair_command_is_shown_whole_or_not_at_all() -> Result<(), String> {
-        let mut long = row("a.rs", 1);
-        long["llm_guidance"]["repair_command"] = json!(format!("ripr {}", "x".repeat(500)));
-        let request = summary_request(
-            &guidance(vec![long]),
-            &json!([]),
-            "7",
-            "ab",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected a request")?;
-        assert!(
-            !request.payload["body"]
-                .as_str()
-                .ok_or("body")?
-                .contains("Start the top repair")
-        );
-        let mut spoofed = row("a.rs", 1);
-        spoofed["llm_guidance"]["repair_command"] = json!("ripr x; rm -rf ~");
-        let request = summary_request(
-            &guidance(vec![spoofed]),
-            &json!([]),
-            "7",
-            "ab",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected a request")?;
-        assert!(
-            !request.payload["body"]
-                .as_str()
-                .ok_or("body")?
-                .contains("rm -rf")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn findings_create_one_comment_on_the_pull_request() -> Result<(), String> {
-        let request = summary_request(
-            &guidance(vec![row("src/lib.rs", 2)]),
-            &json!([[]]),
-            "7",
-            "abcdef0123",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected a request")?;
-        assert_eq!(request.method, "POST");
-        assert_eq!(request.endpoint, "issues/7/comments");
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(body.starts_with(SUMMARY_MARKER));
-        assert!(body.contains("| `src/lib.rs:2` |"));
-        assert!(body.contains("`5 (equality boundary)`"));
-        assert!(body.contains("ripr agent repair"));
-        assert!(body.contains(&format!("]({RUN})")));
-        assert!(body.contains("`abcdef0`"));
-        Ok(())
-    }
-
-    #[test]
-    fn a_rerun_updates_the_bot_comment_even_when_the_findings_are_gone() -> Result<(), String> {
-        let pages = json!([[{
-            "id": 41, "body": format!("{SUMMARY_MARKER}\nold"),
-            "user": { "login": "github-actions[bot]", "type": "Bot" }
-        }]]);
-        let request = summary_request(
-            &guidance(vec![]),
-            &pages,
-            "7",
-            "abcdef0",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected an update")?;
-        assert_eq!(request.method, "PATCH");
-        assert_eq!(request.endpoint, "issues/comments/41");
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(body.contains("found no weak-evidence spots"));
-        assert!(body.contains("not a statement that the tests are sufficient"));
-        Ok(())
-    }
-
-    #[test]
-    fn a_forged_marker_from_another_author_is_never_updated() -> Result<(), String> {
-        let forged = |login: &str, kind: &str| {
-            json!([[{
-                "id": 9, "body": format!("{SUMMARY_MARKER}\nhi"),
-                "user": { "login": login, "type": kind }
-            }]])
-        };
-        for pages in [
-            forged("mallory", "User"),
-            forged("github-actions[bot]", "User"),
-            forged("other-app[bot]", "Bot"),
-        ] {
-            let request = summary_request(
-                &guidance(vec![row("a.rs", 1)]),
-                &pages,
-                "7",
-                "ab",
-                RUN,
-                &GateState::default(),
-            )
-            .ok_or("expected a request")?;
-            assert_eq!(request.method, "POST");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rows_are_capped_and_the_rest_is_counted() -> Result<(), String> {
-        let rows = (1..=8).map(|n| row("src/lib.rs", n)).collect();
-        let request = summary_request(
-            &guidance(rows),
-            &json!([]),
-            "7",
-            "ab",
-            RUN,
-            &GateState::default(),
-        )
-        .ok_or("expected a request")?;
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert_eq!(body.matches("| `src/lib.rs:").count(), MAX_ROWS);
-        assert!(body.contains("…and 3 more"));
-        Ok(())
-    }
-
-    #[test]
-    fn text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Result<(), String> {
-        let mut hostile = row("a|b`.rs", 1);
-        hostile["missing_discriminator"] = json!("x`\n@admin <img src=x> | [l](u)");
-        let request = summary_request(
-            &guidance(vec![hostile]),
-            &json!([]),
-            "7",
-            "ab",
-            "https://x.test/a b)",
-            &GateState::default(),
-        )
-        .ok_or("expected a request")?;
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(!body.contains("<img"));
-        assert!(!body.contains("@admin"));
-        assert!(!body.contains("x.test"));
-        assert!(body.contains("| `a/b'.rs:1` | `predicate_boundary in src/lib.rs::discount` | `x' @\u{200b}admin (img src=x) / [l](u)` |"));
-        Ok(())
-    }
-
-    #[test]
-    fn an_array_only_summary_is_not_reported_as_clean() -> Result<(), String> {
-        let g = json!({ "comments": [], "summary": {}, "summary_only": [{"a": 1}, {"a": 2}], "analysis_outcome": { "analysis_complete": true } });
-        let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
-            .ok_or("expected a comment")?;
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(body.contains("2 changed-behavior spot(s)"));
-        assert!(body.contains("The items are in the full report."));
-        assert!(!body.contains("| --- |"));
-        assert!(!body.contains("found no weak-evidence"));
-        Ok(())
-    }
-
-    #[test]
-    fn summary_only_items_are_counted_beyond_the_shown_rows() -> Result<(), String> {
-        let g = json!({ "comments": [row("a.rs", 1)], "summary": { "summary_only": 3 }, "analysis_outcome": { "analysis_complete": true } });
-        let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
-            .ok_or("expected a comment")?;
-        let body = request.payload["body"].as_str().ok_or("body")?;
-        assert!(body.contains("4 changed-behavior spot(s)"));
-        assert!(body.contains("…and 3 more"));
-        Ok(())
-    }
-
-    fn gate(mode: &str, verdict: Option<GateVerdict>) -> GateState {
-        GateState {
-            mode: mode.to_string(),
-            verdict,
-        }
-    }
-
-    fn blocked(place: &str) -> GateVerdict {
-        GateVerdict::Blocked {
-            mode: "acknowledgeable".to_string(),
-            blocking: 2,
-            first: Some((
-                "weak oracle on changed behavior".to_string(),
-                Some(place.to_string()),
-            )),
-            exception: None,
-        }
-    }
-
-    fn body_for(g: &Value, state: &GateState) -> Result<String, String> {
-        let request = summary_request(g, &json!([]), "7", "abcdef0123", RUN, state)
-            .ok_or("expected a comment")?;
-        Ok(request.payload["body"].as_str().ok_or("body")?.to_string())
-    }
-
-    /// #15718: only an advisory job says it does not block merging; every
-    /// mode the workflow does not mark `continue-on-error` says it can.
-    #[test]
-    fn the_footer_says_it_can_block_merging_exactly_when_the_job_can_fail() -> Result<(), String> {
-        let findings = guidance(vec![row("src/lib.rs", 2)]);
-        for advisory in ["", "visible-only", "VISIBLE-ONLY", "Visible-Only"] {
-            // A case variant is refused by the gate, but the workflow's
-            // case-insensitive `continue-on-error` test keeps the job advisory.
-            let verdict = GateVerdict::from_mode(advisory);
-            let body = body_for(&findings, &gate(advisory, verdict))?;
-            assert!(
-                body.contains("and it does not block merging."),
-                "{advisory}: {body}"
-            );
-            assert!(!body.contains("can block merging"), "{advisory}: {body}");
-        }
-        for blocking in [
-            "acknowledgeable",
-            "baseline-check",
-            "calibrated-gate",
-            "visible_only",
-        ] {
-            let body = body_for(&findings, &gate(blocking, None))?;
-            assert!(
-                !body.contains("does not block merging"),
-                "{blocking}: {body}"
-            );
-            assert!(
-                body.contains(&format!(
-                    "`RIPR_GATE_MODE` is set to `{blocking}`, so this check can block merging."
-                )),
-                "{blocking}: {body}"
-            );
-        }
-        Ok(())
-    }
-
-    /// #15718: a blocked gate leads the comment, before the finding table,
-    /// and is posted even when no finding row would be.
-    #[test]
-    fn a_blocked_gate_is_stated_first_and_always_posted() -> Result<(), String> {
-        let state = gate("acknowledgeable", Some(blocked("src/lib.rs:2")));
-        let body = body_for(&guidance(vec![row("src/lib.rs", 2)]), &state)?;
-        let verdict = "**The RIPR gate blocked this pull request** under `acknowledgeable` mode: 2 blocking gaps. First: `weak oracle on changed behavior` at `src/lib.rs:2`.";
-        let at = body.find(verdict).ok_or(body.clone())?;
-        let table = body.find("| Where |").ok_or(body.clone())?;
-        assert!(at < table, "{body}");
-        assert!(body.starts_with(&format!(
-            "{SUMMARY_MARKER}\n### RIPR test-evidence review\n\n{verdict}"
-        )));
-
-        // No rows and a complete analysis: still a comment, because of the gate.
-        assert_eq!(
-            summary_request(
-                &guidance(vec![]),
-                &json!([]),
-                "7",
-                "ab",
-                RUN,
-                &gate("acknowledgeable", None)
-            ),
-            None
-        );
-        let body = body_for(&guidance(vec![]), &state)?;
-        assert!(body.contains(verdict), "{body}");
-        Ok(())
-    }
-
-    #[test]
-    fn a_config_error_and_an_unknown_mode_are_named_as_setup_problems() -> Result<(), String> {
-        let config = GateVerdict::ConfigError {
-            mode: "baseline-check".to_string(),
-            errors: vec!["RIPR_GATE_BASELINE is not set".to_string()],
-        };
-        let body = body_for(&guidance(vec![]), &gate("baseline-check", Some(config)))?;
-        assert!(body.contains("**The RIPR gate could not evaluate this pull request** under `baseline-check` mode. This is a setup problem, not a finding about the code. First error: `RIPR_GATE_BASELINE is not set`."), "{body}");
-
-        let unknown = GateVerdict::from_mode("visible_only").ok_or("refused mode")?;
-        let body = body_for(&guidance(vec![]), &gate("visible_only", Some(unknown)))?;
-        assert!(
-            body.contains(
-                "**The RIPR gate did not run**, because `RIPR_GATE_MODE` is not a gate mode: `"
-            ),
-            "{body}"
-        );
-        assert!(body.contains("unset it to stay advisory"), "{body}");
-        assert!(
-            body.contains("is set to `visible_only`, so this check can block merging."),
-            "{body}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Result<(), String> {
-        let state = gate("acknowledgeable", Some(blocked("a`b|@admin <img>.rs:1")));
-        let body = body_for(&guidance(vec![]), &state)?;
-        assert!(!body.contains("<img"), "{body}");
-        assert!(!body.contains("@admin"), "{body}");
-        assert!(
-            body.contains("at `a'b/@\u{200b}admin (img).rs:1`."),
-            "{body}"
-        );
-        let hostile_mode = gate("x`\n@team", None);
-        let body = body_for(&guidance(vec![row("a.rs", 1)]), &hostile_mode)?;
-        assert!(
-            body.contains("is set to `x' @\u{200b}team`, so this check"),
-            "{body}"
-        );
-        Ok(())
-    }
-}
+mod tests;
