@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -38,7 +38,7 @@ impl<'a> MyIter for &'a mut [usize] {
+ pub fn check(xs: &mut [usize]) -> Result<(), CartError> {
+     for (idx, v) in xs.iter().enumerate() {
+         if v >= 3 {
+-            return Err(CartError::Full(idx + 1));
++            return Err(CartError::Full(idx + 2));
+         }
+     }
+     Ok(())

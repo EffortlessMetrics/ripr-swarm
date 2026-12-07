@@ -210,27 +210,47 @@ const STR_SOURCES: &[&str] = &[
     "split_whitespace",
     "split_ascii_whitespace",
 ];
-const SLICE_SOURCES: &[&str] = &["iter", "iter_mut", "windows", "chunks", "chunks_exact"];
+const SHARED_SLICE_SOURCES: &[&str] = &["iter", "windows", "chunks", "chunks_exact"];
 
 /// #17258 review 7473573674: whether `<receiver>.<source>()` is an inherent
-/// std iterator source because the receiver's declared type `ty` is a
-/// reference to `str` (a name the workspace does not rebind) or to a slice.
-/// A `Vec`, array or workspace type refuses: a trait implemented for it,
-/// in the workspace or in a dependency, may supply its own `iter` or
-/// `enumerate`.
+/// std iterator source because the receiver's declared type `ty` is exactly
+/// one shared reference to `str` (a name the workspace does not rebind) or
+/// to a slice, or one `&mut` slice with `iter_mut`. The inherent method's
+/// receiver type then equals the parameter's own type, so method lookup
+/// finds it in its first, by-value step, where an inherent method wins over
+/// any trait. A `&&[T]`, a `&mut [T]` with `iter`, a `&mut str`, a `Vec`,
+/// an array or a workspace type refuses: a trait `fn iter(self)`
+/// implemented for that exact type is found before the deref to the slice
+/// (7474753880), and a trait may supply its own `iter` or `enumerate` for
+/// the others.
 fn std_sequence_source(ty: &str, source: &str, type_unbound: &dyn Fn(&str) -> bool) -> bool {
-    if !ty.trim().starts_with('&') {
+    let Some(rest) = ty.trim().strip_prefix('&') else {
         return false;
-    }
-    let target = strip_references(ty);
+    };
+    let rest = rest.trim_start();
+    let rest = match rest.strip_prefix('\'') {
+        Some(lifetime) => lifetime
+            .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            .trim_start(),
+        None => rest,
+    };
+    let (mutable, target) = match rest.strip_prefix("mut ") {
+        Some(target) => (true, target.trim()),
+        None => (false, rest.trim()),
+    };
     if target == "str" {
-        return type_unbound("str") && STR_SOURCES.contains(&source);
+        return !mutable && type_unbound("str") && STR_SOURCES.contains(&source);
     }
     let slice = target
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .is_some_and(|element| !element.contains(';'));
-    slice && SLICE_SOURCES.contains(&source)
+    slice
+        && if mutable {
+            source == "iter_mut"
+        } else {
+            SHARED_SLICE_SOURCES.contains(&source)
+        }
 }
 
 /// `ty` without its leading `&`, `&'a` and `&mut` layers.

@@ -2483,9 +2483,13 @@ idx + 1 });` got no pin and read as a gap although
    `+` may clamp both versions to one value: every term is an integer
    literal, a parameter declared with a primitive integer type that the body
    does not rebind, the index of a `for (idx, ..) in <p>.<src>(..).enumerate()`
-   loop where `<p>` is a parameter declared `&str` (with `<src>` an inherent
-   `str` iterator source such as `lines` or `chars`) or `&[T]` (with `iter`,
-   `iter_mut`, `windows` or `chunks`), the owner declares `idx` and `<p>`
+   loop where `<p>` is a parameter declared with exactly one shared
+   reference, `&str` (with `<src>` an inherent `str` iterator source such as
+   `lines` or `chars`) or `&[T]` (with `iter`, `windows` or `chunks`), or
+   one `&mut [T]` with `iter_mut`, so the inherent source is the
+   parameter's own by-value method; `&&[T]` and `&mut [T]` with `iter`
+   refuse (`fixtures/err_tuple_payload_double_reference_iter_control`,
+   `fixtures/err_tuple_payload_mut_slice_iter_control`). The owner declares `idx` and `<p>`
    once and no macro or `use` names them
    (`fixtures/err_tuple_payload_std_enumerate_index_exact_pin`). A trait
    cannot shadow those inherent sources, and their std iterators' `enumerate`

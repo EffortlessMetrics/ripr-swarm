@@ -172,7 +172,7 @@ fn an_enumerate_index_is_an_integer_term() {
     // stand for a `&str` and a `&[usize]` parameter.
     let std_source = |receiver: &str, source: &str| {
         receiver == "text" && STR_SOURCES.contains(&source)
-            || receiver == "xs" && SLICE_SOURCES.contains(&source)
+            || receiver == "xs" && SHARED_SLICE_SOURCES.contains(&source)
     };
     let reads = |definition: &str| enumerate_indices(definition, &std_source).contains("idx");
     assert!(reads(
@@ -243,6 +243,13 @@ fn only_an_inherent_str_or_slice_source_is_a_std_sequence_source() {
         ("&Coll", "iter"),
         ("String", "lines"),
         ("&str", "iter"),
+        // 7474753880: a trait `fn iter(self)` for the parameter's own type
+        // is found before the deref to the slice.
+        ("&&[usize]", "iter"),
+        ("&mut [usize]", "iter"),
+        ("&mut [usize]", "windows"),
+        ("&mut str", "lines"),
+        ("&&str", "lines"),
         ("&[usize]", "lines"),
         ("&std::collections::HashMap<u8, u8>", "keys"),
     ] {
