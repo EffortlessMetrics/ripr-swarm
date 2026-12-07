@@ -13,6 +13,10 @@ const PANEL: &str = "target/ripr/reports/pr-review-front-panel.json";
 const PANEL_MD: &str = "ripr/reports/pr-review-front-panel.md";
 
 fn run(root: &Path, args: &[&str]) -> Result<String> {
+    run_with_env(root, args, &[])
+}
+
+fn run_with_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let out = ripr_with_env(
         root,
         args,
@@ -22,7 +26,7 @@ fn run(root: &Path, args: &[&str]) -> Result<String> {
             "GITHUB_EVENT_PATH",
             "RIPR_GATE_MODE",
         ],
-        &[],
+        env,
     )?;
     assert!(
         out.status.success(),
@@ -393,7 +397,7 @@ fn stale_action_withholds_the_copy_and_reports_the_current_blocked_gate() -> Res
     let temp = fixture()?;
     let root = temp.path();
     let gate = root.join("target/gate.json");
-    fs::write(&gate, r#"{"status":"blocked"}"#)?;
+    fs::write(&gate, r#"{"mode":"baseline-check","status":"blocked"}"#)?;
     run(
         root,
         &[
@@ -413,20 +417,47 @@ fn stale_action_withholds_the_copy_and_reports_the_current_blocked_gate() -> Res
         .as_str()
         .ok_or("panel verify")?;
     fs::write(root.join(TEST), "# changed test\n")?;
-    for blocked in [true, false] {
-        if !blocked {
-            fs::write(&gate, r#"{"status":"pass"}"#)?;
+    for (saved_mode, status, configured_mode, expected) in [
+        (
+            Some("baseline-check"),
+            "blocked",
+            Some("baseline-check"),
+            true,
+        ),
+        (
+            Some("baseline-check"),
+            "blocked",
+            Some("visible-only"),
+            false,
+        ),
+        (Some("baseline-check"), "blocked", None, false),
+        (Some("baseline-check"), "blocked", Some(""), false),
+        (None, "blocked", Some("baseline-check"), false),
+        (Some("unknown"), "blocked", Some("unknown"), false),
+        (Some(""), "blocked", Some(""), false),
+        (
+            Some("baseline-check"),
+            "pass",
+            Some("baseline-check"),
+            false,
+        ),
+    ] {
+        let mut decision = json!({"status": status});
+        if let Some(mode) = saved_mode {
+            decision["mode"] = json!(mode);
         }
+        fs::write(&gate, serde_json::to_vec(&decision)?)?;
+        let env = configured_mode.map(|mode| ("RIPR_GATE_MODE", mode));
         for full in [false, true] {
             let mut args = vec!["reports", "ci-summary", "--root", "."];
             if full {
                 args.push("--full");
             }
-            let page = run(root, &args)?;
+            let page = run_with_env(root, &args, env.as_slice())?;
             assert_eq!(
                 page.contains("The current gate decision is blocked."),
-                blocked,
-                "{page}"
+                expected,
+                "saved={saved_mode:?} run={configured_mode:?} status={status} full={full}: {page}"
             );
             assert!(!page.contains(verify) && !page.contains(PANEL_MD), "{page}");
         }

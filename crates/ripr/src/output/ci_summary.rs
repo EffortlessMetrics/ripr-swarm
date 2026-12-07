@@ -241,6 +241,7 @@ struct PanelPresentation {
 fn panel_presentation(
     doc: &Doc,
     root: &Path,
+    gate_mode: &str,
     event_base: Option<&str>,
 ) -> Option<PanelPresentation> {
     use crate::output::first_useful_action::same_artifact_path;
@@ -299,13 +300,14 @@ fn panel_presentation(
     // selected issue and commands came from an action that can no longer be used.
     let withheld = PanelPresentation {
         blocked_gate: from_action
+            && crate::output::gate::GateMode::parse(gate_mode).is_ok()
             && panel["policy"]["decision"] == "blocked"
             && input
                 .gate_decision_json
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .is_some_and(|gate| gate["status"] == "blocked"),
+                .is_some_and(|gate| gate["status"] == "blocked" && gate["mode"] == gate_mode),
         ..Default::default()
     };
     if from_action {
@@ -366,7 +368,9 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
     let front_panel = read(FRONT_PANEL_JSON);
     let panel = front_panel
         .as_ref()
-        .and_then(|doc| panel_presentation(doc, &input.root, event_base.as_deref()))
+        .and_then(|doc| {
+            panel_presentation(doc, &input.root, &input.gate_mode, event_base.as_deref())
+        })
         .unwrap_or_default();
     let mut summary = Summary {
         panel,
