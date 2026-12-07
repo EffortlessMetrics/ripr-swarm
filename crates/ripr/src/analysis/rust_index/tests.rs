@@ -145,6 +145,64 @@ fn is_test_file_judges_foreign_separator_forms_like_native_ones() {
 }
 
 #[test]
+fn path_may_hold_unindexed_rust_tests_recognizes_test_paths_not_inline_modules() {
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "tests/pricing.rs"
+    )));
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "src/tests.rs"
+    )));
+    assert!(path_may_hold_unindexed_rust_tests(Path::new(
+        "src/foo_test.rs"
+    )));
+    assert!(!path_may_hold_unindexed_rust_tests(Path::new("src/lib.rs")));
+}
+
+#[test]
+fn source_may_hold_rust_tests_reads_test_attributes() {
+    for source in [
+        "pub fn f() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+        "#![cfg(test)]\nfn t() {}\n",
+        "#[cfg(all(test, unix))]\nmod tests {}\n",
+        "    #[tokio::test]\n    async fn t() {}\n",
+        "#[test_case(1)]\nfn t(x: u8) {}\n",
+        "#[rstest]\nfn t() {}\n",
+    ] {
+        assert!(source_may_hold_rust_tests(source), "{source}");
+    }
+    for source in [
+        "pub fn f() {}\n",
+        "#[derive(Debug)]\npub struct Latest;\n",
+        "#[serde(rename = \"latest\")]\npub struct S;\n",
+        "// a test helper lives elsewhere\npub fn testing() {}\n",
+    ] {
+        assert!(!source_may_hold_rust_tests(source), "{source}");
+    }
+}
+
+#[test]
+fn unindexed_file_may_hold_rust_tests_reads_inline_modules_and_fails_closed() -> Result<(), String>
+{
+    let root = std::env::temp_dir().join(format!("ripr-unindexed-tests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/util.rs"),
+        "pub fn f() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("src/plain.rs"), "pub fn g() {}\n").map_err(|e| e.to_string())?;
+    let inline = unindexed_file_may_hold_rust_tests(&root, Path::new("src/util.rs"));
+    let plain = unindexed_file_may_hold_rust_tests(&root, Path::new("src/plain.rs"));
+    let missing = unindexed_file_may_hold_rust_tests(&root, Path::new("src/gone.rs"));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(inline, "inline #[cfg(test)] module must count");
+    assert!(!plain, "a file without test attributes must not count");
+    assert!(missing, "an unreadable file must fail closed");
+    Ok(())
+}
+
+#[test]
 #[cfg(unix)]
 fn find_owner_function_fails_closed_on_non_utf8_fallback() {
     use std::ffi::OsStr;

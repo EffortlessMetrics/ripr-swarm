@@ -697,6 +697,84 @@ fn linked_dir_may_hold_sources(link: &Path) -> bool {
     false
 }
 
+/// #5316: the unindexed files whose own `#[test]` functions `cargo test`
+/// provably never runs, so a narrow run that did not index them may still
+/// read a definite `no_static_path`. Each must sit in a skipped `examples/`
+/// or `benches/` target (cargo metadata: an example or bench with its
+/// default `test = false`): it is that target's crate root
+/// (`examples/demo.rs`), or a file of a multi-file target whose
+/// `examples/<name>/main.rs` root is skipped. No live or unmodeled target may
+/// own the file or its root, and the workspace mount scan must find no source
+/// outside the two that may mount either into a running target (#14972,
+/// #15262). Everything else is left to the caller's abstention: a dirty
+/// `Cargo.toml` in a committed-history check, unavailable metadata, a deeper
+/// module whose parent the scan cannot place, or any mount doubt.
+pub(crate) fn unindexed_files_in_skipped_targets<'a>(
+    workspace_root: &Path,
+    files: impl IntoIterator<Item = &'a PathBuf>,
+) -> BTreeSet<PathBuf> {
+    let mut skipped = BTreeSet::new();
+    if crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
+        overlay
+            .dirty_paths()
+            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
+    }) {
+        return skipped;
+    }
+    let mut crate_roots = CrateRoots::default();
+    let mut inventory = crate::analysis::workspace::ManifestInventory::default();
+    let mut mounts: Option<Option<WorkspaceMountScan>> = None;
+    for file in files {
+        let Some(root) = skipped_dir_target_root(&mut crate_roots, workspace_root, file) else {
+            continue;
+        };
+        if !inventory.crate_root_skipped_example_or_bench(workspace_root, &root)
+            || !inventory.crate_root_unit_tests_skipped(workspace_root, &root)
+            || inventory.crate_root_may_run(workspace_root, &root)
+            || inventory.crate_root_may_run(workspace_root, file)
+        {
+            continue;
+        }
+        let scan = mounts.get_or_insert_with(|| {
+            inventory
+                .workspace_package_dirs(workspace_root)
+                .and_then(|package_dirs| WorkspaceMountScan::read(workspace_root, &package_dirs))
+        });
+        let Some(scan) = scan.as_ref() else {
+            return BTreeSet::new();
+        };
+        let chain: BTreeSet<&Path> = BTreeSet::from([root.as_path(), file.as_path()]);
+        if chain.iter().all(|member| !scan.may_mount(member, &chain))
+            && !scan.may_forward_module_outside(&chain)
+        {
+            skipped.insert(file.clone());
+        }
+    }
+    skipped
+}
+
+/// The crate root of the default-skipped `examples/` or `benches/` target a
+/// file belongs to by Cargo's layout: the file itself one level down, or the
+/// `main.rs` of its `<dir>/<name>/` directory.
+fn skipped_dir_target_root(
+    crate_roots: &mut CrateRoots,
+    workspace_root: &Path,
+    file: &Path,
+) -> Option<PathBuf> {
+    let package_dir = crate_roots.package_manifest_dir(workspace_root, file)?;
+    let relative = file.strip_prefix(&package_dir).ok()?;
+    let mut components = relative.components();
+    let dir = components.next()?.as_os_str();
+    if dir != "examples" && dir != "benches" {
+        return None;
+    }
+    let name = components.next()?.as_os_str();
+    match components.next() {
+        None => Some(file.to_path_buf()),
+        Some(_) => Some(package_dir.join(dir).join(name).join("main.rs")),
+    }
+}
+
 /// Upper bound on the files the mount scan reads; a larger tree is doubt.
 const MOUNT_SCAN_FILE_LIMIT: usize = 20_000;
 

@@ -2518,6 +2518,14 @@ entries below are the complete record.
   derives it on its own first miss (#1887).
 - Rust whole-object effect assertions reuse initializer lookups for the same test body (#7049).
 - Rust effect probes reuse the workspace method census across changed calls in one analysis (#7049).
+- The Python fixture-isolation read resolves module names through a per-run
+  index of workspace files instead of rescanning every file for each module it
+  follows, so the pandas warm check is back from about 20 s to 3.7 s on 4 cores
+  with byte-identical output (#12515).
+- The LSP marker for a failed analysis attempt, and the withdrawal marker after a failure, now carry their own diagnostic code, `ripr-diagnostic-analysis-failed`, instead of `ripr-diagnostic-analysis-pending`, so a client that filters or styles by code can tell "not analyzed yet" from "analysis failed" (#17006).
+- The Rust repo-seam arm readings reuse one scan per test file for the
+  foreign-import and macro-defined-name check, instead of re-parsing the
+  test file for every seam that asks (#8664).
 
 ### Added
 
@@ -13138,6 +13146,41 @@ entries below are the complete record.
   versions; it reads `weakly_exposed` and names an input that tells them
   apart, such as `137` (#16973).
 - `ripr gate evaluate` refusals now name `gate evaluate` and point to `ripr gate evaluate --help` (the implicit `ripr gate --flag` form keeps `gate`), and `ripr --bogus` / `ripr help --bogus` under `--json` report the `cli_refusal` code `unknown_argument`, matching their "unknown option" prose, instead of `unknown_command`. Exit codes are unchanged (#17247).
+- `ripr review-comments` no longer times out with no guidance when related-test and same-file seams cannot all be evaluated in time on a large workspace. That stage now stops on its own share of `--timeout-ms` and the run completes with the seams on changed lines and in changed owner functions, disclosed as `analysis_scope.budget_stopped_seams`, a `review_guidance_budget_partial` warning and receipt limitation, and a Markdown line saying it is not an all-clear for the rest. `ripr gate` warns on a nonzero `budget_stopped_seams`, so a stopped review never reads `pass` ([#12940](https://github.com/EffortlessMetrics/ripr-swarm/issues/12940)).
+- Python preview: a `raise ValueError(...)` changed to `raise InvalidVersion(...)` no longer reads `exposed` from `pytest.raises(InvalidVersion, match=...)` when `InvalidVersion` is imported from a module that binds it as an alias of a builtin (`InvalidVersion = ValueError`). That context passes against both raises. The exact context now credits the swap only when the defining module binds the class by a class statement of its own over builtin exceptions; otherwise the finding is `weakly_exposed` and says why (#15356).
+- A changed Rust trait default no longer gets direct owner credit from a call
+  that runs an override through a plain `Box::new(Square(..))` binding, a
+  trait-qualified `Shape::area(&*s)` call, or a method-call factory
+  (`factory.make()`) declared to return `dyn Shape` or `impl Shape`. The same
+  shapes on a type that keeps the default keep their credit (#15752).
+- TypeScript repair guidance withholds an assertion when a named import alias and a same-spelling local helper make its target ambiguous (#16708).
+- TypeScript repair guidance treats a type-only `import type X = require(...)` or `import type X = A.B` as erased, so a call argument naming it no longer gets a repair packet (#16708).
+- `ripr explain` no longer says "ripr found no test related to this change" for a no-path finding whose tests may reach it through a call path ripr does not trace; it now says no test was linked and that a test may reach it that way, matching the `Why no path` line. TypeScript preview advisories on `static_unknown` evidence no longer say "no new assertion is needed"; they say the evidence cannot show whether one is needed and to check by hand (#17084).
+- `ripr agent stub` now adds `-p <package>` to its printed run command when
+  the root package is left out of its workspace's `default-members`. Before,
+  Cargo looked for the test in the default members. A new 2015-edition
+  integration stub now reads its edition through an explicit
+  `package.workspace` pointer, the same way test-target registration does
+  (#17235).
+- A TypeScript test that calls a member of an `export default { ... }` object no longer reads `exposed` when the same file also binds the owner's module through a barrel and the object has a sibling that could replace the member. For example, `import utils from '../src/utils'` beside `import { extend } from '../src/index'`, where `src/index.ts` has `export * from './utils'` and `extend` rewrites `merge`, now withholds credit for `utils.merge(...)` as the same import from `'../src/utils'` already did. A named import, namespace import, `require()` or dynamic load of the barrel counts; a name the barrel takes from another module does not (#14083).
+- A changed Rust trait default no longer gets direct owner credit from a call
+  that reaches an override through an annotated `let s: Box<Square>` (or
+  `Box<_>`), `std::boxed::Box::new`, `Box::<Square>::new`, `Rc::new` or
+  `Arc::new`, a block initializer, a moved (`let t = s`) or borrowed
+  (`let r = &b`) local, or the qualified calls `<dyn Shape>::area(&*s)`,
+  `Shape::area(s.as_ref())` and `Shape::area(&*v[0])`. The same spellings on
+  a type that keeps the default keep their credit (#15752).
+- A private helper reached through a public inherent method is now related to an integration test whose receiver is built by another associated function of the same type (`let req = VersionReq::parse("..")`, or `..unwrap()` on a `Result<Self, _>`), so a caught edit no longer reads `no_static_path` (#16976). An associated function whose declared return type is a same-named type from another path (`other_crate::VersionReq`) no longer types the receiver.
+- `ripr check --base REV` on an empty range now prints the same `Start here` block and `Safe next action` as the default-base empty range, and its JSON `canonical_next_action` names `scope_missing` instead of `static_limited` (#17012).
+- `ripr check --diff PATH` with uncommitted files no longer tells you to rerun the same `ripr check` when it withholds the repair start: it says the check read a patch, not Git revisions, and to commit, then run `ripr check` without `--diff` (#17128).
+- JavaScript/TypeScript check now discloses a function at the end of a member assignment chain (express `res.set = res.header = function header() {...}`) as an unextracted `member-assigned function`, so a change inside it reads "analysis incomplete" instead of "no changed line is behavior ripr checks (analysis complete)" (#17148).
+- A static_unknown gap ID from `ripr check` passed to `ripr repair` or `--seam-id` now says the
+  finding has no repair seam and routes to `ripr explain`, instead of calling the ID stale (#17156).
+- Python: a changed numeric literal no longer reads `exposed` when every name
+  its expression reads is bound to a constant before it on every call and both
+  versions compute the same value there (`x = 0` before `return x * 2` changed
+  to `return x * 3`). The edit changes no behavior, so it emits no finding,
+  like a comment-only change (#17255).
 
 ### Docs
 
@@ -15405,6 +15448,8 @@ entries below are the complete record.
 - Retired the version-only release asset uploader that could create a release or overwrite an existing asset ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
 - `cargo xtask termination-qualification` uses a fixed display size for its child liveness check so a terminal-size warning from `ps` cannot make a terminated child appear to be running (#16284).
 - Added a bounded TypeScript real-mutant calibration slice (#12901): 19 real mutant edits across comparison, arithmetic and constant operators on three authored TypeScript verdict-corpus subjects, each executed against the subject's own node:test suite and scored against `ripr check --diff` verdicts, with a committed receipt under `benchmarks/mutation_spot_check/` reporting honest precision/recall counts (unknown, weak and incomplete verdicts unscored, never successes; denominators disclosed).
+- Add the `release-publication.yml` controller workflow for ripr#1646: eligibility runs the live route verifier, and one statically named environment job per reviewed route repeats admission under a release-identity concurrency group before its start record and single channel writer. It ships as a no-publication canary; its start and writer steps carry a literal `if: false`, and policy tests bind the file to the reviewed route table and refuse any secret reference outside those steps' own env (#17124).
+- Native qualification recognizes the skipped gate-failure and test-failure stop jobs on successful merge groups, allowing their dependency seeds to proceed to the remaining eligibility checks. (#17114)
 
 ### Removed
 

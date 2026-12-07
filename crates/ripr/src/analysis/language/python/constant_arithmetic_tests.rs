@@ -456,3 +456,109 @@ fn owner_calls_the_scans_cannot_read_keep_the_exposed_verdict() -> Result<(), St
     }
     Ok(())
 }
+
+/// Classifies `line` of `old_source` changed to `new_line` against one
+/// test file, or None when the change emits no probe.
+fn probe_for_edit(
+    old_source: &str,
+    line: usize,
+    new_line: &str,
+    test_source: &str,
+) -> Result<Option<Finding>, String> {
+    let old_line = old_source
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| "the changed line should exist".to_string())?;
+    let new_source = old_source.replacen(old_line, new_line, 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let tests = extract_tests(Path::new("tests/test_lib.py"), test_source);
+    Ok(classify_change_with_source(
+        Path::new("src/lib.py"),
+        line,
+        new_line,
+        Some(old_line),
+        &owners,
+        &tests,
+        Some(&new_source),
+    ))
+}
+
+#[test]
+fn a_literal_change_every_call_evaluates_alike_emits_no_probe() -> Result<(), String> {
+    // Each name the changed expression reads is bound to a constant before
+    // it on every call, and both versions compute the same value there, so
+    // the edit changes no behavior (#17255).
+    const SCALE_TEST: &str =
+        "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(4) == 0\n";
+    for (source, line, new_line) in [
+        (
+            "def scale(x):\n    x = 0\n    return x * 2\n",
+            3,
+            "    return x * 3",
+        ),
+        (
+            "def scale(x):\n    \"\"\"Doc.\"\"\"\n    x: int = 0\n    y = 1\n    return x * 2\n",
+            5,
+            "    return x * 3",
+        ),
+        (
+            "def scale(x):\n    x = 0\n    return round(x / 30.5)\n",
+            3,
+            "    return round(x / 30.4)",
+        ),
+        (
+            "def scale(x):\n    x = 0.5\n    return x * 2\n",
+            3,
+            "    return x * 2.0",
+        ),
+        (
+            "def scale(x):\n    x = 0\n    y = x * 2\n    return y\n",
+            3,
+            "    y = x * 3",
+        ),
+    ] {
+        let finding = probe_for_edit(source, line, new_line, SCALE_TEST)?;
+        assert!(finding.is_none(), "{source}: {finding:?}");
+    }
+    // Controls: a value the versions compute differently, a type change, a
+    // binding a call may skip or raise past, a name no constant binds, and a
+    // constant bound after the line all keep the probe.
+    for (source, line, new_line) in [
+        (
+            "def scale(x):\n    x = 1\n    return x * 2\n",
+            3,
+            "    return x * 3",
+        ),
+        (
+            "def scale(x):\n    x = 1\n    return x * 2\n",
+            3,
+            "    return x * 2.0",
+        ),
+        (
+            "def scale(x):\n    if x > 9:\n        x = 0\n    return x * 2\n",
+            4,
+            "    return x * 3",
+        ),
+        (
+            "def scale(x):\n    x = int(0)\n    return x * 2\n",
+            3,
+            "    return x * 3",
+        ),
+        ("def scale(x):\n    return x * 2\n", 2, "    return x * 3"),
+        // A name bound to another name, not a constant.
+        (
+            "def scale(x):\n    y = x\n    return y * 2\n",
+            3,
+            "    return y * 3",
+        ),
+        (
+            "def scale(x):\n    y = 0\n    return x * 2 + y\n",
+            3,
+            "    return x * 3 + y",
+        ),
+    ] {
+        let finding = probe_for_edit(source, line, new_line, SCALE_TEST)?;
+        assert!(finding.is_some(), "{source}");
+    }
+    Ok(())
+}
