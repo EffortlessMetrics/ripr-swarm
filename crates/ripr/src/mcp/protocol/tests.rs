@@ -1236,8 +1236,14 @@ fn status_tool_description_names_payload_scope_and_analysis_boundary() -> Result
         ));
     }
     let description = json_str(&tools, "/tools/0/description")?;
+    // The flow in INSTRUCTIONS starts a known workspace at refresh; the
+    // status description must not contradict it by demanding a first call.
+    if description.contains("Call this first") {
+        return Err(format!(
+            "status tool description demands a first call: {description}"
+        ));
+    }
     for required in [
-        "Call this first",
         "repository-root discovery",
         "source edit, verification, mutation and model provider are all none",
         "not that analysis ran or found nothing",
@@ -1874,8 +1880,15 @@ fn pre_call_scope_routes_untracked_files_through_staging_or_explicit_diff() -> R
 
 #[test]
 fn instructions_name_the_progressive_flow_and_the_cli_route() -> Result<(), String> {
-    assert!(INSTRUCTIONS.starts_with("Flow: for a known workspace start with `ripr_refresh`"));
-    assert!(INSTRUCTIONS.contains("not a prerequisite"));
+    // Refresh validates the root itself, so a known workspace starts there;
+    // status is diagnosis and refresh polling, and one read replaces
+    // fetching both the gap and its repair card.
+    assert!(INSTRUCTIONS.starts_with("Flow for a known workspace: `ripr_refresh`"));
+    for required in ["not a prerequisite", "then one read", "not both"] {
+        if !INSTRUCTIONS.contains(required) {
+            return Err(format!("instructions lost {required:?}: {INSTRUCTIONS}"));
+        }
+    }
     for required in [
         "ripr_workspace_status",
         "ripr_refresh",
