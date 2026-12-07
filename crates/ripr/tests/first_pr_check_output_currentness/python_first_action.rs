@@ -424,7 +424,13 @@ fn persisted_direct_python_repair_binds_the_checkout() -> Result<(), Box<dyn std
     ripr(&other, SAVED_PR)?;
     assert_eq!(read(&other, START_HERE)?["status"], "blocked");
     assert!(read(&other, START_HERE)?["commands"]["verify"].is_null());
-    assert!(ripr(&other, &validate).is_err());
+    let Err(refusal) = ripr(&other, &validate) else {
+        return Err("check accepted the ledger copied from another checkout".into());
+    };
+    assert!(
+        refusal.contains("first-pr --check: the start-here packet is current but records the blocked state `wrong_root`"),
+        "{refusal}"
+    );
     assert!(git(&other, &["status", "--porcelain"])?.is_empty());
     fs::remove_dir_all(root)?;
     Ok(())
@@ -466,7 +472,13 @@ fn persisted_python_repair_skips_an_out_of_root_verify_cwd()
     let blocked = read(&root, START_HERE)?;
     assert_eq!(blocked["selected"]["state"], "blocked_artifact");
     assert!(blocked["commands"]["verify"].is_null());
-    assert!(ripr(&root, &validate).is_err());
+    let Err(refusal) = ripr(&root, &validate) else {
+        return Err("check accepted a ledger with no eligible Python repair".into());
+    };
+    assert!(
+        refusal.contains("first-pr --check: the start-here packet is current but records the blocked state `missing_artifacts`"),
+        "{refusal}"
+    );
     assert!(git(&root, &["status", "--porcelain"])?.is_empty());
     fs::remove_dir_all(root)?;
     Ok(())
