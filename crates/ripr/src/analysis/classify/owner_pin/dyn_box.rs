@@ -617,13 +617,16 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
     masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver)
 }
 
-/// #15752: whether `receiver` has no `let` binding in `test` that ripr can
-/// read: a closure, `for` or match pattern, or a parameter.
+/// #15752: whether `receiver` is a local with no `let` binding in `test`
+/// that ripr can read: a closure, `for` or match pattern, or a parameter.
+/// A capitalized name is a unit struct, variant or constant (`Fast` in
+/// `Fast.advance()`), whose type other readings already settle, not a local.
 pub(in crate::analysis::classify) fn receiver_is_untied(
     test: &TestSummary,
     receiver: &str,
 ) -> bool {
-    receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
+    !receiver.starts_with(|character: char| character.is_ascii_uppercase())
+        && receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
 }
 
 /// Whether the masked body of `test` names any of `types` as a whole word.

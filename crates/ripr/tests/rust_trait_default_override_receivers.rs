@@ -522,6 +522,20 @@ fn unread_receivers_of_an_override_get_no_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// Control: unit structs are values, not untied locals. A test that calls
+/// the overriding `Square`'s twin `Circle` through a unit struct beside an
+/// override keeps credit: one call runs the default.
+#[test]
+fn unit_struct_receivers_beside_an_override_keep_credit() -> Result<(), String> {
+    for body in [
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Dot.area(), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed_qualified() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Shape::area(&Dot), 3);\n}\n",
+    ] {
+        assert_direct_credit(&format!("use shapes::*;\n{body}"))?;
+    }
+    Ok(())
+}
+
 /// Control: the same untyped receivers in a test that names only `Circle`
 /// keep credit; the type names no override.
 #[test]
