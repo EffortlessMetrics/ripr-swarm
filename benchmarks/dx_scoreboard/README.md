@@ -525,6 +525,8 @@ the absence of a declared partial policy. That producer accepted exit-zero,
 parseable check JSON. Its retained measurements predate today's typed outcome
 checks. The committed-inventory test verifies measured identities against the
 configured workloads before a baseline change can land.
+They also record no build compiler, so measured speed samples stay uncompared
+against this baseline until a nightly records one.
 
 The scoreboard and fast-corpus baselines are reports from hosted runs on
 `github-hosted-linux-x86_64-4cpu-amd-epyc-7763-64-core-processor`, the model
