@@ -20,7 +20,9 @@ use super::{
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
-use std::collections::BTreeMap;
+use ra_ap_syntax::AstNode;
+use ra_ap_syntax::ast::{self, HasArgList, HasName};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Standard collections whose inherent `len()` returns `usize`.
 const COLLECTIONS: &[&str] = &[
@@ -68,12 +70,14 @@ pub(in crate::analysis) fn offset_core_is_primitive_integer(
     );
     let type_unbound =
         |name: &str| !bindings.shadows(name) && type_name_unbound(name, owner, index);
+    let indices = enumerate_indices(&owner.body);
     core_is_integer(
         core,
         &signature.params,
         fields.as_ref(),
         &signature.body,
         &type_unbound,
+        &indices,
     )
 }
 
@@ -130,6 +134,7 @@ fn core_is_integer(
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
     type_unbound: &dyn Fn(&str) -> bool,
+    indices: &BTreeSet<String>,
 ) -> bool {
     let terms = split_arithmetic(core);
     !terms.is_empty()
@@ -145,9 +150,10 @@ fn core_is_integer(
                     fields,
                     body,
                     type_unbound,
+                    indices,
                 );
             }
-            term_is_integer(term, params, fields, body, type_unbound)
+            term_is_integer(term, params, fields, body, type_unbound, indices)
         })
 }
 
@@ -157,8 +163,12 @@ fn term_is_integer(
     fields: Option<&BTreeMap<String, String>>,
     body: &str,
     type_unbound: &dyn Fn(&str) -> bool,
+    indices: &BTreeSet<String>,
 ) -> bool {
     if crate::analysis::classify::boundary_pairing::is_whole_decimal_literal(term) {
+        return true;
+    }
+    if indices.contains(term) {
         return true;
     }
     if is_identifier(term) {
@@ -181,6 +191,80 @@ fn term_is_integer(
             .get(receiver)
             .is_some_and(|ty| collection_type(ty, type_unbound))
         && !may_rebind(receiver, body)
+}
+
+/// #17227 review: the names the owner binds only as the index of a
+/// `for (index, item) in <expr>.enumerate()` loop. `Iterator::enumerate`
+/// yields `usize` whatever the iterator, so no user operator can apply to the
+/// index itself. The name must be bound exactly once in the whole definition
+/// (no parameter, `let`, closure, match or second loop binds it, no `ref`,
+/// `mut` or `@`), and no macro may spell it, since a macro can expand to a
+/// binding the parse does not show. Anything unparsed answers no names.
+fn enumerate_indices(definition: &str) -> BTreeSet<String> {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(definition) else {
+        return BTreeSet::new();
+    };
+    let root = parse.tree();
+    let patterns: Vec<ast::IdentPat> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .collect();
+    let macro_text: Vec<String> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .map(|tree| tree.syntax().text().to_string())
+        .collect();
+    let mut names = BTreeSet::new();
+    for pattern in &patterns {
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let plain = pattern.ref_token().is_none()
+            && pattern.mut_token().is_none()
+            && pattern.at_token().is_none();
+        let first_of_enumerate = pattern
+            .syntax()
+            .parent()
+            .and_then(ast::TuplePat::cast)
+            .filter(|tuple| {
+                tuple
+                    .fields()
+                    .next()
+                    .is_some_and(|first| first.syntax() == pattern.syntax())
+            })
+            .and_then(|tuple| tuple.syntax().parent().and_then(ast::ForExpr::cast))
+            .and_then(|expr| expr.iterable())
+            .and_then(|iterable| match iterable {
+                ast::Expr::MethodCallExpr(call) => Some(call),
+                _ => None,
+            })
+            .is_some_and(|call| {
+                call.name_ref()
+                    .is_some_and(|name| name.text() == "enumerate")
+                    && call
+                        .arg_list()
+                        .is_some_and(|args| args.args().next().is_none())
+            });
+        let bound_once = patterns
+            .iter()
+            .filter(|other| {
+                other
+                    .name()
+                    .is_some_and(|other| other.text() == name.as_str())
+            })
+            .count()
+            == 1;
+        let in_macro = macro_text
+            .iter()
+            .any(|text| !whole_word_offsets(text, &name).is_empty());
+        if plain && first_of_enumerate && bound_once && !in_macro {
+            names.insert(name);
+        }
+    }
+    names
 }
 
 /// Whether `ty` is `str`, a slice or array, or one of [`COLLECTIONS`] under a

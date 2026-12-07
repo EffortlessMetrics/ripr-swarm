@@ -23,7 +23,16 @@ fn an_offset_core_needs_declared_primitive_integer_terms() {
     let fields = params_fields();
     let body = "{\n    if n > 3 {\n        return Err(E::V(n + 1));\n    }\n    Ok(n)\n}";
     let unbound = |_: &str| true;
-    let reads = |core: &str| core_is_integer(core, &params, Some(&fields), body, &unbound);
+    let reads = |core: &str| {
+        core_is_integer(
+            core,
+            &params,
+            Some(&fields),
+            body,
+            &unbound,
+            &BTreeSet::new(),
+        )
+    };
     for core in [
         "n",
         "7",
@@ -59,7 +68,8 @@ fn an_offset_core_needs_declared_primitive_integer_terms() {
         &params,
         Some(&fields),
         body,
-        &|name| name != "Vec"
+        &|name| name != "Vec",
+        &BTreeSet::new()
     ));
     for rebinding in [
         "{\n    let n = Score(n);\n    Err(E::V(n + 1))\n}",
@@ -68,7 +78,7 @@ fn an_offset_core_needs_declared_primitive_integer_terms() {
         "{\n    let f = |n: Score| n;\n    Err(E::V(n + 1))\n}",
     ] {
         assert!(
-            !core_is_integer("n", &params, None, rebinding, &unbound),
+            !core_is_integer("n", &params, None, rebinding, &unbound, &BTreeSet::new()),
             "{rebinding}"
         );
     }
@@ -78,7 +88,8 @@ fn an_offset_core_needs_declared_primitive_integer_terms() {
         &params,
         None,
         "{\n    if n > 3 || n == 0 {\n        return Err(E::V(n + 1));\n    }\n    Ok(n)\n}",
-        &unbound
+        &unbound,
+        &BTreeSet::new(),
     ));
 }
 
@@ -116,15 +127,79 @@ fn a_rebound_integer_or_collection_name_refuses_its_term() {
     let params = params(&[("n", "u32"), ("rows", "&Vec")]);
     let body = "{\n    Ok(())\n}";
     let generic = |name: &str| name != "u32" && name != "Vec";
-    assert!(!core_is_integer("n", &params, None, body, &generic));
+    assert!(!core_is_integer(
+        "n",
+        &params,
+        None,
+        body,
+        &generic,
+        &BTreeSet::new()
+    ));
     assert!(!core_is_integer(
         "rows.len()",
         &params,
         None,
         body,
-        &generic
+        &generic,
+        &BTreeSet::new(),
     ));
     let free = |_: &str| true;
-    assert!(core_is_integer("n", &params, None, body, &free));
-    assert!(core_is_integer("rows.len()", &params, None, body, &free));
+    assert!(core_is_integer(
+        "n",
+        &params,
+        None,
+        body,
+        &free,
+        &BTreeSet::new()
+    ));
+    assert!(core_is_integer(
+        "rows.len()",
+        &params,
+        None,
+        body,
+        &free,
+        &BTreeSet::new()
+    ));
+}
+
+/// #17227 review: an index bound once by `for (idx, item) in ...enumerate()`
+/// is a `usize`, so `idx + 1` is integer arithmetic. A second binding of the
+/// name, a `mut` or `ref` binder, an iterator other than `enumerate()` or a
+/// macro that spells the name refuses.
+#[test]
+fn an_enumerate_index_is_an_integer_term() {
+    let reads = |definition: &str| enumerate_indices(definition).contains("idx");
+    assert!(reads(
+        "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {\n        if raw.is_empty() {\n            return Err(E::V { line: idx + 1 });\n        }\n        let _ = [1].iter().any(|seen| *seen == 1);\n    }\n    Ok(())\n}"
+    ));
+    for definition in [
+        "fn f(idx: Score, text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {\n        let idx = Score(idx);\n    }\n}",
+        "fn f(text: &str) {\n    for (mut idx, raw) in text.lines().enumerate() {}\n}",
+        "fn f(text: &str) {\n    for (raw, idx) in pairs(text) {}\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().zip(scores()) {}\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {\n        rebind!(idx);\n    }\n}",
+        "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    for (idx, raw) in text.lines().enumerate() {}\n}",
+        "fn f(text: &str) {\n    let check = |idx: Score| idx;\n    for (idx, raw) in text.lines().enumerate() {}\n}",
+    ] {
+        assert!(!reads(definition), "{definition}");
+    }
+    let indices: BTreeSet<String> = ["idx".to_string()].into_iter().collect();
+    let params = params(&[]);
+    assert!(core_is_integer(
+        "idx + 1",
+        &params,
+        None,
+        "{}",
+        &|_| true,
+        &indices
+    ));
+    assert!(!core_is_integer(
+        "raw + 1",
+        &params,
+        None,
+        "{}",
+        &|_| true,
+        &indices
+    ));
 }
