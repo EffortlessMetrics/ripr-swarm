@@ -197,9 +197,11 @@ writer step: the control token on both, and the route's own credential on the
 writer only. Every other step must run unconditionally. Every start and writer
 step is gated, or none is, and none may be ungated until both writer commands
 exist in `release-authority`. The `secrets` match ignores case, as GitHub
-context names do, and the file must be ASCII: GitHub's case folding goes beyond
-ASCII (`ſ`, U+017F, upper-cases to `S`), so a non-ASCII spelling of `secrets`
-could otherwise escape the match. The only actions allowed are the two SHA-pinned ones (checkout
+context names do, and the file must be ASCII both as text and after YAML
+parsing: GitHub's case folding goes beyond ASCII (`ſ`, U+017F, upper-cases to
+`S`), and a double-quoted escape such as `"\u017Fecrets"` keeps the file ASCII
+while the parsed value is not. The forbidden-text rules below also apply to
+every parsed key and value, so an escape cannot spell them either. The only actions allowed are the two SHA-pinned ones (checkout
 and the Rust toolchain), and `continue-on-error`, `shell` and `defaults` are
 refused at every level, so a failed admission stops the job and no wrapper sees
 a later step's environment. The tests also refuse environment-file and
