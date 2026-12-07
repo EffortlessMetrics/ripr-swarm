@@ -15508,10 +15508,13 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
     }
     let body = mask_comments_and_strings(&owner.body);
     let uses = bound.iter().any(|name| contains_as_whole_word(&body, name));
-    memo.borrow_mut()
-        .entry(key)
-        .or_default()
-        .push((owner.body.clone(), uses));
+    // Another worker may have answered the same body while this one
+    // computed; keep one entry per body.
+    let mut memo = memo.borrow_mut();
+    let seen = memo.entry(key).or_default();
+    if !seen.iter().any(|(body, _)| *body == owner.body) {
+        seen.push((owner.body.clone(), uses));
+    }
     uses
 }
 

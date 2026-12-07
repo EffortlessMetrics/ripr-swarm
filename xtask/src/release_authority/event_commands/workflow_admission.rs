@@ -20,6 +20,7 @@ use super::{
 
 mod bootstrap;
 mod crates_io;
+mod github_publish;
 mod journal;
 mod route;
 
@@ -400,6 +401,10 @@ pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
     run_with_inputs(args, InputAction::RecordStart)
 }
 
+pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
+    run_with_inputs(args, InputAction::PublishGithub)
+}
+
 pub(super) fn publish_crates_io(args: &[String]) -> Result<(), String> {
     run_with_inputs(args, InputAction::PublishCratesIo)
 }
@@ -409,6 +414,7 @@ enum InputAction {
     RetainedBytes,
     PublicationRoute,
     RecordStart,
+    PublishGithub,
     PublishCratesIo,
 }
 
@@ -426,6 +432,7 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
         InputAction::RetainedBytes => RETAINED_INPUTS_RECEIPT,
         InputAction::PublicationRoute => PUBLICATION_ROUTE_RECEIPT,
         InputAction::RecordStart => "publication-start-receipt.json",
+        InputAction::PublishGithub => github_publish::RECEIPT,
         InputAction::PublishCratesIo => "crates-io-publication-receipt.json",
     };
     with_current_receipt(&out, receipt_name, || {
@@ -444,6 +451,7 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
             InputAction::RetainedBytes
             | InputAction::PublicationRoute
             | InputAction::RecordStart
+            | InputAction::PublishGithub
             | InputAction::PublishCratesIo => {
                 let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
                 admitted.revalidate()?;
@@ -453,6 +461,25 @@ fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
                 let retained = retained_receipt(&admitted, &inputs, evidence);
                 if !matches!(action, InputAction::RetainedBytes) {
                     let route = route::for_packet(admitted.packet()?)?;
+                    if matches!(action, InputAction::PublishGithub) {
+                        let (receipt, complete) = github_publish::publish(
+                            &mut admitted,
+                            route,
+                            &inputs,
+                            &captured,
+                            &request,
+                            &git,
+                        )?;
+                        finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)?;
+                        return if complete {
+                            Ok(())
+                        } else {
+                            Err(
+                                "the GitHub release transaction did not complete; see the receipt"
+                                    .into(),
+                            )
+                        };
+                    }
                     let github_payload = if matches!(
                         route.channel(),
                         Channel::GithubPrerelease | Channel::GithubRelease
