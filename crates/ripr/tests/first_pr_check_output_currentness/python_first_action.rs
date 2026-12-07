@@ -383,6 +383,95 @@ fn direct_check_output_python_range() -> Result<(), Box<dyn std::error::Error>> 
     assert_first_pr_python_range(&["--check-output", "target/check.json"])
 }
 
+const SAVED_PR: &[&str] = &[
+    "first-pr", "--root", ".", "--base", "HEAD~1", "--head", "HEAD",
+];
+const START_HERE: &str = "target/ripr/reports/start-here.json";
+
+#[test]
+fn persisted_direct_python_repair_binds_the_checkout() -> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    fs::create_dir_all(root.join("target"))?;
+    fs::write(
+        root.join("target/check.json"),
+        serde_json::to_vec(&check(&root)?)?,
+    )?;
+    let mut direct = SAVED_PR.to_vec();
+    direct.extend(["--check-output", "target/check.json"]);
+    ripr(&root, &direct)?;
+    let selected = read(&root, START_HERE)?["selected"].clone();
+    assert_eq!(selected["state"], "top_gap");
+    direct.push("--check");
+    ripr(&root, &direct)?;
+
+    ripr(&root, SAVED_PR)?;
+    let saved = read(&root, START_HERE)?;
+    assert_eq!(saved["selected"]["state"], "top_gap");
+    assert_eq!(saved["selected"]["gap_id"], selected["gap_id"]);
+    assert_eq!(
+        saved["selected"]["verify_command"],
+        selected["verify_command"]
+    );
+    let mut validate = SAVED_PR.to_vec();
+    validate.push("--check");
+    ripr(&root, &validate)?;
+
+    // Identical commits and file bytes still belong to a different checkout.
+    git(&root, &["clone", "--quiet", ".", "target/other"])?;
+    let other = root.join("target/other");
+    fs::create_dir_all(other.join("target/ripr/reports"))?;
+    fs::copy(root.join(LEDGER), other.join(LEDGER))?;
+    ripr(&other, SAVED_PR)?;
+    assert_eq!(read(&other, START_HERE)?["status"], "blocked");
+    assert!(read(&other, START_HERE)?["commands"]["verify"].is_null());
+    assert!(ripr(&other, &validate).is_err());
+    assert!(git(&other, &["status", "--porcelain"])?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn persisted_python_repair_skips_an_out_of_root_verify_cwd()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    let mut ledger = generate(&root)?;
+    let valid = ledger["records"][0].clone();
+    let mut first = valid.clone();
+    let first_id = "gap:python:outside_verify_directory";
+    first["canonical_gap_id"] = json!(first_id);
+    first["gap_id"] = json!(format!("gap:pr:{first_id}"));
+    first["anchor"]["dedupe_fingerprint"] = json!(first_id);
+    first["verification_commands"] = json!(["pytest tests/test_other.py"]);
+    first["verify_cwd"] = json!("..");
+    ledger["records"] = json!([first, valid]);
+    fs::write(root.join(LEDGER), serde_json::to_vec(&ledger)?)?;
+
+    ripr(&root, SAVED_PR)?;
+    let packet = read(&root, START_HERE)?;
+    assert_eq!(packet["selected"]["state"], "top_gap");
+    assert_eq!(packet["selected"]["gap_id"], valid["gap_id"]);
+    assert_eq!(
+        packet["selected"]["verify_command"],
+        valid["verification_commands"][0]
+    );
+    let markdown = fs::read_to_string(root.join("target/ripr/reports/start-here.md"))?;
+    assert!(!markdown.contains(first_id) && !markdown.contains("tests/test_other.py"));
+    let mut validate = SAVED_PR.to_vec();
+    validate.push("--check");
+    ripr(&root, &validate)?;
+
+    ledger["records"] = json!([first]);
+    fs::write(root.join(LEDGER), serde_json::to_vec(&ledger)?)?;
+    ripr(&root, SAVED_PR)?;
+    let blocked = read(&root, START_HERE)?;
+    assert_eq!(blocked["selected"]["state"], "blocked_artifact");
+    assert!(blocked["commands"]["verify"].is_null());
+    assert!(ripr(&root, &validate).is_err());
+    assert!(git(&root, &["status", "--porcelain"])?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[test]
 fn saved_direct_python_check_binds_input_and_test_bytes() -> Result<(), Box<dyn std::error::Error>>
 {

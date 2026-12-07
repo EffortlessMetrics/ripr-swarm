@@ -1773,26 +1773,32 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
         );
     }
     if let Some(record) = records.iter().copied().find(is_first_run_repairable_gap) {
-        let confirmed = if record["language"] == "python" && is_check_output_derived(gap_ledger) {
-            let range = Some((options.base.as_str(), options.head.as_str()));
-            // A direct check binds the selected row. A persisted ledger must
-            // also satisfy the Python first-action ledger contract.
-            let current = if options.check_output.is_some() {
-                crate::output::first_useful_action::current_record_subject(
-                    gap_ledger, root, record, range,
-                )
+        let confirmed_record =
+            if record["language"] == "python" && is_check_output_derived(gap_ledger) {
+                let range = Some((options.base.as_str(), options.head.as_str()));
+                // A direct check binds the selected row. A persisted ledger must
+                // also satisfy the Python first-action ledger contract.
+                if options.check_output.is_some() {
+                    crate::output::first_useful_action::current_record_subject(
+                        gap_ledger, root, record, range,
+                    )
+                } else {
+                    crate::output::first_useful_action::current_python_gap(gap_ledger, root, range)
+                }
             } else {
-                crate::output::first_useful_action::current_python_gap(gap_ledger, root, range)
+                Some(record)
             };
-            current == Some(record)
-        } else {
-            true
-        };
-        let top_gap = top_gap_from_record(record, gap_ledger, root, options);
+        // Keep the original row only for the stale-input recovery diagnostic.
+        let top_gap = top_gap_from_record(
+            confirmed_record.unwrap_or(record),
+            gap_ledger,
+            root,
+            options,
+        );
         // Keep the existing mtime recovery, except for an unconfirmed
         // caller-supplied ledger: never suggest rewriting that input.
         let supplied_ledger = options.gap_ledger_explicit && options.check_output.is_none();
-        if (confirmed || !supplied_ledger)
+        if (confirmed_record.is_some() || !supplied_ledger)
             && let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap)
         {
             return Selection::blocked(
@@ -1805,7 +1811,7 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
                 Some(rerun_check_output_gap_ledger_command(options)),
             );
         }
-        if !confirmed {
+        if confirmed_record.is_none() {
             return Selection::blocked("blocked_artifact",
                 "The Python ledger could not confirm a repair for this checkout and revision range. Refresh the original check output and rebuild the gap ledger.".to_string(),
                 None);
