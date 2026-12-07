@@ -52,10 +52,30 @@ fn push_identifier_token(
         return;
     }
     let token = &expr[segment_start..segment_end];
-    if token.len() > 3 {
+    if token.len() > 3 && !VALUE_KEYWORD_TOKENS.contains(&token) {
         tokens.push(token.to_string());
     }
 }
+
+/// Value keywords and global literals (#17137). They name no binding, so a
+/// shared `false` between the changed field value and an unrelated call
+/// argument (`const result = program.verbose(false)`) is coincidence, not
+/// a flow from the changed sub-expression into the observed expression.
+const VALUE_KEYWORD_TOKENS: &[&str] = &[
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "this",
+    "super",
+    "void",
+    "typeof",
+    "instanceof",
+    "Infinity",
+    "delete",
+    "await",
+    "yield",
+];
 
 /// Synthesized template words that `typescript_call_effect_discriminator`
 /// interpolates into its English-sentence discriminator (`call … includes …`,
