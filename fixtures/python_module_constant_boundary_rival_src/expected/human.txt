@@ -25,23 +25,12 @@ Start here:
     place a related test input at the changed predicate boundary. Some strong related calls have
     unresolved inputs, so static evidence cannot determine whether they reach the changed boundary
     of `amount >= DISCOUNT_THRESHOLD`
-  Related test (1 of 3 matched rows): svc/b/tests/test_pricing.py:9 test_above (no test input reaches the changed boundary)
+  Related test (1 of 3 matched rows): svc/b/tests/test_pricing.py:13 test_at
   Suggested test file: svc/b/tests/test_pricing.py
   Suggested test: test_above
   Test node: svc/b/tests/test_pricing.py::test_above
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_module_constant_boundary_rival_src/input && python -m pytest svc/b/tests/test_pricing.py::test_above) (high)
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 3 related Python test(s) found for owner `discounted_total`
-    - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_module_constant_boundary_rival_src/input --diff <cwd>/fixtures/python_module_constant_boundary_rival_src/diff.patch --mode fast probe:svc_a_src_pricing.py:python_preview:ecc92bfc
-  ripr context --root <cwd>/fixtures/python_module_constant_boundary_rival_src/input --diff <cwd>/fixtures/python_module_constant_boundary_rival_src/diff.patch --mode fast --at probe:svc_a_src_pricing.py:python_preview:ecc92bfc
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `svc/a/src/pricing.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -53,6 +42,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: 3 related Python test(s) found for owner `discounted_total`
+    - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_module_constant_boundary_rival_src/input --diff <cwd>/fixtures/python_module_constant_boundary_rival_src/diff.patch --mode fast probe:svc_a_src_pricing.py:python_preview:ecc92bfc
+  ripr context --root <cwd>/fixtures/python_module_constant_boundary_rival_src/input --diff <cwd>/fixtures/python_module_constant_boundary_rival_src/diff.patch --mode fast --at probe:svc_a_src_pricing.py:python_preview:ecc92bfc
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `svc/a/src/pricing.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
 
 More:
   Full evidence: rerun with --format human-full

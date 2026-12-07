@@ -24,17 +24,6 @@ Start here:
     new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The
     static class may remain unknown
   Evidence: reach weak · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach weak: No test is seen calling cmp; a trait method can run through formatting, operators or generic code
-    - propagation yes: Complete propagation witness reaches returned value: let Some(rhs) = rhs.next() else {
-    - 3 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast probe:src_impls.rs:return_value:cb506e85
-  ripr context --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast --at probe:src_impls.rs:return_value:cb506e85
-  no repair start offered: ripr found 49 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -46,6 +35,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach weak: No test is seen calling cmp; a trait method can run through formatting, operators or generic code
+    - propagation yes: Complete propagation witness reaches returned value: let Some(rhs) = rhs.next() else {
+    - 3 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast probe:src_impls.rs:return_value:cb506e85
+  ripr context --root <cwd>/fixtures/manual_let_else_pairing/input --diff <cwd>/fixtures/manual_let_else_pairing/diff.patch --mode fast --at probe:src_impls.rs:return_value:cb506e85
+  no repair start offered: ripr found 49 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 
 Hidden:
   25 finding(s) omitted: 10 lower-priority, 15 base-side evidence (not candidate edit targets).

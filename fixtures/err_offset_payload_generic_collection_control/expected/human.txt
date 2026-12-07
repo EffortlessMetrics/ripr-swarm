@@ -17,18 +17,6 @@ Start here:
   Changed behavior: return Err(CartError::Full(n.len() + 2))
   Related test: tests/cart.rs:12 a_full_cart_refuses_the_item
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/err_offset_payload_generic_collection_control/input --diff <cwd>/fixtures/err_offset_payload_generic_collection_control/diff.patch --mode fast probe:src_lib.rs:error_path:347e980a
-  ripr context --root <cwd>/fixtures/err_offset_payload_generic_collection_control/input --diff <cwd>/fixtures/err_offset_payload_generic_collection_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:347e980a
-  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
-No test stub here: the owner has type parameters the stub cannot choose
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -40,6 +28,16 @@ No test stub here: the owner has type parameters the stub cannot choose
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_offset_payload_generic_collection_control/input --diff <cwd>/fixtures/err_offset_payload_generic_collection_control/diff.patch --mode fast probe:src_lib.rs:error_path:347e980a
+  ripr context --root <cwd>/fixtures/err_offset_payload_generic_collection_control/input --diff <cwd>/fixtures/err_offset_payload_generic_collection_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:347e980a
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
+No test stub here: the owner has type parameters the stub cannot choose
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

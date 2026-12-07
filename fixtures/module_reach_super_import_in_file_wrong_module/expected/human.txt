@@ -17,23 +17,12 @@ Start here:
   Analyzer limit: A test may reach this change through an internal helper-call chain ripr cannot
     fully trace (macros, generics, trait dispatch, or depth greater than 5). This is a named
     limitation, not a coverage claim
-  Related test (1 of 2 matched rows): src/lib.rs:19 discount_boundary (ripr could not confirm that this assertion observes the changed behavior)
+  No discriminating test identified: only name or file matches were retained, with no established test path (2 matched before the display limit).
   Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry
     `order_discount` -> owner `is_bulk` through a transitive Rust helper path. Inspect the named
     path and existing assertions through the public API; add a test only for an independently
     confirmed gap. This limitation does not establish a missing test
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach weak: No test is seen calling is_bulk; tests share only its file or a name token: discount_boundary
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:return_value:cc17bcd3
-  ripr context --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast --at probe:src_lib.rs:return_value:cc17bcd3
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -45,6 +34,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach weak: No test is seen calling is_bulk; tests share only its file or a name token: discount_boundary
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:return_value:cc17bcd3
+  ripr context --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast --at probe:src_lib.rs:return_value:cc17bcd3
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

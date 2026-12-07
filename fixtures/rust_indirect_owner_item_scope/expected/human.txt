@@ -18,25 +18,12 @@ Start here:
     as the argument of an executor helper such as `block_on`. Whether the test's assertion observes
     the changed behavior is not established, so ripr does not claim a gap; this is a named
     limitation, not a coverage claim
-  Related test (1 of 3 matched rows): src/lib.rs:10 outer_owner_value_still_observes_the_change (ripr could not confirm that this assertion observes the changed behavior)
+  Related test (1 of 3 matched rows): src/lib.rs:10 outer_owner_value_still_observes_the_change (assertion too weak to tell the old behavior from the new)
   Next step: `outer_owner_value_still_observes_the_change` (src/lib.rs:10) passes the owner as a
     function value, and ripr does not follow the indirect call to the assertion, so ripr does not
     report a gap. Check that the assertion's expected value differs between the old and the new
     behavior; add a test only if it does not
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach inc: outer_owner_value_still_observes_the_change
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 12 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --diff <cwd>/fixtures/rust_indirect_owner_item_scope/diff.patch --mode fast probe:src_lib.rs:return_value:4e24400d
-  ripr context --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --diff <cwd>/fixtures/rust_indirect_owner_item_scope/diff.patch --mode fast --at probe:src_lib.rs:return_value:4e24400d
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --at src/lib.rs:2 --kind return_value
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -48,6 +35,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach inc: outer_owner_value_still_observes_the_change
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 12 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --diff <cwd>/fixtures/rust_indirect_owner_item_scope/diff.patch --mode fast probe:src_lib.rs:return_value:4e24400d
+  ripr context --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --diff <cwd>/fixtures/rust_indirect_owner_item_scope/diff.patch --mode fast --at probe:src_lib.rs:return_value:4e24400d
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_indirect_owner_item_scope/input --at src/lib.rs:2 --kind return_value
 
 More:
   Full evidence: rerun with --format human-full

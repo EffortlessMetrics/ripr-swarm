@@ -15,10 +15,11 @@ Updated:
 ## Pending — rust_ident_metavariable_flags_vec_contains (2)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless for PR #17185 (Evidence legend prints once after the top finding)
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

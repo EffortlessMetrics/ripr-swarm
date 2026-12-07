@@ -23,17 +23,6 @@ Start here:
   Changed behavior: return 3
   Missing check: No Python test references `_ledger_pad(`; add a pytest or unittest test that calls the changed owner
   Evidence: reach no · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: 0 related Python test(s) found for owner `_ledger_pad`
-    - infection yes: Changed Python return expression can alter the owner return value: `return 3`
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_call_chain_subclass_override/input --diff <cwd>/fixtures/python_call_chain_subclass_override/diff.patch --mode fast probe:reach_ledger.py:python_preview:872af001
-  ripr context --root <cwd>/fixtures/python_call_chain_subclass_override/input --diff <cwd>/fixtures/python_call_chain_subclass_override/diff.patch --mode fast --at probe:reach_ledger.py:python_preview:872af001
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `reach/ledger.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -45,6 +34,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach no: 0 related Python test(s) found for owner `_ledger_pad`
+    - infection yes: Changed Python return expression can alter the owner return value: `return 3`
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_call_chain_subclass_override/input --diff <cwd>/fixtures/python_call_chain_subclass_override/diff.patch --mode fast probe:reach_ledger.py:python_preview:872af001
+  ripr context --root <cwd>/fixtures/python_call_chain_subclass_override/input --diff <cwd>/fixtures/python_call_chain_subclass_override/diff.patch --mode fast --at probe:reach_ledger.py:python_preview:872af001
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `reach/ledger.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
 
 More:
   Full evidence: rerun with --format human-full

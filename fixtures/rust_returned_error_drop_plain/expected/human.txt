@@ -19,19 +19,6 @@ Start here:
   Related test: src/lib.rs:21 parses (no assertion pins `n: x * 3`)
   Next step: Strengthen the related assertion so it discriminates the changed behavior
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach parse: parses
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_returned_error_drop_plain/input --diff <cwd>/fixtures/rust_returned_error_drop_plain/diff.patch --mode fast probe:src_lib.rs:field_construction:9382a2f4
-  ripr context --root <cwd>/fixtures/rust_returned_error_drop_plain/input --diff <cwd>/fixtures/rust_returned_error_drop_plain/diff.patch --mode fast --at probe:src_lib.rs:field_construction:9382a2f4
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed field value; follow the Next step above, then rerun `ripr check`
-No test stub here: the changed field is set on a struct literal the owner does not return directly (as its tail or `return` value), so the stub cannot tell which value to assert on
-Write this test by hand: call the function and assert on what it returns: match the wrapper that carries the changed field (for example the `Err` variant) and check the field inside it, or compare the whole returned value; then rerun `ripr check`.
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,6 +30,17 @@ Write this test by hand: call the function and assert on what it returns: match 
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach parse: parses
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_returned_error_drop_plain/input --diff <cwd>/fixtures/rust_returned_error_drop_plain/diff.patch --mode fast probe:src_lib.rs:field_construction:9382a2f4
+  ripr context --root <cwd>/fixtures/rust_returned_error_drop_plain/input --diff <cwd>/fixtures/rust_returned_error_drop_plain/diff.patch --mode fast --at probe:src_lib.rs:field_construction:9382a2f4
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed field value; follow the Next step above, then rerun `ripr check`
+No test stub here: the changed field is set on a struct literal the owner does not return directly (as its tail or `return` value), so the stub cannot tell which value to assert on
+Write this test by hand: call the function and assert on what it returns: match the wrapper that carries the changed field (for example the `Err` variant) and check the field inside it, or compare the whole returned value; then rerun `ripr check`.
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output.

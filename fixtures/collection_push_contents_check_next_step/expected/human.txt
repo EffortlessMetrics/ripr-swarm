@@ -19,19 +19,6 @@ Start here:
   Related test: src/lib.rs:10 log_line_records_one_line (ripr could not confirm that this assertion observes the changed behavior)
   Next step: Add an exact check of the full contents the test reads back after the call
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach log_line: log_line_records_one_line
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/collection_push_contents_check_next_step/input --diff <cwd>/fixtures/collection_push_contents_check_next_step/diff.patch --mode fast probe:src_lib.rs:side_effect:74cc5567
-  ripr context --root <cwd>/fixtures/collection_push_contents_check_next_step/input --diff <cwd>/fixtures/collection_push_contents_check_next_step/diff.patch --mode fast --at probe:src_lib.rs:side_effect:74cc5567
-  no repair start offered: no test file ripr may edit: the recommended test target is neither a test surface nor the gap's governed inline test module; run `ripr repair probe:src_lib.rs:side_effect:74cc5567 --root <cwd>/fixtures/collection_push_contents_check_next_step/input` for the full gate's answer
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/collection_push_contents_check_next_step/input --at src/lib.rs:2 --kind side_effect
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,6 +30,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach log_line: log_line_records_one_line
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/collection_push_contents_check_next_step/input --diff <cwd>/fixtures/collection_push_contents_check_next_step/diff.patch --mode fast probe:src_lib.rs:side_effect:74cc5567
+  ripr context --root <cwd>/fixtures/collection_push_contents_check_next_step/input --diff <cwd>/fixtures/collection_push_contents_check_next_step/diff.patch --mode fast --at probe:src_lib.rs:side_effect:74cc5567
+  no repair start offered: no test file ripr may edit: the recommended test target is neither a test surface nor the gap's governed inline test module; run `ripr repair probe:src_lib.rs:side_effect:74cc5567 --root <cwd>/fixtures/collection_push_contents_check_next_step/input` for the full gate's answer
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/collection_push_contents_check_next_step/input --at src/lib.rs:2 --kind side_effect
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

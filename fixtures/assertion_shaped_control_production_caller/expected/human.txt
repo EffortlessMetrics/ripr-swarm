@@ -26,19 +26,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach check_score_invariants: validate_score_accepts_in_range_values
-    - propagation unknown: Propagation is not statically obvious from syntax-first analysis
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/assertion_shaped_control_production_caller/input --diff <cwd>/fixtures/assertion_shaped_control_production_caller/diff.patch --mode fast probe:src_lib.rs:predicate:a39d316d
-  ripr context --root <cwd>/fixtures/assertion_shaped_control_production_caller/input --diff <cwd>/fixtures/assertion_shaped_control_production_caller/diff.patch --mode fast --at probe:src_lib.rs:predicate:a39d316d
-  no repair start offered: ripr found 4 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-No test stub here: the owner returns no value to assert on
-Write this test by hand: call the function and assert what it changes (an argument it mutates, state it sets, or output it writes), or that it panics when the changed condition is hit, since it returns nothing to compare; then rerun `ripr check`.
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -50,6 +37,17 @@ Write this test by hand: call the function and assert what it changes (an argume
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach check_score_invariants: validate_score_accepts_in_range_values
+    - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/assertion_shaped_control_production_caller/input --diff <cwd>/fixtures/assertion_shaped_control_production_caller/diff.patch --mode fast probe:src_lib.rs:predicate:a39d316d
+  ripr context --root <cwd>/fixtures/assertion_shaped_control_production_caller/input --diff <cwd>/fixtures/assertion_shaped_control_production_caller/diff.patch --mode fast --at probe:src_lib.rs:predicate:a39d316d
+  no repair start offered: ripr found 4 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+No test stub here: the owner returns no value to assert on
+Write this test by hand: call the function and assert what it changes (an argument it mutates, state it sets, or output it writes), or that it panics when the changed condition is hit, since it returns nothing to compare; then rerun `ripr check`.
 
 More:
   Full evidence: rerun with --format human-full

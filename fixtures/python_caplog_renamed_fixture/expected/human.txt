@@ -26,17 +26,6 @@ Start here:
     changes the logged text the test reads
   Related test: tests/test_audit.py:6 test_low_balance
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related Python test(s) found for owner `check_balance`
-    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_caplog_renamed_fixture/input --diff <cwd>/fixtures/python_caplog_renamed_fixture/diff.patch --mode fast probe:audit.py:python_preview:v1-3a7c2336
-  ripr context --root <cwd>/fixtures/python_caplog_renamed_fixture/input --diff <cwd>/fixtures/python_caplog_renamed_fixture/diff.patch --mode fast --at probe:audit.py:python_preview:v1-3a7c2336
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `unsupported_syntax`); follow the Safe next action above, then rerun `ripr check`
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -48,6 +37,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: 1 related Python test(s) found for owner `check_balance`
+    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_caplog_renamed_fixture/input --diff <cwd>/fixtures/python_caplog_renamed_fixture/diff.patch --mode fast probe:audit.py:python_preview:v1-3a7c2336
+  ripr context --root <cwd>/fixtures/python_caplog_renamed_fixture/input --diff <cwd>/fixtures/python_caplog_renamed_fixture/diff.patch --mode fast --at probe:audit.py:python_preview:v1-3a7c2336
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `unsupported_syntax`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

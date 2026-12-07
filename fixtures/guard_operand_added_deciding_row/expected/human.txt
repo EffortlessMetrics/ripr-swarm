@@ -16,17 +16,6 @@ Start here:
   Changed behavior: n != 0 && n % 2 == 0
   Related test: tests/even.rs:4 even_and_zero
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach is_even: even_and_zero
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 11 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast probe:src_lib.rs:return_value:c992489b
-  ripr context --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast --at probe:src_lib.rs:return_value:c992489b
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -38,6 +27,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach is_even: even_and_zero
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 11 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast probe:src_lib.rs:return_value:c992489b
+  ripr context --root <cwd>/fixtures/guard_operand_added_deciding_row/input --diff <cwd>/fixtures/guard_operand_added_deciding_row/diff.patch --mode fast --at probe:src_lib.rs:return_value:c992489b
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

@@ -263,6 +263,15 @@ answers no credit.
   test body declares, imports, renames or globs the library name. Any other
   qualified spelling (a rebound crate name, a longer or wrong path, a module
   child of the test crate, another package) stays unevaluated.
+- The same own-crate spelling credits a changed guard `return <expr>;`
+  (#15274), which the tail reader cannot run the owner into. There the
+  owner's closed guard reader (`closed_guard_pin_discriminates`) must show
+  that the two versions return different values for the call's literal
+  arguments and that the pinned value is the new one, under the same
+  equality, unique primitive owner, identity and shadowing checks
+  (`fixtures/guard_return_literal_crate_qualified_exact_pin`; a tail input,
+  a value neither version returns, a rewritten binding and a bare namesake
+  stay `weakly_exposed`).
 - The other compared operand is a value the test fixes itself: `true`,
   `false` or an integer expression that folds with no bindings, read through
   a `let` when it names one. An expected value computed by calling code

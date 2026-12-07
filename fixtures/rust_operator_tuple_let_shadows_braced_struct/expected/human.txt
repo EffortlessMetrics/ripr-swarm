@@ -19,25 +19,12 @@ Start here:
     ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that
     call to the changed method. ripr does not claim a gap; this is a named limitation, not a
     coverage claim
-  Related test: src/lib.rs:30 adds (no assertion pins `d: self.d + other.d`)
+  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step: `adds` (src/lib.rs:30) names `Celsius` and uses it, and the language may call `add`
     from an operator, a scope exit, a loop or an index, and ripr does not follow that call to `add`,
     so it does not report a gap. Check that an assertion in that test would fail if `add` returned
     the wrong value; add a test only if none does
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach weak: No test is seen calling add; tests share only its file or a name token: adds
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --diff <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/diff.patch --mode fast probe:src_lib.rs:field_construction:3d854b26
-  ripr context --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --diff <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/diff.patch --mode fast --at probe:src_lib.rs:field_construction:3d854b26
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --at src/lib.rs:13 --kind field_construction
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -49,6 +36,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach weak: No test is seen calling add; tests share only its file or a name token: adds
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --diff <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/diff.patch --mode fast probe:src_lib.rs:field_construction:3d854b26
+  ripr context --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --diff <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/diff.patch --mode fast --at probe:src_lib.rs:field_construction:3d854b26
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_operator_tuple_let_shadows_braced_struct/input --at src/lib.rs:13 --kind field_construction
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

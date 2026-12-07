@@ -19,25 +19,12 @@ Start here:
     ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that
     call to the changed method. ripr does not claim a gap; this is a named limitation, not a
     coverage claim
-  Related test: src/lib.rs:25 square_area (no established call path to the changed code; linked by name only)
+  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step: `square_area` (src/lib.rs:25) names `Square` and calls a method named `area` on a
     receiver whose type ripr does not infer, and ripr does not follow that call to `area`, so it
     does not report a gap. Check that an assertion in that test would fail if `area` returned the
     wrong value; add a test only if none does
   Evidence: reach weak · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach weak: No test is seen calling area; tests share only a name token
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 6 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_trait_inherent_twin/input --diff <cwd>/fixtures/rust_trait_inherent_twin/diff.patch --mode fast probe:src_lib.rs:return_value:6fe145b8
-  ripr context --root <cwd>/fixtures/rust_trait_inherent_twin/input --diff <cwd>/fixtures/rust_trait_inherent_twin/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fe145b8
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_trait_inherent_twin/input --at src/lib.rs:8 --kind return_value
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -49,6 +36,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach weak: No test is seen calling area; tests share only a name token
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 6 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_trait_inherent_twin/input --diff <cwd>/fixtures/rust_trait_inherent_twin/diff.patch --mode fast probe:src_lib.rs:return_value:6fe145b8
+  ripr context --root <cwd>/fixtures/rust_trait_inherent_twin/input --diff <cwd>/fixtures/rust_trait_inherent_twin/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fe145b8
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_trait_inherent_twin/input --at src/lib.rs:8 --kind return_value
 
 More:
   Full evidence: rerun with --format human-full

@@ -78,3 +78,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — error_path_removed_variant_shadowed_not_credited (8)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless error_path_removed_variant_shadowed_not_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

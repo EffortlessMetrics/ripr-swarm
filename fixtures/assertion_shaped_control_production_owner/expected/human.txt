@@ -16,17 +16,6 @@ Start here:
   Changed behavior: amount >= 100
   Related test: tests/pricing.rs:8 discounted_total_at_boundary
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach discounted_total: discounted_total_at_boundary
-    - infection yes: Detected related test input at the changed boundary
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/assertion_shaped_control_production_owner/input --diff <cwd>/fixtures/assertion_shaped_control_production_owner/diff.patch --mode fast probe:src_lib.rs:predicate:e177493b
-  ripr context --root <cwd>/fixtures/assertion_shaped_control_production_owner/input --diff <cwd>/fixtures/assertion_shaped_control_production_owner/diff.patch --mode fast --at probe:src_lib.rs:predicate:e177493b
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -38,6 +27,15 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach discounted_total: discounted_total_at_boundary
+    - infection yes: Detected related test input at the changed boundary
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/assertion_shaped_control_production_owner/input --diff <cwd>/fixtures/assertion_shaped_control_production_owner/diff.patch --mode fast probe:src_lib.rs:predicate:e177493b
+  ripr context --root <cwd>/fixtures/assertion_shaped_control_production_owner/input --diff <cwd>/fixtures/assertion_shaped_control_production_owner/diff.patch --mode fast --at probe:src_lib.rs:predicate:e177493b
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full

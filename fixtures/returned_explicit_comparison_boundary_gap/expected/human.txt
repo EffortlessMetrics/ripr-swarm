@@ -19,19 +19,6 @@ Start here:
   Related test (1 of 2 matched rows): tests/orders.rs:4 big_order_ships_free (no test input reaches `items == 10`)
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach ships_free: big_order_ships_free, small_order_pays_shipping
-    - infection weak: Related tests contain input values, but the equality-boundary check is missing
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --diff <cwd>/fixtures/returned_explicit_comparison_boundary_gap/diff.patch --mode fast probe:src_lib.rs:predicate:ca3e18b4
-  ripr context --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --diff <cwd>/fixtures/returned_explicit_comparison_boundary_gap/diff.patch --mode fast --at probe:src_lib.rs:predicate:ca3e18b4
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --at src/lib.rs:3 --kind predicate
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,6 +30,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach ships_free: big_order_ships_free, small_order_pays_shipping
+    - infection weak: Related tests contain input values, but the equality-boundary check is missing
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --diff <cwd>/fixtures/returned_explicit_comparison_boundary_gap/diff.patch --mode fast probe:src_lib.rs:predicate:ca3e18b4
+  ripr context --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --diff <cwd>/fixtures/returned_explicit_comparison_boundary_gap/diff.patch --mode fast --at probe:src_lib.rs:predicate:ca3e18b4
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/returned_explicit_comparison_boundary_gap/input --at src/lib.rs:3 --kind predicate
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

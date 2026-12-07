@@ -24,19 +24,6 @@ Start here:
     not a static limit: make the check run on every default test run, as the standard `assert_eq!`,
     in a test expected to pass
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach did_save_params: save_success_is_observed_with_absent_empty_and_nonempty_text
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --diff <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/diff.patch --mode fast probe:src_lib.rs:return_value:9659b9fa
-  ripr context --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --diff <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/diff.patch --mode fast --at probe:src_lib.rs:return_value:9659b9fa
-  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --at src/lib.rs:5 --kind return_value
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -48,6 +35,17 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach did_save_params: save_success_is_observed_with_absent_empty_and_nonempty_text
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --diff <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/diff.patch --mode fast probe:src_lib.rs:return_value:9659b9fa
+  ripr context --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --diff <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/diff.patch --mode fast --at probe:src_lib.rs:return_value:9659b9fa
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/owner_return_pin_json_shadowed_constructor/input --at src/lib.rs:5 --kind return_value
 
 Hidden:
   All 2 omitted finding(s) are base-side evidence, not candidate edit targets.

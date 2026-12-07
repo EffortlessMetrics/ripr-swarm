@@ -301,14 +301,3 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
-
-## Pending — rust_pushed_element_last (24)
-
-Reason:
-RIPR-SPEC-0228: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge e38fcc5615e033a138a8ac1383232c29258a6900; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47789628079); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge e38fcc56
-
-Command:
-`cargo xtask goldens bless rust_pushed_element_last --reason "..."`
-
-Updated:
-- `expected/human.txt`

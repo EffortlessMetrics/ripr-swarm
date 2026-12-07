@@ -22,19 +22,6 @@ Start here:
     it does, the assertion may already notice this change, which ripr could not confirm from the
     source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach add: records_into_the_bag
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/collection_argument_raw_mutated/input --diff <cwd>/fixtures/collection_argument_raw_mutated/diff.patch --mode fast probe:src_lib.rs:call_deletion:1f64eda5
-  ripr context --root <cwd>/fixtures/collection_argument_raw_mutated/input --diff <cwd>/fixtures/collection_argument_raw_mutated/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:1f64eda5
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
-No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
-  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -46,6 +33,17 @@ Write this test by hand: call the function, then assert the visible change the c
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    - reach yes: Related tests appear to reach add: records_into_the_bag
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/collection_argument_raw_mutated/input --diff <cwd>/fixtures/collection_argument_raw_mutated/diff.patch --mode fast probe:src_lib.rs:call_deletion:1f64eda5
+  ripr context --root <cwd>/fixtures/collection_argument_raw_mutated/input --diff <cwd>/fixtures/collection_argument_raw_mutated/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:1f64eda5
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
+No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
+Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
