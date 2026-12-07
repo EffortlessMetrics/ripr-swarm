@@ -56,6 +56,7 @@ mod literal_length_boundary;
 mod macro_item_names;
 mod mask_pin;
 mod match_transfer;
+mod nested_record_read;
 mod operand_pin;
 mod out_parameter;
 mod owner_baseline;
