@@ -346,6 +346,7 @@ use classify::{
 };
 mod call_variant;
 mod connective_swap;
+mod constant_arithmetic;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -2647,6 +2648,8 @@ mod source_facts_tests;
 mod call_variant_tests;
 #[cfg(test)]
 mod connective_swap_tests;
+#[cfg(test)]
+mod constant_arithmetic_tests;
 #[cfg(test)]
 mod default_equal_keyword_tests;
 #[cfg(test)]
