@@ -2460,7 +2460,18 @@ idx + 1 });` got no pin and read as a gap although
    braces, macro, closure, `?` or string: the declared-variant condition
    below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
    (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
-   (#15274). A one-argument tuple payload that calls also qualifies when
+   (#15274). A call-free payload value that applies an operator
+   (`Full(n + 1)`, `V { line: idx + 1 }`, `Full(-n)`) qualifies only when
+   that value passes the integer-core evidence below, since an operand of a
+   user type may route the operator through an overload that maps both
+   versions to one value: `n: Count` with `type Count = Score`
+   (`fixtures/err_tuple_payload_type_alias_control`) and a
+   `let n = Score(n);` rebinding
+   (`fixtures/err_tuple_payload_rebound_local_control`) stay candidates,
+   while `n: usize` qualifies
+   (`fixtures/err_tuple_payload_integer_parameter_exact_pin`). A value with
+   no operator (`Full(n)`, `Full(-2)`, `V { line }`) needs no evidence
+   (#17227). A one-argument tuple payload that calls also qualifies when
    the diff changes only a trailing `+ <lit>` / `- <lit>` around the same
    core (`Full(self.items.len() + 1)` to `Full(self.items.len())`), and the
    core's top level holds no operator that binds looser than `+`/`-`: the

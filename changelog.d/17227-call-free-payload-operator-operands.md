@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An error payload that applies an operator to a value of a user type, such as `Err(CartError::Full(n + 1))` with `n: Count` and `type Count = Score`, or after `let n = Score(n);`, no longer reads `exposed`: a `Score` with a capping `Add` can return the same payload for both versions. The payload's operands must be primitive integers by the owner's own declarations, as for a payload offset; `n: usize` still reads `exposed` under an exact pin (#17227).

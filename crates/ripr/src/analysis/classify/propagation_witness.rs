@@ -1168,6 +1168,7 @@ fn constructs_its_error_on_its_line(
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
             || call_free_tuple_variant(inner))
+        && operator_operands_are_integer(inner, offset_core_is_integer)
         || offset_payload_change(inner, probe.before.as_deref())
             .is_some_and(|core| offset_core_is_integer(&core));
     call_free
@@ -1175,6 +1176,40 @@ fn constructs_its_error_on_its_line(
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
                 && declared_error_variant(&variant)
         })
+}
+
+/// #17227: a call-free payload value that applies an operator (`Full(n + 1)`,
+/// `V { line: idx * 2 }`) is built-in arithmetic only when its operands are
+/// primitive integers: `n: Count` with `type Count = Score`, or a
+/// `let n = Score(n);` rebinding, may route `+` through a user `Add` that maps
+/// both versions to one value. Each such value must pass the shared
+/// integer-core evidence (`offset_core_is_integer`); a value with no operator
+/// (`Full(n)`, `Full(2)`, `V { line }`) needs none.
+fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool) -> bool {
+    let inner = inner.trim();
+    let values = match (inner.find('('), inner.find('{')) {
+        (Some(open), _) => inner[open + 1..].strip_suffix(')'),
+        (None, Some(open)) => inner[open + 1..].strip_suffix('}'),
+        (None, None) => Some(inner),
+    };
+    let Some(values) = values else {
+        return false;
+    };
+    values.split(',').all(|value| {
+        let value = match value.split_once(':') {
+            Some((field, value)) if !field.contains(['+', '-', '*', '/', '%']) => value,
+            _ => value,
+        }
+        .trim();
+        // A leading `-` on a bare literal is part of the literal.
+        let operand = value.strip_prefix('-').map_or(value, str::trim_start);
+        !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
+            && (operand.len() == value.len()
+                || operand
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'_'))
+            || is_integer(value)
+    })
 }
 
 /// A tuple-variant construction `Type::Variant(a, b)` whose arguments are

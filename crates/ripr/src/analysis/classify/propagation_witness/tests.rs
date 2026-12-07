@@ -121,11 +121,14 @@ fn qualified_and_unqualified_err_turbofish_complete_the_error_witness() -> Resul
 /// payload (`E::V(idx + 1)`) completes like a struct payload.
 #[test]
 fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
+    // The owner is taken to give integer evidence for every operand here;
+    // `an_operator_payload_needs_integer_operands` covers its absence.
     let complete_if = |expression: &str, sink_text: &str, sink_line: usize, declared: bool| {
-        current_path_witness_with(
+        current_path_witness_with_operators(
             &probe(ProbeFamily::ErrorPath, expression),
             &[sink(FlowSinkKind::ErrorVariant, sink_text, sink_line)],
             &|_| declared,
+            &|_| true,
         )
         .is_some_and(|witness| {
             witness.completeness == PathCompleteness::Complete
@@ -194,6 +197,62 @@ fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
             "{expression}"
         );
     }
+}
+
+/// #17227: a call-free payload value that applies an operator completes the
+/// on-line error witness only when the owner gives integer evidence for it,
+/// since `n: Count` (`type Count = Score`) or a `let n = Score(n);` rebinding
+/// may route `+` through a capping `Add`. Values with no operator need none.
+#[test]
+fn an_operator_payload_needs_integer_operands() {
+    let complete = |expression: &str, integer: &dyn Fn(&str) -> bool| {
+        current_path_witness_with_operators(
+            &probe(ProbeFamily::ErrorPath, expression),
+            &[sink(
+                FlowSinkKind::ErrorVariant,
+                "Result::Err(CartError::Full)",
+                10,
+            )],
+            &|_| true,
+            integer,
+        )
+        .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    };
+    let none = |_: &str| false;
+    for expression in [
+        "return Err(CartError::Full(n));",
+        "return Err(CartError::Full(2));",
+        "return Err(CartError::Full(-2));",
+        "return Err(CartError::Full(n, col));",
+        "return Err(CartError::Full { line });",
+        "return Err(CartError::Full { line: line_no });",
+    ] {
+        assert!(complete(expression, &none), "{expression}");
+    }
+    for expression in [
+        "return Err(CartError::Full(n + 1));",
+        "return Err(CartError::Full(-n));",
+        "return Err(CartError::Full(n * 2));",
+        "return Err(CartError::Full(col, n - 1));",
+        "return Err(CartError::Full { line: idx + 1 });",
+        "return Err(CartError::Full(n % 3));",
+    ] {
+        assert!(!complete(expression, &none), "{expression}");
+    }
+    // Each operator value is asked about on its own.
+    let only_n_plus_one = |value: &str| value == "n + 1";
+    assert!(complete(
+        "return Err(CartError::Full(n + 1));",
+        &only_n_plus_one
+    ));
+    assert!(complete(
+        "return Err(CartError::Full { line: n + 1 });",
+        &only_n_plus_one
+    ));
+    assert!(!complete(
+        "return Err(CartError::Full(n + 1, m + 1));",
+        &only_n_plus_one
+    ));
 }
 
 /// RIPR-SPEC-0175: a `Box<dyn Error>` owner returns `Err(Box::new(E::V))`;
