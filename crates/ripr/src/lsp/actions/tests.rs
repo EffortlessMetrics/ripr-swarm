@@ -792,7 +792,7 @@ fn python_snapshot() -> AnalysisSnapshot {
 /// (RIPR-SPEC-0129): client command, server showDocument, unbindable
 /// showDocument, and neither capability.
 #[test]
-fn navigation_route_capability_matrix() {
+fn navigation_route_capability_matrix() -> Result<(), String> {
     let target = || serde_json::json!({"uri": "file:///src/lib.rs", "line": 3});
     let mut client_command = ClientFeatureProfile::unsupported();
     client_command.ripr_editor = Some(crate::lsp::client_features::RiprEditorClientCapabilities {
@@ -825,9 +825,9 @@ fn navigation_route_capability_matrix() {
     let mut show_document_disabled = show_document.clone();
     show_document_disabled.code_action_disabled = true;
     let action = open_related_test_action(target(), &diagnostic, None, &show_document_disabled)
-        .expect("unbindable showDocument still offers guidance");
+        .ok_or_else(|| "unbindable showDocument still offers guidance".to_string())?;
     let CodeActionOrCommand::CodeAction(action) = action else {
-        panic!("expected a code action");
+        return Err("expected a code action".to_string());
     };
     assert!(action.command.is_none(), "inert action executes nothing");
     assert!(action.disabled.is_some(), "inert action names its reason");
@@ -839,6 +839,7 @@ fn navigation_route_capability_matrix() {
             .and_then(serde_json::Value::as_str)
             == Some("stale_snapshot")
     );
+    Ok(())
 }
 
 fn action_titles(actions: &[CodeActionOrCommand]) -> Vec<&str> {
