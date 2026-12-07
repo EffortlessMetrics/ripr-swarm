@@ -1779,6 +1779,14 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 owner_parameters: &owner_parameters,
+                owner_value_helper_ignores_argument: &|test, name| {
+                    context.index.files().get(&test.file).is_some_and(|facts| {
+                        crate::analysis::classify::helper_ignores_its_argument(
+                            facts.data().source.as_ref(),
+                            name,
+                        )
+                    })
+                },
                 expected_reaches_owner: &expected_reaches_owner,
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
