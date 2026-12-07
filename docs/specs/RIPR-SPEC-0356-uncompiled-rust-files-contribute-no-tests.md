@@ -377,6 +377,16 @@ change.
 - Build scripts that write sources into the tree, `cargo script` files and
   other non-Cargo compilers are not modelled; a file only they compile loses
   its tests here.
+- Assumed invocation (#17280): every skip rule here models a plain `cargo test
+  --workspace`. An explicit target selection runs targets this spec treats as
+  skipped (checked with cargo 1.97): `--lib` runs a `[lib] test = false`
+  unit-test binary, `--examples` or `--example <name>` runs example tests,
+  `--benches` runs bench and library tests, and `--all-targets` runs every
+  one of them. A workspace whose CI tests with those selections loses credit
+  for tests that do run (under-credit), and the #5316 partial-index
+  abstention does not count such a file as an unindexed test that may run.
+  The model is disclosed in `docs/STATIC_LIMITS.md`. A configurable
+  selection is #17280's follow-up.
 - Skipped targets (#14962): a non-member package outside the workspace root
   that `#[path]`-mounts the file is not walked. The mount scan is textual, so
   an unrelated mention of the file name or a same-named `mod` anywhere keeps
