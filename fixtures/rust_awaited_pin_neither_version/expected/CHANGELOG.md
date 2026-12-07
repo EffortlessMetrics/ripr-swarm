@@ -44,3 +44,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_awaited_pin_neither_version (5)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless rust_awaited_pin_neither_version --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

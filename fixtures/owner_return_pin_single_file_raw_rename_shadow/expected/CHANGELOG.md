@@ -394,3 +394,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — owner_return_pin_single_file_raw_rename_shadow (32)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless owner_return_pin_single_file_raw_rename_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

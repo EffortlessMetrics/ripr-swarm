@@ -36,3 +36,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_wrapped_owner_call_boundary (4)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_vitest_wrapped_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -170,3 +170,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_table_reflection_import_delimiters (15)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_table_reflection_import_delimiters --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -272,3 +272,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_conditional_walrus_replacement (23)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_conditional_walrus_replacement --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
