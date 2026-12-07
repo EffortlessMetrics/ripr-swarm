@@ -212,9 +212,10 @@ fn trait_object_call_may_run_override(
 ) -> bool {
     use crate::analysis::classify::owner_pin::dyn_box;
     let boxed_types = match trait_qualified_receiver(masked, at, trait_name) {
-        Some(receiver) => {
+        Some(QualifiedReceiver::Local(receiver)) => {
             dyn_box::local_receiver_types(test, masked, receiver, at, trait_name, index)
         }
+        Some(QualifiedReceiver::Place) => dyn_box::element_receiver_types(test, trait_name),
         None => dyn_box::trait_object_receiver_types(test, masked, at, trait_name, index),
     };
     let Some(boxed_types) = boxed_types else {
@@ -234,14 +235,31 @@ fn trait_object_call_may_run_override(
     })
 }
 
-/// #15752: the plain local a trait-qualified call `Shape::area(&*s)` (also
-/// `&**s`, `&s`, `s`) at byte `at` of `text` passes as its first argument.
-/// The value behind it is `Self`, so its bindings type the call the way a
-/// method-call receiver's do.
-fn trait_qualified_receiver<'t>(text: &'t str, at: usize, trait_name: &str) -> Option<&'t str> {
-    if at < 2
-        || text.get(at - 2..at) != Some("::")
-        || ident_ending_at(text, at - 2) != Some(trait_name)
+/// The first argument of a trait-qualified call, read as its receiver.
+enum QualifiedReceiver<'t> {
+    /// A plain local or parameter: its bindings type the call.
+    Local(&'t str),
+    /// An indexed element or a field (`&*v[0]`, `&*h.s`): it may hold any
+    /// value the test boxes as the trait object, as for `v[0].area()`.
+    Place,
+}
+
+/// #15752: the receiver a trait-qualified call at byte `at` of `text`
+/// passes as its first argument. The qualifier is `Shape::` (any path
+/// ending in the trait) or `<dyn Shape>::`; the argument is a local
+/// (`&*s`, `&**s`, `&s`, `s`, `s.as_ref()`) or a place (`&*v[0]`,
+/// `&*h.s`). The value behind it is `Self`, so it types the call the way a
+/// method-call receiver does.
+fn trait_qualified_receiver<'t>(
+    text: &'t str,
+    at: usize,
+    trait_name: &str,
+) -> Option<QualifiedReceiver<'t>> {
+    let qualifier_end = at
+        .checked_sub(2)
+        .filter(|end| text.get(*end..at) == Some("::"))?;
+    if ident_ending_at(text, qualifier_end) != Some(trait_name)
+        && !names_dyn_trait_qualifier(&text[..qualifier_end], trait_name)
     {
         return None;
     }
@@ -260,16 +278,53 @@ fn trait_qualified_receiver<'t>(text: &'t str, at: usize, trait_name: &str) -> O
         {
             argument = rest.trim_start();
         }
+        for suffix in [".as_ref()", ".as_mut()"] {
+            argument = argument
+                .strip_suffix(suffix)
+                .map_or(argument, str::trim_end);
+        }
         if argument == before {
             break;
         }
     }
-    (!argument.is_empty()
-        && argument
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_')
-        && !argument.starts_with(|character: char| character.is_ascii_digit()))
-    .then_some(argument)
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|character| character.is_alphanumeric() || character == '_')
+            && !part.starts_with(|character: char| character.is_ascii_digit())
+    };
+    if plain(argument) {
+        return Some(QualifiedReceiver::Local(argument));
+    }
+    // `v[0]` or `h.s`: a plain local followed by an index or field.
+    let head_len = argument
+        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .unwrap_or(argument.len());
+    let rest = &argument[head_len..];
+    let field = rest
+        .strip_prefix('.')
+        .is_some_and(|field| field.split('.').all(plain));
+    let indexed = rest.starts_with('[') && rest.ends_with(']');
+    (plain(&argument[..head_len]) && (field || indexed)).then_some(QualifiedReceiver::Place)
+}
+
+/// Whether `before` (the text ending at a call's `::`) ends in the
+/// qualifier `<dyn Shape>` or `<dyn path::Shape>` naming `trait_name`.
+fn names_dyn_trait_qualifier(before: &str, trait_name: &str) -> bool {
+    let Some(inner) = before.trim_end().strip_suffix('>') else {
+        return false;
+    };
+    let Some(open) = inner.rfind('<') else {
+        return false;
+    };
+    inner[open + 1..]
+        .trim()
+        .strip_prefix("dyn")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim)
+        .and_then(|path| path.rsplit("::").next())
+        .is_some_and(|last| last.trim() == trait_name)
 }
 
 /// `Counter::advance(&Fast)`: a trait-qualified call whose first argument is
