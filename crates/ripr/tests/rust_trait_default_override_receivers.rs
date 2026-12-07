@@ -17,6 +17,9 @@
 //! - `let s = Circle(3); s.area();` followed by a shadowing
 //!   `let s: Box<dyn Shape>`: only the binding live at the call is read, so
 //!   the first call keeps its credit.
+//! - `let s = Box::new(Square(3));` with no `dyn`, a trait-qualified
+//!   `Shape::area(&*s)`, and a method-call factory `Factory.make()`: each
+//!   reaches `Square`'s override.
 //!
 //! The controls call a type that keeps the default, so their credit stays.
 
@@ -277,5 +280,53 @@ fn a_helper_parameter_of_a_default_type_keeps_credit() -> Result<(), String> {
 fn a_rebinding_of_the_trait_object_stays_refused() -> Result<(), String> {
     assert_no_direct_credit(
         "use shapes::{Shape, Square};\n#[test]\nfn square_rebound() {\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    let s = s;\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// `Box<Square>` derefs to `Square`, so the call runs the override.
+#[test]
+fn a_box_without_dyn_runs_the_boxed_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_plain_box() {\n    let s = Box::new(Square(3));\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// `Shape::area(&*s)` dispatches on the boxed value just as `s.area()` does.
+#[test]
+fn a_trait_qualified_call_on_a_boxed_override_runs_it() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_qualified() {\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(Shape::area(&*s), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_method_call_factory_returning_a_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nstruct Factory;\nimpl Factory {\n    fn make(&self) -> Box<dyn Shape> { Box::new(Square(3)) }\n}\n#[test]\nfn square_area_method_factory() {\n    let s = Factory.make();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a `Box<Circle>` keeps the default.
+#[test]
+fn a_box_without_dyn_of_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\n#[test]\nfn circle_area_plain_box() {\n    let c = Box::new(Circle(3));\n    assert_eq!(c.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a trait-qualified call on a boxed `Circle` runs the default,
+/// even beside one on a boxed `Square`.
+#[test]
+fn a_trait_qualified_call_on_a_boxed_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\n#[test]\nfn circle_and_square_qualified() {\n    let c: Box<dyn Shape> = Box::new(Circle(3));\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(Shape::area(&*c), 7);\n    assert_eq!(Shape::area(&*s), 7);\n}\n",
+    )
+}
+
+/// Control: a method-call factory returning the concrete `Circle`.
+#[test]
+fn a_method_call_factory_returning_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nstruct Factory;\nimpl Factory {\n    fn make(&self) -> Circle { Circle(3) }\n}\n#[test]\nfn circle_area_method_factory() {\n    let c = Factory.make();\n    assert_eq!(c.area(), 7);\n}\n",
     )
 }
