@@ -261,6 +261,20 @@ fn typescript_gap_repair_packet_names_the_canonical_gap_as_its_seam() -> Result<
 }
 
 #[test]
+fn javascript_gap_repair_packet_renders_through_shared_builder() -> Result<(), String> {
+    let mut record = typescript_gap_record(true)?;
+    record.language = "javascript".to_string();
+    let rendered = render_gap_bound_repair_packet("before.check-findings.json", &record)?;
+    let value = serde_json::from_str::<serde_json::Value>(&rendered)
+        .map_err(|error| format!("packet JSON should parse: {error}"))?;
+    assert_eq!(
+        value["packets"][0]["language"],
+        serde_json::json!("javascript")
+    );
+    Ok(())
+}
+
+#[test]
 fn typescript_gap_repair_packet_stays_fail_closed() -> Result<(), String> {
     // The shared validator is the only authority: an ineligible record
     // yields no packet.
@@ -277,7 +291,7 @@ fn typescript_gap_repair_packet_stays_fail_closed() -> Result<(), String> {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|error| error.contains("TypeScript and Python gaps only")),
+            .is_err_and(|error| error.contains("TypeScript-family and Python gaps only")),
         "{refused:?}"
     );
     Ok(())
@@ -1403,13 +1417,13 @@ fn gap_record_packet_carries_shared_repair_route_and_stop_conditions() -> Result
     }
     assert!(
         copyable_markdown.contains(
-            "Repair the `MissingBoundaryAssertion` gap `gap:pr:pricing` using the bounded `AddBoundaryAssertion` route."
+            "For the `MissingBoundaryAssertion` gap `gap:pr:pricing`: Add one new test function in the allowed test region; leave existing tests unchanged."
         ),
         "copyable packet should name the task: {copyable_markdown}"
     );
     assert!(
         copyable_markdown
-            .contains("- Related test or proof target: `discount_threshold_boundary`."),
+            .contains("- Related test anchor (leave unchanged): `discount_threshold_boundary`."),
         "copyable packet should name the related target: {copyable_markdown}"
     );
     assert!(
@@ -1449,13 +1463,14 @@ fn gap_record_packet_carries_shared_repair_route_and_stop_conditions() -> Result
         serde_json::json!("activation_evidence_fact")
     );
     assert!(
-        copyable_markdown
-            .contains("- Add or strengthen this check: `assert_eq!(discount(100, 100), 90)`."),
+        copyable_markdown.contains(
+            "- Put this check in the new function: `assert_eq!(discount(100, 100), 90)`."
+        ),
         "copyable packet should name the repair: {copyable_markdown}"
     );
     assert!(
         copyable_markdown.contains(
-            "- Focused proof intent: add one focused assertion or output proof for `assert_eq!(discount(100, 100), 90)`."
+            "- Add one new test function in the allowed test region; leave existing tests unchanged."
         ),
         "copyable packet should name the focused proof intent: {copyable_markdown}"
     );
@@ -3426,6 +3441,78 @@ fn generic_assertion_templates_without_consumed_discriminator_stay_unresolved() 
     }
 }
 
+/// A match-arm seam whose repair the producer started gets a template that
+/// names the arm the drafted call must select; a guard or wildcard arm names
+/// no input, an arm no related test runs (its route withholds) keeps the
+/// template unresolved, and without the producer fact the template stays
+/// unresolved too (above).
+#[test]
+fn match_arm_template_names_the_arm_its_input_must_select() {
+    let entry_with_reason = |arm: &str, reason: &str| {
+        let mut entry = classified_with(
+            seam_with(
+                "pricing::price_cents",
+                SeamKind::MatchArm,
+                RequiredDiscriminator::MatchArmTaken {
+                    arm: arm.to_string(),
+                },
+                ExpectedSink::ReturnValue,
+            ),
+            SeamGripClass::WeaklyGripped,
+            Vec::new(),
+        );
+        entry.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
+            value: arm.to_string(),
+            reason: reason.to_string(),
+            flow_sink: None,
+            shape: DiscriminatorShape::Other,
+            drafted_boundary: None,
+        }];
+        entry
+    };
+    let entry_for = |arm: &str| entry_with_reason(arm, MATCH_ARM_START_REASON);
+    for (arm, pattern) in [
+        ("Size::Medium =>", "Size::Medium"),
+        ("2 =>", "2"),
+        ("\"silver\" =>", "\"silver\""),
+        ("\"a=>b\" =>", "\"a=>b\""),
+    ] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Concrete, "{arm}");
+        assert_eq!(
+            shape.example(),
+            Some(
+                format!(
+                    "assert_eq!(price_cents(/* an input that selects the `{pattern}` arm */), /* expected */)"
+                )
+                .as_str()
+            ),
+            "{arm}"
+        );
+    }
+    for arm in [
+        "_ =>",
+        "n if n > 3 =>",
+        "x /* */ =>",
+        "=>",
+        "\"silver\" => 5,",
+    ] {
+        let shape = assertion_shape_for_entry(&entry_for(arm));
+        assert_eq!(shape.state(), AssertionState::Unresolved, "{arm}");
+        assert!(shape.example().is_none(), "{arm}");
+    }
+    // An arm no related test runs names its pattern as missing, but no
+    // repair starts there, so the packet offers no concrete template.
+    let unselected = entry_with_reason(
+        "Size::Medium =>",
+        "No related test call selects arm `Size::Medium =>`; observed `size` values: `Size::Small`",
+    );
+    assert_eq!(
+        assertion_shape_for_entry(&unselected).state(),
+        AssertionState::Unresolved
+    );
+}
+
 #[test]
 fn packet_v2_carries_side_effect_and_call_observer_guidance() -> Result<(), String> {
     let side_effect = seam_with(
@@ -5181,4 +5268,166 @@ fn field_write_assertion_guidance_example_follows_receiver_mode() {
         "expected receiver field-write concrete example, got {:?}",
         example
     );
+}
+
+/// #16331: an assertion shape that quotes code in its own backticks keeps one
+/// code span in the copyable packet's repair lines. The old single-backtick
+/// wrapper closed at the first inner backtick and left the rest as stray
+/// inline code in every Markdown renderer.
+#[test]
+fn gap_packet_repair_lines_fence_assertion_text_that_has_backticks() -> Result<(), String> {
+    // Rust takes the new-test insertion route and other languages keep the
+    // strengthen route; both render the assertion through `code_span`.
+    for language in ["rust", "python"] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "expected typed repair route".to_string())?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.assertion_shape = Some("Assert the owner result at `years == 5` first".to_string());
+        route.changed_behavior = Some("label(`a`)".to_string());
+
+        let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let packet_value = serde_json::from_str::<serde_json::Value>(&packet_json)
+            .map_err(|error| format!("packet JSON should parse: {error}"))?;
+        let packet = packet_value["packets"]
+            .as_array()
+            .and_then(|packets| packets.first())
+            .ok_or_else(|| format!("missing packet: {packet_json}"))?;
+        let lines = packet["llm_guidance"]["copyable_packet"]["repair"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                packet["llm_guidance"]["copyable_packet"]["context"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("``Assert the owner result at `years == 5` first``")),
+            "{language}: no fenced assertion line in {lines:#?}"
+        );
+        // A single-backtick opener would close at the first inner backtick.
+        for line in &lines {
+            assert!(
+                !line.contains(" `Assert the owner") && !line.contains(" `label("),
+                "{language}: unfenced backtick text in {line:?}"
+            );
+        }
+        let markdown = packet["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        assert!(
+            !markdown.contains(" `Assert the owner") && !markdown.contains(" `label("),
+            "{language}: unfenced backtick text in {markdown}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn structured_strengthen_route_keeps_its_kind_but_obeys_rust_insertion() -> Result<(), String> {
+    for (language, file, expected_task) in [
+        ("rust", "tests/pricing.rs", "write_targeted_test"),
+        (
+            "python",
+            "tests/test_pricing.py",
+            "strengthen_targeted_test",
+        ),
+    ] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or("missing fixture route")?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.target_file = Some(file.to_string());
+        route.related_test = Some("nearby_test".to_string());
+        if language == "rust" {
+            // Guard the no-prose fallback: the raw classification must not
+            // become the proposed edit when all three views need a directive.
+            route.assertion_shape = None;
+            route.changed_behavior = None;
+        }
+        let json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let json: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+        let p = &json["packets"][0];
+        assert_eq!(p["repair_route"]["route_kind"], "StrengthenExistingTest");
+        assert_eq!(p["task"], expected_task);
+        let copyable = p["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        if language == "rust" {
+            assert!(p["recommended_test"]["name"].is_null());
+            assert!(copyable.contains("leave existing tests unchanged"));
+            assert!(!copyable.contains("Strengthen the existing related test"));
+            assert!(!copyable.contains("Add or strengthen this check"));
+            assert!(copyable.contains("Do not use RIPR to generate tests"));
+            for directive in [
+                &p["repair_card"]["repair"],
+                &p["llm_guidance"]["prompt"],
+                &p["llm_guidance"]["copyable_packet"]["task"],
+            ] {
+                let action = directive.as_str().ok_or("missing action text")?;
+                assert!(
+                    action.contains("leave existing tests unchanged"),
+                    "{action}"
+                );
+                assert!(!action.contains("StrengthenExistingTest"), "{action}");
+            }
+        } else {
+            assert_eq!(p["recommended_test"]["name"], "nearby_test");
+            assert!(copyable.contains("Strengthen the existing related test"));
+            assert!(
+                copyable
+                    .contains("Do not generate tests or call external providers from this packet.")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rust_packet_actions_use_the_normalized_single_edit_surface() -> Result<(), String> {
+    for explicit in ["tests/pricing.rs::old_test", "../unrelated.rs"] {
+        let mut record = typed_gap_record()?;
+        let route = record
+            .repair_route
+            .as_mut()
+            .ok_or("missing fixture route")?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.target_file = Some(explicit.to_string());
+        route.related_test = Some("tests/pricing.rs::old_test".to_string());
+        let json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+        let json: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+        let p = &json["packets"][0];
+        assert_eq!(p["repair_route"]["target_file"], explicit);
+        assert_eq!(p["recommended_test"]["file"], "tests/pricing.rs");
+        assert_eq!(
+            p["allowed_edit_surface"],
+            serde_json::json!(["tests/pricing.rs"])
+        );
+        let copyable = p["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        assert!(
+            copyable.contains("Repair target: tests/pricing.rs."),
+            "{copyable}"
+        );
+        assert!(copyable.contains("in `tests/pricing.rs`"), "{copyable}");
+        assert!(
+            !copyable.contains("Repair target: tests/pricing.rs::"),
+            "{copyable}"
+        );
+        assert!(!copyable.contains("../unrelated.rs"), "{copyable}");
+    }
+    Ok(())
 }

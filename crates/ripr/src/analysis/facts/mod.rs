@@ -80,13 +80,14 @@ pub(crate) fn normalize_reconstructed_source_roles(
     root: &Path,
     registrations: &[TestHarnessRegistration],
 ) -> Result<(), String> {
+    let providers = crate::analysis::workspace::ProviderPass::new(root);
     parameterized_tests::promote_explicit_test_case_functions(index);
     index.refresh_memberships()?;
     test_styles::normalize_index_test_styles(index)?;
     index.refresh_memberships()?;
-    proptest::register_proptest_tests(index, root)?;
+    proptest::register_proptest_tests(index, &providers)?;
     index.refresh_memberships()?;
-    bolero::register_bolero_tests(index, root)?;
+    bolero::register_bolero_tests(index, &providers)?;
     index.refresh_memberships()?;
     harness_registry::apply_registrations(index, root, registrations);
     index.finalize()
@@ -121,12 +122,13 @@ pub fn build_index_with_test_harnesses(
         macro_generated_tests::register_macro_generated_tests(&mut index)?;
         index.refresh_memberships()
     })?;
+    let providers = index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut index, root)?;
+        proptest::register_proptest_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut index, root)?;
+        bolero::register_bolero_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     // Composition runs strictly after the normalizer: the normalizer
@@ -258,6 +260,17 @@ fn reuse_cached_index(
     registrations: &[TestHarnessRegistration],
     same_run: bool,
 ) -> Result<build::CachedRustIndex, String> {
+    if cached
+        .index
+        .drop_in_manifests
+        .root()
+        .is_some_and(|previous| previous != root)
+    {
+        return fresh_build_keeping_run_stats(cached, root, files, registrations, false);
+    }
+    if !same_run {
+        cached.index.drop_in_manifests = drop_in::DropInManifests::new(root);
+    }
     if same_run && files_match_index(&cached, files) {
         // Invariant: `registrations` is ignored here because the core was
         // built in this run with the same `options.test_harnesses` the
@@ -507,12 +520,13 @@ fn post_process_cached_index(
         macro_generated_tests::register_macro_generated_tests(&mut cached.index)?;
         cached.index.refresh_memberships()
     })?;
+    let providers = cached.index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut cached.index, root)?;
+        proptest::register_proptest_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut cached.index, root)?;
+        bolero::register_bolero_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_role_composition", || {
@@ -564,6 +578,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses(
         paths,
         registrations,
         None,
+        std::sync::Arc::new(crate::analysis::workspace::ProviderPass::new(root)),
     )
 }
 
@@ -572,8 +587,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
     paths: &[PathBuf],
     registrations: &[TestHarnessRegistration],
     consumed: Option<&mut crate::analysis::consumed_source::ConsumedRustSources>,
+    providers: std::sync::Arc<crate::analysis::workspace::ProviderPass>,
 ) -> Result<build::CachedRustIndex, String> {
-    let cached = index_phase("index_cached_parse", || match consumed {
+    let mut cached = index_phase("index_cached_parse", || match consumed {
         Some(consumed) => build::build_index_from_paths_with_cache_and_consumed(
             root,
             paths,
@@ -582,6 +598,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
         ),
         None => build::build_index_from_paths_with_cache(root, paths, MissAttribution::Named),
     })?;
+    cached.index.drop_in_manifests = drop_in::DropInManifests::with_providers(providers);
     post_process_cached_index(cached, root, registrations)
 }
 
@@ -611,6 +628,7 @@ pub use model::{
     SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
+pub(crate) use model::EvidencePassFilesystemCurrentness;
 pub(crate) use model::WorkspaceFileAuthority;
 #[cfg(test)]
 pub(crate) use model::WorkspaceRootAuthority;

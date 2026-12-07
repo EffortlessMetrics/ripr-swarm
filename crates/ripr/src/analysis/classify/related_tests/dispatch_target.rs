@@ -570,8 +570,33 @@ fn identifier_mentions(text: &str, ident: &str) -> usize {
 /// Whether every mention of `name` is a call: a path value such as
 /// `.map(Counter::advance)` may run the owner through a receiver this
 /// reading never types.
+///
+/// #15752 residual: a bare mention that is neither called nor reached
+/// through `.` or `::` (`let area = s.area(); assert_eq!(area, 7);`) names
+/// a local, field or argument, never the trait method: Rust has no way to
+/// spell a trait method value without its path. It is not counted.
 fn every_mention_is_a_call(text: &str, name: &str) -> bool {
-    identifier_mentions(text, name) == method_call_sites(text, name).count()
+    let path_mentions = text
+        .match_indices(name)
+        .filter(|(at, _)| ident_boundary(text, *at, at + name.len()))
+        .filter(|(at, _)| !is_bare_value_mention(text, *at, name))
+        .count();
+    path_mentions == method_call_sites(text, name).count()
+}
+
+/// A mention at `at` with no `.` or `::` before it and no call `(` after
+/// it: a local binding, a struct field label or a macro argument of that
+/// name. A bare mention followed by `(` stays counted (it is a call site),
+/// and so does any mention reached through a path or a receiver.
+fn is_bare_value_mention(text: &str, at: usize, name: &str) -> bool {
+    let before = text[..at].trim_end();
+    if before.ends_with('.') || before.ends_with("::") {
+        return false;
+    }
+    let after = text[at + name.len()..].trim_start();
+    // `area!(..)` is a macro, but `area != 7` compares the local.
+    let macro_call = after.starts_with('!') && !after.starts_with("!=");
+    !after.starts_with('(') && !macro_call
 }
 
 /// The kind of a method's `self` receiver read from its `fn` text: by value

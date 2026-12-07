@@ -2334,10 +2334,9 @@ fn equality_arm(arm: &str) -> Option<(String, String, ArmLiteralKind)> {
     let (left, right) = (left.trim(), right.trim());
     let (name, literal, kind) = if let Some(kind) = ArmLiteralKind::of(right) {
         (left, right, kind)
-    } else if let Some(kind) = ArmLiteralKind::of(left) {
-        (right, left, kind)
     } else {
-        return None;
+        let kind = ArmLiteralKind::of(left)?;
+        (right, left, kind)
     };
     is_plain_identifier(name).then(|| (name.to_string(), literal.to_string(), kind))
 }

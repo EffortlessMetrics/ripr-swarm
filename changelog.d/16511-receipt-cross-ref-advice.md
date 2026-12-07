@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- `ripr receipt check --ledger`: a failed cross-reference no longer tells you to regenerate the receipt or pass `--gap`, which reproduced the same failure. `orphan_receipt` names the receipt's gap id and says to delete the stale receipt or regenerate the ledger; `receipt_gap_mismatch` names both ids and the `ripr receipt write --gap <ledger id>` command when that receipt would pass (#16511).

@@ -97,9 +97,9 @@ pub(in crate::analysis) use activation::{
     function_parameters as whole_signature_parameters, guarded_boundary_row_reaches,
     literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
-    pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_selected,
-    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    signature_parameters, test_binds_owner_type,
+    pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_direct_selections,
+    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test,
+    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -199,7 +199,9 @@ pub(in crate::analysis) use infection::{
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;
-pub(in crate::analysis) use operand_pin::{operand_only_pin, outer_imported_names};
+pub(in crate::analysis) use operand_pin::{
+    operand_only_pin, outer_imported_names, reversed_integer_guard,
+};
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
@@ -290,7 +292,9 @@ pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
     predicate_initialized_field,
 };
-pub(in crate::analysis) use reveal::{only_proximity_oracles, reveal_outcome};
+pub(in crate::analysis) use reveal::{
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+};
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};

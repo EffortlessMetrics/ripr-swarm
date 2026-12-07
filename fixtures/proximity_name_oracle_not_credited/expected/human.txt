@@ -38,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/proximity_name_oracle_not_credited/input --diff <cwd>/fixtures/proximity_name_oracle_not_credited/diff.patch --mode fast probe:src_lib.rs:error_path:e01f0ca9
   ripr context --root <cwd>/fixtures/proximity_name_oracle_not_credited/input --diff <cwd>/fixtures/proximity_name_oracle_not_credited/diff.patch --mode fast --at probe:src_lib.rs:error_path:e01f0ca9
-  (spot id, for repair)
-  ripr repair 568eb455b8d770f3 --root <cwd>/fixtures/proximity_name_oracle_not_credited/input
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/proximity_name_oracle_not_credited/input --at src/lib.rs:9 --kind error_path
 

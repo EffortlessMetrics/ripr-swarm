@@ -358,3 +358,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — predicate_empty_macro_boundary (28)
+
+Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless predicate_empty_macro_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`
