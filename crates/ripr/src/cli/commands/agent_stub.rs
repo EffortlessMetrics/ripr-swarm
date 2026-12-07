@@ -12,8 +12,8 @@ use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::test_stub::{
     AlreadyPresentRevalidation, StubNextRepair, StubPlacementDivergence, TargetLookup,
     TestStubError, TestStubSelector, TestTargetRegistration, integration_target_lookup,
-    line_of_offset, package_manifest_for, resolve_test_stub, revalidate_already_present_stub,
-    run_command, test_target_registration, write_test_stub,
+    line_of_offset, package_manifest_for, package_outside_default_members, resolve_test_stub,
+    revalidate_already_present_stub, run_command, test_target_registration, write_test_stub,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
@@ -203,8 +203,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             Some(TargetLookup::Name(name)) => Some(name.clone()),
             _ => None,
         };
+        let package = package_outside_default_members(&options.root, manifest);
         run_command(
             &shell_arg(&manifest_display(manifest)),
+            package.as_deref(),
             stub,
             target.as_deref(),
         )
@@ -215,7 +217,13 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     let registration = owning_manifest.as_ref().and_then(|manifest| {
         let entry = test_target_registration(&options.root, manifest, stub)?;
         let display = manifest_display(manifest);
-        let run_after = run_command(&shell_arg(&display), stub, Some(&entry.name));
+        let package = package_outside_default_members(&options.root, manifest);
+        let run_after = run_command(
+            &shell_arg(&display),
+            package.as_deref(),
+            stub,
+            Some(&entry.name),
+        );
         Some(RegistrationHint {
             manifest: display,
             entry,

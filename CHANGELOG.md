@@ -4549,8 +4549,8 @@ entries below are the complete record.
   the `dynamic_dispatch` limit rather than `no_static_path`. A `def name(`
   header in a test is no longer read as a call of `name`. Replays of
   packaging and cachetools bug fixes moved 25 false `no_static_path` or
-  wrongly related findings; each flagged line's mutants were killed by the
-  project's own suite (#4533).
+  wrongly related findings; each flagged line failed under the project's
+  own suite in the replay (#4533).
 - `ripr doctor` in a TypeScript repository no longer recommends `ripr check`
   without saying TypeScript is off: it names the enable step beside the
   first command, because `check` skips files of a language that is not
@@ -5407,7 +5407,7 @@ entries below are the complete record.
   (#13736).
 - Output: align Rust reach depth text (#1374).
 - Python: a src-layout short module name (`svc/a/src/core.py` → `core`) is no longer credited to a test's `from core import ...` when a plain module of the same name is importable from the same project (a repo-root `core.py`, or `svc/a/core.py` beside `svc/a/src/`). Which module loads depends on `sys.path` order, so the name identifies neither (#13745).
-- TypeScript default-object credit (RIPR-SPEC-0243 rule 5): `process`, `__filename` and `__dirname` in a sibling member of an `export default { ... }` object now mark it unsafe, so a test that calls it no longer earns `exposed` for another member. Negative tests now pin each second-binding route (named import, second default local, `{ default as u2 }`, `ns.default.x()`, `require`) beside a credited control, except `require`, which is withheld even with a safe sibling (over-withholding, fail closed). A dynamic `import()`, `require()`, `requireActual()` or `importActual()` of the owner's module anywhere in the test file (body, hooks, describe bodies, top level, sibling tests) is now also a second binding (#13750). Limits: a non-literal or `${}`-template argument is not detected, the literal prefix of a concatenated argument is treated as a load (over-withholds), a second binding the import resolver cannot match to the owner module (through a path alias, or a named import through an `export *` barrel) is not detected, and an inline `createRequire(import.meta.url)('…')` call is not read as a load at all (#14083).
+- TypeScript default-object credit (RIPR-SPEC-0243 rule 5): `process`, `__filename` and `__dirname` in a sibling member of an `export default { ... }` object now mark it unsafe, so a test that calls it no longer earns `exposed` for another member. Negative tests now pin each second-binding route (named import, second default local, `{ default as u2 }`, `ns.default.x()`, `require`) beside a credited control, except `require`, which is withheld even with a safe sibling (over-withholding, fail closed). A dynamic `import()`, `require()`, `requireActual()` or `importActual()` of the owner's module anywhere in the test file (body, hooks, describe bodies, top level, sibling tests) is now also a second binding (#13750). Limits: a non-literal or `${}`-template argument is not detected, the literal prefix of a concatenated argument is treated as a load (over-withholds), a second binding the import resolver cannot match to the owner module (through a path alias) is not detected, and an inline `createRequire(import.meta.url)('…')` call is not read as a load at all (#14083).
 - Python repair: `ripr continue` also refuses to report a gap closed when the stale old-type assertion is written as `pytest.raises(expected_exception=Old, ...)` or as a tuple whose every member is `Old`, and when the changed raises are bare `raise Old` / `raise New` (no call). Dotted raises or expected classes, `pytest.raises(Exception)` and any other shape the analyzer cannot read exactly keep the previous closure behavior. Exposure classification is unchanged (#13753).
 - A Python helper that only a dunder method of its own class calls through `self.` (`Cache.getsizeof` via `__setitem__`, `LFUCache.__touch` via `__getitem__`) no longer reads a confident `no_static_path` when a test imports the class and uses that dunder's protocol syntax somewhere in its body (`cache[key] = value`, `len(cache)`, `with cache:`). The syntax is not tied to an instance of the class, which is accepted because the reading only withdraws the confident claim. It reads `static_unknown` (`dynamic_dispatch`), or `weakly_exposed` for an explicit dunder call, with no oracle credit. Helpers called only from constructor or finalizer dunders (`__init__`, `__new__`, `__post_init__`, `__init_subclass__`, `__del__`) are unchanged. A test that only constructs the class, imports a same-named class from another module, or exercises no protocol of a reaching dunder keeps `no_static_path` (#13776).
 - `ripr.collectWorkspaceStatus` and `ripr.collectTopLimitation` now match
@@ -6897,7 +6897,7 @@ entries below are the complete record.
 - Python: `unittest` classes that inherit `TestCase` through another class in
   the same file (`class ZoneInfoGettzTest(GettzTest)`), and test methods on a
   mixin such a class inherits, are now collected, under the subclass that
-  runs them. On dateutil a change killed by
+  runs them. On dateutil a change that fails
   `ZoneInfoGettzTest.testZoneInfoNewInstance` was `no_static_path` (#4562).
 - Python: a related test that replaces the owner with `patch.object(...)`
   (context manager or decorator) now gives the same `mocked_module`
@@ -9539,13 +9539,11 @@ entries below are the complete record.
   is in progress. Git refuses that commit during a merge or cherry-pick, and
   during a conflicted revert it ends the revert. They now name the operation
   with its own `--continue` and `--abort` commands and offer `git status`
-  instead. A rebase stop keeps the commit step (#16440, #16570).
-- `ripr check`, `ripr pilot`, `ripr agent status` and the editor no longer
-  print a `git commit -- <files>` step that Git refuses when a rebase stop
+  instead. A plain rebase stop keeps the commit step; when the rebase stop
   also has a merge or pick in progress (for example `git rebase -r` stopped
-  on a merge, or a `git cherry-pick` run at an edit stop). They name the
+  on a merge, or a `git cherry-pick` run at an edit stop), they name the
   merge, the cherry-pick, or the rebase when the pick is the rebase's own,
-  with its `--continue` and `--abort` commands instead (#16440).
+  with its `--continue` and `--abort` commands instead (#16440, #16570).
 - Point installed CLI users to hosted documentation for analysis modes, badge adoption, output schemas, and exit codes. (#16442)
 - `xtask::cargo_job_cap::host_memory_bytes()` now detects native Windows host/Job-Object memory via a bounded, `OnceLock`-cached PowerShell probe chain without `unsafe` or new dependencies, extending the `< 24 GiB` Cargo job cap in local `precommit` and qualified archive packaging/installation (`candidate_harness/archive.rs`) to constrained Windows runners while keeping high-RAM Windows hosts uncapped (#15216, #16451).
 - A TypeScript or JavaScript test that calls the changed function through a renamed import (`import { discount as d }`, `const { discount: d } = require(...)`) and pins the exact changed boundary (`expect(d(100)).toBe(100)`) now reads `exposed`, the same as the test written with `discount(100)`. It used to read `weakly_exposed`, and the advice asked for the assertion the test already had. An off-boundary call through the alias, an alias the test or its enclosing `describe` shadows, and an expected side that calls the alias keep the earlier verdict (#16452).
@@ -13119,6 +13117,43 @@ entries below are the complete record.
 - `ripr doctor`, `ripr init`, `ripr check` and `ripr pilot` now print one first-commit route for an unborn HEAD (analyze the files you have `git add`-ed, as they are now in the working tree, with `--base HEAD --worktree`, or commit once first), pilot's repair-start refusal says to commit once first instead of rerunning a `ripr check` that refuses, and `ripr check --base HEAD` names `--worktree` ([ripr#16959](https://github.com/EffortlessMetrics/ripr/issues/16959)).
 - Packaging the VS Code extension now checks that the versions inside the built
   VSIX match its filename before reporting success (#10731).
+- A Rust checkout with CRLF line endings (Windows `core.autocrlf`) now reads the
+  same as its LF checkout: multi-line oracle text no longer carries `\r`, and a
+  test that passes identically on both sides of the change is no longer
+  credited as `exposed` there (#14230).
+- `repo-seams` JSON and Markdown print the seam file with `/` separators on
+  every platform (#14230).
+- A changed guard `return 11;` beside a tail that returns a parameter (`if n > 3 { return 11; } n`) is now `exposed` under an exact pin on an input that takes the guard (`assert_eq!(capped(4), 11)`). Before, propagation stayed weak because the tail could also return `11` for some input. A pin on an input that takes the tail still reads `weakly_exposed` (#15274).
+- A changed error arm of a tail `if count > 3 { Err(OrderError::TooMany(2)) } else { Ok(count) }` is now `exposed` under `assert_eq!(check(4), Err(OrderError::TooMany(2)))`, as the same construction already was behind an early `return`. When the other arm can build the same variant, it still reads `weakly_exposed` (#15274).
+- A changed trailing offset in an error payload (`Full(self.items.len() + 1)` to `Full(self.items.len())`) is now `exposed` under an exact pin of the whole error. The core must be a primitive integer by the owner's own declarations: integer literals, integer-typed parameters, and `.len()` on a declared standard collection, under names that no declaration, import or generic parameter in the owner's scope rebinds. An offset inside a call or method receiver, such as `(len + 1).min(9)`, or on a core such as `Score(len)` whose `+` may be overloaded in the workspace, a dependency or an operator macro, still reads `weakly_exposed` (#15274).
+- A changed Rust trait default no longer gets direct owner credit when the
+  test's call may run an override through a factory declared to return
+  `Box<dyn Trait>` or `impl Trait` (`let s = mk();`), or through a same-file
+  assertion helper (`fn check(s: &dyn Shape)` or `fn check(s: &Square)`). A
+  call on a concrete binding that a later `dyn` binding shadows keeps its
+  credit, and so does a helper call on a type that keeps the default (#15752).
+- Python: a changed numeric literal inside arithmetic over the owner's
+  parameters (`round(days / 30.5)` to `round(days / 30.4)`) no longer reads
+  `exposed` when every related test input gives the same result under both
+  versions; it reads `weakly_exposed` and names an input that tells them
+  apart, such as `137` (#16973).
+- `ripr gate evaluate` refusals now name `gate evaluate` and point to `ripr gate evaluate --help` (the implicit `ripr gate --flag` form keeps `gate`), and `ripr --bogus` / `ripr help --bogus` under `--json` report the `cli_refusal` code `unknown_argument`, matching their "unknown option" prose, instead of `unknown_command`. Exit codes are unchanged (#17247).
+- `ripr review-comments` no longer times out with no guidance when related-test and same-file seams cannot all be evaluated in time on a large workspace. That stage now stops on its own share of `--timeout-ms` and the run completes with the seams on changed lines and in changed owner functions, disclosed as `analysis_scope.budget_stopped_seams`, a `review_guidance_budget_partial` warning and receipt limitation, and a Markdown line saying it is not an all-clear for the rest. `ripr gate` warns on a nonzero `budget_stopped_seams`, so a stopped review never reads `pass` ([#12940](https://github.com/EffortlessMetrics/ripr-swarm/issues/12940)).
+- Python preview: a `raise ValueError(...)` changed to `raise InvalidVersion(...)` no longer reads `exposed` from `pytest.raises(InvalidVersion, match=...)` when `InvalidVersion` is imported from a module that binds it as an alias of a builtin (`InvalidVersion = ValueError`). That context passes against both raises. The exact context now credits the swap only when the defining module binds the class by a class statement of its own over builtin exceptions; otherwise the finding is `weakly_exposed` and says why (#15356).
+- A changed Rust trait default no longer gets direct owner credit from a call
+  that runs an override through a plain `Box::new(Square(..))` binding, a
+  trait-qualified `Shape::area(&*s)` call, or a method-call factory
+  (`factory.make()`) declared to return `dyn Shape` or `impl Shape`. The same
+  shapes on a type that keeps the default keep their credit (#15752).
+- TypeScript repair guidance withholds an assertion when a named import alias and a same-spelling local helper make its target ambiguous (#16708).
+- TypeScript repair guidance treats a type-only `import type X = require(...)` or `import type X = A.B` as erased, so a call argument naming it no longer gets a repair packet (#16708).
+- `ripr explain` no longer says "ripr found no test related to this change" for a no-path finding whose tests may reach it through a call path ripr does not trace; it now says no test was linked and that a test may reach it that way, matching the `Why no path` line. TypeScript preview advisories on `static_unknown` evidence no longer say "no new assertion is needed"; they say the evidence cannot show whether one is needed and to check by hand (#17084).
+- `ripr agent stub` now adds `-p <package>` to its printed run command when
+  the root package is left out of its workspace's `default-members`. Before,
+  Cargo looked for the test in the default members. A new 2015-edition
+  integration stub now reads its edition through an explicit
+  `package.workspace` pointer, the same way test-target registration does
+  (#17235).
 
 ### Docs
 
@@ -15386,6 +15421,8 @@ entries below are the complete record.
 - Retired the version-only release asset uploader that could create a release or overwrite an existing asset ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).
 - `cargo xtask termination-qualification` uses a fixed display size for its child liveness check so a terminal-size warning from `ps` cannot make a terminated child appear to be running (#16284).
 - Added a bounded TypeScript real-mutant calibration slice (#12901): 19 real mutant edits across comparison, arithmetic and constant operators on three authored TypeScript verdict-corpus subjects, each executed against the subject's own node:test suite and scored against `ripr check --diff` verdicts, with a committed receipt under `benchmarks/mutation_spot_check/` reporting honest precision/recall counts (unknown, weak and incomplete verdicts unscored, never successes; denominators disclosed).
+- Add the `release-publication.yml` controller workflow for ripr#1646: eligibility runs the live route verifier, and one statically named environment job per reviewed route repeats admission under a release-identity concurrency group before its start record and single channel writer. It ships as a no-publication canary; its start and writer steps carry a literal `if: false`, and policy tests bind the file to the reviewed route table and refuse any secret reference outside those steps' own env (#17124).
+- Native qualification recognizes the skipped gate-failure and test-failure stop jobs on successful merge groups, allowing their dependency seeds to proceed to the remaining eligibility checks. (#17114)
 
 ### Removed
 

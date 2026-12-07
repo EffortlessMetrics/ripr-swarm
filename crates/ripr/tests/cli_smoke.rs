@@ -262,6 +262,9 @@ mod typescript_partial_star;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_private_methods.rs"]
 mod typescript_private_methods;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_repair_owner_alias.rs"]
+mod typescript_repair_owner_alias;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/unknown_explain.rs"]
 mod unknown_explain;
@@ -28841,6 +28844,76 @@ fn check_with_base_scope_does_not_show_no_scope_disclosure_smoke() {
         "check --base HEAD on an empty range must name the range as having no analyzable changed files; got stdout:\n{stdout}"
     );
     ignore_remove_dir_all(&root);
+}
+
+/// #17012: an explicit `--base` whose range is empty gets the same `Start
+/// here` block and `Safe next action` as the default-base empty range, and its
+/// canonical next action names missing scope instead of a static limitation.
+/// Control: an empty `--diff FILE` (no Git range was read) keeps its own
+/// `static_limited` case, so the predicate does not widen to every empty run.
+#[test]
+fn check_explicit_base_empty_range_prints_safe_next_action() -> Result<(), String> {
+    let root = unique_temp_workspace("explicit-base-empty-next-action");
+    std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
+    run_git(&root, &["init", "-b", "main"])?;
+    run_git(&root, &["config", "user.email", "test@test.com"])?;
+    run_git(&root, &["config", "user.name", "Test"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n")
+        .map_err(|e| format!("write lib: {e}"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"explicit-empty\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|e| format!("write Cargo.toml: {e}"))?;
+    std::fs::write(root.join(".gitignore"), "target/\n").map_err(|e| format!("gitignore: {e}"))?;
+    run_git(&root, &["add", "."])?;
+    run_git(&root, &["commit", "-m", "initial"])?;
+    run_git(&root, &["checkout", "-b", "feat"])?;
+    let root_str = root.to_string_lossy().into_owned();
+
+    let human = run_ripr(&["check", "--root", &root_str, "--base", "main"]);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    if !stdout.contains("Start here:")
+        || !stdout.contains("State: nothing in scope")
+        || !stdout.contains("Safe next action: no changed files were compared against `main`")
+    {
+        return Err(format!(
+            "an explicit-base empty range must print the missing-scope next action:\n{stdout}"
+        ));
+    }
+    // The #9033 range note is kept, since it names the exact range.
+    if !stdout.contains("`main...HEAD` has no analyzable changed files") {
+        return Err(format!("expected the range note:\n{stdout}"));
+    }
+
+    let case_of = |args: &[&str]| -> Result<String, String> {
+        let output = run_ripr(args);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("json: {e}: {}", String::from_utf8_lossy(&output.stdout)))?;
+        json.pointer("/canonical_next_action/stop/case")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("no canonical case in {json}"))
+    };
+    let explicit = case_of(&[
+        "check", "--root", &root_str, "--base", "main", "--format", "json",
+    ])?;
+    if explicit != "scope_missing" {
+        return Err(format!("explicit-base empty range case: {explicit}"));
+    }
+    let empty_patch = root.join("empty.patch");
+    std::fs::write(&empty_patch, "").map_err(|e| format!("write patch: {e}"))?;
+    let patch_str = empty_patch.to_string_lossy().into_owned();
+    let diff_case = case_of(&[
+        "check", "--root", &root_str, "--diff", &patch_str, "--base", "main", "--format", "json",
+    ])?;
+    if diff_case != "static_limited" {
+        return Err(format!(
+            "an empty --diff file must keep its own case: {diff_case}"
+        ));
+    }
+    ignore_remove_dir_all(&root);
+    Ok(())
 }
 
 /// #13157: the `check --format agent` drill-in keeps the compact format and

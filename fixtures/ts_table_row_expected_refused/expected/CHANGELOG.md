@@ -172,3 +172,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_table_row_expected_refused (16)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
+
+Updated:
+- `expected/check.json`
