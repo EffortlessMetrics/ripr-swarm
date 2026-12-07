@@ -712,7 +712,14 @@ fn may_be_unreached(
                 ("autoexamples", "example"),
             ]
             .iter()
-            .any(|(key, section)| !workspace::discovers_targets(&manifest, key, section))
+            .any(|(key, section)| {
+                !workspace::discovers_targets(
+                    &manifest,
+                    || committed_inherited_edition(root, &manifest, package_dir),
+                    key,
+                    section,
+                )
+            })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -740,9 +747,14 @@ fn may_be_unreached(
         // With bin discovery off only declared binaries build; the walk
         // roots every declared one, so a suspect costs a parse and never
         // drops a built binary (#15877).
-        return manifest_at(package_dir)
-            .flatten()
-            .is_some_and(|manifest| !workspace::discovers_targets(&manifest, "autobins", "bin"));
+        return manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            !workspace::discovers_targets(
+                &manifest,
+                || committed_inherited_edition(root, &manifest, package_dir),
+                "autobins",
+                "bin",
+            )
+        });
     }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
@@ -750,6 +762,20 @@ fn may_be_unreached(
         _ => file_name.trim_end_matches(".rs"),
     };
     !mentioned.mentions(&owning_manifest_dir(root, path, manifests), module_name)
+}
+
+/// The `[workspace.package] edition` a target manifest inherits, read
+/// through the committed-source overlay the suspect check uses (#17260).
+fn committed_inherited_edition(
+    root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+) -> Option<u32> {
+    let package = manifest.get("package")?.as_table()?;
+    workspace::inherited_workspace_edition(package_dir, package, |dir| {
+        let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
+        String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+    })
 }
 
 pub(crate) fn diff_changed_rust_line_limit() -> Result<usize, String> {
