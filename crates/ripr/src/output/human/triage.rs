@@ -266,7 +266,7 @@ pub(crate) fn select_human_triage<'a>(
     }
     let state = selected.map_or_else(
         || {
-            if output.no_scope_provided {
+            if output.no_scope_provided || explicit_range_is_empty(output) {
                 HumanTriageState::MissingScope
             } else if !output.findings.is_empty() && visible_findings == 0 {
                 HumanTriageState::NoActionableGap
@@ -296,6 +296,30 @@ pub(crate) fn select_human_triage<'a>(
             .filter(|finding| selected.is_none_or(|chosen| chosen.id != finding.id))
             .collect(),
     }
+}
+
+/// #17012: an explicit `--base` whose Git range holds no analyzable changed
+/// file is the same empty range the default base reports as missing scope
+/// (`no_scope_provided` is set only for a default-scope run, RIPR-SPEC-0083).
+/// Without this, the explicit range fell through to `StaticLimited`, so the
+/// human render printed no `Safe next action` and the canonical next action
+/// named a static limitation for a run that analyzed nothing. The predicate
+/// needs a loaded Git range (`analyzed_revisions`), so an empty `--diff FILE`
+/// keeps its own disclosure, and no preview-language or per-language run, so
+/// a diff that changed only non-Rust source is not reported as empty.
+pub(crate) fn explicit_range_is_empty(output: &CheckOutput) -> bool {
+    !output.no_scope_provided
+        && output.findings.is_empty()
+        && output.base.is_some()
+        && output.analyzed_revisions.is_some()
+        && output.preview_language_advisories.is_empty()
+        && output.language_runs.is_empty()
+        && output.analysis_outcome.as_ref().is_some_and(|outcome| {
+            matches!(
+                outcome.kind,
+                crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+            ) && outcome.counts.changed_file_count == 0
+        })
 }
 
 /// #15313: the one all-clear decision behind `State: no test gap found`. The
