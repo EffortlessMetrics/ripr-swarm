@@ -633,7 +633,72 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             }
             let mut call_names = head_names.clone();
             call_names.extend(imported);
+            // A glob import from outside the crate brings names nothing here
+            // lists, so a dependency's `pub type Bytes = Vec<u8>;` reaches a
+            // call as a bare identifier (#17277). While one is in the crate,
+            // an identifier that a local call binds to an `$name:ident` self
+            // type and that the workspace does not declare as a type or trait
+            // (and the call does not declare) may denote the head.
+            let foreign_glob = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter(|tree| tree.star_token().is_some())
+                .any(|tree| use_tree_root(&tree).is_some_and(|root| foreign_root(&root)));
+            let definitions: Vec<(String, SyntaxNode)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroRules::cast)
+                    .filter_map(|rules| {
+                        Some((rules.name()?.text().to_string(), rules.syntax().clone()))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
+                let Some(arguments) = call.token_tree() else {
+                    return false;
+                };
+                let call_declares = |name: &str| {
+                    arguments
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| !token.kind().is_trivia())
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .any(|pair| {
+                            matches!(pair[0].text(), "struct" | "enum" | "union")
+                                && pair[1].text() == name
+                        })
+                };
+                definitions
+                    .iter()
+                    .filter(|(name, _)| {
+                        name == called
+                            || renames
+                                .iter()
+                                .any(|(original, renamed)| original == name && renamed == called)
+                    })
+                    .flat_map(|(_, definition)| {
+                        macro_impl::ident_self_type_bindings(
+                            definition,
+                            arguments.syntax(),
+                            trait_name,
+                        )
+                    })
+                    .any(|bound| !declared_items.contains(&bound) && !call_declares(&bound))
+            };
             nodes().any(|node| {
+                if foreign_glob
+                    && let Some(call) = ast::MacroCall::cast(node.clone())
+                    && let Some(called) = call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                    && local.contains(called.text())
+                    && glob_alias_bound(&call, called.text())
+                {
+                    return true;
+                }
                 // A call's path names the macro; only its arguments bind.
                 let local_call_arguments = ast::MacroCall::cast(node.clone()).and_then(|call| {
                     call.path()

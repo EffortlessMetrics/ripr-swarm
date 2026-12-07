@@ -58,7 +58,7 @@
 //! nested macro argument, or the trait name inside a literal or another
 //! longer identifier) keeps the credit, exactly as before.
 
-use ra_ap_syntax::SyntaxNode;
+use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 
 /// Whether the macro at `node` may implement `trait_name` for the std type
 /// `head`. `declared` answers whether an indexed file declares an ADT of that
@@ -196,6 +196,101 @@ pub(super) fn macro_spells_any(
         }
     }
     false
+}
+
+/// The identifiers a call's `arguments` bind, through an arm of the
+/// `macro_rules!` item `definition`, to an `$name:ident` that the arm uses as
+/// the self type of `impl [path ::] trait_name for $name` (#17277). Only arms
+/// whose matcher is a flat run of literal tokens and `$x:ident` bindings are
+/// read: a repetition, `$crate` or any other fragment leaves that arm
+/// unread, so a forwarding macro such as bitflags' binds nothing here. An
+/// arm that declares `struct $name` (or `enum`/`union`) binds a fresh type,
+/// so it is skipped too.
+pub(super) fn ident_self_type_bindings(
+    definition: &SyntaxNode,
+    arguments: &SyntaxNode,
+    trait_name: &str,
+) -> Vec<String> {
+    let Some(body) = ast::MacroRules::cast(definition.clone()).and_then(|rules| rules.token_tree())
+    else {
+        return Vec::new();
+    };
+    let call = macro_tokens(arguments);
+    // A call's outer delimiter does not take part in matching.
+    let Some(call) = call.get(1..call.len().saturating_sub(1)) else {
+        return Vec::new();
+    };
+    let subtrees: Vec<SyntaxNode> = body
+        .syntax()
+        .children()
+        .filter(|child| ast::TokenTree::can_cast(child.kind()))
+        .collect();
+    subtrees
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|arm| {
+            let matcher = macro_tokens(&arm[0]);
+            let matcher = matcher.get(1..matcher.len().saturating_sub(1))?;
+            let transcriber = macro_tokens(&arm[1]);
+            let self_types: Vec<&str> = transcriber
+                .iter()
+                .enumerate()
+                .filter(|(at, token)| {
+                    *token == trait_name && !qualified_trait_use(&transcriber, *at)
+                })
+                .filter_map(|(at, _)| match impl_header_self_type(&transcriber, at)? {
+                    SelfType::Metavariable(name) => Some(name),
+                    SelfType::Named(_) => None,
+                })
+                // An arm that declares `struct $name` makes the bound
+                // identifier a fresh type, never an alias.
+                .filter(|name| {
+                    !transcriber.windows(3).any(|window| {
+                        matches!(window[0].as_str(), "struct" | "enum" | "union")
+                            && window[1] == "$"
+                            && window[2] == *name
+                    })
+                })
+                .collect();
+            self_types
+                .iter()
+                .find_map(|name| flat_ident_binding(matcher, call, name))
+        })
+        .collect()
+}
+
+/// The token `call` binds to `$name` when `matcher` is a flat run of literal
+/// tokens and `$x:ident` bindings that consumes `call` exactly.
+fn flat_ident_binding(matcher: &[String], call: &[String], name: &str) -> Option<String> {
+    let (mut at, mut next, mut bound) = (0, 0, None);
+    while at < matcher.len() {
+        if matcher[at] == "$" {
+            let variable = matcher.get(at + 1)?;
+            if !is_plain_ident(variable)
+                || variable == "crate"
+                || matcher.get(at + 2).map(String::as_str) != Some(":")
+                || matcher.get(at + 3).map(String::as_str) != Some("ident")
+            {
+                return None;
+            }
+            let token = call.get(next)?;
+            if !is_plain_ident(token) {
+                return None;
+            }
+            if variable == name {
+                bound = Some(token.clone());
+            }
+            at += 4;
+        } else {
+            if call.get(next)? != &matcher[at] {
+                return None;
+            }
+            at += 1;
+        }
+        next += 1;
+    }
+    if next == call.len() { bound } else { None }
 }
 
 /// Non-trivia tokens of the macro, with punctuation split into single
