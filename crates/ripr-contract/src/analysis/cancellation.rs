@@ -210,12 +210,18 @@ impl AnalysisCancellationToken {
     /// ran out of its share or the whole attempt stopped.
     pub fn sub_budget(&self, reserve: Duration) -> Option<Self> {
         let budget = self.0.budget.as_ref()?;
-        let left = self.remaining_budget()?.saturating_sub(reserve);
+        // One clock sample both measures what is left and starts the child, so
+        // a pause between two reads cannot move its deadline later.
+        let now = (budget.now)();
+        let left = budget
+            .limit
+            .saturating_sub(now.saturating_duration_since(budget.started))
+            .saturating_sub(reserve);
         Some(Self(Arc::new(CancellationState {
             reason: AtomicU8::new(ACTIVE),
             outcome: AtomicU8::new(OUTCOME_NONE),
             budget: Some(AnalysisBudget {
-                started: (budget.now)(),
+                started: now,
                 limit: left,
                 now: Arc::clone(&budget.now),
             }),

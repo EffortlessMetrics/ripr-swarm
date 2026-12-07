@@ -358,7 +358,9 @@ pub(crate) fn build_gate_decision_report(
         warnings.extend(static_limited_scope_warning(scope));
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
-        // the changed lines themselves were judged.
+        // the changed lines themselves were judged. With a gap ledger the
+        // scope is the ledger's, which owns candidates and coverage, so the
+        // review's stop is deliberately not carried over.
         warnings.extend(budget_stopped_scope_warning(scope));
     }
     let policy = GatePolicy {

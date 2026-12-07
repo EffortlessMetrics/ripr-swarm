@@ -11364,8 +11364,9 @@ Field contract:
   review budget runs out while related-test and same-file seams are still being
   evaluated (#12940), that stage stops on its own share of `--timeout-ms` (all
   but the last 60 seconds, or the last fifth when the budget is short): the
-  report lists only seams on changed lines and in changed owner functions, which
-  rank ahead of every other match, the optional `budget_stopped_seams` (present
+  report lists only seams on changed lines and in changed owner functions (the
+  first-stage selection; a complete run could rank some second-stage seams
+  ahead of them), the optional `budget_stopped_seams` (present
   only then) counts the seams that stage did not evaluate, a warning and the
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
@@ -12563,7 +12564,10 @@ Field contract:
   `budget_stopped_seams` from a review-comments document whose second stage
   stopped on its budget (#12940): related-test and same-file seams were not
   evaluated, so a nonzero or malformed value adds a gate warning and the status
-  is never `pass`. A gate decision without `analysis_scope` (a build before #9301),
+  is never `pass` when that document is the candidate source. With
+  `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
+  the review's budget stop does not apply and is not carried over (only
+  `parser_declined_files` is). A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`

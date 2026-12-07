@@ -679,3 +679,35 @@ fn a_caller_abort_stops_its_sub_budget_with_the_same_reason() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn a_sub_budget_deadline_comes_from_one_clock_sample() -> Result<(), String> {
+    // Every clock read advances 20 ms while `ticking`. Built at 20 ms into a
+    // 100 ms caller with a 16 ms reserve, the sub-budget must end at 84 ms;
+    // a second read to start it would push the end to 104 ms.
+    let elapsed = Arc::new(AtomicUsize::new(0));
+    let ticking = Arc::new(AtomicBool::new(false));
+    let (clock_elapsed, clock_ticking) = (Arc::clone(&elapsed), Arc::clone(&ticking));
+    let started = Instant::now();
+    let clock: AnalysisClock = Arc::new(move || {
+        let ms = if clock_ticking.load(Ordering::SeqCst) {
+            clock_elapsed.fetch_add(20, Ordering::SeqCst) + 20
+        } else {
+            clock_elapsed.load(Ordering::SeqCst)
+        };
+        started + Duration::from_millis(ms as u64)
+    });
+    let caller = AnalysisCancellationToken::with_budget(started, Duration::from_millis(100), clock);
+    ticking.store(true, Ordering::SeqCst);
+    let sub = caller
+        .sub_budget(Duration::from_millis(16))
+        .ok_or("a budgeted caller must give a sub-budget")?;
+    ticking.store(false, Ordering::SeqCst);
+    elapsed.store(83, Ordering::SeqCst);
+    sub.checkpoint().map_err(|error| error.to_string())?;
+    elapsed.store(84, Ordering::SeqCst);
+    if sub.checkpoint().err().map(|error| error.kind) != Some(AnalysisAbortKind::DeadlineExceeded) {
+        return Err("the sub-budget outlived the caller deadline less its reserve".to_string());
+    }
+    caller.checkpoint().map_err(|error| error.to_string())
+}
