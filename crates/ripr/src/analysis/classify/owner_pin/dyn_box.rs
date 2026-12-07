@@ -254,8 +254,11 @@ fn local_receiver_types_at<'t>(
     // read where it is moved or borrowed, not at the call: a later
     // `let s = ..` shadows it only for code after it.
     if let [binding] = bindings.as_slice()
-        && let Some(source) = moved_from(binding).filter(|source| *source != receiver)
-        && let Some(moved_at) = (binding.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)
+        && let Some((source, source_at)) = moved_from(binding, workspace_defines(index, "clone"))
+            .filter(|(source, _)| *source != receiver)
+        && let Some(moved_at) = (binding.as_ptr() as usize)
+            .checked_sub(test.body.as_ptr() as usize)
+            .map(|start| start + source_at)
     {
         // A chain longer than the hop limit is unread, so its type is
         // unknown rather than left to the paths that keep credit.
@@ -308,10 +311,14 @@ fn local_receiver_types_at<'t>(
 const MOVE_HOPS: usize = 4;
 
 /// The local a `let` binding's text after the name moves, borrows or
-/// clones from: `= other`, `= &other`, `= &mut other`, `= other.clone()`,
-/// `= Rc::clone(&other)` (also `Arc::`), each also as the tail of a block
-/// (`= { other }`, `= { ..; other }`), with no annotation.
-fn moved_from(binding: &str) -> Option<&str> {
+/// clones from, with its byte offset in `binding`: `= other`, `= &other`,
+/// `= &mut other`, `= other.clone()` (repeated), `= Rc::clone(&other)`
+/// (also `Arc::`), each also as the tail of a block (`= { other }`,
+/// `= { ..; other }`), with no annotation. The source is read at its own
+/// offset, so a `let` inside the block that it names is the live one.
+/// `.clone()` is followed only when `workspace_clone` is false: a workspace method
+/// named `clone` may return another type.
+fn moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usize)> {
     let mut value = binding.trim_start().strip_prefix('=')?.trim();
     while let Some(inner) = value
         .strip_prefix('{')
@@ -319,23 +326,36 @@ fn moved_from(binding: &str) -> Option<&str> {
     {
         value = inner.rsplit(';').next()?.trim();
     }
-    for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
-        if let Some(argument) = value
-            .strip_prefix(pointer)
-            .and_then(|rest| rest.strip_prefix("::clone("))
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
-            value = argument.trim();
+    if !workspace_clone {
+        for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
+            if let Some(argument) = value
+                .strip_prefix(pointer)
+                .and_then(|rest| rest.strip_prefix("::clone("))
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                value = argument.trim();
+            }
+        }
+        while let Some(rest) = value.strip_suffix(".clone()") {
+            value = rest.trim_end();
         }
     }
-    let value = value.strip_suffix(".clone()").map_or(value, str::trim_end);
     let value = value.strip_prefix('&').map_or(value, |rest| {
         let rest = rest.trim_start();
         rest.strip_prefix("mut")
             .filter(|after| after.starts_with(char::is_whitespace))
             .map_or(rest, str::trim_start)
     });
-    is_plain_identifier(value).then_some(value)
+    let offset = (value.as_ptr() as usize).checked_sub(binding.as_ptr() as usize)?;
+    is_plain_identifier(value).then_some((value, offset))
+}
+
+/// Whether the workspace index declares a function or method `name`.
+fn workspace_defines(index: &RustIndex, name: &str) -> bool {
+    index
+        .functions()
+        .iter()
+        .any(|function| function.name == name)
 }
 
 /// #15752: the one binding of `receiver` among `bindings` (slices of
@@ -611,10 +631,143 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
     if receiver.is_empty() {
         return masked_body[..dot].trim_end().ends_with(']');
     }
-    if !is_plain_identifier(receiver) || masked_body[..start].ends_with("..") {
+    if masked_body[..start].ends_with("..") {
         return false;
     }
-    masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver)
+    // `p.0.area()`: a tuple field.
+    if receiver.bytes().all(|byte| byte.is_ascii_digit()) {
+        return masked_body[..start].ends_with('.');
+    }
+    is_plain_identifier(receiver)
+        && (masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver))
+}
+
+/// #15752: the plain local a method call whose name starts at byte `at` of
+/// `masked_body` is made on (`s` of `s.area()`), if it is one.
+pub(in crate::analysis::classify) fn method_receiver_local(
+    masked_body: &str,
+    at: usize,
+) -> Option<&str> {
+    let dot = at.checked_sub(1)?;
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return None;
+    }
+    let start = masked_body[..dot]
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let receiver = &masked_body[start..dot];
+    (is_plain_identifier(receiver) && !masked_body[..start].trim_end().ends_with(['.', ':']))
+        .then_some(receiver)
+}
+
+/// #15752: the declared return types of the workspace functions the `let`
+/// bindings of `receiver` live at byte `at` call last (`let t = c.clone();`
+/// or `let s = make();`), after `?`, `.unwrap()` and `.expect(..)`.
+pub(in crate::analysis::classify) fn local_initializer_returns(
+    test: &TestSummary,
+    receiver: &str,
+    at: usize,
+    index: &RustIndex,
+) -> Vec<String> {
+    let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        return Vec::new();
+    };
+    let bindings =
+        live_binding_at(&test.body, &bindings, receiver, at).map_or(bindings, |live| vec![live]);
+    bindings
+        .iter()
+        .flat_map(|binding| initializer_returns(binding, index))
+        .collect()
+}
+
+/// The declared return types of the workspace functions named by the final
+/// call of one `let` binding's initializer: methods for `x.m(..)`, free
+/// functions for a plain path `m(..)`.
+fn initializer_returns(binding: &str, index: &RustIndex) -> Vec<String> {
+    let masked = mask_comments_and_strings(binding);
+    let Some(initializer) = masked.trim_start().strip_prefix('=') else {
+        return Vec::new();
+    };
+    let mut call = initializer.trim();
+    loop {
+        let before = call;
+        call = call.strip_suffix('?').unwrap_or(call).trim_end();
+        call = call.strip_suffix(".unwrap()").unwrap_or(call).trim_end();
+        if call.ends_with(')')
+            && let Some(open) = call.rfind(".expect(")
+            && matching_close(call, open + ".expect".len(), b'(', b')') == Some(call.len() - 1)
+        {
+            call = call[..open].trim_end();
+        }
+        if call == before {
+            break;
+        }
+    }
+    let Some(open) = final_call_open(call) else {
+        return Vec::new();
+    };
+    let callee = call[..open].trim_end();
+    let name_start = callee
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let name = &callee[name_start..];
+    let method = callee[..name_start].trim_end().ends_with('.')
+        && !callee[..name_start].trim_end().ends_with("..");
+    if !is_plain_identifier(name)
+        || (!method
+            && !callee
+                .chars()
+                .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':')))
+    {
+        return Vec::new();
+    }
+    index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name && function.item.has_self_param == method)
+        .filter_map(|function| super::declared_return_type(&function.body))
+        .collect()
+}
+
+/// #15752: the declared return types of the workspace methods a method-call
+/// receiver may call: for `h.get().area()` with the call name at byte `at`
+/// of `masked_body`, every indexed method named `get` taking `self`.
+pub(in crate::analysis::classify) fn method_call_receiver_returns(
+    masked_body: &str,
+    at: usize,
+    index: &RustIndex,
+) -> Vec<String> {
+    let Some(dot) = at.checked_sub(1) else {
+        return Vec::new();
+    };
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return Vec::new();
+    }
+    let receiver = masked_body[..dot].trim_end();
+    let Some(open) = final_call_open(receiver) else {
+        return Vec::new();
+    };
+    let callee = receiver[..open].trim_end();
+    let name_start = callee
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let name = &callee[name_start..];
+    let before = callee[..name_start].trim_end();
+    if !is_plain_identifier(name) || !before.ends_with('.') || before.ends_with("..") {
+        return Vec::new();
+    }
+    index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name && function.item.has_self_param)
+        .filter_map(|function| super::declared_return_type(&function.body))
+        .collect()
 }
 
 /// #15752: whether `receiver` has no `let` binding in `test` that ripr can
@@ -628,7 +781,12 @@ pub(in crate::analysis::classify) fn receiver_is_untied(
 
 /// Whether the masked body of `test` names any of `types` as a whole word.
 pub(in crate::analysis::classify) fn names_any_type(test: &TestSummary, types: &[String]) -> bool {
-    let masked = mask_comments_and_strings(&test.body);
+    text_names_any_type(&test.body, types)
+}
+
+/// Whether masked `text` names any of `types` as a whole word.
+pub(in crate::analysis::classify) fn text_names_any_type(text: &str, types: &[String]) -> bool {
+    let masked = mask_comments_and_strings(text);
     types
         .iter()
         .any(|ty| !whole_word_offsets(&masked, ty).is_empty())

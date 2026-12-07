@@ -28,6 +28,10 @@
 //! - a move chain past the hop limit, a block tail (`{ s }`, `{ ..; s }`),
 //!   a clone, a block initializer holding statements, and an indexed
 //!   element, field or closure parameter of a test that names `Square`.
+//! - a block tail naming a `let` inside the block that shadows an outer
+//!   one, chained clones, a tuple field, a method-call receiver, and a
+//!   local bound by a workspace function or method (`clone` included)
+//!   declared to return `Square`.
 //!
 //! The controls call a type that keeps the default, so their credit stays.
 
@@ -565,6 +569,117 @@ fn untyped_receivers_of_a_default_type_keep_credit() -> Result<(), String> {
         ),
     ] {
         assert_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The test file for one receiver shape: `items` before the test, `body`
+/// inside it, around `use shapes::*`.
+fn shape_file(items: &str, body: &str) -> String {
+    format!("use shapes::*;\n{items}#[test]\nfn shape_area() {{\n    {body}\n}}\n")
+}
+
+/// Each receiver whose value is the overriding `Square` through an inner
+/// shadow, a clone chain, a tuple field or a workspace function's declared
+/// return reaches the override, so none is a direct owner call.
+#[test]
+fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Result<(), String> {
+    for (label, items, body) in [
+        (
+            "a block tail shadowing an outer binding",
+            "",
+            "let s = Box::new(Circle(3));\n    let t = { let s = Box::new(Square(3)); s };\n    assert_eq!(t.area(), 7);\n    assert_eq!(s.base(), 3);",
+        ),
+        (
+            "chained clones",
+            "",
+            "let s = std::rc::Rc::new(Square(3));\n    let t = s.clone().clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a workspace clone method",
+            "trait Cl { fn clone(&self) -> Square; }\nimpl Cl for Circle { fn clone(&self) -> Square { Square(3) } }\n",
+            "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a tuple field, method",
+            "",
+            "let p = (Square(3), 1);\n    assert_eq!(p.0.area(), 7);",
+        ),
+        (
+            "a tuple field, qualified",
+            "",
+            "let p = (Square(3), 1);\n    assert_eq!(Shape::area(&p.0), 7);",
+        ),
+        (
+            "a method-call receiver",
+            "struct H(Square);\nimpl H { fn get(&self) -> &Square { &self.0 } }\n",
+            "let h = H(Square(3));\n    assert_eq!(h.get().area(), 7);",
+        ),
+        (
+            "a free factory",
+            "fn make() -> Square { Square(3) }\n",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a method factory, qualified",
+            "struct F;\nimpl F { fn build(&self) -> Square { Square(3) } }\n",
+            "let s = F.build();\n    assert_eq!(Shape::area(&s), 7);",
+        ),
+    ] {
+        assert_no_direct_credit(&shape_file(items, body))
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Control: the same receivers holding the default-keeping `Circle` keep
+/// credit.
+#[test]
+fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> Result<(), String> {
+    for (label, items, body) in [
+        (
+            "a block tail shadowing an outer binding",
+            "",
+            "let s = Box::new(Square(3));\n    let t = { let s = Box::new(Circle(3)); s };\n    assert_eq!(t.area(), 7);\n    assert_eq!(s.base(), 3);",
+        ),
+        (
+            "chained clones",
+            "",
+            "let s = std::rc::Rc::new(Circle(3));\n    let t = s.clone().clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a workspace clone method",
+            "trait Cl { fn clone(&self) -> Circle; }\nimpl Cl for Square { fn clone(&self) -> Circle { Circle(3) } }\n",
+            "let c = Square(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a tuple field, method",
+            "",
+            "let p = (Circle(3), 1);\n    assert_eq!(p.0.area(), 7);",
+        ),
+        (
+            "a tuple field, qualified",
+            "",
+            "let p = (Circle(3), 1);\n    assert_eq!(Shape::area(&p.0), 7);",
+        ),
+        (
+            "a method-call receiver",
+            "struct H(Circle);\nimpl H { fn get(&self) -> &Circle { &self.0 } }\n",
+            "let h = H(Circle(3));\n    assert_eq!(h.get().area(), 7);",
+        ),
+        (
+            "a free factory",
+            "fn make() -> Circle { Circle(3) }\n",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a method factory, qualified",
+            "struct F;\nimpl F { fn build(&self) -> Circle { Circle(3) } }\n",
+            "let s = F.build();\n    assert_eq!(Shape::area(&s), 7);",
+        ),
+    ] {
+        assert_direct_credit(&shape_file(items, body))
+            .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
 }

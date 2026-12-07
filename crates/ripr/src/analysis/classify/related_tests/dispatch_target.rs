@@ -231,12 +231,33 @@ fn trait_object_call_may_run_override(
         .map(|id| impl_self_type_name(id).filter(|ty| declared_once(ty, index)))
         .collect();
     let Some(boxed_types) = boxed_types else {
+        let Some(types) = override_types.as_deref() else {
+            return false;
+        };
         // An argument ripr cannot type may hold a value of any type the
         // test names; naming an overriding type leaves the override open.
-        return untyped_argument
-            && override_types
-                .as_deref()
-                .is_some_and(|types| dyn_box::names_any_type(test, types));
+        // A method-call receiver (`h.get().area()`) holds what a workspace
+        // method of that name returns.
+        // A local bound by a workspace call (`let t = c.clone();`) holds
+        // what that function returns.
+        let local = match qualified {
+            Some(QualifiedReceiver::Local(receiver)) => Some(receiver),
+            Some(QualifiedReceiver::Place) => None,
+            None => dyn_box::method_receiver_local(masked, at),
+        };
+        let returns_override = |returns: Vec<String>| {
+            returns
+                .iter()
+                .any(|returned| dyn_box::text_names_any_type(returned, types))
+        };
+        return (untyped_argument && dyn_box::names_any_type(test, types))
+            || (qualified.is_none()
+                && returns_override(dyn_box::method_call_receiver_returns(masked, at, index)))
+            || local.is_some_and(|receiver| {
+                returns_override(dyn_box::local_initializer_returns(
+                    test, receiver, at, index,
+                ))
+            });
     };
     let Some(override_types) = override_types else {
         return true;
@@ -315,9 +336,15 @@ fn trait_qualified_receiver<'t>(
         .find(|character: char| !(character.is_alphanumeric() || character == '_'))
         .unwrap_or(argument.len());
     let rest = &argument[head_len..];
-    let field = rest
-        .strip_prefix('.')
-        .is_some_and(|field| field.split('.').all(plain));
+    // A named or tuple field (`h.s`, `p.0`).
+    let field = rest.strip_prefix('.').is_some_and(|field| {
+        field.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|character| character.is_alphanumeric() || character == '_')
+        })
+    });
     let indexed = rest.starts_with('[') && rest.ends_with(']');
     (plain(&argument[..head_len]) && (field || indexed)).then_some(QualifiedReceiver::Place)
 }
