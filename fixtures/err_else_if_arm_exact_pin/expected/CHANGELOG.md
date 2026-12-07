@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — err_else_if_arm_exact_pin (2)
+
+Reason:
+RIPR-SPEC-0197: recapture after #17185 moved the evidence legend
+
+Command:
+`cargo xtask goldens bless err_else_if_arm_exact_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`
