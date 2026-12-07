@@ -1,0 +1,23 @@
+# A changed trait default gets no direct owner credit from a call that may run
+# an override through a trait-returning factory or a same-file assertion
+# helper, and a call on a concrete binding later shadowed by a trait object
+# keeps its credit (#15752).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_factory_returning_a_trait_object_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::an_unwrapped_factory_trait_object_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_factory_returning_impl_trait_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_trait_object_helper_parameter_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_helper_parameter_of_the_overriding_type_runs_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_concrete_binding_shadowed_by_a_trait_object_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_helper_call_that_runs_the_default_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_factory_returning_a_concrete_default_type_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_helper_parameter_of_a_default_type_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_rebinding_of_the_trait_object_stays_refused",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]
