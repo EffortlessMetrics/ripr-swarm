@@ -353,3 +353,80 @@ fn blocked_gate_keeps_its_panel_with_an_empty_first_action() -> Result<()> {
     assert!(page.contains(PANEL_MD));
     Ok(())
 }
+
+#[test]
+fn panel_paths_relative_to_the_producer_directory_follow_its_root() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    let parent = root.parent().ok_or("fixture parent")?;
+    let repo = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("fixture name")?;
+    run(
+        parent,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            repo,
+            "--first-action",
+            &format!("{repo}/{ACTION}"),
+            "--out",
+            &format!("{repo}/{PANEL}"),
+            "--out-md",
+            &format!("{repo}/target/{PANEL_MD}"),
+        ],
+    )?;
+    let page = run(parent, &["reports", "ci-summary", "--root", repo, "--full"])?;
+    assert!(page.contains("#### PR review at a glance"), "{page}");
+    assert!(page.contains(PANEL_MD), "{page}");
+    fs::write(root.join(TEST), "# changed test\n")?;
+    assert_panel(root, false, None)
+}
+
+#[test]
+fn stale_action_withholds_the_copy_and_reports_the_current_blocked_gate() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    let gate = root.join("target/gate.json");
+    fs::write(&gate, r#"{"status":"blocked"}"#)?;
+    run(
+        root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            ACTION,
+            "--gate-decision",
+            "target/gate.json",
+        ],
+    )?;
+    let panel = report(root, PANEL)?;
+    assert_eq!(panel["top_issue"]["source"], "first_useful_action");
+    let verify = panel["top_issue"]["verify_command"]
+        .as_str()
+        .ok_or("panel verify")?;
+    fs::write(root.join(TEST), "# changed test\n")?;
+    for blocked in [true, false] {
+        if !blocked {
+            fs::write(&gate, r#"{"status":"pass"}"#)?;
+        }
+        for full in [false, true] {
+            let mut args = vec!["reports", "ci-summary", "--root", "."];
+            if full {
+                args.push("--full");
+            }
+            let page = run(root, &args)?;
+            assert_eq!(
+                page.contains("The current gate decision is blocked."),
+                blocked,
+                "{page}"
+            );
+            assert!(!page.contains(verify) && !page.contains(PANEL_MD), "{page}");
+        }
+    }
+    Ok(())
+}

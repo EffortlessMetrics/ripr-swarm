@@ -156,6 +156,19 @@ fn stale_saved_action(action: &Value, root: &Path, event_base: Option<&str>) -> 
         )
 }
 
+/// Panel paths retain the invocation's spelling. For a relative `--root repo`,
+/// a checkout input named from its parent starts with `repo/` too.
+fn panel_checkout_path(root: &Path, panel: &Value, name: &str) -> Option<PathBuf> {
+    let declared = Path::new(panel["root"].as_str()?);
+    let path = Path::new(name);
+    let local = if !declared.is_absolute() && !path.is_absolute() && declared != Path::new(".") {
+        path.strip_prefix(declared).ok()?
+    } else {
+        path
+    };
+    crate::output::first_useful_action::checkout_ledger_path(root, local.to_str()?)
+}
+
 /// Replay the existing panel producer against its declared checkout inputs.
 /// The JSON and Markdown destinations are independent CLI options. Comparing
 /// rendered Markdown bytes keeps a different writer's copy out of navigation.
@@ -168,20 +181,18 @@ fn panel_input(
     let path = |key: &str| panel["inputs"][key].as_str().map(str::to_owned);
     let load = |key: &str| {
         let name = path(key)?;
-        Some(
-            match crate::output::first_useful_action::checkout_ledger_path(root, &name) {
-                Some(path) => {
-                    crate::bounded_input::read_artifact_text(path).map_err(|err| PanelInputError {
-                        not_found: err.kind() == std::io::ErrorKind::NotFound,
-                        message: err.to_string(),
-                    })
-                }
-                None => Err(PanelInputError {
-                    not_found: true,
-                    message: format!("Unavailable checkout input: {name}"),
-                }),
-            },
-        )
+        Some(match panel_checkout_path(root, panel, &name) {
+            Some(path) => {
+                crate::bounded_input::read_artifact_text(path).map_err(|err| PanelInputError {
+                    not_found: err.kind() == std::io::ErrorKind::NotFound,
+                    message: err.to_string(),
+                })
+            }
+            None => Err(PanelInputError {
+                not_found: true,
+                message: format!("Unavailable checkout input: {name}"),
+            }),
+        })
     };
     let read = |key| load(key).map(|result| result.map_err(|err| err.message));
     PrReviewFrontPanelInput {
@@ -220,6 +231,7 @@ fn panel_input(
 
 #[derive(Default)]
 struct PanelPresentation {
+    blocked_gate: bool,
     json: bool,
     markdown: bool,
 }
@@ -266,34 +278,56 @@ fn panel_presentation(
         })
         .and_then(|item| item["path"].as_str());
     let markdown = md_path
-        .filter(|path| same_artifact_path(root, path, FRONT_PANEL_MD))
-        .and_then(|path| crate::output::first_useful_action::checkout_ledger_path(root, path))
+        .and_then(|path| panel_checkout_path(root, panel, path))
+        .filter(|path| {
+            root.join(FRONT_PANEL_MD)
+                .canonicalize()
+                .is_ok_and(|expected| expected == *path)
+        })
         .and_then(|path| crate::bounded_input::read(path).ok());
     let json_only = PanelPresentation {
         json: true,
-        markdown: false,
+        ..Default::default()
     };
     if !from_action && markdown.is_none() {
         return Some(json_only);
     }
     let input = panel_input(root, panel, md_path.unwrap_or(FRONT_PANEL_MD));
+    // A blocked gate lends its own diagnosis to the panel, even when its
+    // selected issue and commands came from an action that can no longer be used.
+    let withheld = PanelPresentation {
+        blocked_gate: from_action
+            && panel["policy"]["decision"] == "blocked"
+            && input
+                .gate_decision_json
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .is_some_and(|gate| gate["status"] == "blocked"),
+        ..Default::default()
+    };
     if from_action {
-        let text = input.first_action_json.as_ref()?.as_ref().ok()?;
-        let action: Value = serde_json::from_str(text).ok()?;
-        if action["kind"] != "first_useful_action"
-            || action["status"] == "stale"
-            || stale_saved_action(&action, root, event_base)
-        {
-            return None;
+        let action = input
+            .first_action_json
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if !action.is_some_and(|action| {
+            action["kind"] == "first_useful_action"
+                && action["status"] != "stale"
+                && !stale_saved_action(&action, root, event_base)
+        }) {
+            return Some(withheld);
         }
     }
     let rebuilt = build_pr_review_front_panel_report(input);
     let json: Value =
         serde_json::from_str(&render_pr_review_front_panel_json(&rebuilt).ok()?).ok()?;
     if json["top_issue"] != *issue {
-        return (!from_action).then_some(json_only);
+        return Some(if from_action { withheld } else { json_only });
     }
     Some(PanelPresentation {
+        blocked_gate: false,
         json: true,
         markdown: markdown.is_some_and(|saved| {
             saved == render_pr_review_front_panel_markdown(&rebuilt).as_bytes()
@@ -396,6 +430,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         if stale_action {
             summary.line("- Saved first action: stale. Refresh the Python gap ledger and rerun first-action.");
         }
+        summary.panel_gate_diagnosis();
         summary.blank();
         summary.line("### Reports in the `ripr-reports` artifact");
         for path in [
@@ -1289,6 +1324,12 @@ impl Summary {
         Some(Ok(values))
     }
 
+    fn panel_gate_diagnosis(&mut self) {
+        if self.panel.blocked_gate {
+            self.line("- The current gate decision is blocked.");
+        }
+    }
+
     fn front_panel(&mut self, panel: Option<&Doc>) {
         self.line("### PR review summary");
         if panel.is_none() && !self.is_file(FRONT_PANEL_MD) {
@@ -1298,6 +1339,7 @@ impl Summary {
             return;
         }
         if !self.panel.json {
+            self.panel_gate_diagnosis();
             self.line("- Refresh the PR review summary. Its source could not be confirmed.");
             self.blank();
             return;
