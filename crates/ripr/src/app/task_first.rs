@@ -4414,6 +4414,18 @@ pub(crate) fn preview_seam_route(
 /// A diff probe can identify a changed expression for inspection even when
 /// its family has no corresponding seam. The id alone carries no diff scope.
 pub(crate) fn static_unknown_repair_hint(item: &str) -> Option<&'static str> {
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // (`gap:rust:{file}:{owner}:static_unknown:static_unknown:{expr}`) names
+    // the static_unknown family too, and no seam carries that family either.
+    // Owners hold `::` and expressions hold arbitrary text, so the family pair
+    // is matched as a whole single-colon segment rather than by splitting.
+    if let Some(rest) = item.strip_prefix("gap:rust:") {
+        return (rest.contains(":static_unknown:static_unknown:")
+            && !rest.starts_with(':'))
+        .then_some(
+            "a static_unknown gap ID has no repair seam; inspect this ID with `ripr explain` using the same root and diff options as the ripr check run that printed it",
+        );
+    }
     let (file, suffix) = item.strip_prefix("probe:")?.split_once(':')?;
     let fingerprint = suffix.strip_prefix("static_unknown:")?;
     let hash = match fingerprint.split_once('.') {
