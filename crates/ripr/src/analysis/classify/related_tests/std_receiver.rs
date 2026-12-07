@@ -540,7 +540,7 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
                     call.path()
                         .and_then(|path| path.segment())
                         .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| local.contains(&name.text().to_string()))
+                        .is_some_and(|name| local.contains(name.text()))
                 });
                 (local_call || definition(&node)) && macro_impl::macro_spells_token(&node, head)
             })
