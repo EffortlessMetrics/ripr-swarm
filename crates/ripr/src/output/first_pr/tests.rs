@@ -5786,3 +5786,37 @@ fn occupying_file_out_dir_does_not_name_the_relocate_flag() -> Result<(), String
     );
     Ok(())
 }
+
+/// #16581: a JavaScript gap record is selected by first-pr exactly like its
+/// TypeScript sibling (the old language collapse made it selectable), and its
+/// wording names JavaScript rather than TypeScript.
+#[test]
+fn javascript_gap_record_is_selected_with_javascript_wording() -> Result<(), String> {
+    let repo = std::env::temp_dir();
+    for (language, label, word) in [
+        ("typescript", "preview TypeScript gap", "TypeScript"),
+        ("javascript", "preview JavaScript gap", "JavaScript"),
+    ] {
+        let mut ledger = ledger_with_typescript_repairable_gap();
+        ledger["records"][0]["language"] = json!(language);
+        let record = &ledger["records"][0];
+        assert!(first_pr_language_is_supported(record), "{language}");
+        let selected =
+            top_gap_from_record(record, &ledger, &repo, &FirstPrOptions::default()).to_json();
+        assert_eq!(selected["language"], language, "{selected}");
+        assert_eq!(rendering::top_gap_language_label(&selected), label);
+        let why = selected["why"].as_str().unwrap_or_default();
+        let strength = selected["current_evidence_strength"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(why.contains(word), "{language}: {why}");
+        assert!(strength.contains(word), "{language}: {strength}");
+        let other = if language == "javascript" {
+            "TypeScript"
+        } else {
+            "JavaScript"
+        };
+        assert!(!why.contains(other) && !strength.contains(other));
+    }
+    Ok(())
+}
