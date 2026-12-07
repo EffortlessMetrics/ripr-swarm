@@ -23,6 +23,17 @@ Start here:
   Analyzer limit: Static limit `metaprogramming`: the Python preview adapter saw metaprogramming syntax and does not infer runtime-created behavior
   Related test: tests/test_models.py:4 test_build_model_sets_name
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related Python test(s) found for owner `build_model`
+    - infection unknown: Static limit `metaprogramming` prevents a safe Python infection claim
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_metaprogramming_limit/input --diff <cwd>/fixtures/python_metaprogramming_limit/diff.patch --mode fast probe:src_models.py:python_preview:6429015d
+  ripr context --root <cwd>/fixtures/python_metaprogramming_limit/input --diff <cwd>/fixtures/python_metaprogramming_limit/diff.patch --mode fast --at probe:src_models.py:python_preview:6429015d
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `metaprogramming`); follow the Safe next action above, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -34,15 +45,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related Python test(s) found for owner `build_model`
-    - infection unknown: Static limit `metaprogramming` prevents a safe Python infection claim
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_metaprogramming_limit/input --diff <cwd>/fixtures/python_metaprogramming_limit/diff.patch --mode fast probe:src_models.py:python_preview:6429015d
-  ripr context --root <cwd>/fixtures/python_metaprogramming_limit/input --diff <cwd>/fixtures/python_metaprogramming_limit/diff.patch --mode fast --at probe:src_models.py:python_preview:6429015d
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `metaprogramming`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

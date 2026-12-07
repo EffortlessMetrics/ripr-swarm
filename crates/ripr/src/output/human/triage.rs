@@ -898,6 +898,16 @@ pub(crate) fn render_human_triage(
             }
         }
     }
+    // First run only: the full Evidence legend once, after the top finding
+    // and its routes, never between the finding and its next step (#10481).
+    // Only a run that printed a finding digest gets it; empty, base-side and
+    // suppressed runs have no evidence line for it to explain.
+    if triage.selected.is_some()
+        && let Some(legend) = super::sections::evidence_legend_block(config)
+    {
+        out.push_str("  Evidence terms:\n");
+        out.push_str(legend);
+    }
     // #2567: the default human render is the release-facing surface, so it must
     // not claim a hidden remainder that does not exist. `Hidden:` plus a literal
     // `0 lower-priority finding(s) omitted` reads as suppressed evidence and was
