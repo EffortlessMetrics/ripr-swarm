@@ -609,3 +609,105 @@ fn publication_hands_off_to_native_interruption_and_reports_an_earlier_interrupt
     with_token(&server, begin_cli_publication)?;
     Ok(())
 }
+
+#[test]
+fn a_sub_budget_stops_reserve_early_and_leaves_its_caller_running() -> Result<(), String> {
+    let elapsed = Arc::new(AtomicUsize::new(0));
+    let clock_elapsed = Arc::clone(&elapsed);
+    let started = Instant::now();
+    let clock: AnalysisClock = Arc::new(move || {
+        started + Duration::from_millis(clock_elapsed.load(Ordering::SeqCst) as u64)
+    });
+    let caller = AnalysisCancellationToken::with_budget(started, Duration::from_millis(100), clock);
+    elapsed.store(20, Ordering::SeqCst);
+    let sub = caller
+        .sub_budget(Duration::from_millis(30))
+        .ok_or("a budgeted caller must give a sub-budget")?;
+    if sub.remaining_budget() != Some(Duration::from_millis(50)) {
+        return Err(format!(
+            "sub-budget {:?}, not the 50 ms left after the reserve",
+            sub.remaining_budget()
+        ));
+    }
+    elapsed.store(69, Ordering::SeqCst);
+    sub.checkpoint().map_err(|error| error.to_string())?;
+    elapsed.store(70, Ordering::SeqCst);
+    if sub.checkpoint().err().map(|error| error.kind) != Some(AnalysisAbortKind::DeadlineExceeded) {
+        return Err("the sub-budget did not expire at the reserve".to_string());
+    }
+    if sub.observed_abort() != Some(AnalysisAbortKind::DeadlineExceeded) {
+        return Err("the sub-budget expiry was not observed".to_string());
+    }
+    // The caller keeps the reserve: no abort recorded, checkpoint passes.
+    caller.checkpoint().map_err(|error| error.to_string())?;
+    if caller.abort_kind().is_some() || caller.observed_abort().is_some() {
+        return Err("the sub-budget expiry leaked into the caller".to_string());
+    }
+    if AnalysisCancellationToken::new()
+        .sub_budget(Duration::ZERO)
+        .is_some()
+    {
+        return Err("a token without a budget must not give a sub-budget".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_caller_abort_stops_its_sub_budget_with_the_same_reason() -> Result<(), String> {
+    let started = Instant::now();
+    let caller = AnalysisCancellationToken::with_budget(
+        started,
+        Duration::from_mins(1),
+        fixed_clock(started),
+    );
+    let sub = caller
+        .sub_budget(Duration::from_secs(1))
+        .ok_or("a budgeted caller must give a sub-budget")?;
+    sub.checkpoint().map_err(|error| error.to_string())?;
+    caller.cancel(AnalysisAbortKind::Superseded);
+    if sub.checkpoint().err().map(|error| error.kind) != Some(AnalysisAbortKind::Superseded) {
+        return Err("a superseded caller must stop its sub-budget as superseded".to_string());
+    }
+    // A sub-budget larger than what is left saturates at zero.
+    let spent =
+        AnalysisCancellationToken::with_budget(started, Duration::ZERO, fixed_clock(started));
+    let none_left = spent
+        .sub_budget(Duration::from_secs(1))
+        .ok_or("a budgeted caller must give a sub-budget")?;
+    if none_left.remaining_budget() != Some(Duration::ZERO) {
+        return Err("a reserve past the caller's budget must leave zero".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sub_budget_deadline_comes_from_one_clock_sample() -> Result<(), String> {
+    // Every clock read advances 20 ms while `ticking`. Built at 20 ms into a
+    // 100 ms caller with a 16 ms reserve, the sub-budget must end at 84 ms;
+    // a second read to start it would push the end to 104 ms.
+    let elapsed = Arc::new(AtomicUsize::new(0));
+    let ticking = Arc::new(AtomicBool::new(false));
+    let (clock_elapsed, clock_ticking) = (Arc::clone(&elapsed), Arc::clone(&ticking));
+    let started = Instant::now();
+    let clock: AnalysisClock = Arc::new(move || {
+        let ms = if clock_ticking.load(Ordering::SeqCst) {
+            clock_elapsed.fetch_add(20, Ordering::SeqCst) + 20
+        } else {
+            clock_elapsed.load(Ordering::SeqCst)
+        };
+        started + Duration::from_millis(ms as u64)
+    });
+    let caller = AnalysisCancellationToken::with_budget(started, Duration::from_millis(100), clock);
+    ticking.store(true, Ordering::SeqCst);
+    let sub = caller
+        .sub_budget(Duration::from_millis(16))
+        .ok_or("a budgeted caller must give a sub-budget")?;
+    ticking.store(false, Ordering::SeqCst);
+    elapsed.store(83, Ordering::SeqCst);
+    sub.checkpoint().map_err(|error| error.to_string())?;
+    elapsed.store(84, Ordering::SeqCst);
+    if sub.checkpoint().err().map(|error| error.kind) != Some(AnalysisAbortKind::DeadlineExceeded) {
+        return Err("the sub-budget outlived the caller deadline less its reserve".to_string());
+    }
+    caller.checkpoint().map_err(|error| error.to_string())
+}

@@ -1,0 +1,332 @@
+//! #15752 residuals: a changed trait default `Shape::area` gets no direct
+//! owner credit from a call that runs the overriding `Square::area`.
+//!
+//! - `let area = s.area();`: a local named like the method used to turn the
+//!   override check off, because any non-call mention of the name did. A
+//!   bare, uncalled mention cannot name a trait method, so it is ignored.
+//! - `v[0].area()` and `h.s.area()` in a test that spells `dyn Shape`: the
+//!   element or field may hold any boxed `Shape`, including `Square`, so the
+//!   call may run the override.
+//!
+//! - `let s = mk();` where `mk` declares `-> Box<dyn Shape>` or `-> impl
+//!   Shape`: the factory hides the value's type, so the call may run the
+//!   override.
+//! - a same-file assertion helper `fn check(s: &dyn Shape)` or
+//!   `fn check(s: &Square)` holding the only call: the helper's call is the
+//!   test's call, read the way a call in the test body is.
+//! - `let s = Circle(3); s.area();` followed by a shadowing
+//!   `let s: Box<dyn Shape>`: only the binding live at the call is read, so
+//!   the first call keeps its credit.
+//! - `let s = Box::new(Square(3));` with no `dyn`, a trait-qualified
+//!   `Shape::area(&*s)`, and a method-call factory `Factory.make()`: each
+//!   reaches `Square`'s override.
+//!
+//! The controls call a type that keeps the default, so their credit stays.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+const LIB_BASE: &str = "pub trait Shape {\n    fn area(&self) -> u32 { self.base() * 2 }\n    fn base(&self) -> u32;\n}\npub struct Square(pub u32);\nimpl Shape for Square {\n    fn base(&self) -> u32 { self.0 }\n    fn area(&self) -> u32 { 7 }\n}\npub struct Circle(pub u32);\nimpl Shape for Circle {\n    fn base(&self) -> u32 { self.0 }\n}\n";
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A crate whose head commit changes the `Shape::area` default, with
+/// `test_body` as its only integration test.
+fn materialize(test_body: &str) -> Result<(TempDirGuard, PathBuf), String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-trait-default-override-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(root.clone());
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&root, "src/lib.rs", LIB_BASE)?;
+    write(&root, "tests/area.rs", test_body)?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        &root,
+        "src/lib.rs",
+        &LIB_BASE.replace("self.base() * 2 }", "self.base() * 2 + 1 }"),
+    )?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    Ok((guard, root))
+}
+
+/// `(test name, relation_reason)` for every related test of the finding.
+fn relations(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "check failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| format!("JSON: {error}"))?;
+    let finding = json["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .ok_or_else(|| format!("no finding: {json}"))?;
+    Ok(finding["related_tests"]
+        .as_array()
+        .ok_or_else(|| format!("no related tests: {finding}"))?
+        .iter()
+        .map(|test| {
+            (
+                test["name"].as_str().unwrap_or_default().to_string(),
+                test["relation_reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect())
+}
+
+fn assert_no_direct_credit(test_body: &str) -> Result<(), String> {
+    let (_guard, root) = materialize(test_body)?;
+    let rows = relations(&root)?;
+    if rows.is_empty() || rows.iter().any(|(_, reason)| reason == "direct_owner_call") {
+        return Err(format!(
+            "an overriding call must not be a direct owner call: {rows:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Every related row of the finding is a direct owner call.
+fn assert_direct_credit(test_body: &str) -> Result<(), String> {
+    let (_guard, root) = materialize(test_body)?;
+    let rows = relations(&root)?;
+    if rows.is_empty() || rows.iter().any(|(_, reason)| reason != "direct_owner_call") {
+        return Err(format!(
+            "a call that runs the default must keep direct credit: {rows:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_named_like_the_method_keeps_the_override_check() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_local() {\n    let s = Square(3);\n    let area = s.area();\n    assert_eq!(area, 7);\n    assert!(area != 8);\n}\n",
+    )
+}
+
+#[test]
+fn an_indexed_trait_object_element_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_indexed() {\n    let v: Vec<Box<dyn Shape>> = vec![Box::new(Square(3))];\n    assert_eq!(v[0].area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_trait_object_field_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nstruct Holder { s: Box<dyn Shape> }\n#[test]\nfn square_area_field() {\n    let h = Holder { s: Box::new(Square(3)) as Box<dyn Shape> };\n    assert_eq!(h.s.area(), 7);\n}\n",
+    )
+}
+
+/// Control: `Circle` keeps the default, so a call on it still runs the
+/// changed body, even with a local named like the method.
+#[test]
+fn a_call_on_a_type_that_keeps_the_default_keeps_direct_credit() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "use shapes::{Circle, Shape};\n#[test]\nfn circle_area_local() {\n    let c = Circle(3);\n    let area = c.area();\n    assert_eq!(area, 7);\n}\n",
+    )?;
+    let rows = relations(&root)?;
+    if rows
+        != [(
+            "circle_area_local".to_string(),
+            "direct_owner_call".to_string(),
+        )]
+    {
+        return Err(format!(
+            "a non-overriding call must keep direct credit: {rows:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Control: `0..c.area()` is a range over a plain local, not a field access.
+/// A `Box<dyn Shape>` holding the non-overriding `Circle` keeps direct credit.
+#[test]
+fn a_range_over_a_boxed_local_is_not_a_field_receiver() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "use shapes::{Circle, Shape};\n#[test]\nfn circle_area_range() {\n    let c: Box<dyn Shape> = Box::new(Circle(3));\n    let span = 0..c.area();\n    assert_eq!(span.end, 7);\n}\n",
+    )?;
+    let rows = relations(&root)?;
+    if rows
+        != [(
+            "circle_area_range".to_string(),
+            "direct_owner_call".to_string(),
+        )]
+    {
+        return Err(format!(
+            "a boxed non-overriding local must keep direct credit: {rows:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_factory_returning_a_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> Box<dyn Shape> { Box::new(Square(3)) }\n#[test]\nfn square_area_factory() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn an_unwrapped_factory_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> Option<Box<dyn Shape>> { Some(Box::new(Square(3))) }\n#[test]\nfn square_area_factory_unwrap() {\n    let s = mk().unwrap();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_factory_returning_impl_trait_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn mk() -> impl Shape { Square(3) }\n#[test]\nfn square_area_opaque() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_trait_object_helper_parameter_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn check(s: &dyn Shape) {\n    assert_eq!(s.area(), 7);\n}\n#[test]\nfn square_area_dyn_helper() {\n    check(&Square(3));\n}\n",
+    )
+}
+
+#[test]
+fn a_helper_parameter_of_the_overriding_type_runs_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nfn check(s: &Square) {\n    assert_eq!(s.area(), 7);\n}\n#[test]\nfn square_area_helper() {\n    check(&Square(3));\n}\n",
+    )
+}
+
+/// Main refused this test: the later `dyn` binding stood for the earlier
+/// `Circle` call too.
+#[test]
+fn a_concrete_binding_shadowed_by_a_trait_object_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\n#[test]\nfn circle_then_square() {\n    let s = Circle(3);\n    assert_eq!(s.area(), 7);\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Main refused this test: it read the body's `Square` call and never the
+/// helper's `Circle` call, which runs the default.
+#[test]
+fn a_helper_call_that_runs_the_default_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\nfn check(c: &Circle) {\n    assert_eq!(c.area(), 7);\n}\n#[test]\nfn circle_helper_and_square() {\n    check(&Circle(3));\n    assert_eq!(Square(3).area(), 7);\n}\n",
+    )
+}
+
+/// Control: a factory that returns the concrete `Circle` keeps the default.
+#[test]
+fn a_factory_returning_a_concrete_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nfn mk() -> Circle { Circle(3) }\n#[test]\nfn circle_area_factory() {\n    let s = mk();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a helper typed on `Circle` keeps the default.
+#[test]
+fn a_helper_parameter_of_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nfn check(c: &Circle) {\n    assert_eq!(c.area(), 7);\n}\n#[test]\nfn circle_area_helper() {\n    check(&Circle(3));\n}\n",
+    )
+}
+
+/// Control: `let s = s;` carries the boxed `Square` forward, so the live
+/// binding is not read alone and the call stays refused.
+#[test]
+fn a_rebinding_of_the_trait_object_stays_refused() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_rebound() {\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    let s = s;\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// `Box<Square>` derefs to `Square`, so the call runs the override.
+#[test]
+fn a_box_without_dyn_runs_the_boxed_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_plain_box() {\n    let s = Box::new(Square(3));\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// `Shape::area(&*s)` dispatches on the boxed value just as `s.area()` does.
+#[test]
+fn a_trait_qualified_call_on_a_boxed_override_runs_it() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\n#[test]\nfn square_area_qualified() {\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(Shape::area(&*s), 7);\n}\n",
+    )
+}
+
+#[test]
+fn a_method_call_factory_returning_a_trait_object_may_run_the_override() -> Result<(), String> {
+    assert_no_direct_credit(
+        "use shapes::{Shape, Square};\nstruct Factory;\nimpl Factory {\n    fn make(&self) -> Box<dyn Shape> { Box::new(Square(3)) }\n}\n#[test]\nfn square_area_method_factory() {\n    let s = Factory.make();\n    assert_eq!(s.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a `Box<Circle>` keeps the default.
+#[test]
+fn a_box_without_dyn_of_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\n#[test]\nfn circle_area_plain_box() {\n    let c = Box::new(Circle(3));\n    assert_eq!(c.area(), 7);\n}\n",
+    )
+}
+
+/// Control: a trait-qualified call on a boxed `Circle` runs the default,
+/// even beside one on a boxed `Square`.
+#[test]
+fn a_trait_qualified_call_on_a_boxed_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape, Square};\n#[test]\nfn circle_and_square_qualified() {\n    let c: Box<dyn Shape> = Box::new(Circle(3));\n    let s: Box<dyn Shape> = Box::new(Square(3));\n    assert_eq!(Shape::area(&*c), 7);\n    assert_eq!(Shape::area(&*s), 7);\n}\n",
+    )
+}
+
+/// Control: a method-call factory returning the concrete `Circle`.
+#[test]
+fn a_method_call_factory_returning_a_default_type_keeps_credit() -> Result<(), String> {
+    assert_direct_credit(
+        "use shapes::{Circle, Shape};\nstruct Factory;\nimpl Factory {\n    fn make(&self) -> Circle { Circle(3) }\n}\n#[test]\nfn circle_area_method_factory() {\n    let c = Factory.make();\n    assert_eq!(c.area(), 7);\n}\n",
+    )
+}

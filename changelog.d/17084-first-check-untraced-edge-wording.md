@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr explain` no longer says "ripr found no test related to this change" for a no-path finding whose tests may reach it through a call path ripr does not trace; it now says no test was linked and that a test may reach it that way, matching the `Why no path` line. TypeScript preview advisories on `static_unknown` evidence no longer say "no new assertion is needed"; they say the evidence cannot show whether one is needed and to check by hand (#17084).

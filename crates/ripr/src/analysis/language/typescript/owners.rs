@@ -3402,6 +3402,21 @@ fn collect_expression_statement_function_shapes(
 ) {
     match expression.without_parentheses() {
         Expression::AssignmentExpression(assign) => {
+            // `res.set = res.header = function header() {...}` (express,
+            // #17148): the owner extractors read only the statement's own
+            // right side, so a function at the end of a chain is owned by
+            // no link, CommonJS export targets included. Disclose it when
+            // any link writes a member.
+            if matches!(
+                assign.right.without_parentheses(),
+                Expression::AssignmentExpression(_)
+            ) {
+                let (value, writes_member) = assignment_chain_value(assign);
+                if writes_member && is_function_value(value) {
+                    push("member-assigned function", value.span());
+                }
+                return;
+            }
             let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(target) = &assign.left
             else {
                 return;
@@ -3442,6 +3457,25 @@ fn collect_expression_statement_function_shapes(
             }
         }
         _ => {}
+    }
+}
+
+/// The value at the end of an assignment chain (`a.x = b.y = value`), and
+/// whether any link of the chain writes a static member.
+fn assignment_chain_value<'a>(
+    assign: &'a oxc_ast::ast::AssignmentExpression<'a>,
+) -> (&'a Expression<'a>, bool) {
+    let mut writes_member = false;
+    let mut link = assign;
+    loop {
+        writes_member |= matches!(
+            link.left,
+            oxc_ast::ast::AssignmentTarget::StaticMemberExpression(_)
+        );
+        match link.right.without_parentheses() {
+            Expression::AssignmentExpression(next) => link = next,
+            value => return (value, writes_member),
+        }
     }
 }
 

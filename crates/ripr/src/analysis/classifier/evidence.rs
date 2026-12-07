@@ -10,7 +10,7 @@ use crate::analysis::classify::{
     call_parameter_names, call_text_may_call_free_function, callee_is_unique,
     chain_entry_pin_admits, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, classify, confidence_score,
-    constructor_starts_empty, contains_as_whole_word, current_path_witness_with,
+    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
     direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
     fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
     getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
@@ -364,15 +364,28 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
-        let propagation_witness = current_path_witness_with(context.probe, &flow_sinks, &|path| {
-            context.owner_fn.is_some_and(|owner| {
-                crate::analysis::classify::owner_builds_declared_error_variant(
-                    path,
-                    owner,
-                    context.index,
-                )
-            })
-        })
+        let propagation_witness = current_path_witness_with_operators(
+            context.probe,
+            &flow_sinks,
+            &|path| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_builds_declared_error_variant(
+                        path,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+            &|core| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::offset_core_is_primitive_integer(
+                        core,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+        )
         .or_else(|| {
             fallible_checks
                 .iter()

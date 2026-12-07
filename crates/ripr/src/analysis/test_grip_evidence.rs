@@ -345,7 +345,12 @@ pub(crate) struct OracleSemantics {
 /// after this function returns before using or publishing the vector.
 #[cfg(test)]
 pub(crate) fn evidence_for_seams(seams: &[RepoSeam], index: &RustIndex) -> Vec<TestGripEvidence> {
-    EvidencePass::new(index).evidence_for(seams)
+    let pass = EvidencePass::new(index);
+    let mut out = pass.evidence_for(seams);
+    if !pass.finalize_filesystem_currentness() {
+        EvidencePass::withdraw_target_bearing_evidence(&mut out);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -379,8 +384,11 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     String,
 > {
     let pass = EvidencePass::with_shared_context(index, shared_context);
-    let evidence = pass.evidence_for(seams);
+    let mut evidence = pass.evidence_for(seams);
     cancellation::checkpoint()?;
+    if !pass.finalize_filesystem_currentness() {
+        EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+    }
     let limitations = pass.limitations()?;
     Ok((evidence, limitations))
 }
@@ -595,6 +603,7 @@ pub(crate) struct EvidencePass<'index> {
     context: Option<CompactGripContext<'index>>,
     /// The whole-index tables are paid once per pass, not per stage.
     shared_tables_warmed: std::sync::Once,
+    pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
     /// #11524: the shared-table warm panicked, so the memos it fills may be
     /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
     /// stand-in instead.
@@ -625,9 +634,24 @@ impl<'index> EvidencePass<'index> {
         index: &'index RustIndex,
         shared_context: Option<CompactGripContext<'index>>,
     ) -> Self {
+        let pass_filesystem =
+            Arc::new(crate::analysis::facts::EvidencePassFilesystemCurrentness::new());
         let context_started = Instant::now();
         trace_latency_phase("evidence_context", "start", Duration::ZERO);
-        let context = shared_context.or_else(|| CompactGripContext::try_new(index).ok());
+        // A shared context was built before this pass existed, so it joins
+        // this pass's filesystem capture (#4292) instead of validating
+        // targets per admission.
+        let context = match shared_context {
+            Some(mut shared) => {
+                shared.attach_pass_filesystem(Arc::clone(&pass_filesystem));
+                Some(shared)
+            }
+            None => CompactGripContext::try_new_with_pass_filesystem(
+                index,
+                Arc::clone(&pass_filesystem),
+            )
+            .ok(),
+        };
         trace_latency_phase(
             "evidence_context",
             &format!(
@@ -639,6 +663,7 @@ impl<'index> EvidencePass<'index> {
         Self {
             context,
             shared_tables_warmed: std::sync::Once::new(),
+            pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
             #[cfg(test)]
@@ -861,6 +886,70 @@ impl<'index> EvidencePass<'index> {
     pub(crate) fn clear_window_memos(&self) {
         if let Some(context) = &self.context {
             context.clear_window_memos();
+        }
+    }
+
+    /// Recapture every path admitted during this pass and emit the latency
+    /// receipt naming `pass_capture_terminal` granularity (#4292).
+    pub(crate) fn finalize_filesystem_currentness(&self) -> bool {
+        let Some(context) = self.context.as_ref() else {
+            return true;
+        };
+        let Some(authority) = context.index.workspace_authority.as_ref() else {
+            return true;
+        };
+        let terminal_started = Instant::now();
+        let ok = self.pass_filesystem.terminal_generation_matches(authority);
+        if ok {
+            trace_latency_phase(
+                "evidence_filesystem_currentness",
+                &format!(
+                    "granularity=pass_capture_terminal distinct_paths={}",
+                    self.pass_filesystem.tracked_path_count()
+                ),
+                terminal_started.elapsed(),
+            );
+        } else {
+            trace_latency_phase(
+                "evidence_filesystem_currentness",
+                "stale_generation",
+                terminal_started.elapsed(),
+            );
+        }
+        ok
+    }
+
+    /// Remove target-bearing repair facts when publication-boundary recapture
+    /// fails (#4292).
+    ///
+    /// Withdrawal must never raise a seam's class: clearing
+    /// `missing_discriminators` alone would turn an all-`Yes` seam held at
+    /// `WeaklyGripped` by a missing discriminator into `StronglyGripped`. The
+    /// stages read from a stale pass are not current either, so every stage
+    /// is demoted the same way an unverified property provider demotes them
+    /// (reach opaque, the rest unknown) and the seam classifies `Opaque`.
+    pub(crate) fn withdraw_target_bearing_evidence(evidence: &mut [TestGripEvidence]) {
+        for entry in evidence {
+            demote_stages_unverified(
+                entry,
+                FILESYSTEM_CURRENTNESS_WITHDRAWN.to_owned(),
+                FILESYSTEM_CURRENTNESS_WITHDRAWN,
+            );
+            entry.related_tests = entry
+                .related_tests
+                .iter()
+                .map(|related| {
+                    if related.test_target.is_none() {
+                        Arc::clone(related)
+                    } else {
+                        let mut stripped = (**related).clone();
+                        stripped.test_target = None;
+                        Arc::new(stripped)
+                    }
+                })
+                .collect();
+            entry.missing_discriminators.clear();
+            entry.new_test_target = None;
         }
     }
 
@@ -1354,21 +1443,11 @@ fn evidence_for_seam_with_context<'a>(
         .count();
 
     // For a changed match arm: which related tests run the arm through their
-    // one call of the owner, passing the arm's own literal in the argument
-    // the arm's match reads (aligned with `related_tests`). Empty when the arm
-    // is not a plain literal arm of the owner's top-level match on a bare
-    // parameter, so the start withholds.
+    // one call of the owner (aligned with `related_tests`). Empty when
+    // neither reading below can say so, so the start withholds.
     let arm_literal_tests: Vec<bool> = owner_fn
         .filter(|_| seam.kind() == SeamKind::MatchArm)
-        .and_then(|owner| arm_scrutinee_argument(seam, owner).map(|arm| (owner, arm)))
-        .map(|(owner, (parameter, literal))| {
-            related_with_reason
-                .iter()
-                .map(|(indexed, _)| {
-                    test_runs_arm_in_its_one_owner_call(indexed.test, owner, parameter, &literal)
-                })
-                .collect()
-        })
+        .map(|owner| arm_selecting_one_call_tests(seam, owner, &related, context.index))
         .unwrap_or_default();
     if activate.state == StageState::Yes {
         let reaching: Vec<&TestSummary> = related_with_reason
@@ -1459,7 +1538,9 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// A changed match arm under the same gates, and only when a related test
 /// passes the arm's own literal pattern, so the test is known to select the
 /// changed arm rather than a sibling one.
-const MATCH_ARM_START_REASON: &str =
+/// The packet's match-arm assertion template reads this reason to name the
+/// arm only for a started repair (`agent_seam_packets`).
+pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
 
 /// The related tests of one seam, aligned by position: each test's grip, its
@@ -2164,6 +2245,55 @@ fn same_literal_value(left: &str, right: &str) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => true,
     }
+}
+
+/// For each related test, whether it runs the changed match arm through its
+/// one call of `owner`. Empty when the arm cannot be read, so the start
+/// withholds.
+///
+/// A plain literal arm of the owner's whole-body `match` on a bare parameter
+/// is answered by the arm table ([`arm_scrutinee_argument`]): the call must
+/// pass that literal in the parameter. That read is linear in the arm count,
+/// so a generated lookup of thousands of literal arms stays inside the check
+/// budget. Any other arm (a qualified enum variant such as `Tier::Gold =>`,
+/// or a literal arm after an arm the table cannot read) is answered by the
+/// shared arm reading `check` uses
+/// ([`super::classify::repo_seam_arm_direct_selections`]), for a tail
+/// `match` on a named parameter whose result is the owner's return value.
+/// The call must still be the test's one owner call in a shape
+/// [`arm_owner_call_argument`] admits, so the result an assertion reads can
+/// only be that call's.
+fn arm_selecting_one_call_tests(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    related: &[&TestSummary],
+    index: &RustIndex,
+) -> Vec<bool> {
+    if let Some((parameter, literal)) = arm_scrutinee_argument(seam, owner) {
+        return related
+            .iter()
+            .map(|test| test_runs_arm_in_its_one_owner_call(test, owner, parameter, &literal))
+            .collect();
+    }
+    let Some((scrutinee, selections)) = super::classify::repo_seam_arm_direct_selections(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) else {
+        return Vec::new();
+    };
+    let Some(parameter) = arm_owner_signature(owner)
+        .and_then(|(_, parameters)| parameters.iter().position(|name| *name == scrutinee))
+    else {
+        return Vec::new();
+    };
+    related
+        .iter()
+        .zip(selections)
+        .map(|(test, selects)| selects && arm_owner_call_argument(test, owner, parameter).is_some())
+        .collect()
 }
 
 /// Whether `test` runs the changed arm through its one call of `owner`: the
@@ -3173,8 +3303,31 @@ fn withhold_unverified_property_provider(
     else {
         return;
     };
-    evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, summary.clone());
-    // The replaced reach names the provider failure, not an earlier witness:
+    demote_stages_unverified(
+        evidence,
+        summary.clone(),
+        "Owner execution remains unverified after offline provider verification; inspect the reach limitation for its retained diagnosis and recovery.",
+    );
+    evidence.related_tests.clear();
+    evidence.observed_values.clear();
+    evidence.missing_discriminators.clear();
+    evidence.new_test_target = None;
+}
+
+/// Stage summary for evidence withdrawn because the pass's terminal
+/// filesystem recapture no longer matched its admitted paths (#4292).
+pub(crate) const FILESYSTEM_CURRENTNESS_WITHDRAWN: &str = "Evidence withdrawn: a file this analysis read changed before the pass finished, so its stages are not current; rerun ripr on a stable tree.";
+
+/// Demote all five stages to unverified: reach opaque with `reach_summary`,
+/// the rest unknown. Any opaque stage classifies the seam `Opaque`, so a
+/// demotion never raises a seam's class or leaves actionable credit.
+fn demote_stages_unverified(
+    evidence: &mut TestGripEvidence,
+    reach_summary: String,
+    downstream_summary: &str,
+) {
+    evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, reach_summary);
+    // The replaced reach names the new limitation, not an earlier witness:
     // a typed reach limit read from the old summary must not survive (#5492).
     evidence.unresolved_reach_limit = None;
     for stage in [
@@ -3183,16 +3336,8 @@ fn withhold_unverified_property_provider(
         &mut evidence.observe,
         &mut evidence.discriminate,
     ] {
-        *stage = StageEvidence::new(
-            StageState::Unknown,
-            Confidence::Low,
-            "Owner execution remains unverified after offline provider verification; inspect the reach limitation for its retained diagnosis and recovery.",
-        );
+        *stage = StageEvidence::new(StageState::Unknown, Confidence::Low, downstream_summary);
     }
-    evidence.related_tests.clear();
-    evidence.observed_values.clear();
-    evidence.missing_discriminators.clear();
-    evidence.new_test_target = None;
 }
 
 /// Reach evidence: does a related test call the seam's owner?
@@ -7292,7 +7437,12 @@ fn test_target_evidence_memo<'a>(
             let valid = context
                 .indexed_source_digest(&test.file)
                 .is_some_and(|digest| {
-                    authority.validates_target_digest(&test.file, seam.file(), &digest)
+                    authority.validates_target_digest_with_pass(
+                        &test.file,
+                        seam.file(),
+                        &digest,
+                        context.pass_filesystem_currentness(),
+                    )
                 });
             validated_targets.insert(test.file.as_path(), valid);
             valid
