@@ -81,3 +81,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_deref_receiver_proc_macro (8)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_proc_macro --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
