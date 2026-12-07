@@ -215,9 +215,11 @@ fn trait_object_call_may_run_override(
     // A place (`v[0]`, `h.s`) or a local with no readable `let` (a closure
     // or pattern parameter) as the receiver or trait-qualified argument.
     let untyped_argument = match qualified {
-        Some(QualifiedReceiver::Local(receiver)) => dyn_box::receiver_is_untied(test, receiver),
+        Some(QualifiedReceiver::Local(receiver)) => {
+            dyn_box::receiver_is_untied(test, receiver, index)
+        }
         Some(QualifiedReceiver::Place) => true,
-        None => dyn_box::method_receiver_is_untyped(test, masked, at),
+        None => dyn_box::method_receiver_is_untyped(test, masked, at, index),
     };
     let boxed_types = match qualified {
         Some(QualifiedReceiver::Local(receiver)) => {

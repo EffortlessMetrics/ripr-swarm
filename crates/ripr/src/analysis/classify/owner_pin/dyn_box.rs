@@ -615,6 +615,7 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
     test: &TestSummary,
     masked_body: &str,
     at: usize,
+    index: &RustIndex,
 ) -> bool {
     let Some(dot) = at.checked_sub(1) else {
         return false;
@@ -639,7 +640,7 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
         return masked_body[..start].ends_with('.');
     }
     is_plain_identifier(receiver)
-        && (masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver))
+        && (masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver, index))
 }
 
 /// #15752: the plain local a method call whose name starts at byte `at` of
@@ -772,14 +773,41 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
 /// that ripr can read: a closure, `for` or match pattern, or a parameter.
-/// A capitalized name is a unit struct, variant or constant (`Fast` in
-/// `Fast.advance()`), whose type other readings already settle, not a local.
+/// A name the workspace declares as a unit struct, `const` or `static`
+/// (`Fast` in `Fast.advance()`) is that value, whose type other readings
+/// already settle: a pattern or parameter spelling it matches the value
+/// rather than binding a new local. Capitalization alone settles nothing,
+/// since `|S| S.advance()` binds an uppercase local.
 pub(in crate::analysis::classify) fn receiver_is_untied(
     test: &TestSummary,
     receiver: &str,
+    index: &RustIndex,
 ) -> bool {
-    !receiver.starts_with(|character: char| character.is_ascii_uppercase())
-        && receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
+    receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
+        && !workspace_declares_value(index, receiver)
+}
+
+/// Whether some workspace file declares `name` as a unit struct (`struct
+/// name;`), a `const` or a `static`.
+fn workspace_declares_value(index: &RustIndex, name: &str) -> bool {
+    index.files().values().any(|facts| {
+        if !facts.source.contains(name) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&facts.source);
+        whole_word_offsets(&masked, name).into_iter().any(|offset| {
+            let before = masked[..offset].trim_end();
+            let after = masked[offset + name.len()..].trim_start();
+            let declared_by = |keyword: &str| {
+                before
+                    .strip_suffix(keyword)
+                    .is_some_and(|head| !head.bytes().next_back().is_some_and(is_ident_byte))
+            };
+            (declared_by("struct") && after.starts_with(';'))
+                || ((declared_by("const") || declared_by("static") || declared_by("static mut"))
+                    && after.starts_with(':'))
+        })
+    })
 }
 
 /// Whether the masked body of `test` names any of `types` as a whole word.
