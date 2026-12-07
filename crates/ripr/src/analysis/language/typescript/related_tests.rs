@@ -1931,6 +1931,131 @@ impl ReExportIndex {
         members
     }
 
+    /// Record, for every test file, the modules each of its bindings reaches
+    /// only through a barrel (#14083 A4), so RIPR-SPEC-0243 rule 5 counts
+    /// `import { extend } from '../src'` (where `src/index` has `export *
+    /// from './utils'`) as a second binding of `src/utils`, exactly as it
+    /// counts `import { extend } from '../src/utils'`.
+    ///
+    /// A named import reaches the module its name resolves to. A namespace
+    /// import, a `require()` binding and a dynamic load reach every module the
+    /// barrel re-exports from. A chain the index cannot decide (ambiguous,
+    /// cyclic or over-deep) reaches every module it could, so the record can
+    /// only over-withhold. Mocks are ignored for the same reason.
+    pub(crate) fn record_barrel_reached_modules(
+        &self,
+        tests: &mut [TypeScriptTest],
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) {
+        if self.entries.is_empty()
+            && self.star_edges.is_empty()
+            && self.import_forwards.is_empty()
+            && self.commonjs_forwards.is_empty()
+            && self.namespace_exports.is_empty()
+        {
+            return;
+        }
+        let mut resolved: HashMap<*const Vec<TypeScriptImport>, Shared<TypeScriptBarrelReach>> =
+            HashMap::new();
+        for test in tests {
+            let reached = resolved
+                .entry(test.imports_in_file.identity())
+                .or_insert_with(|| {
+                    Shared::from(self.barrel_reached_modules(test, alias_map, workspace_root))
+                });
+            if !reached.is_empty() {
+                test.barrel_reached_modules_in_file = reached.clone();
+            }
+        }
+    }
+
+    fn barrel_reached_modules(
+        &self,
+        test: &TypeScriptTest,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<TypeScriptBarrelReach> {
+        let not_mocked = |_: &str| false;
+        let resolve = |source: &str| {
+            normalized_relative_import_module(&test.file, source, alias_map, workspace_root)
+                .map(|module| self.canonical_module(&module))
+        };
+        let mut reached = Vec::new();
+        let mut push =
+            |local: Option<&str>, barrel: &str, modules: BTreeSet<String>| {
+                reached.extend(modules.into_iter().filter(|module| module != barrel).map(
+                    |module| TypeScriptBarrelReach {
+                        local: local.map(str::to_string),
+                        module,
+                    },
+                ));
+            };
+        for import in test.imports_in_file.iter() {
+            let Some(barrel) = resolve(&import.source) else {
+                continue;
+            };
+            let named = (!import.namespace)
+                .then_some(import.imported.as_deref())
+                .flatten();
+            let modules = match named {
+                Some(name) => {
+                    match self.resolve_export(&barrel, name, 0, &mut Vec::new(), &not_mocked) {
+                        ExportResolution::Found(module, _) => BTreeSet::from([module]),
+                        ExportResolution::NotFound => BTreeSet::new(),
+                        ExportResolution::Unknown => self.reexported_modules(&barrel),
+                    }
+                }
+                None => self.reexported_modules(&barrel),
+            };
+            push(Some(import.local.as_str()), &barrel, modules);
+        }
+        for specifier in test.dynamic_load_specifiers_in_file.iter() {
+            if let Some(barrel) = resolve(specifier) {
+                let modules = self.reexported_modules(&barrel);
+                push(None, &barrel, modules);
+            }
+        }
+        reached
+    }
+
+    /// Every module `module`'s re-exports can bind a name from, followed
+    /// through each kind of re-export edge, `module` itself included. Unlike
+    /// name resolution the walk is not cut at [`MAX_REEXPORT_HOPS`]: a module
+    /// it stopped short of would under-withhold. The seen set ends it.
+    fn reexported_modules(&self, module: &str) -> BTreeSet<String> {
+        let mut seen = BTreeSet::from([self.canonical_module(module)]);
+        let mut frontier: Vec<String> = seen.iter().cloned().collect();
+        while let Some(current) = frontier.pop() {
+            let mut next: Vec<&String> = self.star_sources(&current).iter().collect();
+            next.extend(self.entry_names(&current).iter().filter_map(|name| {
+                self.entries
+                    .get(&(current.clone(), name.clone()))
+                    .map(|(_, source)| source)
+            }));
+            next.extend(
+                self.import_forwards
+                    .iter()
+                    .filter(|((from, _), _)| *from == current)
+                    .map(|(_, (_, source))| source),
+            );
+            next.extend(
+                self.namespace_exports
+                    .iter()
+                    .filter(|((from, _), _)| *from == current)
+                    .map(|(_, target)| target),
+            );
+            next.extend(self.commonjs_forwards.get(&current));
+            for target in next {
+                let target = self.canonical_module(target);
+                if seen.insert(target.clone()) {
+                    frontier.push(target);
+                }
+            }
+        }
+        seen
+    }
+
     /// Filter only as-written, unique require destructures of a declared class.
     /// A barrel rewrite may introduce a declaration name the test never requested.
     pub(super) fn prune_absent_class_imports(
@@ -6908,7 +7033,23 @@ pub(crate) fn default_object_second_binding(
         && (test.imports_in_file.iter().any(|other| {
             !std::ptr::eq(other, import)
                 && import_source_matches_owner(other, &test.file, owner, alias_map, workspace_root)
-        }) || file_loads_owner_module(test, owner, alias_map, workspace_root))
+        }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
+            || barrel_reaches_owner_module(import, test, owner))
+}
+
+/// Another binding in the test file (or a dynamic load) that names a barrel
+/// whose re-exports reach the owner's module (#14083 A4): `import { extend }
+/// from '../src'` where `src/index` has `export * from './utils'`. Rule 5
+/// withholds for it as it does for a binding that names the module.
+fn barrel_reaches_owner_module(
+    import: &TypeScriptImport,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> bool {
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_reached_modules_in_file.iter().any(|reach| {
+        reach.local.as_deref() != Some(import.local.as_str()) && reach.module == owner_module
+    })
 }
 
 /// A dynamic `import("...")`, `require("...")`, `requireActual("...")` or

@@ -524,8 +524,9 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
     use crate::domain::FixInstructionState;
     use crate::lsp::diagnostic_budget::DocumentDeliveryOmission;
     use crate::lsp::diagnostic_catalog::{
-        CatalogRecoveryKind, DIAGNOSTIC_ANALYSIS_PENDING_CODE, DIAGNOSTIC_BUDGET_OMITTED_CODE,
-        DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE, allow_recovery, metadata_for, resolve,
+        CatalogRecoveryKind, DIAGNOSTIC_ANALYSIS_FAILED_CODE, DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        DIAGNOSTIC_BUDGET_OMITTED_CODE, DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE, allow_recovery,
+        metadata_for, resolve,
     };
 
     let pending = analysis_pending_diagnostic(AnalysisPendingRecovery::SaveOrRefresh);
@@ -546,6 +547,56 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
             .contains(&CatalogRecoveryKind::SelectWorkspaceRoot)
     {
         return Err("pending catalog metadata drifted".to_string());
+    }
+    // #17006: only a failed attempt (pending or withdrawn) carries the
+    // failure code; every other recovery keeps the pending code, so a client
+    // filtering by code can tell "not run yet" from "failed".
+    let failed = || AnalysisPendingRecovery::AnalysisFailed {
+        kind: AnalysisFailureKind::AnalysisError,
+        detail: "not inside a Git work tree".to_string(),
+    };
+    for (label, diagnostic, expected) in [
+        (
+            "running",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::AnalysisRunning),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "configuration",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "root blocked",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::RootBlocked("refresh")),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "configuration withdrawal",
+            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration)
+                .remove(0),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "failed",
+            analysis_pending_diagnostic(failed()),
+            DIAGNOSTIC_ANALYSIS_FAILED_CODE,
+        ),
+        (
+            "failure withdrawal",
+            analysis_pending_withdrawal_diagnostics(failed()).remove(0),
+            DIAGNOSTIC_ANALYSIS_FAILED_CODE,
+        ),
+    ] {
+        if diagnostic.code != Some(NumberOrString::String(expected.to_string())) {
+            return Err(format!(
+                "{label}: code {:?}, expected {expected}",
+                diagnostic.code
+            ));
+        }
+        if metadata_for(expected).is_none() {
+            return Err(format!("{label}: {expected} must be catalogued"));
+        }
     }
     if pending.data.as_ref().and_then(|data| data.get("recovery"))
         != Some(&serde_json::json!("save_or_refresh"))
