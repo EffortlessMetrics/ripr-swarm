@@ -3122,7 +3122,11 @@ fn python_file_finding_diagnostics<'a>(
             let code = diagnostic.get("code").and_then(serde_json::Value::as_str);
             if matches!(
                 code,
-                Some("ripr-scope-diff-oversized" | "ripr-diagnostic-analysis-pending")
+                Some(
+                    "ripr-scope-diff-oversized"
+                        | "ripr-diagnostic-analysis-pending"
+                        | "ripr-diagnostic-analysis-failed"
+                )
             ) {
                 return false;
             }

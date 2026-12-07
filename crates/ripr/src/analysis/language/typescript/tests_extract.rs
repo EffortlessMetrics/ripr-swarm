@@ -194,6 +194,14 @@ pub(crate) type Extraction = (
 fn type_only_import_names(statements: &[Statement<'_>]) -> Shared<String> {
     let mut names = Vec::new();
     for statement in statements {
+        // `import type rate = require('./rate')` is erased like a type-only
+        // import; a value import-equals stays a runtime binding.
+        if let Statement::TSImportEqualsDeclaration(import) = statement {
+            if import.import_kind.is_type() {
+                names.push(import.id.name.to_string());
+            }
+            continue;
+        }
         let Statement::ImportDeclaration(import) = statement else {
             continue;
         };
@@ -3832,6 +3840,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),

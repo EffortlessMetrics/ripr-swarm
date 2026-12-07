@@ -183,6 +183,17 @@ pub(crate) struct TypeScriptBarrelNamespaceMember {
     pub(crate) name: String,
 }
 
+/// A module one binding in a test file can reach through the workspace's
+/// re-export graph (a barrel), not by naming the module itself (#14083 A4).
+/// `local` is the import's local name, or `None` for a dynamic load
+/// (`require('../src')`, `import('../src')`) that has no import record.
+/// `module` is a normalized module path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeScriptBarrelReach {
+    pub(crate) local: Option<String>,
+    pub(crate) module: String,
+}
+
 /// Test block extracted from a TypeScript / JavaScript test file.
 ///
 /// Covers syntax-first Jest/Vitest `test('name', fn)`, `it('name', fn)`,
@@ -252,6 +263,13 @@ pub(crate) struct TypeScriptTest {
     /// `ReExportIndex::record_barrel_namespace_members`; never persisted.
     #[serde(skip)]
     pub(crate) barrel_namespace_members_in_file: Shared<TypeScriptBarrelNamespaceMember>,
+    /// Modules each binding in the file reaches only through a barrel's
+    /// re-exports (#14083 A4), so RIPR-SPEC-0243 rule 5 can count a second
+    /// binding of the owner's module that names a barrel. Derived from the
+    /// workspace's re-export index once per run by
+    /// `ReExportIndex::record_barrel_reached_modules`; never persisted.
+    #[serde(skip)]
+    pub(crate) barrel_reached_modules_in_file: Shared<TypeScriptBarrelReach>,
     /// Names the containing test file writes more than once (their
     /// declaration initializer plus a reassignment, update or loop target),
     /// so a binding such as `let f = require('./owner')` may no longer hold

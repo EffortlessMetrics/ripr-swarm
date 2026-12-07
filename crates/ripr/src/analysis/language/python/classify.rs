@@ -179,6 +179,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// one unshadowed source and named by no other production source
     /// (`exception_variant::imported_raise_class_sole_site`, #15356).
     pub(super) imported_raise_class_sole_site: bool,
+    /// The changed line raises a class its module imports plainly, and the
+    /// workspace scan found that class bound once in one unshadowed source by
+    /// a class statement over builtin exceptions, never an alias of a builtin
+    /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
+    pub(super) imported_raise_class_distinct: bool,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -1657,6 +1662,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner_source,
                         &related_candidates,
                         &focus,
+                        no_behavior.imported_raise_class_distinct,
                     )
                 })?
             })

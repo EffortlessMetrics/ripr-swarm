@@ -26,8 +26,8 @@ Start here:
     assert, is not established either way
   Related test: tests/guarded.test.ts:7 isAdult at the boundary
   Next step — TypeScript preview advisory: every related test is registered under a condition or
-    loop static analysis cannot evaluate, so whether it runs is not established; no new assertion is
-    needed on that evidence, and no repair packet is emitted
+    loop static analysis cannot evaluate, so whether it runs is not established; that evidence
+    cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

@@ -348,6 +348,17 @@ fn named_fixture_families_earn_catalog_metadata() -> Result<(), String> {
         );
     }
 
+    // #17006: the failed-analysis marker is catalogued with the pending
+    // marker's metadata under its own code.
+    let failed = require(DIAGNOSTIC_ANALYSIS_FAILED_CODE)?;
+    if failed.code == pending.code
+        || failed.actionability != pending.actionability
+        || failed.recovery_kinds != pending.recovery_kinds
+        || failed.default_severity != pending.default_severity
+    {
+        return Err("failed must share pending's metadata under its own code".to_string());
+    }
+
     let unsupported = require(DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE)?;
     if unsupported.actionability != FixInstructionState::InspectOnly
         || !unsupported.recovery_kinds.is_empty()
