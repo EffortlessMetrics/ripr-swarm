@@ -7,6 +7,8 @@
 //! `${{ secrets.NAME }}` step env value on a start or writer step, and those
 //! steps are gated by a literal condition that runtime state cannot change.
 
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+use yaml_rust2::scanner::{Marker, TScalarStyle};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::tests::packet;
@@ -382,6 +384,42 @@ fn check_parsed_text(value: &Yaml) -> Result<(), String> {
     }
 }
 
+/// Refuses explicit tags and double-quoted scalars, read from parser events.
+/// A tag (`!!int ${{ .. }}`) turns a value into a node the string walkers skip,
+/// and a double-quoted escape (`"\x73ecrets"`) makes the parsed text differ
+/// from the raw text. Without both, the raw-text rules and the parsed walk
+/// see the same characters.
+fn check_scalar_forms(workflow: &str) -> Result<(), String> {
+    #[derive(Default)]
+    struct Forms(Vec<String>);
+    impl MarkedEventReceiver for Forms {
+        fn on_event(&mut self, event: Event, mark: Marker) {
+            let refusal = match event {
+                Event::Scalar(_, _, _, Some(tag))
+                | Event::SequenceStart(_, Some(tag))
+                | Event::MappingStart(_, Some(tag)) => {
+                    Some(format!("explicit tag `{}{}`", tag.handle, tag.suffix))
+                }
+                Event::Scalar(_, TScalarStyle::DoubleQuoted, _, None) => {
+                    Some("double-quoted scalar".to_string())
+                }
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                self.0.push(format!("{refusal} at line {}", mark.line()));
+            }
+        }
+    }
+    let mut forms = Forms::default();
+    Parser::new_from_str(workflow)
+        .load(&mut forms, true)
+        .map_err(|error| error.to_string())?;
+    match forms.0.first() {
+        Some(refusal) => Err(format!("{WORKFLOW} must not use an {refusal}")),
+        None => Ok(()),
+    }
+}
+
 /// Counts `secrets` mentions (ASCII case-folded) in parsed keys and strings.
 fn parsed_secrets_mentions(value: &Yaml) -> usize {
     match value {
@@ -414,6 +452,7 @@ fn check(workflow: &str, usage: &str) -> Result<(), String> {
     {
         return Err("dispatch with only release_authorization may start the controller".into());
     }
+    check_scalar_forms(workflow)?;
     check_parsed_text(doc)?;
     // Every `secrets` in the file must reach the parsed walkers: a tag that
     // turns a value into a number, boolean or null, or a comment, would
@@ -717,6 +756,31 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             workflow.replacen(
                 reverify,
                 &reverify.replace("${{ github.token }}", "${{ \u{17f}ecrets.CARGO_REGISTRY_TOKEN }}"),
+                1,
+            ),
+        ),
+        (
+            "!!int-tagged secrets value balanced by an escaped grant",
+            workflow
+                .replacen(
+                    reverify,
+                    &reverify.replace(
+                        "${{ github.token }}",
+                        "!!int ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+                    ),
+                    1,
+                )
+                .replacen(
+                    control,
+                    "          GH_TOKEN: \"${{ \\x73ecrets.RIPR_RELEASE_CONTROL_TOKEN }}\"\n",
+                    1,
+                ),
+        ),
+        (
+            "escaped grant alone",
+            workflow.replacen(
+                control,
+                "          GH_TOKEN: \"${{ \\x73ecrets.RIPR_RELEASE_CONTROL_TOKEN }}\"\n",
                 1,
             ),
         ),
