@@ -670,7 +670,6 @@ impl PacketRun {
                 // The standard repo-exposure ledger is also used outside the first-run panel.
                 // Keep a current check-output ledger for the two human consumers when the
                 // replacement has no PR-local records. Do not change the standard ledger.
-                first_run_ledger = Some(GAP_LEDGER);
                 let preview = run.previous_python_ledger();
                 run.ripr(&args(&[
                     "reports",
@@ -684,6 +683,9 @@ impl PacketRun {
                     "--out-md",
                     "target/ripr/reports/gap-decision-ledger.md",
                 ]))?;
+                // Record the choice only after regeneration succeeds; a failed
+                // child leaves it unset so first-action revalidates what is on disk.
+                first_run_ledger = Some(GAP_LEDGER);
                 if let Some((_, bytes)) = preview
                     && run
                         .read_ledger(GAP_LEDGER)
