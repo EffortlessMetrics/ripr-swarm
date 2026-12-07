@@ -872,3 +872,21 @@ fn source_level_testflags_vec_receiver_is_not_direct_owner_call() -> Result<(), 
     }
     Ok(())
 }
+
+/// Known limitation (#17277): a glob import from a dependency can bring in an
+/// alias of `Vec<u8>` (`pub type Bytes = Vec<u8>;` in `depb`) that no listed
+/// name shows, so an `$t:ident` bound to it reads as established and the real
+/// `Flags::contains` call drops to name-only. This only removes credit; it
+/// pins today's reading so a fix flips it on purpose.
+#[test]
+fn dependency_glob_alias_of_vec_is_a_known_limitation() -> Result<(), String> {
+    let lib = ident_bound_to_vec_lib("use depb::*;\nimpl_bytes!(Bytes);");
+    let finding = Fixture::create(&lib, METAVAR_CONTAINS)?.contains_finding()?;
+    if cases_reason(&finding) != Some(RelationReason::WeakTokenSubstring) {
+        return Err(format!(
+            "#17277 limitation changed; update this pin and the issue: {}",
+            dump(&finding)
+        ));
+    }
+    Ok(())
+}
