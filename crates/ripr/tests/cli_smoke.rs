@@ -38608,6 +38608,36 @@ fn check_json_into_closed_stdout_exits_two_quietly() -> Result<(), std::io::Erro
     Ok(())
 }
 
+/// docs/EXIT_CODES.md / #17037: human `check` into a closed stdout pipe exits
+/// `2` quietly without leaving a bare `ripr progress: failed` line on stderr.
+#[test]
+fn check_human_into_closed_stdout_exits_two_without_bare_progress_failed()
+-> Result<(), std::io::Error> {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = probe_command(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--root"])
+        .arg(&sample)
+        .arg("--diff")
+        .arg(sample.join("example.diff"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("ripr progress: failed"),
+        "closed stdout pipe must not leave bare progress failure on stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("stdout failed") && !stderr.contains("Broken pipe"),
+        "a closed reader must not produce an error report: {stderr}"
+    );
+    Ok(())
+}
+
 /// docs/EXIT_CODES.md: an unknown `--seam-id` is one typed refusal with one
 /// exit, `3`, on `agent repair --phase before` too. A stale cross-namespace
 /// id (`probe:`, `gap:`, `file:line`) used to exit `2` there while a plain

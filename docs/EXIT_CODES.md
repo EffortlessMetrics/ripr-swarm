@@ -223,7 +223,11 @@ reached the caller.
   behind a redirect, `ripr --version > /dev/full`). ripr prints
   `ripr: write to stdout failed: <cause>` with a next step, no backtrace and
   no internal-error wording, and exits `2` because the output is incomplete
-  (#15369).
+  (#15369). On Unix, Rust's standard library runtime reopens a closed fd 1
+  (`>&-`) onto `/dev/null` before `main` runs, so a closed stdout descriptor
+  behaves like `> /dev/null` (exit `0`) rather than a write error; a closed
+  pipe reader (`| head`) or a failing destination (`> /dev/full`, or an
+  invalid Windows stdout handle) still exits `2` as above.
 
 ## When you see exit code 3
 
