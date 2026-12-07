@@ -96,9 +96,20 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
-/// Project only the new, exact selected-digest legend out of current human
-/// output. Refuse old/malformed output rather than letting normalization hide
-/// a missing legend or another rendering change. JSON/full never use this.
+/// The digest's one-line pointer to `--legend`, printed directly after the
+/// selected Evidence line on every run (#10481).
+const BOUNDED_EVIDENCE_POINTER: &str =
+    "    Terms: rerun with `--legend` for the stage, state and summary definitions\n";
+
+/// Heading of the first-run legend block, printed once after the top finding
+/// and its routes (#10481).
+const EVIDENCE_TERMS_HEADING: &str = "  Evidence terms:\n";
+
+/// Project the current selected-digest legend surfaces out of human output:
+/// the pointer line directly after the selected Evidence line, and the one
+/// `Evidence terms:` block that follows it. Refuse old/malformed output rather
+/// than letting normalization hide a missing legend or another rendering
+/// change. JSON/full never use this.
 fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let value = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let mut offset = 0;
@@ -112,17 +123,27 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
         offset += line.len();
     }
     let start = selected_end.ok_or("missing selected Evidence line")?;
-    if value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let refused = || {
+        "expected the pointer after selected Evidence and exactly one literal Evidence terms block after it".to_string()
+    };
+    if value.matches(BOUNDED_EVIDENCE_POINTER).count() != 1
+        || !value[start..].starts_with(BOUNDED_EVIDENCE_POINTER)
+        || value.matches(EVIDENCE_TERMS_HEADING).count() != 1
+        || value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
         || value.matches("    Stages (static evidence):").count() != 1
         || value.matches("    States: yes =").count() != 1
-        || !value[start..].starts_with(BOUNDED_EVIDENCE_LEGEND)
     {
-        return Err(
-            "expected exactly one literal legend immediately after selected Evidence".to_string(),
-        );
+        return Err(refused());
     }
+    let after_pointer = start + BOUNDED_EVIDENCE_POINTER.len();
+    let block_at = value[after_pointer..]
+        .find(&block)
+        .map(|at| after_pointer + at)
+        .ok_or_else(refused)?;
     let mut projected = value[..start].to_string();
-    projected.push_str(&value[start + BOUNDED_EVIDENCE_LEGEND.len()..]);
+    projected.push_str(&value[after_pointer..block_at]);
+    projected.push_str(&value[block_at + block.len()..]);
     Ok(projected.into_bytes())
 }
 
@@ -133,8 +154,11 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
         "  Evidence: reach yes · infection weak · propagation no · observation no · assertion missing\n",
     );
     let after = "    - reach detail\n    - infection detail\n    - 3 more detail line(s) in --format human-full\n";
-    let retained = format!("{before}{after}");
-    let current = format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}");
+    let routes = "\nNext: drill into the top finding:\n  ripr explain x\n";
+    let tail = "\nMore:\n  Full evidence: rerun with --format human-full\n";
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let retained = format!("{before}{after}{routes}{tail}");
+    let current = format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{tail}");
     assert_eq!(
         strip_bounded_evidence_legend(current.as_bytes())?,
         retained.as_bytes()
@@ -163,12 +187,19 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
             "",
         ),
         current.replace("weak = partial evidence", "weak = proof"),
-        format!("{before}{after}{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{BOUNDED_EVIDENCE_LEGEND}{after}"),
-        format!("unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}{retained}"),
+        // The old layout: the legend inline after Evidence, no pointer.
+        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{routes}{tail}"),
+        // Block without the pointer, and pointer without the block.
+        format!("{before}{after}{routes}{block}{tail}"),
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Pointer not directly after Evidence; block before the finding.
+        format!("{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{block}{tail}"),
+        format!("{block}{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Repeated block, repeated legend, repeated Evidence.
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{block}{tail}"),
         format!("{current}unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{before}"),
-        BOUNDED_EVIDENCE_LEGEND.to_string(),
+        format!("{current}{before}"),
+        block.clone(),
     ] {
         assert!(
             strip_bounded_evidence_legend(malformed.as_bytes()).is_err(),
