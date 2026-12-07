@@ -1195,12 +1195,19 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
     let Some(values) = values else {
         return false;
     };
-    values.split(',').all(|value| {
+    bracket_level_items(values).into_iter().all(|value| {
         let value = match value.split_once(':') {
-            Some((field, value)) if !field.contains(['+', '-', '*', '/', '%']) => value,
+            Some((field, value)) if !field.contains(['+', '-', '*', '/', '%', '[']) => value,
             _ => value,
         }
         .trim();
+        // An array value (`[-2, 3]`) is asked about element by element.
+        if let Some(elements) = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            return operator_operands_are_integer(elements, is_integer);
+        }
         // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
         // negates a primitive, which no overload can define.
         let operand = value.strip_prefix('-').map_or(value, str::trim_start);
@@ -1209,6 +1216,26 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
                 && !operand.contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
             || is_integer(value)
     })
+}
+
+/// `text` split at the commas outside any `[..]`.
+fn bracket_level_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(&text[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&text[start..]);
+    items
 }
 
 /// Whether `text` is one numeric literal: digits with any alphanumeric, `_`

@@ -70,7 +70,7 @@ pub(in crate::analysis) fn offset_core_is_primitive_integer(
     );
     let type_unbound =
         |name: &str| !bindings.shadows(name) && type_name_unbound(name, owner, index);
-    let indices = if workspace_declares_fn(index, "enumerate") {
+    let indices = if workspace_names_outside_method_calls(index, "enumerate") {
         BTreeSet::new()
     } else {
         enumerate_indices(&owner.body)
@@ -217,29 +217,32 @@ const STD_ITERATOR_SOURCES: &[&str] = &[
     "drain",
 ];
 
-/// Whether any indexed file declares `fn <name>` (an inherent, trait or free
-/// function), so a method call by that name may not be the std one.
-fn workspace_declares_fn(index: &RustIndex, name: &str) -> bool {
+/// Whether any indexed file names `name` anywhere but a `.name(` method
+/// call: a declaration (`fn enumerate`, `fn r#enumerate`), a macro argument
+/// that may become one (`en!(enumerate)`), a path or an import. Fail closed:
+/// any such mention means a call by that name may not be the std method
+/// (#17258 reviews 7471503529, 7472701422).
+fn workspace_names_outside_method_calls(index: &RustIndex, name: &str) -> bool {
     index
         .files()
         .values()
-        .any(|facts| source_declares_fn(&facts.source, name))
+        .any(|facts| source_names_outside_method_calls(&facts.source, name))
 }
 
-fn source_declares_fn(source: &str, name: &str) -> bool {
+fn source_names_outside_method_calls(source: &str, name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
-        before.ends_with("fn")
-            && !before[..before.len() - 2].ends_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+        let method_call = masked[..offset].trim_end().ends_with('.')
+            && masked[offset + name.len()..].trim_start().starts_with('(');
+        !method_call
     })
 }
 
 /// #17227 review: the names the owner binds only as the index of a
 /// `for (index, item) in <expr>.<source>().enumerate()` loop, where
 /// `<source>` is one of [`STD_ITERATOR_SOURCES`] and the caller has checked
-/// that the workspace declares no `fn enumerate` (a user `enumerate` may
-/// yield any index type, 7471503529). `Iterator::enumerate` yields `usize`
+/// that the workspace names `enumerate` only in `.enumerate(` calls (a user
+/// `enumerate` may yield any index type, 7471503529). `Iterator::enumerate` yields `usize`
 /// whatever the iterator, so no user operator can apply to the index
 /// itself. The name must be bound exactly once in the whole definition
 /// (no parameter, `let`, closure, match or second loop binds it, no `ref`,

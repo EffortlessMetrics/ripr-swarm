@@ -2485,9 +2485,12 @@ idx + 1 });` got no pin and read as a gap although
    does not rebind, the index of a `for (idx, ..) in <x>.<src>().enumerate()`
    loop where `<src>` is a std iterator source (`iter`, `into_iter`,
    `lines`, `chars` and the like), the owner binds `idx` once, no macro
-   names it and the workspace declares no `fn enumerate`
+   names it and the workspace names `enumerate` only in `.enumerate(` calls
    (`fixtures/err_tuple_payload_std_enumerate_index_exact_pin`; a workspace
-   `enumerate` refuses, `fixtures/err_tuple_payload_workspace_enumerate_control`),
+   `enumerate` refuses however it is declared:
+   `fixtures/err_tuple_payload_workspace_enumerate_control`,
+   `fixtures/err_tuple_payload_raw_identifier_enumerate_control`,
+   `fixtures/err_tuple_payload_macro_enumerate_control`),
    or `.len()` on such a parameter or a `self` field
    declared as a standard collection, `str` or slice, joined by
    `+ - * / %` and parentheses. A constructor or call such as

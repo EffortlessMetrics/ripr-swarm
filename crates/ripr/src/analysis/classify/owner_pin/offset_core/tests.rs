@@ -216,19 +216,29 @@ fn an_enumerate_index_is_an_integer_term() {
 }
 
 #[test]
-fn a_workspace_enumerate_declaration_is_found() {
-    assert!(source_declares_fn(
+fn any_workspace_enumerate_outside_a_method_call_is_found() {
+    for source in [
         "impl Coll {\n    pub fn enumerate(&self) -> It { todo() }\n}",
-        "enumerate"
-    ));
-    assert!(source_declares_fn(
         "trait Indexed { fn enumerate(self) -> It; }",
-        "enumerate"
-    ));
+        // 7472701422: a raw identifier and a macro argument both declare it.
+        "impl It {\n    pub fn r#enumerate(self) -> Pairs { todo() }\n}",
+        "macro_rules! en { ($n:ident) => { impl It { pub fn $n(self) -> Pairs { todo() } } } }\nen!(enumerate);",
+        "fn f(xs: It) { for (i, v) in Iterator::enumerate(xs) {} }",
+    ] {
+        assert!(
+            source_names_outside_method_calls(source, "enumerate"),
+            "{source}"
+        );
+    }
     for source in [
         "fn parse(text: &str) { for (i, l) in text.lines().enumerate() {} }",
+        "fn parse(text: &str) { for (i, l) in text.lines()\n    .enumerate ()\n {} }",
         "// fn enumerate(self)\nfn other() {}",
+        "fn other() -> &'static str { \"fn enumerate\" }",
     ] {
-        assert!(!source_declares_fn(source, "enumerate"), "{source}");
+        assert!(
+            !source_names_outside_method_calls(source, "enumerate"),
+            "{source}"
+        );
     }
 }
