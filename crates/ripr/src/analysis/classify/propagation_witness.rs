@@ -1196,8 +1196,20 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
         return false;
     };
     bracket_level_items(values).into_iter().all(|value| {
+        // Only a `field: value` label is dropped: the text before the `:`
+        // must be one identifier and the `:` not half of a `::` path
+        // (`Full(n & Mask::M)` stays whole, #17258 review 4821473391).
         let value = match value.split_once(':') {
-            Some((field, value)) if !field.contains(['+', '-', '*', '/', '%', '[']) => value,
+            Some((field, value))
+                if !value.starts_with(':')
+                    && !field.trim().is_empty()
+                    && field
+                        .trim()
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
+            {
+                value
+            }
             _ => value,
         }
         .trim();

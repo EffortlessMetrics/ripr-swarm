@@ -23,10 +23,10 @@ cargo xtask fixtures err_tuple_payload_raw_identifier_enumerate_control
 
 ## Then
 
-The workspace names `enumerate` outside a `.enumerate(` call (`r#enumerate`), so the
-loop index is not known to be `usize` and `idx + 1` may be the user `Add`. The
-call-free payload does not complete the error witness and both findings stay
-`weakly_exposed`.
+`xs` is a workspace `Coll`, not a `&str` or `&[T]` parameter, so `xs.iter()` is
+not known to be the inherent std slice method and the loop index is not known
+to be `usize`; `idx + 1` may be the user `Add`. The call-free payload does not
+complete the error witness and both findings stay `weakly_exposed`.
 
 ```expected-classes
 probe:src_lib.rs:error_path:a8afa40c -> weakly_exposed
@@ -35,6 +35,6 @@ probe:src_lib.rs:return_value:ec378abc -> weakly_exposed
 
 ## Must Not
 
-- Read a workspace `enumerate` as `Iterator::enumerate` because its
-  declaration does not spell `fn enumerate`.
+- Read a workspace `enumerate` as `Iterator::enumerate`, however it is
+  declared.
 - Use mutation-runtime outcome vocabulary.

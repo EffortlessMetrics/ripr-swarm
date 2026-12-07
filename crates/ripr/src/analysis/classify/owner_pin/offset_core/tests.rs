@@ -168,7 +168,13 @@ fn a_rebound_integer_or_collection_name_refuses_its_term() {
 /// macro that spells the name refuses.
 #[test]
 fn an_enumerate_index_is_an_integer_term() {
-    let reads = |definition: &str| enumerate_indices(definition).contains("idx");
+    // The receiver's type is the caller's to read; here `text` and `xs`
+    // stand for a `&str` and a `&[usize]` parameter.
+    let std_source = |receiver: &str, source: &str| {
+        receiver == "text" && STR_SOURCES.contains(&source)
+            || receiver == "xs" && SLICE_SOURCES.contains(&source)
+    };
+    let reads = |definition: &str| enumerate_indices(definition, &std_source).contains("idx");
     assert!(reads(
         "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {\n        if raw.is_empty() {\n            return Err(E::V { line: idx + 1 });\n        }\n        let _ = [1].iter().any(|seen| *seen == 1);\n    }\n    Ok(())\n}"
     ));
@@ -184,6 +190,9 @@ fn an_enumerate_index_is_an_integer_term() {
         // 7471503529: a receiver that is not a std iterator source may be a
         // workspace type whose own `enumerate` yields a capping `Score`.
         "fn f(xs: &Coll) {\n    for (idx, v) in xs.enumerate() {}\n}",
+        "fn f(coll: &Coll) {\n    for (idx, v) in coll.iter().enumerate() {}\n}",
+        "fn f(text: &str) {\n    for (idx, v) in self.text.lines().enumerate() {}\n}",
+        "fn f(text: &str) {\n    let text = wrap(text);\n    for (idx, v) in text.lines().enumerate() {}\n}",
         "fn f(xs: &[u8]) {\n    for (idx, v) in xs.iter().map(step).enumerate() {}\n}",
         // 4820835895: a block item after the loop is another `idx`.
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        const idx: Score = Score(5);\n    }\n}",
@@ -216,29 +225,28 @@ fn an_enumerate_index_is_an_integer_term() {
 }
 
 #[test]
-fn any_workspace_enumerate_outside_a_method_call_is_found() {
-    for source in [
-        "impl Coll {\n    pub fn enumerate(&self) -> It { todo() }\n}",
-        "trait Indexed { fn enumerate(self) -> It; }",
-        // 7472701422: a raw identifier and a macro argument both declare it.
-        "impl It {\n    pub fn r#enumerate(self) -> Pairs { todo() }\n}",
-        "macro_rules! en { ($n:ident) => { impl It { pub fn $n(self) -> Pairs { todo() } } } }\nen!(enumerate);",
-        "fn f(xs: It) { for (i, v) in Iterator::enumerate(xs) {} }",
+fn only_an_inherent_str_or_slice_source_is_a_std_sequence_source() {
+    let unbound = |_: &str| true;
+    for (ty, source) in [
+        ("&str", "lines"),
+        ("&'a str", "chars"),
+        ("&[usize]", "iter"),
+        ("&mut [u8]", "iter_mut"),
+        ("&[Score]", "windows"),
     ] {
-        assert!(
-            source_names_outside_method_calls(source, "enumerate"),
-            "{source}"
-        );
+        assert!(std_sequence_source(ty, source, &unbound), "{ty} {source}");
     }
-    for source in [
-        "fn parse(text: &str) { for (i, l) in text.lines().enumerate() {} }",
-        "fn parse(text: &str) { for (i, l) in text.lines()\n    .enumerate ()\n {} }",
-        "// fn enumerate(self)\nfn other() {}",
-        "fn other() -> &'static str { \"fn enumerate\" }",
+    // 7473573674: a type a trait may extend, or no reference at all.
+    for (ty, source) in [
+        ("&Vec<usize>", "iter"),
+        ("&[usize; 3]", "iter"),
+        ("&Coll", "iter"),
+        ("String", "lines"),
+        ("&str", "iter"),
+        ("&[usize]", "lines"),
+        ("&std::collections::HashMap<u8, u8>", "keys"),
     ] {
-        assert!(
-            !source_names_outside_method_calls(source, "enumerate"),
-            "{source}"
-        );
+        assert!(!std_sequence_source(ty, source, &unbound), "{ty} {source}");
     }
+    assert!(!std_sequence_source("&str", "lines", &|name| name != "str"));
 }

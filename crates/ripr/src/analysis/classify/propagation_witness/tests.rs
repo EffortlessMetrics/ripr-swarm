@@ -233,6 +233,7 @@ fn an_operator_payload_needs_integer_operands() {
         "return Err(CartError::Full(n, col));",
         "return Err(CartError::Full { line });",
         "return Err(CartError::Full { line: line_no });",
+        "return Err(CartError::Full { line: Lim::MAX });",
     ] {
         assert!(complete(expression, &none), "{expression}");
     }
@@ -249,6 +250,10 @@ fn an_operator_payload_needs_integer_operands() {
         "return Err(CartError::Full(1e5-n));",
         "return Err(CartError::Full { values: [-n] });",
         "return Err(CartError::Full { values: [1, n + 1] });",
+        "return Err(CartError::Full(n & Mask::M));",
+        "return Err(CartError::Full(a ^ B::C));",
+        "return Err(CartError::Full(x << Lim::MAX));",
+        "return Err(CartError::Full { line: n & Mask::M });",
     ] {
         assert!(!complete(expression, &none), "{expression}");
     }

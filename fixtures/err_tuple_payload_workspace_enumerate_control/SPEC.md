@@ -23,8 +23,8 @@ cargo xtask fixtures err_tuple_payload_workspace_enumerate_control
 
 ## Then
 
-`xs.enumerate()` is the workspace method, not `Iterator::enumerate`, so
-`idx` is not known to be `usize` and `idx + 1` may be the user `Add`. The
+`xs.enumerate()` is called on a workspace `Coll`, not through an inherent
+`str` or slice source, so `idx` is not known to be `usize` and `idx + 1` may be the user `Add`. The
 call-free payload does not complete the error witness and both findings stay
 `weakly_exposed`.
 

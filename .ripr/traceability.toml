@@ -16458,6 +16458,7 @@ fixtures = [
   "fixtures/err_tuple_payload_workspace_enumerate_control",
   "fixtures/err_tuple_payload_raw_identifier_enumerate_control",
   "fixtures/err_tuple_payload_macro_enumerate_control",
+  "fixtures/err_tuple_payload_included_enumerate_control",
   "fixtures/err_tuple_payload_std_enumerate_index_exact_pin",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
