@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_transitive_reach_positive/input
 config: <cwd>/fixtures/python_transitive_reach_positive/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path (1 through a call path ripr could not trace). 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -18,7 +18,7 @@ Start here:
   Language status: preview
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
-  Why no path: no related test was found that reaches this change
+  Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
   Gap ID (for scripts): gap:python:src/table.py:Table._get_padding_width:predicate_boundary:predicate:column_index>=len_self.columns-1
   Changed behavior: if column_index >= len(self.columns) - 1:
   Missing check: No statically reachable Python test path was found; a test may construct or call into the owner's class through a method path ripr does not fully trace

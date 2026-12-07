@@ -1809,9 +1809,9 @@ Usage: ripr completions <bash|zsh|fish|powershell>
 Options:
   --help  Show this help.
 
-The script completes ripr command names and the word after a command, such as
-`cache status`. It does not complete flags. It prints to stdout and changes
-nothing on your machine.
+The script completes ripr command names, subcommands such as `cache status`,
+per-command flags, and closed flag values (for example `--format` and `--ci`).
+It prints to stdout and changes nothing on your machine.
 
 Try it in the current shell:
   bash        source <(ripr completions bash)
@@ -1865,7 +1865,7 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -3027,7 +3027,7 @@ Examples:
 ```text
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus --repo-exposure-summary <path> | --gap-ledger <path> [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).

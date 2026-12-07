@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending
+
+Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
 ## Pending — hidden_row_span_fallback (1)
 
 Reason:

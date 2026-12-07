@@ -45,3 +45,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_generator_promise (5)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless typescript_generator_promise --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

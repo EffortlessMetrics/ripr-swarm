@@ -679,21 +679,26 @@ impl Summary {
             &["selected.current_evidence_strength", "selected.state"],
             "not_available",
         );
-        let missing = field(
+        // #16331: producer text (card assertions, discriminators, proof
+        // intents) quotes code in its own backticks; a backslash cannot escape
+        // a backtick inside a code span, so these rows take the shared
+        // `code_span` fence instead of `inline`.
+        let text = |paths: &[&str], default: &str| doc.field(paths, default, "unknown");
+        let missing = text(
             &[
                 "selected.missing_discriminator",
                 "selected.repair.suggested_assertion",
             ],
             "not_available",
         );
-        let repair = field(
+        let repair = text(
             &[
                 "selected.repair.route",
                 "selected.repair.suggested_assertion",
             ],
             "not_available",
         );
-        let focused = field(
+        let focused = text(
             &[
                 "selected.focused_proof_intent",
                 "selected.repair.suggested_assertion",
@@ -752,14 +757,20 @@ impl Summary {
         self.status_row(&gap, &format!("- Canonical gap: `{gap}`"));
         self.status_row(&language, &format!("- Language: `{language}`"));
         self.status_row(&kind, &format!("- Top gap/no-action: `{kind}`"));
-        self.status_row(&repair, &format!("- Repair: `{repair}`"));
+        self.status_row(&repair, &format!("- Repair: {}", code_span(&repair)));
         self.status_row(&changed_raw, &format!("- Changed behavior: {changed}"));
         self.status_row(
             &evidence,
             &format!("- Current evidence strength: `{evidence}`"),
         );
-        self.status_row(&missing, &format!("- Missing discriminator: `{missing}`"));
-        self.status_row(&focused, &format!("- Focused proof intent: `{focused}`"));
+        self.status_row(
+            &missing,
+            &format!("- Missing discriminator: {}", code_span(&missing)),
+        );
+        self.status_row(
+            &focused,
+            &format!("- Focused proof intent: {}", code_span(&focused)),
+        );
         self.status_row(&boundary, &format!("- Boundary: `{boundary}`"));
         self.status_row(&target, &format!("- Repair target: `{target}`"));
         self.status_row(&related, &format!("- Related test: `{related}`"));
@@ -807,14 +818,16 @@ impl Summary {
             ],
             "not_available",
         );
-        let missing = field(
+        // #16331: producer text keeps its own backticks; see start_here_status.
+        let text = |paths: &[&str], default: &str| doc.field(paths, default, "unknown");
+        let missing = text(
             &[
                 "selected.missing_discriminator",
                 "target.suggested_assertion",
             ],
             "not_available",
         );
-        let proof = field(
+        let proof = text(
             &[
                 "selected.focused_proof_intent",
                 "target.suggested_assertion",
@@ -876,8 +889,14 @@ impl Summary {
             &evidence,
             &format!("- Current evidence strength: `{evidence}`"),
         );
-        self.status_row(&missing, &format!("- Missing discriminator: `{missing}`"));
-        self.status_row(&proof, &format!("- Focused proof intent: `{proof}`"));
+        self.status_row(
+            &missing,
+            &format!("- Missing discriminator: {}", code_span(&missing)),
+        );
+        self.status_row(
+            &proof,
+            &format!("- Focused proof intent: {}", code_span(&proof)),
+        );
         self.status_row(&gap, &format!("- Gap: `{gap}`"));
         self.status_row(&target, &format!("- Repair target: `{target}`"));
         self.status_row(&packet, &format!("- Agent packet: `{packet}`"));
