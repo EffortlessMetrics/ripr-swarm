@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A sole Rust guard edit that flips a built-in integer comparison's strictness, such as `n > max` to `n >= max`, is now recognized as behavior-neutral when both arms are the guard's own operands, as in `if n > max { max } else { n }`. Both arms yield the same value where the operands are equal, so ripr no longer asks for an `n == max` test that cannot tell the versions apart (#11550).

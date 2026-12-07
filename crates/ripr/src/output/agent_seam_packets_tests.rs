@@ -5431,3 +5431,37 @@ fn rust_packet_actions_use_the_normalized_single_edit_surface() -> Result<(), St
     }
     Ok(())
 }
+
+/// #16331 follow-up to #17125: the Rust insertion action's "Focus the new
+/// test on" line (no assertion shape) and the "Missing discriminator" context
+/// line fence free text that carries its own backticks.
+#[test]
+fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<(), String> {
+    let mut record = typed_gap_record()?;
+    let route = record
+        .repair_route
+        .as_mut()
+        .ok_or_else(|| "expected typed repair route".to_string())?;
+    route.route_kind = "StrengthenExistingTest".to_string();
+    route.assertion_shape = None;
+    route.changed_behavior = Some("label(`a`)".to_string());
+    route.missing_discriminator = Some("value == `boundary` + 1".to_string());
+
+    let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+    for expected in [
+        "Focus the new test on ``label(`a`)``.",
+        "Missing discriminator: ``value == `boundary` + 1``.",
+    ] {
+        assert!(
+            packet_json.contains(expected),
+            "missing {expected:?} in {packet_json}"
+        );
+    }
+    for unfenced in ["on `label(", ": `value == `boundary"] {
+        assert!(
+            !packet_json.contains(unfenced),
+            "unfenced {unfenced:?} in {packet_json}"
+        );
+    }
+    Ok(())
+}

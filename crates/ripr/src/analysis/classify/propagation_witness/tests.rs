@@ -2306,3 +2306,121 @@ fn self_field_event_and_helper_effects_stay_partial() {
             )
     }));
 }
+
+/// #15274: a tuple payload whose diff moves only a trailing `+ <lit>` /
+/// `- <lit>` around the same core completes the witness even when the core
+/// calls; an offset a call or method may absorb does not.
+#[test]
+fn an_outermost_literal_offset_payload_change_completes_the_witness() {
+    for (after, before) in [
+        (
+            "CartError::Full(self.items.len())",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(self.items.len() + 2)",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(len(x) - 1)",
+            "Err(CartError::Full(len(x) + 1))",
+        ),
+        (
+            "CartError::Full(self.items.len() * 2)",
+            "return Err(CartError::Full(self.items.len() * 2 + 1));",
+        ),
+        (
+            "CartError::Full(-x + 1)",
+            "return Err(CartError::Full(-x));",
+        ),
+    ] {
+        assert!(
+            offset_payload_change(after, Some(before)).is_some(),
+            "{after} <- {before}"
+        );
+    }
+    for (after, before) in [
+        // Inside a call or a method receiver.
+        (
+            "CartError::Full(cap(self.items.len()))",
+            "return Err(CartError::Full(cap(self.items.len() + 1)));",
+        ),
+        (
+            "CartError::Full((self.items.len()).min(9))",
+            "return Err(CartError::Full((self.items.len() + 1).min(9)));",
+        ),
+        // The same offset spelled differently, a changed core, another
+        // variant, a looser-binding operator, a second argument.
+        (
+            "CartError::Full(n + 1000)",
+            "return Err(CartError::Full(n + 1_000));",
+        ),
+        (
+            "CartError::Full(m + 1)",
+            "return Err(CartError::Full(n + 1));",
+        ),
+        ("CartError::Over(n)", "return Err(CartError::Full(n + 1));"),
+        (
+            "CartError::Full(n << 1 + 1)",
+            "return Err(CartError::Full(n << 1));",
+        ),
+        (
+            "CartError::Full(n, 1)",
+            "return Err(CartError::Full(n, 2));",
+        ),
+        ("CartError::Full(n + x)", "return Err(CartError::Full(n));"),
+        // A float exponent's sign is part of its literal, not an offset.
+        (
+            "CartError::Full(value() + 1e-21)",
+            "return Err(CartError::Full(value() + 1e-20));",
+        ),
+        (
+            "CartError::Full(value() + 2.5E-3)",
+            "return Err(CartError::Full(value() + 2.5E-4));",
+        ),
+        // An offset whose negation does not fit is refused, not overflowed.
+        (
+            "CartError::Full(value())",
+            "return Err(CartError::Full(value() - -170141183460469231731687303715884105728i128));",
+        ),
+    ] {
+        assert!(
+            offset_payload_change(after, Some(before)).is_none(),
+            "{after} <- {before}"
+        );
+    }
+    assert!(offset_payload_change("CartError::Full(n)", None).is_none());
+    // A hex literal ending in `e` is a whole literal; its `-` is subtraction.
+    assert_eq!(
+        offset_payload_change(
+            "CartError::Full(0x1e - 2)",
+            Some("return Err(CartError::Full(0x1e - 1));")
+        )
+        .as_deref(),
+        Some("0x1e")
+    );
+    // The witness completes an offset only when the caller establishes the
+    // core is a primitive integer: the default reading keeps it a candidate.
+    let mut changed = probe(
+        ProbeFamily::ErrorPath,
+        "return Err(CartError::Full(self.items.len()));",
+    );
+    changed.before = Some("return Err(CartError::Full(self.items.len() + 1));".to_string());
+    let sinks = [sink(
+        FlowSinkKind::ErrorVariant,
+        "Result::Err(CartError::Full)",
+        10,
+    )];
+    let completes = |integer: bool| {
+        current_path_witness_with_operators(&changed, &sinks, &|_| true, &|core| {
+            core == "self.items.len()" && integer
+        })
+        .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    };
+    assert!(completes(true));
+    assert!(!completes(false));
+    assert!(
+        !current_path_witness_with(&changed, &sinks, &|_| true)
+            .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    );
+}

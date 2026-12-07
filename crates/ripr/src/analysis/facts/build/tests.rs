@@ -743,6 +743,20 @@ fn rust_source_text_strips_only_a_leading_bom() {
     assert_eq!(invalid.text, "// \u{fffd}\n");
 }
 
+/// #14230: a CRLF checkout (Windows `core.autocrlf`) reads as the LF file
+/// rustc and `git diff` see; a lone `\r` and the UTF-8 flag are untouched.
+#[test]
+fn rust_source_text_reads_crlf_as_lf() {
+    let crlf = rust_source_text(b"\xEF\xBB\xBFfn a() {\r\n    1\r\n}\r\n");
+    assert_eq!(crlf.text, "fn a() {\n    1\n}\n");
+    assert!(!crlf.not_utf8);
+    let lone = rust_source_text(b"// a\rb\n");
+    assert_eq!(lone.text, "// a\rb\n");
+    let invalid = rust_source_text(b"// \xFF\r\n");
+    assert!(invalid.not_utf8);
+    assert_eq!(invalid.text, "// \u{fffd}\n");
+}
+
 /// The process memo serves an unchanged file without reading its disk
 /// entry, yields the same index as the disk path, and never serves a file
 /// whose bytes moved (the saved file of an editor refresh).
