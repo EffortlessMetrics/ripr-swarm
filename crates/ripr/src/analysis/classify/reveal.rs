@@ -2640,6 +2640,8 @@ fn analyze_related_assertions(
     .into_iter()
     .filter(|name| !extract_identifier_tokens(name).is_empty())
     .collect();
+    // #17154: changed fields whose initializer is a record literal.
+    let nested_fields = super::nested_record_read::nested_record_fields(probe);
     let override_owner = probe
         .owner
         .as_ref()
@@ -3301,6 +3303,55 @@ fn analyze_related_assertions(
                     owner_bound,
                 )
                 .1;
+            }
+            // #17154: a changed field whose initializer is a record literal
+            // (`inner: Inner { x: dx, lift: 1 }`) is not observed by a read
+            // that goes on past it to a sub-field the diff left alone
+            // (`p.inner.x`). Drop the tokens that name only that unchanged
+            // part, keeping the narrowings above, and ask again. Such an
+            // assertion's message text never confirms: a remaining token
+            // must name something in its compared operands.
+            let past_tokens: Vec<&String> = if has_token_match {
+                nested_fields
+                    .iter()
+                    .filter(|nested| {
+                        super::nested_record_read::reads_only_past(&assertion.text, nested)
+                    })
+                    .flat_map(|nested| &nested.past_tokens)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !past_tokens.is_empty() {
+                let narrowed_tokens: Vec<String> = probe_tokens
+                    .iter()
+                    .filter(|token| {
+                        !past_tokens.contains(token)
+                            && !foreign_field_reads.contains(token)
+                            && !overridden.contains(token)
+                    })
+                    .cloned()
+                    .collect();
+                let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
+                    .map(|text| mask_comments_and_strings(&text))
+                    .unwrap_or_default();
+                let narrowed = RevealMatchContext {
+                    probe_tokens: &narrowed_tokens,
+                    ..assertion_context
+                };
+                has_token_match = narrowed_tokens
+                    .iter()
+                    .any(|token| contains_as_whole_word(&operands, token))
+                    && assertion_matches_probe_detail_with_literals(
+                        &narrowed,
+                        assertion,
+                        assertion_count,
+                        import_defeats_owner,
+                        cross_package_defeats_owner,
+                        owner_pinned,
+                        owner_bound,
+                    )
+                    .1;
             }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
