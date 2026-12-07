@@ -516,13 +516,27 @@ fn unread_receivers_of_an_override_get_no_credit() -> Result<(), String> {
             "a three-hop move chain",
             "let a = Box::new(Square(3));\n    let b = a;\n    let c = b;\n    let d = c;\n    assert_eq!(d.area(), 7);",
         ),
+        (
+            "an uppercase closure parameter, method",
+            "#[allow(non_snake_case)]\n    let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "an uppercase closure parameter, qualified",
+            "#[allow(non_snake_case)]\n    let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "an uppercase helper parameter",
+            "#[allow(non_snake_case)]\n    fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
+        ),
     ] {
         assert_no_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
 }
 
-/// Control: unit structs are values, not untied locals. A test that calls
+/// Control: unit structs, `const`s and `static`s the workspace declares are
+/// values, not untied locals (an uppercase closure or helper parameter is a
+/// local, and stays refused above). A test that calls
 /// the overriding `Square`'s twin `Circle` through a unit struct beside an
 /// override keeps credit: one call runs the default.
 #[test]
@@ -530,6 +544,8 @@ fn unit_struct_receivers_beside_an_override_keep_credit() -> Result<(), String> 
     for body in [
         "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Dot.area(), 3);\n}\n",
         "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed_qualified() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Shape::area(&Dot), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\nconst DOT: Dot = Dot;\n#[test]\nfn mixed_const() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(DOT.area(), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\nstatic DOT: Dot = Dot;\n#[test]\nfn mixed_static() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Shape::area(&DOT), 3);\n}\n",
     ] {
         assert_direct_credit(&format!("use shapes::*;\n{body}"))?;
     }
