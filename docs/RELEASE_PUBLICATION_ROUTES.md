@@ -201,7 +201,10 @@ context names do, and the file must be ASCII both as text and after YAML
 parsing: GitHub's case folding goes beyond ASCII (`ſ`, U+017F, upper-cases to
 `S`), and a double-quoted escape such as `"\u017Fecrets"` keeps the file ASCII
 while the parsed value is not. The forbidden-text rules below also apply to
-every parsed key and value, so an escape cannot spell them either. The only actions allowed are the two SHA-pinned ones (checkout
+every parsed key and value, so an escape cannot spell them either. Every
+`secrets` in the raw file must also reach the parsed walk, so a YAML type tag
+that turns a value into a number, boolean or null, or a comment, cannot hide
+one. The only actions allowed are the two SHA-pinned ones (checkout
 and the Rust toolchain), and `continue-on-error`, `shell` and `defaults` are
 refused at every level, so a failed admission stops the job and no wrapper sees
 a later step's environment. The tests also refuse environment-file and
