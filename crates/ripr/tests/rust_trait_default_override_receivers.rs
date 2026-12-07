@@ -534,9 +534,40 @@ fn unread_receivers_of_an_override_get_no_credit() -> Result<(), String> {
     Ok(())
 }
 
-/// Control: unit structs, `const`s and `static`s the workspace declares are
-/// values, not untied locals (an uppercase closure or helper parameter is a
-/// local, and stays refused above). A test that calls
+/// An uppercase closure or helper parameter is a local even when another
+/// module declares a unit struct, `const` or `static` of the same name: the
+/// parameter binds the name in its own scope, so it may hold the overriding
+/// `Square` and gets no credit.
+#[test]
+fn uppercase_parameters_beside_a_same_named_item_get_no_credit() -> Result<(), String> {
+    for (label, item, body) in [
+        (
+            "a unit struct in another module, closure",
+            "mod other { pub struct S; }",
+            "let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "a const in another module, closure",
+            "mod other { pub const S: u32 = 1; }",
+            "let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "a static in another module, helper parameter",
+            "mod other { pub static S: u32 = 1; }",
+            "fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
+        ),
+    ] {
+        assert_no_direct_credit(&format!(
+            "use shapes::*;\n#[allow(dead_code)]\n{item}\n#[test]\n#[allow(non_snake_case)]\nfn upper() {{\n    {body}\n}}\n"
+        ))
+        .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Control: a unit struct, `const` or `static` that the test spells only
+/// where a value is read is that value, not an untied local (an uppercase
+/// closure or helper parameter binds a local, and stays refused above). A test that calls
 /// the overriding `Square`'s twin `Circle` through a unit struct beside an
 /// override keeps credit: one call runs the default.
 #[test]
