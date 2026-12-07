@@ -13119,6 +13119,27 @@ entries below are the complete record.
 - `ripr doctor`, `ripr init`, `ripr check` and `ripr pilot` now print one first-commit route for an unborn HEAD (analyze the files you have `git add`-ed, as they are now in the working tree, with `--base HEAD --worktree`, or commit once first), pilot's repair-start refusal says to commit once first instead of rerunning a `ripr check` that refuses, and `ripr check --base HEAD` names `--worktree` ([ripr#16959](https://github.com/EffortlessMetrics/ripr/issues/16959)).
 - Packaging the VS Code extension now checks that the versions inside the built
   VSIX match its filename before reporting success (#10731).
+- A Rust checkout with CRLF line endings (Windows `core.autocrlf`) now reads the
+  same as its LF checkout: multi-line oracle text no longer carries `\r`, and a
+  test that passes identically on both sides of the change is no longer
+  credited as `exposed` there (#14230).
+- `repo-seams` JSON and Markdown print the seam file with `/` separators on
+  every platform (#14230).
+- A changed guard `return 11;` beside a tail that returns a parameter (`if n > 3 { return 11; } n`) is now `exposed` under an exact pin on an input that takes the guard (`assert_eq!(capped(4), 11)`). Before, propagation stayed weak because the tail could also return `11` for some input. A pin on an input that takes the tail still reads `weakly_exposed` (#15274).
+- A changed error arm of a tail `if count > 3 { Err(OrderError::TooMany(2)) } else { Ok(count) }` is now `exposed` under `assert_eq!(check(4), Err(OrderError::TooMany(2)))`, as the same construction already was behind an early `return`. When the other arm can build the same variant, it still reads `weakly_exposed` (#15274).
+- A changed trailing offset in an error payload (`Full(self.items.len() + 1)` to `Full(self.items.len())`) is now `exposed` under an exact pin of the whole error. The core must be a primitive integer by the owner's own declarations: integer literals, integer-typed parameters, and `.len()` on a declared standard collection, under names that no declaration, import or generic parameter in the owner's scope rebinds. An offset inside a call or method receiver, such as `(len + 1).min(9)`, or on a core such as `Score(len)` whose `+` may be overloaded in the workspace, a dependency or an operator macro, still reads `weakly_exposed` (#15274).
+- A changed Rust trait default no longer gets direct owner credit when the
+  test's call may run an override through a factory declared to return
+  `Box<dyn Trait>` or `impl Trait` (`let s = mk();`), or through a same-file
+  assertion helper (`fn check(s: &dyn Shape)` or `fn check(s: &Square)`). A
+  call on a concrete binding that a later `dyn` binding shadows keeps its
+  credit, and so does a helper call on a type that keeps the default (#15752).
+- Python: a changed numeric literal inside arithmetic over the owner's
+  parameters (`round(days / 30.5)` to `round(days / 30.4)`) no longer reads
+  `exposed` when every related test input gives the same result under both
+  versions; it reads `weakly_exposed` and names an input that tells them
+  apart, such as `137` (#16973).
+- `ripr gate evaluate` refusals now name `gate evaluate` and point to `ripr gate evaluate --help` (the implicit `ripr gate --flag` form keeps `gate`), and `ripr --bogus` / `ripr help --bogus` under `--json` report the `cli_refusal` code `unknown_argument`, matching their "unknown option" prose, instead of `unknown_command`. Exit codes are unchanged (#17247).
 
 ### Docs
 
