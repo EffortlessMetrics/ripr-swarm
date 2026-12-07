@@ -19,7 +19,10 @@
 //! receiver of the default's own trait runs the boxed value's vtable entry,
 //! so when some impl overrides the method, the default keeps its credit
 //! only if every binding boxes a readable type that none of the overrides
-//! is for.
+//! is for. A binding from a factory declared to return `dyn Trait` or
+//! `impl Trait` hides its type the same way. The calls of a same-file
+//! assertion helper whose facts the test carries are read in the helper's
+//! own body, its parameters typed by their annotations.
 
 use super::{
     FunctionContainer, FunctionSummary, RustIndex, TestSummary, call_site_resolves_to_type,
@@ -80,38 +83,113 @@ pub(super) fn every_call_runs_an_override(
             .filter(|id| **id != owner.id.0.as_str())
             .any(|id| candidate_cfg_gated(id, index))
         && overriding.iter().all(|ty| declared_once(ty, index));
-    let masked = mask_comments_and_strings(&test.body);
     let name = owner.name.as_str();
-    if !every_mention_is_a_call(&masked, name) {
+    // #15752: a same-file assertion helper's calls are the test's calls
+    // too (`fn check(s: &dyn Shape) { assert_eq!(s.area(), 7) }`), so each
+    // helper body is read the way the test body is. A helper call this
+    // cannot place in an indexed function keeps the relation.
+    let Some(helpers) = helper_bodies(test, name, index) else {
         return false;
-    }
-    let mut sites = method_call_sites(&masked, name).peekable();
-    if sites.peek().is_none() {
-        return false;
-    }
-    sites.all(|at| {
-        (typed_overrides
-            && overriding.iter().any(|ty| {
+    };
+    let overrides = Overrides {
+        trait_name,
+        typed: &overriding,
+        typed_ok: typed_overrides,
+        ids: &override_ids,
+    };
+    let mut any_site = false;
+    let every_site_overrides = std::iter::once(test).chain(&helpers).all(|body| {
+        let masked = mask_comments_and_strings(&body.body);
+        if !every_mention_is_a_call(&masked, name) {
+            return false;
+        }
+        method_call_sites(&masked, name).all(|at| {
+            any_site = true;
+            overrides.run_at(body, &masked, at, name, index)
+        })
+    });
+    any_site && every_site_overrides
+}
+
+/// The overrides of one trait default: the trait, the self types of its
+/// overriding impls (read only when `typed_ok`) and their symbol ids.
+struct Overrides<'a> {
+    trait_name: &'a str,
+    typed: &'a [String],
+    typed_ok: bool,
+    ids: &'a [&'a str],
+}
+
+impl Overrides<'_> {
+    /// Whether the call of `name` at byte `at` of `masked` (the masked text
+    /// of `body`) resolves to an overriding type, or has a trait-object
+    /// receiver that may run an override.
+    fn run_at(
+        &self,
+        body: &TestSummary,
+        masked: &str,
+        at: usize,
+        name: &str,
+        index: &RustIndex,
+    ) -> bool {
+        (self.typed_ok
+            && self.typed.iter().any(|ty| {
                 call_site_resolves_to_type(
-                    &masked,
+                    masked,
                     at,
                     name,
                     ty,
-                    Some(trait_name),
-                    &masked,
-                    &test.body,
+                    Some(self.trait_name),
+                    masked,
+                    &body.body,
                     true,
-                ) || trait_call_on_unit_value(&masked, at, name, trait_name, ty)
+                ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
+                    || crate::analysis::classify::owner_pin::receiver_parameter_is_type(
+                        body, masked, at, ty,
+                    )
             }))
             || trait_object_call_may_run_override(
-                test,
-                &masked,
+                body,
+                masked,
                 at,
-                trait_name,
-                &override_ids,
+                self.trait_name,
+                self.ids,
                 index,
             )
-    })
+    }
+}
+
+/// The same-file functions whose calls of `name` the assertion-helper pass
+/// copied onto `test` (call facts on lines outside the test's own span),
+/// each as a copy of `test` whose body is the helper's text. `None` when
+/// such a call sits in no indexed function of the test's file.
+fn helper_bodies(test: &TestSummary, name: &str, index: &RustIndex) -> Option<Vec<TestSummary>> {
+    let mut helpers: Vec<TestSummary> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for call in test.calls.iter() {
+        if call.name != name || (test.start_line..=test.end_line).contains(&call.line) {
+            continue;
+        }
+        let helper = index
+            .functions()
+            .iter()
+            .filter(|function| {
+                function.file == test.file
+                    && function.start_line <= call.line
+                    && call.line <= function.end_line
+            })
+            .min_by_key(|function| function.end_line - function.start_line)?;
+        if seen.contains(&helper.id.0.as_str()) {
+            continue;
+        }
+        seen.push(helper.id.0.as_str());
+        let mut copy = test.clone();
+        copy.body = helper.body.clone();
+        copy.start_line = helper.start_line;
+        copy.end_line = helper.end_line;
+        helpers.push(copy);
+    }
+    Some(helpers)
 }
 
 /// #15752: whether the call at `at` has a `dyn trait_name` receiver
@@ -132,7 +210,7 @@ fn trait_object_call_may_run_override(
 ) -> bool {
     let Some(boxed_types) =
         crate::analysis::classify::owner_pin::dyn_box::trait_object_receiver_types(
-            test, masked, at, trait_name,
+            test, masked, at, trait_name, index,
         )
     else {
         return false;
@@ -570,8 +648,33 @@ fn identifier_mentions(text: &str, ident: &str) -> usize {
 /// Whether every mention of `name` is a call: a path value such as
 /// `.map(Counter::advance)` may run the owner through a receiver this
 /// reading never types.
+///
+/// #15752 residual: a bare mention that is neither called nor reached
+/// through `.` or `::` (`let area = s.area(); assert_eq!(area, 7);`) names
+/// a local, field or argument, never the trait method: Rust has no way to
+/// spell a trait method value without its path. It is not counted.
 fn every_mention_is_a_call(text: &str, name: &str) -> bool {
-    identifier_mentions(text, name) == method_call_sites(text, name).count()
+    let path_mentions = text
+        .match_indices(name)
+        .filter(|(at, _)| ident_boundary(text, *at, at + name.len()))
+        .filter(|(at, _)| !is_bare_value_mention(text, *at, name))
+        .count();
+    path_mentions == method_call_sites(text, name).count()
+}
+
+/// A mention at `at` with no `.` or `::` before it and no call `(` after
+/// it: a local binding, a struct field label or a macro argument of that
+/// name. A bare mention followed by `(` stays counted (it is a call site),
+/// and so does any mention reached through a path or a receiver.
+fn is_bare_value_mention(text: &str, at: usize, name: &str) -> bool {
+    let before = text[..at].trim_end();
+    if before.ends_with('.') || before.ends_with("::") {
+        return false;
+    }
+    let after = text[at + name.len()..].trim_start();
+    // `area!(..)` is a macro, but `area != 7` compares the local.
+    let macro_call = after.starts_with('!') && !after.starts_with("!=");
+    !after.starts_with('(') && !macro_call
 }
 
 /// The kind of a method's `self` receiver read from its `fn` text: by value

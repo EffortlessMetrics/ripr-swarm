@@ -365,7 +365,13 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335)
+  `strongly_gripped` from them (#5335). A test whose name or file matches
+  the owner keeps that proximity relation even when it also captures a call
+  to a wrapper seam's converted callee: the callee call runs the callee, not
+  the wrapper, so it must not lift a proximity test onto the callee-only
+  `weak` reach path (#5335). Only a test with no name or file signal relates
+  as `seam_callee_call`, and a call whose explicit qualifier names a
+  different module than the wrapper's callee does not count as that callee.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?

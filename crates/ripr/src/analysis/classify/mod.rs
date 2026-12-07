@@ -97,9 +97,9 @@ pub(in crate::analysis) use activation::{
     function_parameters as whole_signature_parameters, guarded_boundary_row_reaches,
     literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
-    pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_selected,
-    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    signature_parameters, test_binds_owner_type,
+    pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_direct_selections,
+    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test,
+    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -199,7 +199,9 @@ pub(in crate::analysis) use infection::{
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;
-pub(in crate::analysis) use operand_pin::{operand_only_pin, outer_imported_names};
+pub(in crate::analysis) use operand_pin::{
+    operand_only_pin, outer_imported_names, reversed_integer_guard,
+};
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
@@ -211,10 +213,10 @@ pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, equality_condition_operands,
     expected_operand_value, function_declaration_is_async, helper_pins_owner_call,
-    literal_matches_assertion_operands, matches_owner_ok, owner_builds_declared_error_variant,
-    owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
-    targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
-    trait_impl_self_type_names,
+    literal_matches_assertion_operands, matches_owner_ok, offset_core_is_primitive_integer,
+    owner_builds_declared_error_variant, owner_uses_rebound_integer_name, pin_scope_needs,
+    returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
+    targeted_type_name_is_unresolved, trait_impl_self_type_names,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
@@ -231,7 +233,7 @@ pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
-    concat_tail_witness, current_path_witness_with, direct_collection_mutation_receiver,
+    concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
     field_assignment_target, owner_may_exit_before_line, retain_returned_ledger,
     returned_ledger_witness, sole_pushed_buffer_at, test_count_pins_pushed_collection,
     test_counts_pushed_collection_argument,
@@ -290,7 +292,9 @@ pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
     predicate_initialized_field,
 };
-pub(in crate::analysis) use reveal::{only_proximity_oracles, reveal_outcome};
+pub(in crate::analysis) use reveal::{
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+};
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};

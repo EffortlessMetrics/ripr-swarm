@@ -53,6 +53,10 @@ pub(crate) struct ForeignDependencies {
     /// Every dependency key of any table, plus the package's own name and
     /// library name: a sysroot crate name among these is not the sysroot's.
     pub(crate) declared: BTreeSet<String>,
+    /// The package's targets read a leading `::` as the extern prelude
+    /// (edition 2018 or later, own or inherited from the workspace, with no
+    /// target overriding it). Edition 2015 reads it from the crate root.
+    pub(crate) extern_prelude_paths: bool,
 }
 
 /// Where a package's library root and its module files sit when that is not
@@ -1753,7 +1757,48 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignD
         })
         .map(|(name, _)| name)
         .collect();
-    Some(ForeignDependencies { foreign, declared })
+    let extern_prelude_paths = extern_prelude_paths(&package.manifest, &manifests);
+    Some(ForeignDependencies {
+        foreign,
+        declared,
+        extern_prelude_paths,
+    })
+}
+
+/// Whether every target of the package with `manifest` is edition 2018 or
+/// later, so a leading `::` starts in the extern prelude (#16078). The
+/// edition is the package's own or, with `edition.workspace = true`, the
+/// workspace's `[workspace.package]` one among `manifests`. A missing
+/// edition is 2015; an unknown one, or any target that sets its own
+/// edition, answers `false`.
+fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, toml::Table)]) -> bool {
+    let edition = manifest
+        .get("package")
+        .and_then(|package| package.get("edition"));
+    let edition = match edition {
+        Some(toml::Value::Table(spec))
+            if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            manifests.iter().find_map(|(_, manifest)| {
+                manifest
+                    .get("workspace")?
+                    .get("package")?
+                    .get("edition")?
+                    .as_str()
+            })
+        }
+        Some(edition) => edition.as_str(),
+        None => None,
+    };
+    let target_sets_edition = ["lib", "bin", "test", "bench", "example"]
+        .iter()
+        .filter_map(|kind| manifest.get(*kind))
+        .flat_map(|targets| match targets {
+            toml::Value::Array(targets) => targets.iter().collect::<Vec<_>>(),
+            target => vec![target],
+        })
+        .any(|target| target.get("edition").is_some());
+    matches!(edition, Some("2018" | "2021" | "2024")) && !target_sets_edition
 }
 
 /// The import name a dependency entry gives the owner's library, when the
