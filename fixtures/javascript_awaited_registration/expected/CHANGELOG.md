@@ -301,3 +301,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_awaited_registration (26)
+
+Reason:
+RIPR-SPEC-0085: #15624 a node:test JavaScript suite with no framework in package.json now verifies with node --test <file>
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — javascript_awaited_registration (27)
+
+Reason:
+#16581 (RIPR-SPEC-0088): Retain the source digest for this JavaScript finding without changing exposure, repair eligibility, or human output.
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`

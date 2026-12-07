@@ -10,19 +10,20 @@ use crate::analysis::classify::{
     body_contains_owner_call, bool_field_assertion, call_parameter_names,
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word, current_path_witness_with,
-    direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
-    fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
-    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
-    helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, local_flow_sinks,
-    method_cannot_store, observes_returned_element_field, operand_only_pin,
-    oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
-    owner_returns_record, owner_touches_field_only_at, package_prefix, parameter_rebound,
-    predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence,
-    returned_array_construction_plain, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, unconditional_owner_insert_field,
-    unexercised_mask_bits, use_may_rebind_owner, wrapper_return_boundary_pinned,
+    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    current_path_witness_with_operators, direct_collection_mutation_receiver, error_path_arm_probe,
+    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
+    has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
+    infection_evidence_for_owner, is_drop_destructor, local_flow_sinks, method_cannot_store,
+    observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
+    outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
+    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
+    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
+    reach_evidence, returned_array_construction_plain, reveal_outcome,
+    same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -364,15 +365,28 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
-        let propagation_witness = current_path_witness_with(context.probe, &flow_sinks, &|path| {
-            context.owner_fn.is_some_and(|owner| {
-                crate::analysis::classify::owner_builds_declared_error_variant(
-                    path,
-                    owner,
-                    context.index,
-                )
-            })
-        })
+        let propagation_witness = current_path_witness_with_operators(
+            context.probe,
+            &flow_sinks,
+            &|path| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_builds_declared_error_variant(
+                        path,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+            &|core| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::offset_core_is_primitive_integer(
+                        core,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+        )
         .or_else(|| {
             fallible_checks
                 .iter()
@@ -1576,6 +1590,53 @@ impl ClassifiedProbeEvidence {
                     )
                 })
         };
+        // #16968: an integration test pins the owner through the package's
+        // own library path (`pkg::owner(50)`), which the owner pin reads
+        // only as a bare call, so a value arm of a one-line tail `if`
+        // (`if n > 9 { 2 } else { 1 }`), which only the owner pin may
+        // confirm, read `weakly_exposed` while the same arm on a line of its
+        // own was credited by the reached-tail pin. Here the reached-tail pin
+        // establishes the spelling, the call's identity and the assertion's
+        // admission and runs the owner into the changed arm, and the owner
+        // pin's closed reader must still show that the pinned value is one
+        // of the two versions' results there. The route is scoped to the
+        // crate-qualified spelling (a bare call keeps the owner pin's own
+        // identity checks) and, like the reached-tail credit, refuses a test
+        // body that rebinds the owner's name: fail closed, not a reader of
+        // which binding a call resolves to.
+        let inline_arm_reached_pin = |test: &TestSummary, assertion: &OracleFact| {
+            inline_tail_if_arm_pin_required
+                && reached_tail_pin(test, assertion)
+                && context
+                    .owner_fn
+                    .zip(owner_return_pin.as_ref())
+                    .is_some_and(|(owner, pin)| {
+                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                            return false;
+                        }
+                        let Some(qualified_owner_path) =
+                            crate::analysis::classify::own_crate_qualified_owner_path(
+                                context.index,
+                                test,
+                                owner,
+                            )
+                        else {
+                            return false;
+                        };
+                        crate::analysis::test_grip_evidence::reached_tail_pin_operands(
+                            owner,
+                            &assertion.text,
+                            Some(qualified_owner_path.as_str()),
+                            test,
+                        )
+                        .is_some_and(|(call, expected)| {
+                            pin.closed_guard_pin_discriminates(&call, &expected)
+                        })
+                    })
+        };
+        let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
+        };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -1596,7 +1657,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                         )
                     }),
-                owner_return_pin: &owner_pin_admits,
+                owner_return_pin: &owner_return_pin_admits,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {

@@ -39,7 +39,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         crate::app::kani_import::MAX_BINDING_BYTES as u64,
     )?;
     let report =
-        crate::app::kani_import::import_kani_report(&options.root, &native_json, &binding_json)?;
+        crate::app::kani_import::import_kani_report(&options.root, &native_json, &binding_json)
+            .map_err(|err| {
+                let suffix = format!("; see `{}`", help_pointer());
+                if err.ends_with(&suffix) {
+                    err
+                } else {
+                    err + &suffix
+                }
+            })?;
     let rendered_json = output::kani_report::render_json(&report)?;
     let rendered_markdown = output::kani_report::render_markdown(&report)?;
 
@@ -202,17 +210,20 @@ fn validate_output_paths(options: &Options, checked_sources: &[PathBuf]) -> Resu
 }
 
 fn paths_alias(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(left), Ok(right)) = (left.metadata(), right.metadata()) {
-            return left.dev() == right.dev() && left.ino() == right.ino();
-        }
+        left == right
+            || matches!(
+                (left.metadata(), right.metadata()),
+                (Ok(left), Ok(right))
+                    if left.dev() == right.dev() && left.ino() == right.ino()
+            )
     }
-    false
+    #[cfg(not(unix))]
+    {
+        left == right
+    }
 }
 
 /// Resolve existing aliases while allowing report directories not yet created.

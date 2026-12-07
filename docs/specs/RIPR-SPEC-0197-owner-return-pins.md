@@ -2402,6 +2402,13 @@ idx + 1 });` got no pin and read as a gap although
    may be any variant), no `return` sits in a closure, `async`/`const` block
    or nested `fn`, and the changed value evaluates all of its parts, as for
    the head gate. The owner's file must not bind `Ok` or `Err` as a value.
+   The changed construction may instead be one arm of the owner's tail
+   `if COND { A } else { B }` when no `return` builds `Type::Variant` (#15274):
+   each arm holds only its value, the condition holds no block or `return`,
+   the `if` is not an `else if` and nothing follows it, and the other arm is
+   an exit of the same kinds the tail may be. A second arm of the same
+   variant refuses, since either arm may then build the pinned value
+   (`fixtures/err_tail_if_arm_same_variant_control`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -2446,10 +2453,41 @@ idx + 1 });` got no pin and read as a gap although
    established, as for the call-free constructor of rule 3, when the sink
    is the error variant on the changed line itself, the changed text is one
    `Err(..)` constructor (optionally after `return`) of that exact variant,
-   and any payload is call-free: no call or tuple parentheses, macro,
-   closure, `?`, string or nested brace literal. A unit variant
-   (`Err(E::V)`) has no payload and qualifies; a tuple payload
-   (`Err(E::V(x))`) reads as a call and stays a candidate. The variant
+   and any payload is call-free: no call, macro, closure, `?`, string or
+   nested brace literal. A unit variant (`Err(E::V)`) has no payload and
+   qualifies. A tuple payload (`Err(E::V(idx + 1))`, `Err(E::V(2, col))`)
+   qualifies when its one argument list holds no parentheses, brackets,
+   braces, macro, closure, `?` or string: the declared-variant condition
+   below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
+   (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
+   (#15274). A one-argument tuple payload that calls also qualifies when
+   the diff changes only a trailing `+ <lit>` / `- <lit>` around the same
+   core (`Full(self.items.len() + 1)` to `Full(self.items.len())`), and the
+   core's top level holds no operator that binds looser than `+`/`-`: the
+   offset is the payload's outermost operation, so every value of the core
+   moves by a nonzero constant. An offset inside a call or a method
+   receiver (`(len + 1).min(9)`) stays a candidate
+   (`fixtures/err_offset_payload_method_control`). The core must also be a
+   primitive integer by the owner's own declarations, since an overloaded
+   `+` may clamp both versions to one value: every term is an integer
+   literal, a parameter declared with a primitive integer type that the body
+   does not rebind, or `.len()` on such a parameter or a `self` field
+   declared as a standard collection, `str` or slice, joined by
+   `+ - * / %` and parentheses. A constructor or call such as
+   `Score(self.items.len())` refuses whether its `Add` lives in the
+   workspace (`fixtures/err_offset_payload_overloaded_add_control`), in a
+   dependency (`fixtures/err_offset_payload_dependency_type_control`) or in
+   an operator macro (`fixtures/err_offset_payload_operator_macro_control`).
+   An integer or collection name counts only when no declaration, import,
+   glob or generic parameter of the owner or its enclosing `impl`, `trait`
+   or `fn` rebinds it in the owner's scope, so `fn add<Vec: Lenny>(n: &Vec)`
+   refuses `n.len()`
+   (`fixtures/err_offset_payload_generic_collection_control`) and
+   `fn add<u32: ..>(n: u32)` refuses `n`
+   (`fixtures/err_offset_payload_generic_integer_control`). An unrelated `enum Op { Add, Sub }` no longer refuses a plain core
+   (`fixtures/err_offset_payload_add_variant_exact_pin`). The sign of a
+   float exponent (`1e-20`) is part of its literal, and an offset whose
+   negation does not fit in `i128` is refused. The variant
    path, `Type::Variant` bare or after `crate::` (no other prefix), must name, in the owner's file, a declared
    workspace enum that declares that variant, under a name no import or
    alias in that file rebinds (rule 2's owner-file condition). An import
@@ -2816,6 +2854,19 @@ The pin holds per call:
   or division by zero, and they return different values;
 - the pinned value is one of the two, so the assertion passes on one version
   and fails on the other.
+
+The propagation witness for a changed `return <decimal literal>;` follows
+the same reading (#15274). Beside a parameter or computed exit the literal is
+not the owner's only source of its value, so the scalar early-return witness
+refuses it, but when the closed subset reads the owner in both versions the
+guard's `return` leaves the owner directly and the witness completes with
+the limitation `closed_guard_return_owner_exit`. Which exit a test's call
+takes stays the per-call question above: `assert_eq!(capped(4), 11)` beside
+the tail `n` is `exposed`, and `assert_eq!(capped(2), 2)`, which takes the
+tail on both versions, stays `weakly_exposed`
+(`fixtures/guard_return_literal_parameter_tail_input_control`). The pin
+reads a bare owner call only; a crate-qualified call (`pkg::capped(4)`)
+keeps its earlier reading.
 
 A literal that takes an earlier guard or the tail, a pinned value that
 neither version returns, a non-literal argument, an `Err(..)` result whose

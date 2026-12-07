@@ -3,6 +3,7 @@ use super::*;
 fn inputs(related: bool, strong: bool, boundary: bool) -> ConfidenceBasisInputs {
     ConfidenceBasisInputs {
         has_related_test: related,
+        has_heuristic_related_test: false,
         strong_oracle_present: strong,
         boundary_input_matched: boundary,
     }
@@ -81,6 +82,7 @@ fn stage_named_caps_map_to_their_ripr_stage_key() {
     // stage map to a stage row; the closed set must stay exhaustive.
     let cases = [
         (ConfidenceCap::NoRelatedTest, Some("reach")),
+        (ConfidenceCap::HeuristicRelatedTestOnly, Some("reach")),
         (ConfidenceCap::InfectionNotEstablished, Some("infect")),
         (ConfidenceCap::PropagationNotEstablished, Some("propagate")),
         (ConfidenceCap::ObservationNotConfirmed, Some("observe")),
@@ -96,6 +98,7 @@ fn stage_named_caps_map_to_their_ripr_stage_key() {
             cap.summary(None).contains("establish")
                 || cap.summary(None).contains("reaches")
                 || cap.summary(None).contains("confirmed")
+                || cap.summary(None).contains("heuristic")
         );
     }
     for cap in [
@@ -123,5 +126,32 @@ fn infection_and_propagation_unknown_name_their_own_reason() {
     assert_eq!(
         propagation.last(),
         Some(&ConfidenceCap::PropagationNotEstablished)
+    );
+}
+
+#[test]
+fn heuristic_only_related_test_caps_as_heuristic_not_no_related_test() {
+    let heuristic_only = ConfidenceCap::for_preview(
+        &ExposureClass::WeaklyExposed,
+        &ConfidenceBasisInputs {
+            has_related_test: false,
+            has_heuristic_related_test: true,
+            strong_oracle_present: false,
+            boundary_input_matched: true,
+        },
+    );
+    assert_eq!(
+        heuristic_only.last(),
+        Some(&ConfidenceCap::HeuristicRelatedTestOnly)
+    );
+    assert!(!heuristic_only.contains(&ConfidenceCap::NoRelatedTest));
+    let line = why_capped_line(&heuristic_only, Some(LanguageId::TypeScript)).unwrap_or_default();
+    assert!(
+        line.contains("the related-test link is heuristic only"),
+        "{line}"
+    );
+    assert!(
+        !line.contains("no related test reaches the changed owner"),
+        "{line}"
     );
 }
