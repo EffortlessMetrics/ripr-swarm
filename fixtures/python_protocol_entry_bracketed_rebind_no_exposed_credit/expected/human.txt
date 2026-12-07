@@ -26,6 +26,17 @@ Start here:
     against the dunder's result, so it does not grade this edit as a gap
   Related test (1 of 11 matched rows): tests/test_nr.py:28 test_reversed_after_chained_outer_rebind
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach weak: 11 heuristic Python test link(s) found for owner `__reversed__`; relation is uncertain
+    - infection unknown: Static limit `dynamic_dispatch` prevents a safe Python infection claim
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/input --diff <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/diff.patch --mode fast probe:src_nr.py:python_preview:852b3ff0
+  ripr context --root <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/input --diff <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/diff.patch --mode fast --at probe:src_nr.py:python_preview:852b3ff0
+  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `dynamic_dispatch`); follow the Safe next action above, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -37,15 +48,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach weak: 11 heuristic Python test link(s) found for owner `__reversed__`; relation is uncertain
-    - infection unknown: Static limit `dynamic_dispatch` prevents a safe Python infection claim
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/input --diff <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/diff.patch --mode fast probe:src_nr.py:python_preview:852b3ff0
-  ripr context --root <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/input --diff <cwd>/fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/diff.patch --mode fast --at probe:src_nr.py:python_preview:852b3ff0
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `dynamic_dispatch`); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

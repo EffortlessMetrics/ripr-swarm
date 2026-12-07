@@ -25,6 +25,17 @@ Start here:
     confirm the assertion notices the edit
   Related test: tests/test_lib.py:4 test_headers
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related Python test(s) found for owner `headers`
+    - infection weak: Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/input --diff <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/diff.patch --mode fast probe:src_lib.py:python_preview:d6c00c5b
+  ripr context --root <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/input --diff <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.py:python_preview:d6c00c5b
+  no repair start offered: ripr has no complete repair packet for this Python finding (static evidence names no concrete missing check); follow the Safe next action above, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -36,15 +47,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related Python test(s) found for owner `headers`
-    - infection weak: Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/input --diff <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/diff.patch --mode fast probe:src_lib.py:python_preview:d6c00c5b
-  ripr context --root <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/input --diff <cwd>/fixtures/python_warn_keyword_continuation_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.py:python_preview:d6c00c5b
-  no repair start offered: ripr has no complete repair packet for this Python finding (static evidence names no concrete missing check); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
