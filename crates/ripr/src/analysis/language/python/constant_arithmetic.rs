@@ -22,6 +22,12 @@
 //! An assignment is read as well as a `return`: the parameters are stable,
 //! so the assigned name holds the same value under both versions wherever
 //! the line runs, and everything after it computes the same.
+//!
+//! When every name the expression reads is instead bound to a constant by
+//! the straight-line statements before it (`x = 0`), the line computes one
+//! value on every call; an edit both versions evaluate alike there changes
+//! no behavior and emits no probe (`changed_expression_is_equivalent`,
+//! #17255).
 
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
@@ -130,13 +136,20 @@ pub(super) fn python_constant_arithmetic_evidence(
 }
 
 /// Whether `line` starts a statement of the owner's own body that every
-/// call reaches: each statement before it is `pass`, a bare constant (a
-/// docstring) or a constant bound to plain names, so no earlier branch,
-/// loop, `return`, `raise` or raising expression (`1 / (x - 1)`, a call, an
-/// attribute store) can leave first, and the line is not nested in a block.
+/// call reaches; see [`straight_prefix`].
 fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+    straight_prefix(source, owner, line).is_some()
+}
+
+/// The constants bound to plain names before `line`, in order, when `line`
+/// starts a statement of the owner's own body that every call reaches: each
+/// statement before it is `pass`, a bare constant (a docstring) or a
+/// constant bound to plain names, so no earlier branch, loop, `return`,
+/// `raise` or raising expression (`1 / (x - 1)`, a call, an attribute store)
+/// can leave first, and the line is not nested in a block. None otherwise.
+fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec<(String, Expr)>> {
     let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
-        return false;
+        return None;
     };
     let line_of = |statement: &Stmt| {
         let at = usize::from(ast::Ranged::range(statement).start());
@@ -159,30 +172,96 @@ fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
             _ => owner_def(statement).into_iter().collect::<Vec<_>>(),
         })
         .collect();
-    bodies.iter().any(|body| {
+    let constant = |value: &Expr| matches!(value, Expr::Constant(_));
+    let plain_name = |target: &Expr| match target {
+        Expr::Name(name) => Some(name.id.to_string()),
+        _ => None,
+    };
+    bodies.iter().find_map(|body| {
+        let mut bound = Vec::new();
         for statement in body {
             if line_of(statement) == Some(line) {
-                return true;
+                return Some(bound);
             }
-            let constant = |value: &Expr| matches!(value, Expr::Constant(_));
-            let plain_name = |target: &Expr| matches!(target, Expr::Name(_));
-            let straight = match statement {
-                Stmt::Assign(assign) => {
-                    constant(&assign.value) && assign.targets.iter().all(plain_name)
+            match statement {
+                Stmt::Assign(assign) if constant(&assign.value) => {
+                    for target in &assign.targets {
+                        bound.push((plain_name(target)?, (*assign.value).clone()));
+                    }
                 }
                 Stmt::AnnAssign(assign) => {
-                    plain_name(&assign.target) && assign.value.as_deref().is_none_or(constant)
+                    let name = plain_name(&assign.target)?;
+                    match assign.value.as_deref() {
+                        // `a: int` binds nothing.
+                        None => {}
+                        Some(value) if constant(value) => bound.push((name, value.clone())),
+                        Some(_) => return None,
+                    }
                 }
-                Stmt::Pass(_) => true,
-                Stmt::Expr(expr) => constant(&expr.value),
-                _ => false,
-            };
-            if !straight {
-                return false;
+                Stmt::Pass(_) => {}
+                Stmt::Expr(expr) if constant(&expr.value) => {}
+                _ => return None,
             }
         }
-        false
+        None
     })
+}
+
+/// Whether a changed numeric literal cannot change what the line computes on
+/// any call (#17255): every name the expression reads is bound to a constant
+/// by the straight-line statements before it (`x = 0` before
+/// `return x * 2` changed to `return x * 3`), and both versions evaluate to
+/// the same value of the same type, a float bit for bit. Such an edit has no
+/// behavior delta, so no test could notice it and no input can be named.
+/// The values come from the new file; a diff that also changes one of those
+/// bindings carries that change on the binding's own line.
+pub(super) fn changed_expression_is_equivalent(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+) -> bool {
+    let Some(source) = owner_source else {
+        return false;
+    };
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return false;
+    }
+    let Some((old_expr, new_expr, _, _)) = changed_expression(old_line, new_line) else {
+        return false;
+    };
+    let mut names = Vec::new();
+    if !readable(&old_expr, &mut names) || !readable(&new_expr, &mut names) || names.is_empty() {
+        return false;
+    }
+    names.sort();
+    names.dedup();
+    if (calls_round(&old_expr) || calls_round(&new_expr))
+        && !builtin_names_intact(owner, source, &["round"])
+    {
+        return false;
+    }
+    let Some(prefix) = straight_prefix(source, owner, line) else {
+        return false;
+    };
+    let Some(bindings) = names
+        .iter()
+        .map(|name| {
+            let (_, value) = prefix.iter().rev().find(|(bound, _)| bound == name)?;
+            Some((name.clone(), run(value, &[])?))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    match (run(&old_expr, &bindings), run(&new_expr, &bindings)) {
+        (Some(old), Some(new)) => same_value(&old, &new),
+        _ => false,
+    }
 }
 
 /// Builtins a test body may call without the call reaching the owner.
