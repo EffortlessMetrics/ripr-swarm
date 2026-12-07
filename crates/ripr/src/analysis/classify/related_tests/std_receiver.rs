@@ -502,6 +502,50 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             })
             .contains(base)
     };
+    // Whether the std head can reach a local macro's matcher: a call of a
+    // local macro (by its name or a `use ... as` rename of it), or any local
+    // definition (which may pass it on), spells the head as a token. An
+    // `$name:ident` self type is bound only through those.
+    let head_reaches: std::cell::OnceCell<bool> = std::cell::OnceCell::new();
+    let head_reaches_macro = || {
+        *head_reaches.get_or_init(|| {
+            let nodes = || trees.iter().flat_map(|root| root.descendants());
+            let definition = |node: &SyntaxNode| {
+                ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind())
+            };
+            let mut local: std::collections::BTreeSet<String> = nodes()
+                .filter_map(|node| {
+                    ast::MacroRules::cast(node.clone())
+                        .and_then(|item| item.name())
+                        .or_else(|| ast::MacroDef::cast(node).and_then(|item| item.name()))
+                })
+                .map(|name| name.text().to_string())
+                .collect();
+            let renames: Vec<(String, String)> = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter_map(|tree| {
+                    let original = tree.path()?.segment()?.name_ref()?.text().to_string();
+                    let renamed = tree.rename()?.name()?.text().to_string();
+                    Some((original, renamed))
+                })
+                .collect();
+            while let Some((_, renamed)) = renames
+                .iter()
+                .find(|(original, renamed)| local.contains(original) && !local.contains(renamed))
+            {
+                local.insert(renamed.clone());
+            }
+            nodes().any(|node| {
+                let local_call = ast::MacroCall::cast(node.clone()).is_some_and(|call| {
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| local.contains(&name.text().to_string()))
+                });
+                (local_call || definition(&node)) && macro_impl::macro_spells_token(&node, head)
+            })
+        })
+    };
     mentioning
         .iter()
         .flat_map(|(path, root)| {
@@ -545,6 +589,7 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
                     trait_name,
                     head,
                     &is_declared,
+                    &head_reaches_macro,
                 )
         })
 }

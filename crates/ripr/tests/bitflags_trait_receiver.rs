@@ -4,10 +4,13 @@
 //! A `Vec<(&str, TestFlags)>` receiver calls `slice::contains`, never the
 //! trait default `Flags::contains`. The std-receiver demotion from #11208
 //! must hold when a `macro_rules!` declares `TestFlags` and implements
-//! `Flags` for it, as a bitflags-shaped crate does. Where the macro does not
-//! establish the impl's self type (a `$metavariable`, or `Vec` itself), the
-//! relation keeps today's credit. Relating a `TestFlags::contains` path
-//! argument to the trait owner is out of scope.
+//! `Flags` for it, as a bitflags-shaped crate does, and when the impl's self
+//! type is an `$name:ident` metavariable that no local macro call can bind to
+//! `Vec` (the real crate's `impl $crate::Flags for $PublicBitFlags`). Where
+//! the macro does not establish the impl's self type (a `ty` metavariable,
+//! an identifier a local call passes as `Vec`, or `Vec` itself), the relation
+//! keeps today's credit. Relating a `TestFlags::contains` path argument to
+//! the trait owner is out of scope.
 
 #![cfg(feature = "lang-rust")]
 
@@ -107,6 +110,116 @@ macro_rules! test_flags {
 #[cfg(test)]
 mod tests;
 "#;
+
+/// The real crate's shape: the declaring macro hands an `$name:ident` to an
+/// implementing macro, which names the trait in a qualified path and has a
+/// lifetime-generic impl, and a call's doc comment says "Flags".
+const CHAINED_METAVAR_LIB: &str = r#"pub mod traits;
+pub use traits::Flags;
+
+#[macro_export]
+macro_rules! test_flags {
+    ($(#[$outer:meta])* $name:ident) => {
+        $(#[$outer])*
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct $name {
+            bits: u8,
+        }
+        $crate::__impl_flags! { $name }
+    };
+}
+
+test_flags! {
+    /// Flags for the impl checks below
+    Extra
+}
+
+#[macro_export]
+macro_rules! __impl_flags {
+    ($PublicBitFlags:ident) => {
+        impl $PublicBitFlags {
+            const A: Self = Self { bits: 0b01 };
+            const B: Self = Self { bits: 0b10 };
+            fn first() -> u8 {
+                <$PublicBitFlags as $crate::Flags>::bits(&$PublicBitFlags::A)
+            }
+        }
+        impl $crate::Flags for $PublicBitFlags {
+            fn bits(&self) -> u8 {
+                self.bits
+            }
+        }
+        impl<'a> From<&'a u8> for $PublicBitFlags {
+            fn from(bits: &'a u8) -> Self {
+                Self { bits: *bits }
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests;
+"#;
+
+/// The impl's self type is a `ty` metavariable, which may be `Vec<u8>`.
+const TY_METAVAR_LIB: &str = r#"pub mod traits;
+pub use traits::Flags;
+
+#[macro_export]
+macro_rules! test_flags {
+    ($name:ident, $self_ty:ty) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct $name {
+            bits: u8,
+        }
+        impl $name {
+            const A: Self = Self { bits: 0b01 };
+            const B: Self = Self { bits: 0b10 };
+        }
+        impl $crate::Flags for $self_ty {
+            fn bits(&self) -> u8 {
+                0
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests;
+"#;
+
+const TY_METAVAR_CONTAINS: &str = r#"crate::test_flags!(TestFlags, TestFlags);
+
+#[test]
+fn cases() {
+    let value: Vec<(&str, TestFlags)> = vec![("A", TestFlags::A), ("B", TestFlags::B)];
+    assert!(value.contains(&("A", TestFlags::A)));
+}
+"#;
+
+/// `METAVAR_LIB` plus a second `$name:ident` macro that a call binds to `Vec`:
+/// `impl Flags for Vec<u8>` is real, so a `Vec` receiver may run the default.
+fn ident_bound_to_vec_lib(call: &str) -> String {
+    METAVAR_LIB.replace(
+        "#[cfg(test)]",
+        &format!(
+            r#"#[macro_export]
+macro_rules! impl_bits {{
+    ($head:ident) => {{
+        impl $crate::Flags for $head<u8> {{
+            fn bits(&self) -> u8 {{
+                self.len() as u8
+            }}
+        }}
+    }};
+}}
+
+{call}
+
+#[cfg(test)]"#
+        ),
+    )
+}
 
 const METAVAR_CONTAINS: &str = r#"crate::test_flags!(TestFlags);
 
@@ -560,18 +673,72 @@ fn bitflags_macro_shape_keeps_a_testflags_receiver_as_direct_owner_call() -> Res
     Ok(())
 }
 
-/// Unresolved control: the impl's self type is a `$metavariable`, so syntax
-/// does not establish which type implements `Flags`. The relation keeps
-/// today's credit; reading the call site is not part of this rule.
+/// The impl's self type is an `$name:ident` metavariable. An identifier is
+/// one name, and no local macro call or definition spells `Vec`, so no
+/// expansion implements `Flags` for a `Vec`: the receiver is name-only and
+/// reads as the source-level impl does.
 #[test]
-fn metavariable_self_type_keeps_todays_direct_owner_call() -> Result<(), String> {
-    let fixture = Fixture::create(METAVAR_LIB, METAVAR_CONTAINS)?;
-    let finding = fixture.contains_finding()?;
+fn ident_metavariable_self_type_does_not_credit_vec_contains() -> Result<(), String> {
+    let plain = Fixture::create(PLAIN_LIB, PLAIN_CONTAINS)?.contains_finding()?;
+    for (lib, contains) in [
+        (METAVAR_LIB, METAVAR_CONTAINS),
+        (CHAINED_METAVAR_LIB, METAVAR_CONTAINS),
+    ] {
+        let finding = Fixture::create(lib, contains)?.contains_finding()?;
+        let dump = dump(&finding);
+        if cases_reason(&finding) != Some(RelationReason::WeakTokenSubstring) {
+            return Err(format!(
+                "an ident metavariable self type must not credit Vec::contains: {dump}"
+            ));
+        }
+        if finding.ripr.reach.state.as_str() == "yes" {
+            return Err(format!(
+                "Vec::contains must not grant reach to Flags::contains: {dump}"
+            ));
+        }
+        if finding.class != plain.class
+            || finding.recommended_next_step != plain.recommended_next_step
+        {
+            return Err(format!(
+                "an ident metavariable self type must read as the source-level impl does: {dump} vs {}",
+                self::dump(&plain)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Negative control: a `ty` metavariable may be `Vec<u8>`, so the relation
+/// keeps its credit.
+#[test]
+fn ty_metavariable_self_type_keeps_direct_owner_call() -> Result<(), String> {
+    let finding = Fixture::create(TY_METAVAR_LIB, TY_METAVAR_CONTAINS)?.contains_finding()?;
     if cases_reason(&finding) != Some(RelationReason::DirectOwnerCall) {
         return Err(format!(
-            "setup drifted: a metavariable self type should keep direct_owner_call, got {}",
+            "a ty metavariable self type must keep direct_owner_call, got {}",
             dump(&finding)
         ));
+    }
+    Ok(())
+}
+
+/// Negative control: a local call binds an `$name:ident` self type to `Vec`
+/// (`impl Flags for Vec<u8>`), directly or through a renamed import of the
+/// macro, so the `Vec` receiver keeps its credit.
+#[test]
+fn ident_metavariable_bound_to_vec_keeps_direct_owner_call() -> Result<(), String> {
+    for call in [
+        "impl_bits!(Vec);",
+        "use crate::impl_bits as more_bits;\nmore_bits!(Vec);",
+    ] {
+        let lib = ident_bound_to_vec_lib(call);
+        let finding = Fixture::create(&lib, METAVAR_CONTAINS)?.contains_finding()?;
+        if cases_reason(&finding) != Some(RelationReason::DirectOwnerCall) {
+            return Err(format!(
+                "an ident bound to Vec by `{call}` must keep direct_owner_call, got {}",
+                dump(&finding)
+            ));
+        }
     }
     Ok(())
 }
