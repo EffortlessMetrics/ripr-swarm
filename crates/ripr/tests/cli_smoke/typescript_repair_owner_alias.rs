@@ -789,6 +789,46 @@ fn owner_name_proof_reaches_a_sibling_row_only_with_a_sole_file_binding()
     Ok(())
 }
 
+/// `import type rate = require(...)` is erased at runtime like a type-only
+/// import, so an edit that reads `rate` is withheld; a value import-equals
+/// stays a runtime binding and keeps its packet.
+#[test]
+fn type_only_import_equals_is_not_a_runtime_argument() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = "fixtures/typescript_vitest_renamed_import_off_boundary";
+    let workspace = super::isolated_fixture_workspace("repair-import-equals", fixture)?;
+    let fixture = workspace.path().join(fixture);
+    let root = fixture.join("input");
+    fs::copy(fixture.join("diff.patch"), root.join("diff.patch"))?;
+    for file in ["src/price.ts", "diff.patch"] {
+        let path = root.join(file);
+        fs::write(
+            &path,
+            fs::read_to_string(&path)?.replace(
+                "discount(total: number)",
+                "discount(total: number, rate?: number)",
+            ),
+        )?;
+    }
+    fs::write(root.join("src/rate.ts"), "export const rate = 0;\n")?;
+    for (import, expected) in [
+        ("import type rate = require('../src/rate');", None),
+        (
+            "import rate = require('../src/rate');",
+            Some("expect(discount(100, rate)).toBe(expected)"),
+        ),
+    ] {
+        let body = "expect(discount(200, rate)).toBe(180);";
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ discount }} from '../src/price';\n{import}\nit('checks price', () => {{ {body} }});\n"
+            ),
+        )?;
+        assert_repair(&root, import, expected)?;
+    }
+    Ok(())
+}
+
 fn check_declaration_case(
     root: &std::path::Path,
     name: &str,
