@@ -452,3 +452,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_domock_relation_gate (38)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

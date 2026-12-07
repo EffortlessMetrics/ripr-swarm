@@ -621,10 +621,10 @@ Updated:
 ## Pending — decimal_field_observer_non_member_access (52)
 
 Reason:
-RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless decimal_field_observer_non_member_access --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

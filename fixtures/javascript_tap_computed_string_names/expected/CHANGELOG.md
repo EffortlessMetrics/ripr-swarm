@@ -81,3 +81,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_computed_string_names (8)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless javascript_tap_computed_string_names --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

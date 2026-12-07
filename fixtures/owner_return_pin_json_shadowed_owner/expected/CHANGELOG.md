@@ -372,10 +372,11 @@ Updated:
 ## Pending — owner_return_pin_json_shadowed_owner (31)
 
 Reason:
-RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless owner_return_pin_json_shadowed_owner --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`

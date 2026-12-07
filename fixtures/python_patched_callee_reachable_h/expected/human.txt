@@ -24,7 +24,7 @@ Start here:
   Missing check: Every related Python test replaces `rate_for` with a stand-in (patch or
     monkeypatch), so none of them runs the changed code; add a test that calls `rate_for` without
     patching it and asserts its result
-  Related test: tests/test_subject.py:4 test_tax_for
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection yes · propagation yes · observation no · assertion no
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

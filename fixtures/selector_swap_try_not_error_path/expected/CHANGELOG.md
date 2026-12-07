@@ -242,3 +242,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — selector_swap_try_not_error_path (20)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless selector_swap_try_not_error_path --reason "..."`
+
+Updated:
+- `expected/check.json`

@@ -48,10 +48,11 @@ Updated:
 ## Pending — rust_macro_declared_flags_vec_contains (5)
 
 Reason:
-RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`

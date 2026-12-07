@@ -2483,17 +2483,29 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered).map_err(|err| {
-        super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            err,
-        )
-    })?;
+    write_stdout_chunked(&rendered)
+        .inspect_err(|err| {
+            if let Some(sink) = &progress
+                && crate::cli::is_closed_stdout_error(err)
+            {
+                // #17037: the reader closed stdout early; `main` stops quietly
+                // with exit 2 (docs/EXIT_CODES.md), so dropping the held-success
+                // progress sink must not leave a bare `ripr progress: failed`
+                // line on stderr with no accompanying error.
+                sink.suppress_held_failure();
+            }
+        })
+        .map_err(|err| {
+            super::check_fanout::refuse(
+                super::check_fanout::refusal_destination(
+                    fanout_custody.as_ref(),
+                    output_dir.as_deref(),
+                ),
+                &envelope_input,
+                effective_format,
+                err,
+            )
+        })?;
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write

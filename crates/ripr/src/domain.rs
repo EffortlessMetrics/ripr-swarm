@@ -163,8 +163,6 @@ pub(crate) use ripr_contract::domain::enablement_tip_languages;
 pub(crate) use ripr_contract::domain::exact_assertion_fact;
 #[cfg(test)]
 pub(crate) use ripr_contract::domain::example_preregistered_study;
-#[cfg(feature = "lang-python")]
-pub(crate) use ripr_contract::domain::first_observing_related_test;
 pub(crate) use ripr_contract::domain::format_languages_enabled_toml;
 pub(crate) use ripr_contract::domain::guard_refusal_digest_classification_hint;
 pub(crate) use ripr_contract::domain::guard_refusal_kind;
@@ -195,8 +193,7 @@ pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapsho
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,
-    SourceUnitFactV1, TestEnvironmentFactV1, python_headline_related_test,
-    typescript_script_preview_related_test,
+    SourceUnitFactV1, TestEnvironmentFactV1, typescript_script_preview_related_test,
 };
 
 /// The marker a proximity-only reach summary carries: every related test shares

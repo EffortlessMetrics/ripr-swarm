@@ -22,7 +22,7 @@ Start here:
   Changed behavior: if amount >= 100:
   Analyzer limit: Python evaluates the pytest.param case ID while importing the test module. Use a
     defined string ID or None and run pytest --collect-only to check that the module collects
-  Related test (1 of 2 matched rows): tests/test_shop.py:9 test_direct_boundary
+  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

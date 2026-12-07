@@ -612,6 +612,11 @@ pub(crate) struct EvidencePass<'index> {
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
     incomplete_scope: std::sync::Mutex<IncompleteScope>,
+    /// Evidence records this pass has handed out. Review windows compare it
+    /// with what their consumer has observed, so the live-payload trace
+    /// counts records the producer issued rather than the caller's own
+    /// window arithmetic (#4292).
+    issued_evidence: std::sync::atomic::AtomicUsize,
     /// Test-only fault injection: 1 panics before any table is built, 2 panics
     /// after the macro-site scan memo is populated and before the rest.
     #[cfg(test)]
@@ -666,6 +671,7 @@ impl<'index> EvidencePass<'index> {
             pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
+            issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             inject_warm_panic: std::sync::atomic::AtomicU8::new(
                 THREAD_WARM_PANIC.with(|slot| slot.get()),
@@ -889,6 +895,11 @@ impl<'index> EvidencePass<'index> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn tracked_path_count(&self) -> usize {
+        self.pass_filesystem.tracked_path_count()
+    }
+
     /// Recapture every path admitted during this pass and emit the latency
     /// receipt naming `pass_capture_terminal` granularity (#4292).
     pub(crate) fn finalize_filesystem_currentness(&self) -> bool {
@@ -957,7 +968,16 @@ impl<'index> EvidencePass<'index> {
     /// could not be built. Carries the same cancellation contract as
     /// [`evidence_for_seams`].
     pub(crate) fn evidence_for(&self, seams: &[RepoSeam]) -> Vec<TestGripEvidence> {
-        self.evidence_for_traced(seams, latency_trace_enabled())
+        let evidence = self.evidence_for_traced(seams, latency_trace_enabled());
+        self.issued_evidence
+            .fetch_add(evidence.len(), std::sync::atomic::Ordering::Relaxed);
+        evidence
+    }
+
+    /// Evidence records [`Self::evidence_for`] has returned over this pass.
+    pub(crate) fn issued_evidence(&self) -> usize {
+        self.issued_evidence
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// [`Self::evidence_for`] with explicit per-seam cost collection

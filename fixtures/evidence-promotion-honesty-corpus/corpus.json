@@ -8552,6 +8552,22 @@
         },
         {
           "type": "expected_oracle",
+          "kind": "unknown",
+          "strength": "none"
+        },
+        {
+          "type": "expected_related_test",
+          "name": "discounted value is not the full amount",
+          "file": "tests/discount.test.ts",
+          "line": 1,
+          "kind": "relational_check",
+          "strength": "weak"
+        },
+        {
+          "type": "expected_related_test",
+          "name": "discounted value is not deeply equal to the full amount",
+          "file": "tests/discount.test.ts",
+          "line": 5,
           "kind": "relational_check",
           "strength": "weak"
         },
@@ -9129,7 +9145,7 @@
       "tier": "pure",
       "source_fixture": "fixtures/typescript_strong_oracle",
       "vector": "strong_exact_value_oracle_with_unanchored_relation_stays_weakly_exposed",
-      "reason": "#4103 relation-anchor gate: the fixture test bare-calls applyDiscount with no import/declaration anchor, so the strong exact-value oracle no longer promotes and the finding holds at weakly_exposed with the relation disclosed heuristic-only. Oracle classification stays independent of relation credit (exact_value/strong asserted). The TypeScript must_promote controls remain ts_ava_t_is_exact_value, ts_tape_equal_exact_value, and ts_same_method_owner_identity_positive_control, whose tests are import-anchored.",
+      "reason": "#4103 relation-anchor gate: the fixture test bare-calls applyDiscount with no import/declaration anchor, so the strong exact-value oracle no longer promotes and the finding holds at weakly_exposed with the relation disclosed heuristic-only. Both raw assertion rows remain exact_value/strong. The heuristic relation leaves the finding summary unknown/none. The TypeScript must_promote controls remain ts_ava_t_is_exact_value, ts_tape_equal_exact_value, and ts_same_method_owner_identity_positive_control, whose tests are import-anchored.",
       "assertions": [
         {
           "type": "must_not_report_clean"
@@ -9142,6 +9158,22 @@
         },
         {
           "type": "expected_oracle",
+          "kind": "unknown",
+          "strength": "none"
+        },
+        {
+          "type": "expected_related_test",
+          "name": "at threshold discounts",
+          "file": "tests/discount.test.ts",
+          "line": 5,
+          "kind": "exact_value",
+          "strength": "strong"
+        },
+        {
+          "type": "expected_related_test",
+          "name": "above threshold discounts",
+          "file": "tests/discount.test.ts",
+          "line": 9,
           "kind": "exact_value",
           "strength": "strong"
         },
@@ -12297,8 +12329,8 @@
         },
         {
           "type": "expected_oracle",
-          "kind": "exact_value",
-          "strength": "weak"
+          "kind": "unknown",
+          "strength": "none"
         },
         {
           "type": "expected_related_test",
@@ -12339,8 +12371,8 @@
         },
         {
           "type": "expected_oracle",
-          "kind": "exact_value",
-          "strength": "weak"
+          "kind": "unknown",
+          "strength": "none"
         },
         {
           "type": "expected_related_test",
@@ -12381,8 +12413,8 @@
         },
         {
           "type": "expected_oracle",
-          "kind": "exact_value",
-          "strength": "weak"
+          "kind": "unknown",
+          "strength": "none"
         },
         {
           "type": "expected_related_test",
@@ -24261,6 +24293,54 @@
       ]
     },
     {
+      "id": "rust_field_construction_nested_record_field_read_past",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_nested_record_field_read_past",
+      "vector": "a_read_past_a_changed_nested_record_field_does_not_promote_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_nested_record_field_read_past_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_nested_record_field_read_past",
+      "vector": "a_read_past_a_changed_nested_record_field_does_not_promote_the_changed_literal",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_field_construction_short_field_name_method_call",
       "language": "rust",
       "tier": "pure",
@@ -25031,6 +25111,130 @@
       ]
     },
     {
+      "id": "rust_guard_return_literal_crate_qualified_exact_pin_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/guard_return_literal_crate_qualified_exact_pin",
+      "vector": "guard_return_literal_pinned_through_the_own_crate_path",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_guard_return_literal_crate_qualified_tail_input_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/guard_return_literal_crate_qualified_tail_input_control",
+      "vector": "guard_return_literal_crate_qualified_pin_on_a_tail_input",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_guard_return_literal_crate_qualified_neither_version_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/guard_return_literal_crate_qualified_neither_version_control",
+      "vector": "guard_return_literal_crate_qualified_pin_on_neither_version",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_guard_return_literal_crate_qualified_rebound_binding_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/guard_return_literal_crate_qualified_rebound_binding_control",
+      "vector": "guard_return_literal_crate_qualified_call_in_a_rewritten_binding",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_guard_return_literal_crate_qualified_bare_namesake_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/guard_return_literal_crate_qualified_bare_namesake_control",
+      "vector": "guard_return_literal_bare_namesake_beside_a_crate_qualified_call",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_err_tail_if_arm_exact_pin_promotes",
       "language": "rust",
       "tier": "pure",
@@ -25259,6 +25463,254 @@
       "tier": "pure",
       "source_fixture": "fixtures/err_offset_payload_add_variant_exact_pin",
       "vector": "error_payload_offset_on_a_declared_integer_core_beside_an_add_variant",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_type_alias_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_type_alias_control",
+      "vector": "call_free_payload_operator_on_a_type_alias_of_a_user_type",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_rebound_local_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_rebound_local_control",
+      "vector": "call_free_payload_operator_on_a_rebound_user_type_local",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_integer_parameter_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_integer_parameter_exact_pin",
+      "vector": "call_free_payload_operator_on_an_integer_parameter",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_workspace_enumerate_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_workspace_enumerate_control",
+      "vector": "call_free_payload_operator_on_a_workspace_enumerate_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_raw_identifier_enumerate_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_raw_identifier_enumerate_control",
+      "vector": "call_free_payload_operator_on_a_raw_identifier_enumerate_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_macro_enumerate_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_macro_enumerate_control",
+      "vector": "call_free_payload_operator_on_a_macro_enumerate_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_included_enumerate_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_included_enumerate_control",
+      "vector": "call_free_payload_operator_on_a_included_enumerate_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_double_reference_iter_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_double_reference_iter_control",
+      "vector": "call_free_payload_operator_on_a_double_reference_iter_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_mut_slice_iter_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_mut_slice_iter_control",
+      "vector": "call_free_payload_operator_on_a_mut_slice_iter_index",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_tuple_payload_std_enumerate_index_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_tuple_payload_std_enumerate_index_exact_pin",
+      "vector": "call_free_payload_operator_on_a_std_enumerate_index",
       "probe_family": "error_path",
       "assertions": [
         {

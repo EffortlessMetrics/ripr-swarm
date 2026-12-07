@@ -39,11 +39,11 @@ Updated:
 ## Pending — rust_deref_receiver_prelude_value_wrapper (4)
 
 Reason:
-RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_deref_receiver_prelude_value_wrapper --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human-full.txt`
+- `expected/human.txt`

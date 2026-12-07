@@ -29,7 +29,7 @@ Start here:
     that the old raise fails that assertion (an alias such as `InvalidVersion = ValueError` accepts
     both). Check that the new class is a class of its own; an alias of the old class raises the same
     class before and after, and no test can tell those raises apart
-  Related test (1 of 2 matched rows): tests/test_version.py:12 test_parses_digits
+  Related test (1 of 2 matched rows): tests/test_version.py:7 test_rejects_letters (no assertion pins `pytest.raises(InvalidVersion) on a class distinct from ValueError`)
   Suggested test file: tests/test_version.py
   Suggested test: test_parses_digits
   Test node: tests/test_version.py::test_parses_digits

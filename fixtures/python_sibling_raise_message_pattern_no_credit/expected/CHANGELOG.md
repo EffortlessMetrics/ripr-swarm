@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_sibling_raise_message_pattern_no_credit (4)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless python_sibling_raise_message_pattern_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

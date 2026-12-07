@@ -333,11 +333,11 @@ Updated:
 ## Pending — rust_trait_impl_shadow (27)
 
 Reason:
-RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
 `cargo xtask goldens bless rust_trait_impl_shadow --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human-full.txt`
+- `expected/human.txt`
