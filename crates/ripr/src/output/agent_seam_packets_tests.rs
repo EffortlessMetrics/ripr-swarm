@@ -261,6 +261,20 @@ fn typescript_gap_repair_packet_names_the_canonical_gap_as_its_seam() -> Result<
 }
 
 #[test]
+fn javascript_gap_repair_packet_renders_through_shared_builder() -> Result<(), String> {
+    let mut record = typescript_gap_record(true)?;
+    record.language = "javascript".to_string();
+    let rendered = render_gap_bound_repair_packet("before.check-findings.json", &record)?;
+    let value = serde_json::from_str::<serde_json::Value>(&rendered)
+        .map_err(|error| format!("packet JSON should parse: {error}"))?;
+    assert_eq!(
+        value["packets"][0]["language"],
+        serde_json::json!("javascript")
+    );
+    Ok(())
+}
+
+#[test]
 fn typescript_gap_repair_packet_stays_fail_closed() -> Result<(), String> {
     // The shared validator is the only authority: an ineligible record
     // yields no packet.
@@ -277,7 +291,7 @@ fn typescript_gap_repair_packet_stays_fail_closed() -> Result<(), String> {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|error| error.contains("TypeScript and Python gaps only")),
+            .is_err_and(|error| error.contains("TypeScript-family and Python gaps only")),
         "{refused:?}"
     );
     Ok(())
@@ -5414,6 +5428,40 @@ fn rust_packet_actions_use_the_normalized_single_edit_surface() -> Result<(), St
             "{copyable}"
         );
         assert!(!copyable.contains("../unrelated.rs"), "{copyable}");
+    }
+    Ok(())
+}
+
+/// #16331 follow-up to #17125: the Rust insertion action's "Focus the new
+/// test on" line (no assertion shape) and the "Missing discriminator" context
+/// line fence free text that carries its own backticks.
+#[test]
+fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<(), String> {
+    let mut record = typed_gap_record()?;
+    let route = record
+        .repair_route
+        .as_mut()
+        .ok_or_else(|| "expected typed repair route".to_string())?;
+    route.route_kind = "StrengthenExistingTest".to_string();
+    route.assertion_shape = None;
+    route.changed_behavior = Some("label(`a`)".to_string());
+    route.missing_discriminator = Some("value == `boundary` + 1".to_string());
+
+    let packet_json = render_agent_gap_record_packet_json("ledger.json", &record)?;
+    for expected in [
+        "Focus the new test on ``label(`a`)``.",
+        "Missing discriminator: ``value == `boundary` + 1``.",
+    ] {
+        assert!(
+            packet_json.contains(expected),
+            "missing {expected:?} in {packet_json}"
+        );
+    }
+    for unfenced in ["on `label(", ": `value == `boundary"] {
+        assert!(
+            !packet_json.contains(unfenced),
+            "unfenced {unfenced:?} in {packet_json}"
+        );
     }
     Ok(())
 }

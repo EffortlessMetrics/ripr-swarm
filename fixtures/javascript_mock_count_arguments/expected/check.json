@@ -152,5 +152,6 @@
       "category": "preview_language_advisory",
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
-  ]
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/notify.js","digest":"sha256:5af816f9f4532b2b0301f399bce0afdaa027ed49e15bc1f78c0ae8417ca39a32"}]}
 }

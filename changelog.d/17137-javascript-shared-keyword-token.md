@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript no longer read `exposed` when the only link between a changed value and an assertion is a shared `true`, `false`, `null` or `undefined`: a chaining check such as `const result = program.verbose(false); assert.equal(result, program)` does not observe a changed constructor default `this._hint = false`, so the finding reads `weakly_exposed` (#17137).

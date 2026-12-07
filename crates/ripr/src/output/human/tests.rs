@@ -10668,3 +10668,82 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     );
     Ok(())
 }
+
+// Replay 2026-12-05: a `no_static_path` finding whose producer names a test
+// entry it could not trace to the change (RIPR-SPEC-0114) must not say that
+// no test reaches the change, in its Why line or in the Summary count. The
+// same class without the reach stop reason keeps both plain readings.
+#[test]
+fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
+    let render_with = |finding: &Finding| {
+        let output = CheckOutput {
+            value_origins: Default::default(),
+            harness_projections: Vec::new(),
+            schema_version: "0.1".to_string(),
+            tool: "ripr".to_string(),
+            mode: Mode::Draft,
+            root: PathBuf::from("repo"),
+            base: None,
+            summary: Summary {
+                probes: 1,
+                findings: 1,
+                no_static_path: 1,
+                ..Summary::default()
+            },
+            findings: vec![finding.clone()],
+            preview_language_advisories: Vec::new(),
+            language_runs: Vec::new(),
+            no_scope_provided: false,
+            unanalyzed_working_tree: false,
+            untracked_working_tree_source_paths: Vec::new(),
+            ignored_working_tree_source_paths: Vec::new(),
+            unlinked_python_tests: None,
+            outside_root_changes: None,
+            owner_opt_outs: Vec::new(),
+            suppression: None,
+            analysis_outcome: None,
+            partial_scope: None,
+            file_fact_cache: None,
+
+            analyzed_revisions: None,
+        };
+        render(&output)
+    };
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.ripr.reach = stage(
+        StageState::No,
+        Confidence::Medium,
+        "No static test path found for the changed owner",
+    );
+    finding.stop_reasons = vec![crate::domain::StopReason::TransitiveReachUnresolved];
+    finding.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    let untraced = render_with(&finding);
+    assert!(
+        untraced.contains("1 no test path (1 through a call path ripr could not trace)"),
+        "{untraced}"
+    );
+    assert!(
+        untraced.contains(&format!(
+            "Why no path: {}",
+            super::sections::UNTRACED_REACH_NO_PATH_HINT
+        )),
+        "{untraced}"
+    );
+    assert!(
+        !untraced.contains("no related test was found that reaches this change"),
+        "{untraced}"
+    );
+    // Control: without the producer's reach stop reason the plain reading
+    // stands.
+    finding.stop_reasons.clear();
+    finding.static_limit_kind = None;
+    let plain = render_with(&finding);
+    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(!plain.contains("could not trace"), "{plain}");
+    assert!(
+        plain.contains("Why no path: no related test was found that reaches this change"),
+        "{plain}"
+    );
+}
