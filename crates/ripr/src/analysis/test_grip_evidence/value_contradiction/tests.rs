@@ -1035,6 +1035,132 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
     Ok(())
 }
 
+/// #16481: a declared return width holds the owner's integer literals too.
+#[test]
+fn a_literal_beyond_the_declared_width_refuses_the_fold() {
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 200 }", &[120]),
+        None
+    );
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 100 }", &[120]),
+        Some(Value::Int(20))
+    );
+}
+
+/// #16772: the typed statement fold's range is the narrowest width the owner
+/// spells anywhere. A legal unsuffixed `i32` literal beyond it still folds,
+/// while an arithmetic result beyond it is refused as before.
+#[test]
+fn the_typed_statement_fold_does_not_hold_literals_to_the_named_width() {
+    let ints: BTreeMap<String, i128> = [("weight_g".to_string(), -14), ("divisor".to_string(), 7)]
+        .into_iter()
+        .collect();
+    let bools = BTreeMap::new();
+    let constant: &dyn Fn(&str) -> Option<(String, String)> = &|_| None;
+    let range = named_integer_range("pub fn f(weight_g: i8, divisor: i8) -> u32 { 0 }");
+    assert_eq!(range, Some((0, 127)));
+    let initializer = "if weight_g % divisor == 0 { 400 } else { 900 }";
+    assert_eq!(
+        fold_typed(initializer, &ints, &bools, constant, range),
+        Some(Value::Int(400))
+    );
+    assert_eq!(
+        fold_typed("weight_g * divisor * 3", &ints, &bools, constant, range),
+        None
+    );
+}
+
+/// #16968: the reached-tail pin's operands, with the own-crate path spelled
+/// bare and a `let` the assertion names resolved, are the bare owner call
+/// and the other compared operand. A path the caller did not establish, a
+/// call not itself spelled with that path, a `let mut` binding, a second
+/// owner call or a non-equality assertion yields none.
+#[test]
+fn reached_tail_pin_operands_spell_the_established_path_bare() -> Result<(), String> {
+    let source = r#"pub fn oneline(n: u32) -> u32 {
+    if n > 9 { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn qualified() {
+        assert_eq!(pkg::oneline(50), 2);
+        assert_eq!(1, pkg::oneline(5));
+        let got = pkg::oneline(50);
+        assert_eq!(got, 2);
+        assert_eq!(pkg::oneline(50), pkg::oneline(51));
+        assert!(pkg::oneline(50) > 1);
+        let _ = pkg::oneline(5);
+        assert_eq!(oneline(50), 2);
+        let mut kept = pkg::oneline(50);
+        assert_eq!(kept, 2);
+    }
+}
+"#;
+    let adapter = RaRustSyntaxAdapter;
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "oneline")
+        .ok_or("owner function is indexed")?;
+    let test = facts
+        .tests
+        .iter()
+        .find(|test| test.name == "qualified")
+        .ok_or("test is indexed")?;
+    let operands =
+        |oracle: &str, path: Option<&str>| reached_tail_pin_operands(owner, oracle, path, test);
+    let pair = |call: &str, expected: &str| Some((call.to_string(), expected.to_string()));
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2")
+    );
+    assert_eq!(
+        operands("assert_eq!(1, pkg::oneline(5));", Some("pkg::oneline")),
+        pair("oneline(5)", "1"),
+        "the expected side may come first"
+    );
+    assert_eq!(
+        operands("assert_eq!(got, 2);", Some("pkg::oneline")),
+        pair("oneline(50)", "2"),
+        "a `let` the assertion names is read through its initializer"
+    );
+    assert_eq!(
+        operands("assert_eq!(pkg::oneline(50), 2);", None),
+        None,
+        "an unestablished qualified path is not read as the owner call"
+    );
+    assert_eq!(
+        operands(
+            "assert_eq!(pkg::oneline(50), pkg::oneline(51));",
+            Some("pkg::oneline")
+        ),
+        None,
+        "two owner calls leave no fixed expected operand"
+    );
+    assert_eq!(
+        operands("assert!(pkg::oneline(50) > 1);", Some("pkg::oneline")),
+        None,
+        "an ordering assertion has no equality operands"
+    );
+    assert_eq!(
+        operands("assert_eq!(oneline(50), 2);", Some("pkg::oneline")),
+        None,
+        "a bare call does not borrow identity from a qualified call elsewhere"
+    );
+    assert_eq!(
+        operands("assert_eq!(kept, 2);", Some("pkg::oneline")),
+        None,
+        "a `let mut` binding may be rewritten before the assertion"
+    );
+    Ok(())
+}
+
 /// #14840: an integer `as` cast folds only where its operand's own type is
 /// known: a declared-width parameter, that parameter negated, or an earlier
 /// cast in the chain. The value wraps as Rust's cast does.

@@ -48,3 +48,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_jest_cjs_unexported_class (4)
+
+Reason:
+#16581 (RIPR-SPEC-0088): Retain the exact JavaScript source digest without crediting the unavailable Cart export. The finding remains no_static_path, with no repair packet.
+
+Command:
+`cargo xtask goldens bless javascript_jest_cjs_unexported_class --reason "..."`
+
+Updated:
+- `expected/check.json`

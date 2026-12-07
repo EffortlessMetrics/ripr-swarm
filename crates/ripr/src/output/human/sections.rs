@@ -139,13 +139,24 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
+    // #11481: the Rust adapter puts the named helper-path limitation in
+    // `missing` when it cannot establish a private helper's reach.
+    let infection_reach_limit = finding.class == ExposureClass::InfectionUnknown
+        && finding.ripr.reach.state == StageState::Weak
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::TransitiveReachUnresolved)
+        && finding
+            .static_limit_kind
+            .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
-        ) || untraced_reach_weak_finding(finding))
+        ) || infection_reach_limit
+            || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
         "Analyzer limit"
@@ -251,6 +262,9 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
     };
     unresolved_fixture_hint(finding)
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
+        .or_else(|| {
+            untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
+        })
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
                 .filter(|_| !limit_names_the_reason)
@@ -525,6 +539,24 @@ pub(super) fn untraced_reach_weak_finding(finding: &Finding) -> bool {
             )
         })
 }
+
+/// A `no_static_path` finding whose producer found a test entry that may
+/// reach the owner through a transitive or macro path it could not trace
+/// (RIPR-SPEC-0114/0117/0118). The class keeps its fail-closed name, but the
+/// plain words must not say no test reaches the change.
+pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.stop_reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::domain::StopReason::TransitiveReachUnresolved
+                    | crate::domain::StopReason::MacroReachUnresolved
+            )
+        })
+}
+
+/// The `Why no path` reason for [`untraced_reach_no_path_finding`].
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///
