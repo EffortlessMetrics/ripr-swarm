@@ -253,6 +253,11 @@ fn std_sequence_source(ty: &str, source: &str, type_unbound: &dyn Fn(&str) -> bo
         }
 }
 
+/// `name` without a raw-identifier `r#` prefix.
+fn unraw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 /// Whether `element` has a `;` outside every bracket: `u8; 4` is an
 /// array's, `[u8; 4]` belongs to the element (#17258 review 4822743581).
 fn has_outer_length(element: &str) -> bool {
@@ -319,7 +324,7 @@ fn enumerate_indices(
         .descendants()
         .filter_map(ast::AnyHasName::cast)
         .filter_map(|item| item.name())
-        .map(|name| name.text().to_string())
+        .map(|name| unraw(name.text()).to_string())
         .collect();
     let use_text: Vec<String> = root
         .syntax()
@@ -330,7 +335,9 @@ fn enumerate_indices(
     // Any named item counts, not only patterns: a block `const idx` or
     // nested `fn idx` after the loop is not the index (#17258 review
     // 4820835895), and neither is a name a macro or `use` spells.
+    // `r#idx` and `idx` are one binding name (#17258 review 4822826547).
     let declared_once = |name: &str| {
+        let name = unraw(name);
         declared.iter().filter(|declared| *declared == name).count() == 1
             && !macro_text
                 .iter()
@@ -365,8 +372,7 @@ fn enumerate_indices(
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
                 .filter(|token| {
-                    token.kind() == SyntaxKind::IDENT
-                        && token.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                    token.kind() == SyntaxKind::IDENT && unraw(token.text()) == unraw(&name)
                 })
                 .all(|token| range.contains_range(token.text_range()))
         });

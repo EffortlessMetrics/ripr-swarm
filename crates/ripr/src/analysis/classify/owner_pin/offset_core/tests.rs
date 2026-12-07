@@ -203,6 +203,9 @@ fn an_enumerate_index_is_an_integer_term() {
         "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    {\n        use super::*;\n        Err(E::V(idx + 2))\n    }\n}",
         "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    Err(E::V(idx + 2))\n}",
         "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {}\n    Err(E::V(r#idx + 2))\n}",
+        // 4822826547: a raw-spelled shadow inside the loop is another `idx`.
+        "fn f(text: &str) -> Result<(), E> {\n    for (idx, raw) in text.lines().enumerate() {\n        let r#idx = Score(3);\n        return Err(E::V(idx + 2));\n    }\n    Ok(())\n}",
+        "fn f(text: &str) -> Result<(), E> {\n    for (r#idx, raw) in text.lines().enumerate() {\n        let idx = Score(3);\n        return Err(E::V(r#idx + 2));\n    }\n    Ok(())\n}",
     ] {
         assert!(!reads(definition), "{definition}");
     }

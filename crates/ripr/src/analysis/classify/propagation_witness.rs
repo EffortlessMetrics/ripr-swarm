@@ -1222,11 +1222,17 @@ fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool)
     })
 }
 
-/// Whether `text` is one field label: plain, raw (`r#type`), Unicode
-/// (#17258 review 4822743587) or a tuple index (`0`).
+/// Whether `text` is one field label: a Rust identifier, raw (`r#type`) or
+/// Unicode with combining marks (#17258 reviews 4822743587, 4823046030), or
+/// a tuple index (`0`).
 fn field_label(text: &str) -> bool {
     let name = text.strip_prefix("r#").unwrap_or(text);
-    !name.is_empty() && name.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|first| first == '_' || unicode_ident::is_xid_start(first))
+        && chars.all(unicode_ident::is_xid_continue);
+    identifier || !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// `text` with every `::<..>` generic argument list removed, so a path such
@@ -1261,12 +1267,17 @@ fn without_turbofish(text: &str) -> String {
 fn bracket_level_items(text: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let mut depth = 0usize;
+    // Generic arguments after `::<` hold commas too (`Limits::<u8, u16>::MAX`,
+    // #17258 review 4822844995); a bare `<` is a comparison and opens none.
+    let mut generics = 0usize;
     let mut start = 0;
     for (offset, ch) in text.char_indices() {
         match ch {
             '[' => depth += 1,
             ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
+            '<' if generics > 0 || text[..offset].ends_with("::") => generics += 1,
+            '>' if generics > 0 => generics -= 1,
+            ',' if depth == 0 && generics == 0 => {
                 items.push(&text[start..offset]);
                 start = offset + 1;
             }
