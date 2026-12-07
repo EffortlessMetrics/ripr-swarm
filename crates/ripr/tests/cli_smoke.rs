@@ -38743,6 +38743,11 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
     let mut expected = None;
     for width in ["1", "7", "32", "33"] {
         let out = root.join("target").join("window/comments.json");
+        if expected.is_some() {
+            // Each width must publish both files at the same paths.
+            std::fs::remove_file(&out)?;
+            std::fs::remove_file(out.with_extension("md"))?;
+        }
         let output = run_command_with_env(
             env!("CARGO_BIN_EXE_ripr"),
             &root,
