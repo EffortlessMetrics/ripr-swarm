@@ -1918,7 +1918,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         canonical_gap_id,
         seam_id: None,
         kind: "typescript_preview_boundary".to_string(),
-        language: "typescript".to_string(),
+        language: language.as_str().to_string(),
         language_status: "preview".to_string(),
         scope: "diff".to_string(),
         evidence_class: "weakly_exposed".to_string(),

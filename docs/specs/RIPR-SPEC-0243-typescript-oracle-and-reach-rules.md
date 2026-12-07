@@ -55,6 +55,8 @@ Linked issues:
 - #11196 (start rate: a conditional assertion in an unconsulted test no longer
   marks a finding's analysis incomplete; rule 11)
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
+- #17137 (a value keyword shared by the changed value and an unrelated call
+  argument is not a changed token)
 
 Linked PRs:
 
@@ -1576,6 +1578,17 @@ identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
 A member segment counts (`ns.price(` and `c.total(` reference `price` and
 `total`). `address` does not reference `add`, and `totalAmount` does not
 contain `amount`. The one-hop initializer uses the same test.
+
+**Rule 6a. Value keywords are not changed tokens (#17137).** The guard's
+identifier tokens (changed and observed, in every family) skip the value
+keywords and global literals `true`, `false`, `null`, `undefined`, `this`,
+`super`, `void`, `typeof`, `instanceof`, `Infinity`, `delete`, `await` and
+`yield`. They name no binding, so a constructor default `this._hint = false`
+does not flow into `const result = program.verbose(false)` merely because
+both spell `false`. A chaining-identity assertion `assert.equal(result,
+program)` on that local reads `weakly_exposed` (commander.js
+`_showSuggestionAfterError`, whose mutant survives the suite). Owner
+references and non-keyword changed tokens keep their credit.
 
 **Rule 7. An alias-rename local counts as the owner.** In the value
 branch, the observed expression also references the owner when it names,
@@ -3629,6 +3642,28 @@ keys); do not take the next number.
   `a_renamed_registration_root_withdraws_exposed_like_its_test_spelling` and
   `a_renamed_registration_root_keeps_exposed_when_entered_or_unread` are the
   production-path positive and negative.
+- #15261 follow-up: the #8569 reader also tolerates a test-file `const`
+  outside every test body when its one-line initializer is a numeric literal,
+  a quoted string without escapes, `true`, `false`, `null`, `{}` or `[]`
+  (an optional plain type annotation allowed). A primitive constant cannot
+  change what a test passes the owner; an empty `{}`/`[]` constant counts only
+  when its declaration is the one place the file names it. A constant passed
+  as an argument stays an unread input. `let`, several declarators, a template
+  or call initializer, a missing `;`, trailing code or a comment, and a name
+  shadowing `undefined`, `NaN`, `Infinity` or a runner call keep the existing
+  verdict. The test file text and the owner module text for the recursion
+  check are read from the analyzed snapshot (HEAD under a committed-history
+  diff), the same text as the parsed bodies and owner. A test body
+  that binds `undefined`, `NaN` or `Infinity` keeps the existing verdict,
+  since an argument with that spelling is then a local value.
+  `literal_test_file_constants_do_not_block_an_unentered_guard`,
+  `test_file_constants_keep_exposed_when_entered_or_unread`,
+  `a_body_binding_of_a_literal_name_keeps_exposed` and
+  `the_constant_gate_reads_the_committed_test_file` and
+  `the_recursion_check_reads_the_committed_owner` are the production-path
+  positives and negatives, and the honesty-corpus fixture
+  `typescript_guard_skipped_beside_test_constants` refuses promotion
+  independently.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when
   some strong related assertion expects the arm's old or new literal (either
@@ -3841,6 +3876,14 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
+  runs `ripr check` on a chaining-identity test whose local is initialized
+  from a call passing `false`, `true`, `null` or `undefined` (one-hop alias
+  and direct forms), each `weakly_exposed` on a constructor default change,
+  and on an owner-call alias control that stays `exposed`. Fixture
+  `javascript_chain_identity_shared_boolean` pins the production `check`
+  output and is a RIPR-SPEC-0108 honesty-corpus case.
+
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
   private-helper-via-export import; a three-module chain; the exact three-edge
@@ -3959,6 +4002,7 @@ keys); do not take the next number.
   reads the dropped operand; `ts_dropped_operand_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
+- #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

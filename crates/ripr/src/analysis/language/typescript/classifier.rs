@@ -52,10 +52,30 @@ fn push_identifier_token(
         return;
     }
     let token = &expr[segment_start..segment_end];
-    if token.len() > 3 {
+    if token.len() > 3 && !VALUE_KEYWORD_TOKENS.contains(&token) {
         tokens.push(token.to_string());
     }
 }
+
+/// Value keywords and global literals (#17137). They name no binding, so a
+/// shared `false` between the changed field value and an unrelated call
+/// argument (`const result = program.verbose(false)`) is coincidence, not
+/// a flow from the changed sub-expression into the observed expression.
+const VALUE_KEYWORD_TOKENS: &[&str] = &[
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "this",
+    "super",
+    "void",
+    "typeof",
+    "instanceof",
+    "Infinity",
+    "delete",
+    "await",
+    "yield",
+];
 
 /// Synthesized template words that `typescript_call_effect_discriminator`
 /// interpolates into its English-sentence discriminator (`call … includes …`,
@@ -5494,7 +5514,13 @@ fn is_test_framework_source(source: &str) -> bool {
 /// recursive or mutually recursive call, a self alias, or a re-export that
 /// lets another path re-enter the owner with a different input.
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
-    let Ok(source) = std::fs::read_to_string(root.join(&owner.file)) else {
+    // Read the analyzed snapshot (HEAD under a committed-history diff), the
+    // same text `owner.source_text` came from.
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
         return false;
     };
     word_occurrences(&source, &owner.name) == 1
@@ -5530,6 +5556,22 @@ pub(crate) fn test_file_names_owner_only_in_test_bodies(
     test_file_names_owner_only_outside_inert_text(test, sibling_tests, names, root, &[])
 }
 
+/// [`test_file_names_owner_only_in_test_bodies`] that also tolerates a
+/// file-level or describe-level `const` whose initializer is a plain literal
+/// (#15261 follow-up). A primitive constant cannot be reassigned or mutated,
+/// so it can never change the input a test passes the owner; an empty `{}`
+/// or `[]` constant is tolerated only when nothing else in the file names it.
+/// An argument that reads such a constant stays a non-literal input the
+/// guard reader does not evaluate.
+pub(crate) fn test_file_names_owner_only_beside_inert_constants(
+    test: &TypeScriptTest,
+    sibling_tests: &[TypeScriptTest],
+    names: &[&str],
+    root: &Path,
+) -> bool {
+    test_file_names_owner_only_outside(test, sibling_tests, names, root, &[], true)
+}
+
 /// [`test_file_names_owner_only_in_test_bodies`] with `inert_text` (a
 /// resolved loop header and its literal table, from `loop_rows`) removed
 /// from the file first, as the statements the reader already folded.
@@ -5540,9 +5582,27 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     root: &Path,
     inert_text: &[String],
 ) -> bool {
-    let Ok(mut source) = std::fs::read_to_string(root.join(&test.file)) else {
+    test_file_names_owner_only_outside(test, sibling_tests, names, root, inert_text, false)
+}
+
+fn test_file_names_owner_only_outside(
+    test: &TypeScriptTest,
+    sibling_tests: &[TypeScriptTest],
+    names: &[&str],
+    root: &Path,
+    inert_text: &[String],
+    literal_constants: bool,
+) -> bool {
+    // The test bodies come from the analyzed snapshot, so the file text is
+    // read from the same one (a committed-history diff reads HEAD).
+    let Some(mut source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
         return false;
     };
+    let file_text = source.clone();
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -5597,7 +5657,27 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     // and comments. Any other statement (a hook, a helper, a loader under
     // any spelling, a global getter) may feed the owner an input by a path
     // no name scan can see, so it refuses.
-    if !outside_lines.iter().all(|line| is_inert_outside_line(line)) {
+    let mut mutable_constants: Vec<&str> = Vec::new();
+    for line in &outside_lines {
+        if is_inert_outside_line(line) {
+            continue;
+        }
+        match literal_constants
+            .then(|| literal_constant_declaration(line))
+            .flatten()
+        {
+            Some((_, LiteralConstant::Primitive)) => {}
+            Some((name, LiteralConstant::EmptyContainer)) => mutable_constants.push(name),
+            None => return false,
+        }
+    }
+    // A mutable `{}`/`[]` constant is inert only while its declaration is
+    // the one place the file names it: no test or hook can then mutate it
+    // or hand it to the owner.
+    if mutable_constants
+        .iter()
+        .any(|name| word_occurrences(&file_text, name) != 1)
+    {
         return false;
     }
     let outside = outside_lines.join("\n");
@@ -5606,6 +5686,74 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
         && names
             .iter()
             .all(|name| word_occurrences(&outside, name) == 0)
+}
+
+/// What a [`literal_constant_declaration`] binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiteralConstant {
+    /// A number, quoted string, boolean or `null`: immutable.
+    Primitive,
+    /// An empty object or array literal: mutable through the binding.
+    EmptyContainer,
+}
+
+/// The name and kind of a one-line `const NAME[: Type] = <literal>;` whose
+/// initializer cannot run code: a numeric literal, a quoted string without
+/// escapes, `true`, `false`, `null`, `{}` or `[]`. `None` for anything else,
+/// including several declarators, a template literal, a missing `;`, and a
+/// name that shadows `undefined`, `NaN`, `Infinity` or a test-framework call
+/// the guard reader treats as a known literal or allowed call.
+fn literal_constant_declaration(line: &str) -> Option<(&str, LiteralConstant)> {
+    let rest = line.trim().strip_prefix("const ")?;
+    let statement = rest.strip_suffix(';')?;
+    let (binding, value) = statement.split_once('=')?;
+    let value = value.trim();
+    let (name, annotation) = match binding.split_once(':') {
+        Some((name, annotation)) => (name.trim(), Some(annotation.trim())),
+        None => (binding.trim(), None),
+    };
+    if !is_bare_identifier(name)
+        || matches!(
+            name,
+            "undefined" | "NaN" | "Infinity" | "expect" | "assert" | "test" | "it" | "describe"
+        )
+    {
+        return None;
+    }
+    if annotation.is_some_and(|annotation| {
+        annotation.is_empty()
+            || !annotation.chars().all(|ch| {
+                ch.is_ascii_alphanumeric()
+                    || matches!(
+                        ch,
+                        '_' | '$' | '<' | '>' | '[' | ']' | '|' | ',' | '.' | ' '
+                    )
+            })
+    }) {
+        return None;
+    }
+    let kind = match value {
+        "{}" | "[]" => LiteralConstant::EmptyContainer,
+        "true" | "false" | "null" => LiteralConstant::Primitive,
+        _ if signed_numeric_expected_value(value).is_some() => LiteralConstant::Primitive,
+        _ if quoted_plain_string(value) => LiteralConstant::Primitive,
+        _ => return None,
+    };
+    Some((name, kind))
+}
+
+/// `'...'` or `"..."` with no escape and no inner quote of either kind, so
+/// the literal ends where it appears to and no second statement
+/// (`'a'; x = 'b'`) can sit between its outer quotes.
+fn quoted_plain_string(value: &str) -> bool {
+    let Some(quote) = value.chars().next().filter(|ch| matches!(ch, '\'' | '"')) else {
+        return false;
+    };
+    value.len() >= 2
+        && value.ends_with(quote)
+        && !value[1..value.len() - 1]
+            .chars()
+            .any(|ch| matches!(ch, '\'' | '"' | '\\' | '`'))
 }
 
 /// Whether `statement` (an `import` statement gathered so far) is one
@@ -12401,7 +12549,12 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             .copied()
             .chain(receivers.iter().map(String::as_str))
             .collect();
-        if !test_file_names_owner_only_in_test_bodies(test, context.all_tests, &file_names, root) {
+        if !test_file_names_owner_only_beside_inert_constants(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
+        ) {
             return None;
         }
         // A file-local helper (`check = (c) => price(3, c)`) could enter the
@@ -12414,6 +12567,15 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             .collect();
         let registration = super::guard_entry_guard::registration_root_as_test(callback);
         if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, &receivers) {
+            return None;
+        }
+        // A body binding of `undefined`, `NaN` or `Infinity` makes an
+        // argument spelled that way a local value, not the literal the call
+        // reader takes it for.
+        if ["undefined", "NaN", "Infinity"]
+            .iter()
+            .any(|literal| local_identifier_declared_in_test_body(&test.body_text, literal))
+        {
             return None;
         }
         let mut calls = 0usize;

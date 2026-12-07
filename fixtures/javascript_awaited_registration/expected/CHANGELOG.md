@@ -316,6 +316,17 @@ Updated:
 ## Pending — javascript_awaited_registration (27)
 
 Reason:
+#16581 (RIPR-SPEC-0088): Retain the source digest for this JavaScript finding without changing exposure, repair eligibility, or human output.
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — javascript_awaited_registration (28)
+
+Reason:
 RIPR-SPEC-0088 (#16710). The assertion reads nanoid().length. The assertion expects 21. The changed implementation returns 20, so the assertion detects the change. Record unresolved repair ownership because that property observation does not establish a directly callable repair target.
 
 Command:

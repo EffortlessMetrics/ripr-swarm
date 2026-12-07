@@ -2351,6 +2351,102 @@ fn check_output_typescript_repair_packet_becomes_agent_packet_gap_record() -> Re
 }
 
 #[test]
+fn check_output_typescript_family_no_action_preserves_language() {
+    for language in ["typescript", "javascript"] {
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": format!("probe:src_discount.js:typescript_preview:2396aec1:no_action:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "classification": "exposed",
+                "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"}
+            }]
+        });
+        let report = check_output_ledger(payload.to_string());
+        assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+        let record = &report.records[0];
+        assert_eq!(record.language, language);
+        assert_eq!(record.repairability, "no_action");
+        // The synthesized identity stays in the TypeScript-family namespace
+        // while the record reports the producer language.
+        assert!(
+            record
+                .canonical_gap_id
+                .starts_with("gap:typescript:src/discount.js:"),
+            "{language}: {}",
+            record.canonical_gap_id
+        );
+        assert_eq!(record.gap_id, format!("gap:pr:{}", record.canonical_gap_id));
+    }
+}
+
+#[test]
+fn check_output_typescript_family_repair_packet_preserves_language() -> Result<(), String> {
+    for language in ["typescript", "javascript"] {
+        for supplied_id in [true, false] {
+            let mut packet = serde_json::json!({
+                "source": "typescript_preview_projection",
+                "gap_id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "authority_boundary": "preview_advisory_only",
+                "file": "src/discount.js",
+                "line": 2,
+                "owner": "applyDiscount",
+                "verify_command": "jest tests/discount.test.js",
+                "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'jest tests/discount.test.js' --status not_run",
+                "allowed_edit_surface": ["tests/discount.test.js"],
+                "assertion_shape": "expect(applyDiscount(100, 100)).toBe(expected)",
+                "repair_kind": "AddBoundaryAssertion",
+                "target_test": "tests/discount.test.js::discounts",
+                "missing_discriminator": "amount == threshold"
+            });
+            if supplied_id {
+                packet["canonical_gap_id"] =
+                    Value::from("gap:typescript:typescript_preview:2396aec1");
+            }
+            let payload = serde_json::json!({
+                "findings": [{
+                    "id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                    "language": language,
+                    "language_status": "preview",
+                    "classification": "weakly_exposed",
+                    "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"},
+                    "related_tests": [{"name": "discounts", "file": "tests/discount.test.js", "line": 3}],
+                    "typescript_preview_card": {"changed_behavior": "predicate changed"},
+                    "typescript_repair_packet": packet
+                }]
+            });
+            let report = check_output_ledger(payload.to_string());
+            assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+            let record = &report.records[0];
+            assert_eq!(record.language, language);
+            let expected = if supplied_id {
+                "gap:typescript:typescript_preview:2396aec1".to_string()
+            } else {
+                "gap:typescript:check-output:item_0".to_string()
+            };
+            assert_eq!(
+                record.canonical_gap_id, expected,
+                "{language} {supplied_id}"
+            );
+            assert_eq!(record.gap_id, format!("gap:pr:{expected}"));
+        }
+    }
+
+    let mut mismatched: Value = serde_json::from_str(&typescript_preview_gap_before_check_output())
+        .map_err(|error| format!("parse TypeScript fixture: {error}"))?;
+    mismatched["findings"][0]["language"] = Value::from("javascript");
+    assert!(
+        check_output_ledger(mismatched.to_string())
+            .records
+            .is_empty(),
+        "a packet/finding language mismatch must fail closed"
+    );
+    Ok(())
+}
+
+#[test]
 fn check_output_typescript_whitespace_verify_stays_non_actionable() -> Result<(), String> {
     let mut payload: Value = serde_json::from_str(&typescript_preview_gap_before_check_output())
         .map_err(|error| format!("parse TypeScript fixture: {error}"))?;

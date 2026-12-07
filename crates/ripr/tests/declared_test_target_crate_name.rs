@@ -3,7 +3,8 @@
 //! package's own library just as a `tests/` file's does.
 //!
 //! The changed owner is `clamp_score` (`x > 101` to `x >= 100`), pinned by
-//! `assert_eq!(my_pkg::clamp_score(100), 100)` in `checks/score_check.rs`.
+//! `assert_eq!(my_pkg::clamp_score(101), 100)` in `checks/score_check.rs`
+//! (101 is the input the two versions disagree on).
 //! Each case changes only the manifest, and asserts its generated fixture
 //! (the finding sits on the changed line of `src/lib.rs`) before any claim.
 
