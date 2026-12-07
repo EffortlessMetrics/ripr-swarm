@@ -328,6 +328,162 @@ fn saved_python_start_tracks_ledger_and_test_bytes() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+fn assert_first_pr_python_range(route: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    let ledger = generate(&root)?;
+    let gap_id = ledger["records"][0]["gap_id"]
+        .as_str()
+        .ok_or("missing gap id")?;
+    for base in ["HEAD~1", "HEAD"] {
+        let mut args = vec!["first-pr", "--root", ".", "--base", base, "--head", "HEAD"];
+        args.extend_from_slice(route);
+        let mut check_args = args.clone();
+        check_args.push("--check");
+        if base == "HEAD" {
+            let refusal = ripr(&root, &check_args)
+                .err()
+                .ok_or("check accepted the saved repair for another range")?;
+            assert!(refusal.contains("stale_evidence"), "{args:?}: {refusal}");
+        }
+        ripr(&root, &args)?;
+        let packet = read(&root, "target/ripr/reports/start-here.json")?;
+        if base == "HEAD~1" {
+            assert_eq!(packet["selected"]["state"], "top_gap", "{args:?}");
+            assert_eq!(packet["selected"]["gap_id"], gap_id);
+            assert!(packet["commands"]["verify"].is_string());
+            ripr(&root, &check_args)?;
+        } else {
+            assert_eq!(packet["selected"]["state"], "blocked_artifact", "{args:?}");
+            assert!(packet["commands"]["verify"].is_null());
+            let refusal = ripr(&root, &check_args)
+                .err()
+                .ok_or("check accepted the blocked packet")?;
+            assert!(
+                refusal.contains("records the blocked state"),
+                "{args:?}: {refusal}"
+            );
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn default_ledger_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&[])
+}
+
+#[test]
+fn explicit_ledger_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&["--gap-ledger", LEDGER])
+}
+
+#[test]
+fn direct_check_output_python_range() -> Result<(), Box<dyn std::error::Error>> {
+    assert_first_pr_python_range(&["--check-output", "target/check.json"])
+}
+
+const SAVED_PR: &[&str] = &[
+    "first-pr", "--root", ".", "--base", "HEAD~1", "--head", "HEAD",
+];
+const START_HERE: &str = "target/ripr/reports/start-here.json";
+
+#[test]
+fn persisted_direct_python_repair_binds_the_checkout() -> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    fs::create_dir_all(root.join("target"))?;
+    fs::write(
+        root.join("target/check.json"),
+        serde_json::to_vec(&check(&root)?)?,
+    )?;
+    let mut direct = SAVED_PR.to_vec();
+    direct.extend(["--check-output", "target/check.json"]);
+    ripr(&root, &direct)?;
+    let selected = read(&root, START_HERE)?["selected"].clone();
+    assert_eq!(selected["state"], "top_gap");
+    direct.push("--check");
+    ripr(&root, &direct)?;
+
+    ripr(&root, SAVED_PR)?;
+    let saved = read(&root, START_HERE)?;
+    assert_eq!(saved["selected"]["state"], "top_gap");
+    assert_eq!(saved["selected"]["gap_id"], selected["gap_id"]);
+    assert_eq!(
+        saved["selected"]["verify_command"],
+        selected["verify_command"]
+    );
+    let mut validate = SAVED_PR.to_vec();
+    validate.push("--check");
+    ripr(&root, &validate)?;
+
+    // Identical commits and file bytes still belong to a different checkout.
+    git(&root, &["clone", "--quiet", ".", "target/other"])?;
+    let other = root.join("target/other");
+    fs::create_dir_all(other.join("target/ripr/reports"))?;
+    fs::copy(root.join(LEDGER), other.join(LEDGER))?;
+    ripr(&other, SAVED_PR)?;
+    assert_eq!(read(&other, START_HERE)?["status"], "blocked");
+    assert!(read(&other, START_HERE)?["commands"]["verify"].is_null());
+    let Err(refusal) = ripr(&other, &validate) else {
+        return Err("check accepted the ledger copied from another checkout".into());
+    };
+    assert!(
+        refusal.contains("first-pr --check: the start-here packet is current but records the blocked state `wrong_root`"),
+        "{refusal}"
+    );
+    assert!(git(&other, &["status", "--porcelain"])?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn persisted_python_repair_skips_an_out_of_root_verify_cwd()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    let mut ledger = generate(&root)?;
+    let valid = ledger["records"][0].clone();
+    let mut first = valid.clone();
+    let first_id = "gap:python:outside_verify_directory";
+    first["canonical_gap_id"] = json!(first_id);
+    first["gap_id"] = json!(format!("gap:pr:{first_id}"));
+    first["anchor"]["dedupe_fingerprint"] = json!(first_id);
+    first["verification_commands"] = json!(["pytest tests/test_other.py"]);
+    first["verify_cwd"] = json!("..");
+    ledger["records"] = json!([first, valid]);
+    fs::write(root.join(LEDGER), serde_json::to_vec(&ledger)?)?;
+
+    ripr(&root, SAVED_PR)?;
+    let packet = read(&root, START_HERE)?;
+    assert_eq!(packet["selected"]["state"], "top_gap");
+    assert_eq!(packet["selected"]["gap_id"], valid["gap_id"]);
+    assert_eq!(
+        packet["selected"]["verify_command"],
+        valid["verification_commands"][0]
+    );
+    let markdown = fs::read_to_string(root.join("target/ripr/reports/start-here.md"))?;
+    assert!(!markdown.contains(first_id) && !markdown.contains("tests/test_other.py"));
+    let mut validate = SAVED_PR.to_vec();
+    validate.push("--check");
+    ripr(&root, &validate)?;
+
+    ledger["records"] = json!([first]);
+    fs::write(root.join(LEDGER), serde_json::to_vec(&ledger)?)?;
+    ripr(&root, SAVED_PR)?;
+    let blocked = read(&root, START_HERE)?;
+    assert_eq!(blocked["selected"]["state"], "blocked_artifact");
+    assert!(blocked["commands"]["verify"].is_null());
+    let Err(refusal) = ripr(&root, &validate) else {
+        return Err("check accepted a ledger with no eligible Python repair".into());
+    };
+    assert!(
+        refusal.contains("first-pr --check: the start-here packet is current but records the blocked state `missing_artifacts`"),
+        "{refusal}"
+    );
+    assert!(git(&root, &["status", "--porcelain"])?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[test]
 fn saved_direct_python_check_binds_input_and_test_bytes() -> Result<(), Box<dyn std::error::Error>>
 {

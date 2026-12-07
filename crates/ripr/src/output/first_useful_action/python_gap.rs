@@ -132,7 +132,15 @@ pub(crate) fn current_python_gap<'a>(
     {
         return None;
     }
-    let ledger_root = Path::new(ledger["root"].as_str()?);
+    // Direct first-pr materialization records the CLI spelling. Its "." can
+    // only be identified by the absolute producer root and stamps checked
+    // below; resolving it against the reader's cwd would rebind the ledger.
+    let ledger_root = if ledger["generated_at"] == "first-pr-check-output" && ledger["root"] == "."
+    {
+        Path::new(ledger["input_root"].as_str()?)
+    } else {
+        Path::new(ledger["root"].as_str()?)
+    };
     if !ledger_root.is_absolute() || !gap_source_subject::same_root(root, ledger_root) {
         return None;
     }
