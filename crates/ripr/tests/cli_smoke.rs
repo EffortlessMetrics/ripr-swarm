@@ -2558,11 +2558,15 @@ fn check_no_unchanged_tests_restates_the_recall_tradeoff_on_stderr() -> sample_o
 /// The tests analyze the live temp tree and may write caches under it, so
 /// they never point the binary at this repository.
 fn config_unchanged_fixture(tag: &str) -> Result<std::path::PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-cli-smoke-{tag}-{stamp}"));
+    // A clock stamp is not unique across concurrent nextest processes
+    // (#17292); `tempfile` creates the root exclusively.
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| format!("create temp parent: {error}"))?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-cli-smoke-{tag}-"))
+        .tempdir_in(&parent)
+        .map_err(|error| format!("create fixture root: {error}"))?
+        .keep();
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create src dir: {error}"))?;
     std::fs::write(
