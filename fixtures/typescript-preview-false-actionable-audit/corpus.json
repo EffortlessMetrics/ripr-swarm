@@ -580,7 +580,7 @@
       "language_status": "preview",
       "risk_class": "boundary constant unresolved in packet validator",
       "evidence_kind": "packet_validator_refusal",
-      "oracle_kind": "exact_value",
+      "oracle_kind": "unknown",
       "gap_state": "unknown",
       "actionability_category": "incomplete_repair_packet",
       "static_limit_kind": null,
@@ -607,7 +607,7 @@
         "no RIPR Zero authority",
         "no support-tier promotion"
       ],
-      "reason": "A strong exact oracle and verify command make this look packet-shaped, but the unresolved boundary constant means the observed call is not shown to hit the changed comparison."
+      "reason": "A verify command makes this look packet-shaped, and the saved finding retains no observing oracle, but the unresolved boundary constant means the observed call is not shown to hit the changed comparison."
     },
     {
       "id": "repair_packet_boundary_literal_guarded",
@@ -654,7 +654,7 @@
       "language_status": "preview",
       "risk_class": "boundary parameter written before comparison",
       "evidence_kind": "packet_validator_refusal",
-      "oracle_kind": "exact_value",
+      "oracle_kind": "relational_check",
       "gap_state": "unknown",
       "actionability_category": "incomplete_repair_packet",
       "static_limit_kind": null,
@@ -681,7 +681,7 @@
         "no RIPR Zero authority",
         "no support-tier promotion"
       ],
-      "reason": "A strong exact oracle does not make the packet safe when the compared parameter is written and the boundary input is not established."
+      "reason": "A relational related-test check does not make the packet safe when the compared parameter is written and the boundary input is not established."
     },
     {
       "id": "repair_packet_boundary_unreachable",
@@ -948,9 +948,9 @@
       "source_finding_id": "probe:src_discount.js:typescript_preview:8152c8c0",
       "language": "javascript",
       "language_status": "preview",
-      "risk_class": "JavaScript exact oracle with incomplete packet",
+      "risk_class": "JavaScript expected-value test with incomplete packet",
       "evidence_kind": "incomplete_repair_packet",
-      "oracle_kind": "exact_value",
+      "oracle_kind": "unknown",
       "gap_state": "unknown",
       "actionability_category": "incomplete_repair_packet",
       "static_limit_kind": null,
@@ -977,7 +977,7 @@
         "no RIPR Zero authority",
         "no support-tier promotion"
       ],
-      "reason": "JavaScript preview has a strong exact oracle and a plausible test location, but heuristic relation and missing strict packet fields keep it advisory only."
+      "reason": "JavaScript preview has a related test that names an expected value and a plausible test location, while the saved finding retains no observing oracle; and heuristic relation and missing strict packet fields keep it advisory only."
     },
     {
       "id": "javascript_push_argument_unconfirmed_effect",
@@ -1024,7 +1024,7 @@
       "language_status": "preview",
       "risk_class": "JavaScript import graph static limit",
       "evidence_kind": "static_limit",
-      "oracle_kind": "smoke_only",
+      "oracle_kind": "unknown",
       "gap_state": "static_limitation",
       "actionability_category": "missing_import_graph",
       "static_limit_kind": "missing_import_graph",
@@ -1051,7 +1051,7 @@
         "no RIPR Zero authority",
         "no support-tier promotion"
       ],
-      "reason": "The JSX finding has related smoke evidence, but the syntax-only adapter cannot resolve the imported implementation and must keep the named static limit non-actionable."
+      "reason": "The JSX finding has a related test but no retained observing oracle, and the syntax-only adapter cannot resolve the imported implementation and must keep the named static limit non-actionable."
     },
     {
       "id": "javascript_metaprogramming_limit",
@@ -1061,7 +1061,7 @@
       "language_status": "preview",
       "risk_class": "JavaScript metaprogramming static limit",
       "evidence_kind": "static_limit",
-      "oracle_kind": "smoke_only",
+      "oracle_kind": "unknown",
       "gap_state": "static_limitation",
       "actionability_category": "metaprogramming",
       "static_limit_kind": "metaprogramming",
@@ -1088,7 +1088,7 @@
         "no RIPR Zero authority",
         "no support-tier promotion"
       ],
-      "reason": "Proxy or property-definition metaprogramming can make smoke evidence look useful, but runtime-created behavior is outside the bounded preview packet route."
+      "reason": "Proxy or property-definition metaprogramming can make related-test evidence look useful, but runtime-created behavior is outside the bounded preview packet route."
     }
   ]
 }
