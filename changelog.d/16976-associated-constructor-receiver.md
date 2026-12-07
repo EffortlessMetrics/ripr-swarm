@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A private helper reached through a public inherent method is now related to an integration test whose receiver is built by another associated function of the same type (`let req = VersionReq::parse("..")`, or `..unwrap()` on a `Result<Self, _>`), so a caught edit no longer reads `no_static_path` (#16976). An associated function whose declared return type is a same-named type from another path (`other_crate::VersionReq`) no longer types the receiver.

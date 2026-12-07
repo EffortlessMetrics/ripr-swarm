@@ -1095,6 +1095,8 @@ pub(crate) fn bound_finding_is_unreferenced_new_function(
 /// changed-line finding may miss existing tests that the seam inventory
 /// traces, so it cannot veto a reached seam. Use the full occurrence join
 /// before applying the same unreferenced-owner exception as `ripr check`.
+/// A `static_unknown` finding that abstains only because a narrow run did
+/// not search unindexed test files (#5316) vetoes the same way.
 pub(crate) fn bound_no_path_start_refusal<'a>(
     findings: &'a [crate::domain::Finding],
     entry: &ClassifiedSeam,
@@ -1104,17 +1106,40 @@ pub(crate) fn bound_no_path_start_refusal<'a>(
         return None;
     }
     let eligibility = repair_packet_eligibility(entry);
-    let finding = finding_for_seam(
+    let Some(finding) = finding_for_seam(
         findings,
         entry,
         eligibility.readiness.canonical_gap_id.as_deref(),
         candidate_seams,
-    )?;
-    (finding.class == crate::domain::ExposureClass::NoStaticPath
+    ) else {
+        // #5316: the abstained finding is not headline-eligible, so it mints
+        // no canonical gap and the join above binds nothing. Any such
+        // finding whose changed line falls on this seam in the seam's file
+        // still vetoes, without the owner and kind match a binding needs:
+        // over-matching only withholds a start.
+        return findings.iter().find(|finding| {
+            partial_index_abstention(finding)
+                && finding.is_candidate_actionable()
+                && finding.probe.location.file.ends_with(entry.seam.file())
+                && probe_line_names_seam(finding.probe.location.line, &entry.seam)
+        });
+    };
+    ((finding.class == crate::domain::ExposureClass::NoStaticPath
+        || partial_index_abstention(finding))
         && finding.is_candidate_actionable()
         && super::gap_bound_repair::finding_is_static_limited(finding)
         && finding_names_seam_by_location(finding, entry, candidate_seams))
     .then_some(finding)
+}
+
+/// A `static_unknown` finding that abstains from a definite no-path only
+/// because a narrow run did not search unindexed test files (#5316).
+fn partial_index_abstention(finding: &crate::domain::Finding) -> bool {
+    finding.class == crate::domain::ExposureClass::StaticUnknown
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("partial_index_reach: "))
 }
 
 /// Project the witness for the finding that names this seam's canonical gap
