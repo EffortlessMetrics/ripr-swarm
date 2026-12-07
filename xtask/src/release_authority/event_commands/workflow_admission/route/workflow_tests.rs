@@ -357,6 +357,11 @@ fn check_writer_job(
 
 /// The whole contract; tests run it on the real file and on mutated copies.
 fn check(workflow: &str, usage: &str) -> Result<(), String> {
+    // GitHub matches context names case-insensitively beyond ASCII (U+017F
+    // upper-cases to `S`), so an ASCII-only file keeps the `secrets` fold exact.
+    if let Some(found) = workflow.chars().find(|c| !c.is_ascii()) {
+        return Err(format!("{WORKFLOW} must be ASCII; found {found:?}"));
+    }
     for forbidden in FORBIDDEN {
         if workflow.contains(forbidden) {
             return Err(format!("{WORKFLOW} must not use `{forbidden}`"));
@@ -656,6 +661,14 @@ fn publication_workflow_contract_refuses_each_weakening() -> Result<(), String> 
             ),
         ),
         ("build after credentials", build_late(&workflow)),
+        (
+            "long-s secrets context on an admission step",
+            workflow.replacen(
+                reverify,
+                &reverify.replace("${{ github.token }}", "${{ \u{17f}ecrets.CARGO_REGISTRY_TOKEN }}"),
+                1,
+            ),
+        ),
         (
             "uppercase secrets context on an admission step",
             workflow.replacen(

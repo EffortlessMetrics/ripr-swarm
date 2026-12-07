@@ -197,12 +197,21 @@ writer step: the control token on both, and the route's own credential on the
 writer only. Every other step must run unconditionally. Every start and writer
 step is gated, or none is, and none may be ungated until both writer commands
 exist in `release-authority`. The `secrets` match ignores case, as GitHub
-context names do. The only actions allowed are the two SHA-pinned ones (checkout
+context names do, and the file must be ASCII: GitHub's case folding goes beyond
+ASCII (`ſ`, U+017F, upper-cases to `S`), so a non-ASCII spelling of `secrets`
+could otherwise escape the match. The only actions allowed are the two SHA-pinned ones (checkout
 and the Rust toolchain), and `continue-on-error`, `shell` and `defaults` are
 refused at every level, so a failed admission stops the job and no wrapper sees
 a later step's environment. The tests also refuse environment-file and
 indirect-expansion writes, the legacy `release-upload-assets` uploader,
 `gh release`, `cargo publish`, `--clobber` and a tag trigger.
+
+Only the crates.io route can be reached from this file. Both GitHub routes are
+tag-backed: their packets are admitted only on a `push` of the annotated tag,
+and this workflow has no tag trigger, so a dispatch with a GitHub packet stops
+in `eligibility`. The swarm copy is therefore a crates.io-only canary. The
+public cutover adds the tag trigger, and the workflow tests then require each
+reviewed route to have an event the live verifier admits.
 
 This change configures no environment, secret or ruleset. Those settings,
 GitHub's native concurrency behavior and a real reserved-event run remain
@@ -221,8 +230,9 @@ cutover:
 - keep the public `attest` job's subjects available to the retained-origin
   catalog instead of an upload job: the GitHub writer publishes the exact
   captured bytes named by the authorization, never `dist/*`;
-- carry `release-publication.yml` with the writer steps still gated off, then
-  switch them on in a separate reviewed change once the writers have landed and the
+- carry `release-publication.yml` with the writer steps still gated off and a
+  `push` trigger for the annotated release tags, so the GitHub routes become
+  reachable, then switch the steps on in a separate reviewed change once the
   environments and secrets exist;
 - check that no public workflow names `release-upload-assets`,
   `gh release upload` or `--clobber` before the first real publication.
