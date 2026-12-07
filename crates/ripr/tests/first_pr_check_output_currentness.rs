@@ -14,9 +14,14 @@ use std::{
 const WEAK: &str = "import unittest\nfrom calculator import discount\n\nclass DiscountTests(unittest.TestCase):\n    def test_boundary(self):\n        self.assertIsInstance(discount(100), (int, float))\n";
 const STRONG: &str = "import unittest\nfrom calculator import discount\n\nclass DiscountTests(unittest.TestCase):\n    def test_boundary(self):\n        self.assertIsInstance(discount(100), (int, float))\n        self.assertEqual(discount(100), 100)\n";
 
+fn fixture_command(root: &Path, bin: &str) -> Command {
+    let mut command = Command::new(bin);
+    command.current_dir(root);
+    command
+}
+
 fn cmd(root: &Path, bin: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new(bin)
-        .current_dir(root)
+    let out = fixture_command(root, bin)
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
@@ -1058,3 +1063,6 @@ fn legacy_unknown_empty_diff_is_limited_but_explicit_repo_exposure_is_no_action(
     fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[path = "first_pr_check_output_currentness/python_first_action.rs"]
+mod python_first_action;
