@@ -12552,7 +12552,11 @@ Field contract:
   `blocked` (exit `3`) with an extra warning saying so, because the mode exists
   to stop a merge and nothing was judged for that file (#14485); the other
   modes keep the advisory outcome unless a candidate decision already sets a
-  higher status. The same warning-only rule holds
+  higher status. The optional `absent_changed_files` (changed source files
+  missing from the working tree the review read: sparse checkout, local delete,
+  symlink or an unread patch side prefix; present only when non-empty) follows
+  the same rule, warning and `calibrated-gate` block, because nothing was read
+  from those files (#17231). The same warning-only rule holds
   for the optional `static_limited_omitted_seams` (an integer, present only
   when nonzero): the part of `omitted_by_policy` that was withheld because
   static evidence is opaque or unknown at a stage. Those changed seams are not
@@ -12567,7 +12571,7 @@ Field contract:
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
   the review's budget stop does not apply and is not carried over (only
-  `parser_declined_files` is). A gate decision without `analysis_scope` (a build before #9301),
+  `parser_declined_files` and `absent_changed_files` are). A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`

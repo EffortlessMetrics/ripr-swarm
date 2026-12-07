@@ -4450,3 +4450,56 @@ fn output_location_check_fails_when_target_is_a_regular_file() -> Result<(), Str
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(())
 }
+
+/// #17269: a root that holds only source ripr does not analyze gets no
+/// command, ahead of the Git-state routes that would each recommend one
+/// (`--diff PATH` without git, pilot outside a work tree). The Git checks
+/// keep their own lines; root and output-location failures still outrank it.
+#[test]
+fn doctor_no_analyzable_source_outranks_git_state_routes() {
+    let skip = || {
+        format!(
+            "Rust not detected at this root (no Cargo.toml or .rs files); {ONLY_UNANALYZED_SOURCE_MARK}: Go (1 file(s))"
+        )
+    };
+    let mut gitless = DoctorReport::new(".");
+    gitless.add_check("root_directory", DoctorStatus::Pass, Some("ok".to_string()));
+    gitless.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&gitless, || false),
+        DoctorFirstCommand::NoAnalyzableSource,
+        "no git binary must not turn a Go-only root into a `--diff PATH` recommendation"
+    );
+
+    let mut outside = DoctorReport::new(".");
+    outside.add_check("root_directory", DoctorStatus::Pass, Some("ok".to_string()));
+    outside.add_check(
+        "tool_git",
+        DoctorStatus::Pass,
+        Some("git version 2.43.0".to_string()),
+    );
+    outside.add_check(
+        "git_repository",
+        DoctorStatus::Fail,
+        Some("refused".to_string()),
+    );
+    outside.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&outside, || false),
+        DoctorFirstCommand::NoAnalyzableSource,
+        "outside Git, a Go-only root has nothing for pilot to analyze either"
+    );
+
+    let mut missing = DoctorReport::new(".");
+    missing.add_check(
+        "root_directory",
+        DoctorStatus::Fail,
+        Some("root directory does not exist".to_string()),
+    );
+    missing.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&missing, || false),
+        DoctorFirstCommand::MissingRoot,
+        "a root failure still outranks the no-source verdict"
+    );
+}
