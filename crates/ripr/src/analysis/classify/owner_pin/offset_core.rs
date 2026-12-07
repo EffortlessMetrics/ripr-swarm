@@ -70,7 +70,11 @@ pub(in crate::analysis) fn offset_core_is_primitive_integer(
     );
     let type_unbound =
         |name: &str| !bindings.shadows(name) && type_name_unbound(name, owner, index);
-    let indices = enumerate_indices(&owner.body);
+    let indices = if workspace_declares_fn(index, "enumerate") {
+        BTreeSet::new()
+    } else {
+        enumerate_indices(&owner.body)
+    };
     core_is_integer(
         core,
         &signature.params,
@@ -193,10 +197,51 @@ fn term_is_integer(
         && !may_rebind(receiver, body)
 }
 
+/// Std iterator sources whose `.enumerate()` is `Iterator::enumerate` once
+/// the workspace declares no `fn enumerate` of its own.
+const STD_ITERATOR_SOURCES: &[&str] = &[
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "chars",
+    "bytes",
+    "char_indices",
+    "lines",
+    "split",
+    "split_whitespace",
+    "keys",
+    "values",
+    "values_mut",
+    "windows",
+    "chunks",
+    "drain",
+];
+
+/// Whether any indexed file declares `fn <name>` (an inherent, trait or free
+/// function), so a method call by that name may not be the std one.
+fn workspace_declares_fn(index: &RustIndex, name: &str) -> bool {
+    index
+        .files()
+        .values()
+        .any(|facts| source_declares_fn(&facts.source, name))
+}
+
+fn source_declares_fn(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        before.ends_with("fn")
+            && !before[..before.len() - 2].ends_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+    })
+}
+
 /// #17227 review: the names the owner binds only as the index of a
-/// `for (index, item) in <expr>.enumerate()` loop. `Iterator::enumerate`
-/// yields `usize` whatever the iterator, so no user operator can apply to the
-/// index itself. The name must be bound exactly once in the whole definition
+/// `for (index, item) in <expr>.<source>().enumerate()` loop, where
+/// `<source>` is one of [`STD_ITERATOR_SOURCES`] and the caller has checked
+/// that the workspace declares no `fn enumerate` (a user `enumerate` may
+/// yield any index type, 7471503529). `Iterator::enumerate` yields `usize`
+/// whatever the iterator, so no user operator can apply to the index
+/// itself. The name must be bound exactly once in the whole definition
 /// (no parameter, `let`, closure, match or second loop binds it, no `ref`,
 /// `mut` or `@`), and no macro may spell it, since a macro can expand to a
 /// binding the parse does not show. Anything unparsed answers no names.
@@ -247,6 +292,12 @@ fn enumerate_indices(definition: &str) -> BTreeSet<String> {
                     && call
                         .arg_list()
                         .is_some_and(|args| args.args().next().is_none())
+                    && matches!(
+                        call.receiver(),
+                        Some(ast::Expr::MethodCallExpr(source)) if source
+                            .name_ref()
+                            .is_some_and(|name| STD_ITERATOR_SOURCES.iter().any(|source| name.text() == *source))
+                    )
             });
         let bound_once = patterns
             .iter()

@@ -2482,7 +2482,13 @@ idx + 1 });` got no pin and read as a gap although
    primitive integer by the owner's own declarations, since an overloaded
    `+` may clamp both versions to one value: every term is an integer
    literal, a parameter declared with a primitive integer type that the body
-   does not rebind, or `.len()` on such a parameter or a `self` field
+   does not rebind, the index of a `for (idx, ..) in <x>.<src>().enumerate()`
+   loop where `<src>` is a std iterator source (`iter`, `into_iter`,
+   `lines`, `chars` and the like), the owner binds `idx` once, no macro
+   names it and the workspace declares no `fn enumerate`
+   (`fixtures/err_tuple_payload_std_enumerate_index_exact_pin`; a workspace
+   `enumerate` refuses, `fixtures/err_tuple_payload_workspace_enumerate_control`),
+   or `.len()` on such a parameter or a `self` field
    declared as a standard collection, `str` or slice, joined by
    `+ - * / %` and parentheses. A constructor or call such as
    `Score(self.items.len())` refuses whether its `Add` lives in the

@@ -181,9 +181,16 @@ fn an_enumerate_index_is_an_integer_term() {
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {\n        rebind!(idx);\n    }\n}",
         "fn f(text: &str) {\n    for (idx, raw) in text.lines().enumerate() {}\n    for (idx, raw) in text.lines().enumerate() {}\n}",
         "fn f(text: &str) {\n    let check = |idx: Score| idx;\n    for (idx, raw) in text.lines().enumerate() {}\n}",
+        // 7471503529: a receiver that is not a std iterator source may be a
+        // workspace type whose own `enumerate` yields a capping `Score`.
+        "fn f(xs: &Coll) {\n    for (idx, v) in xs.enumerate() {}\n}",
+        "fn f(xs: &[u8]) {\n    for (idx, v) in xs.iter().map(step).enumerate() {}\n}",
     ] {
         assert!(!reads(definition), "{definition}");
     }
+    assert!(reads(
+        "fn f(xs: &[usize]) {\n    for (idx, v) in xs.iter().enumerate() {}\n}"
+    ));
     let indices: BTreeSet<String> = ["idx".to_string()].into_iter().collect();
     let params = params(&[]);
     assert!(core_is_integer(
@@ -202,4 +209,22 @@ fn an_enumerate_index_is_an_integer_term() {
         &|_| true,
         &indices
     ));
+}
+
+#[test]
+fn a_workspace_enumerate_declaration_is_found() {
+    assert!(source_declares_fn(
+        "impl Coll {\n    pub fn enumerate(&self) -> It { todo() }\n}",
+        "enumerate"
+    ));
+    assert!(source_declares_fn(
+        "trait Indexed { fn enumerate(self) -> It; }",
+        "enumerate"
+    ));
+    for source in [
+        "fn parse(text: &str) { for (i, l) in text.lines().enumerate() {} }",
+        "// fn enumerate(self)\nfn other() {}",
+    ] {
+        assert!(!source_declares_fn(source, "enumerate"), "{source}");
+    }
 }

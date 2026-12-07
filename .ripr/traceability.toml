@@ -16455,6 +16455,8 @@ fixtures = [
   "fixtures/err_tuple_payload_type_alias_control",
   "fixtures/err_tuple_payload_rebound_local_control",
   "fixtures/err_tuple_payload_integer_parameter_exact_pin",
+  "fixtures/err_tuple_payload_workspace_enumerate_control",
+  "fixtures/err_tuple_payload_std_enumerate_index_exact_pin",
   "fixtures/rust_polling_helper_direct",
   "fixtures/rust_polling_helper_shadowed",
   "fixtures/rust_polling_helper_primitive_shadow",
