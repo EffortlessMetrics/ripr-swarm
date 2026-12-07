@@ -1312,11 +1312,16 @@ fn analysis_pending_diagnostic_for(
             serde_json::Value::String(kind.as_str().to_string()),
         );
     }
+    // #17006: a failed attempt carries its own catalogued code; the pending
+    // code stays for the not-yet-analyzed, running and blocked states.
+    let code = if matches!(recovery, AnalysisPendingRecovery::AnalysisFailed { .. }) {
+        super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
+    } else {
+        super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    };
     Diagnostic {
         severity: Some(DiagnosticSeverity::INFORMATION),
-        code: Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE.to_string(),
-        )),
+        code: Some(NumberOrString::String(code.to_string())),
         source: Some("ripr".to_string()),
         message,
         data: Some(data),
@@ -3061,7 +3066,17 @@ pub(super) fn derive_run_status_with_outcome(
     if analysis_outcome.is_some_and(|outcome| !outcome.kind.is_complete()) {
         return "limited_incomplete_input";
     }
-    let has_static_limit = findings.iter().any(|f| f.static_limit_kind.is_some())
+    // #5316 partial-index reach abstention carries a static limit so
+    // canonical gaps are not regenerated, but it must not downgrade an
+    // otherwise deferred instant/LSP refresh to run_status `limited`.
+    let finding_run_status_limit = |finding: &Finding| {
+        finding.static_limit_kind.is_some()
+            && !finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("partial_index_reach:"))
+    };
+    let has_static_limit = findings.iter().any(finding_run_status_limit)
         || gap_artifacts.iter().any(|a| a.has_static_limit());
     if has_static_limit {
         return "limited";

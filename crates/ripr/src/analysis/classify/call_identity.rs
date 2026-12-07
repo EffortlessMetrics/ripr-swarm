@@ -260,6 +260,11 @@ pub(crate) struct CallIdentityMemos {
     /// #11738: per test file, the text prefilters of the bare-call binding
     /// checks, read once per file source instead of once per (owner, test).
     file_spellings: rename_spellings::FileSpellingsMemo,
+    /// #8664: the use-statement and macro-site scans behind
+    /// `ProbeContext::test_file_imports_foreign_callee_name` for contexts the
+    /// classifier did not attach a run-scoped scan to (the repo-seam arm
+    /// readings). Without it each such question re-parsed the test file.
+    pub(super) file_use_statements: super::FileUseStatements,
 }
 
 impl CallIdentityMemos {

@@ -179,6 +179,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// one unshadowed source and named by no other production source
     /// (`exception_variant::imported_raise_class_sole_site`, #15356).
     pub(super) imported_raise_class_sole_site: bool,
+    /// The changed line raises a class its module imports plainly, and the
+    /// workspace scan found that class bound once in one unshadowed source by
+    /// a class statement over builtin exceptions, never an alias of a builtin
+    /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
+    pub(super) imported_raise_class_distinct: bool,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -385,6 +390,21 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
+    // changed to `return x * 3` returns `0` both ways on every call, so the
+    // edit has no behavior delta and no test could notice it.
+    if let Some(old) = old_line_text
+        && !no_behavior.new_line_in_multiline_string
+        && super::constant_arithmetic::changed_expression_is_equivalent(
+            old,
+            line_text,
+            line,
+            owner,
+            owner_source,
+        )
+    {
+        return None;
+    }
     classify_change_for_owner_with_value_origins(
         ChangeSite {
             file,
@@ -1325,6 +1345,32 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            // A changed numeric literal inside arithmetic over stable
+            // parameters (#16973) differs only for inputs the two
+            // expressions evaluate differently.
+            .or_else(|| {
+                super::constant_arithmetic::python_constant_arithmetic_evidence(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        })
+        // The rows read only direct owner calls: a helper, the owner passed
+        // as a value, or another call may reach it with an input no row
+        // shows, so either gate holds only when every path is a direct call
+        // (#16973 review). Checked last: it scans the run's tests.
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            )
         });
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only
@@ -1631,6 +1677,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner_source,
                         &related_candidates,
                         &focus,
+                        no_behavior.imported_raise_class_distinct,
                     )
                 })?
             })

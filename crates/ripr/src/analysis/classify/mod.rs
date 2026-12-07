@@ -213,17 +213,17 @@ pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, equality_condition_operands,
     expected_operand_value, function_declaration_is_async, helper_pins_owner_call,
-    literal_matches_assertion_operands, matches_owner_ok, owner_builds_declared_error_variant,
-    owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
-    targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
-    trait_impl_self_type_names,
+    literal_matches_assertion_operands, matches_owner_ok, offset_core_is_primitive_integer,
+    owner_builds_declared_error_variant, owner_uses_rebound_integer_name, pin_scope_needs,
+    returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
+    targeted_type_name_is_unresolved, trait_impl_self_type_names,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
+    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
     owner_record_read_masked_anywhere, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
@@ -233,7 +233,7 @@ pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
-    concat_tail_witness, current_path_witness_with, direct_collection_mutation_receiver,
+    concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
     field_assignment_target, owner_may_exit_before_line, retain_returned_ledger,
     returned_ledger_witness, sole_pushed_buffer_at, test_count_pins_pushed_collection,
     test_counts_pushed_collection_argument,

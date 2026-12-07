@@ -27,6 +27,15 @@ pub(crate) const REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE: &str =
 
 pub(crate) const REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM: &str = "compatible analysis index reuse did not occur; guidance rebuilt the workspace index on the documented compatibility route";
 
+/// Named limitation when the review-guidance second stage (related-test and
+/// same-file seams) stopped at its share of the budget (#12940). The guidance
+/// lists only seams on changed lines and in changed owner functions (the
+/// first-stage selection) and says how many seams it skipped.
+pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY: &str =
+    "review_guidance_budget_partial";
+
+pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM: &str = "related-test and same-file review seams were not all evaluated; guidance lists only seams on changed lines and in changed owner functions, and no all-clear is claimed for the rest";
+
 /// Non-claim added when the budget expires inside `canonical_analysis` (#11107).
 /// Whether a partial classification may be stored and reused is an open design
 /// question (what it may claim, and the exact inputs each classification read);

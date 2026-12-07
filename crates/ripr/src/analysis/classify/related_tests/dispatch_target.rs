@@ -19,7 +19,12 @@
 //! receiver of the default's own trait runs the boxed value's vtable entry,
 //! so when some impl overrides the method, the default keeps its credit
 //! only if every binding boxes a readable type that none of the overrides
-//! is for.
+//! is for. A binding from a factory declared to return `dyn Trait` or
+//! `impl Trait` (a path or method call) hides its type the same way; a
+//! plain `Box::new(value)` binding has the value's type, and a
+//! trait-qualified `Trait::method(&*s)` reads `s` like a method receiver. The calls of a same-file
+//! assertion helper whose facts the test carries are read in the helper's
+//! own body, its parameters typed by their annotations.
 
 use super::{
     FunctionContainer, FunctionSummary, RustIndex, TestSummary, call_site_resolves_to_type,
@@ -80,38 +85,113 @@ pub(super) fn every_call_runs_an_override(
             .filter(|id| **id != owner.id.0.as_str())
             .any(|id| candidate_cfg_gated(id, index))
         && overriding.iter().all(|ty| declared_once(ty, index));
-    let masked = mask_comments_and_strings(&test.body);
     let name = owner.name.as_str();
-    if !every_mention_is_a_call(&masked, name) {
+    // #15752: a same-file assertion helper's calls are the test's calls
+    // too (`fn check(s: &dyn Shape) { assert_eq!(s.area(), 7) }`), so each
+    // helper body is read the way the test body is. A helper call this
+    // cannot place in an indexed function keeps the relation.
+    let Some(helpers) = helper_bodies(test, name, index) else {
         return false;
-    }
-    let mut sites = method_call_sites(&masked, name).peekable();
-    if sites.peek().is_none() {
-        return false;
-    }
-    sites.all(|at| {
-        (typed_overrides
-            && overriding.iter().any(|ty| {
+    };
+    let overrides = Overrides {
+        trait_name,
+        typed: &overriding,
+        typed_ok: typed_overrides,
+        ids: &override_ids,
+    };
+    let mut any_site = false;
+    let every_site_overrides = std::iter::once(test).chain(&helpers).all(|body| {
+        let masked = mask_comments_and_strings(&body.body);
+        if !every_mention_is_a_call(&masked, name) {
+            return false;
+        }
+        method_call_sites(&masked, name).all(|at| {
+            any_site = true;
+            overrides.run_at(body, &masked, at, name, index)
+        })
+    });
+    any_site && every_site_overrides
+}
+
+/// The overrides of one trait default: the trait, the self types of its
+/// overriding impls (read only when `typed_ok`) and their symbol ids.
+struct Overrides<'a> {
+    trait_name: &'a str,
+    typed: &'a [String],
+    typed_ok: bool,
+    ids: &'a [&'a str],
+}
+
+impl Overrides<'_> {
+    /// Whether the call of `name` at byte `at` of `masked` (the masked text
+    /// of `body`) resolves to an overriding type, or has a trait-object
+    /// receiver that may run an override.
+    fn run_at(
+        &self,
+        body: &TestSummary,
+        masked: &str,
+        at: usize,
+        name: &str,
+        index: &RustIndex,
+    ) -> bool {
+        (self.typed_ok
+            && self.typed.iter().any(|ty| {
                 call_site_resolves_to_type(
-                    &masked,
+                    masked,
                     at,
                     name,
                     ty,
-                    Some(trait_name),
-                    &masked,
-                    &test.body,
+                    Some(self.trait_name),
+                    masked,
+                    &body.body,
                     true,
-                ) || trait_call_on_unit_value(&masked, at, name, trait_name, ty)
+                ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
+                    || crate::analysis::classify::owner_pin::receiver_parameter_is_type(
+                        body, masked, at, ty,
+                    )
             }))
             || trait_object_call_may_run_override(
-                test,
-                &masked,
+                body,
+                masked,
                 at,
-                trait_name,
-                &override_ids,
+                self.trait_name,
+                self.ids,
                 index,
             )
-    })
+    }
+}
+
+/// The same-file functions whose calls of `name` the assertion-helper pass
+/// copied onto `test` (call facts on lines outside the test's own span),
+/// each as a copy of `test` whose body is the helper's text. `None` when
+/// such a call sits in no indexed function of the test's file.
+fn helper_bodies(test: &TestSummary, name: &str, index: &RustIndex) -> Option<Vec<TestSummary>> {
+    let mut helpers: Vec<TestSummary> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for call in test.calls.iter() {
+        if call.name != name || (test.start_line..=test.end_line).contains(&call.line) {
+            continue;
+        }
+        let helper = index
+            .functions()
+            .iter()
+            .filter(|function| {
+                function.file == test.file
+                    && function.start_line <= call.line
+                    && call.line <= function.end_line
+            })
+            .min_by_key(|function| function.end_line - function.start_line)?;
+        if seen.contains(&helper.id.0.as_str()) {
+            continue;
+        }
+        seen.push(helper.id.0.as_str());
+        let mut copy = test.clone();
+        copy.body = helper.body.clone();
+        copy.start_line = helper.start_line;
+        copy.end_line = helper.end_line;
+        helpers.push(copy);
+    }
+    Some(helpers)
 }
 
 /// #15752: whether the call at `at` has a `dyn trait_name` receiver
@@ -130,11 +210,15 @@ fn trait_object_call_may_run_override(
     override_ids: &[&str],
     index: &RustIndex,
 ) -> bool {
-    let Some(boxed_types) =
-        crate::analysis::classify::owner_pin::dyn_box::trait_object_receiver_types(
-            test, masked, at, trait_name,
-        )
-    else {
+    use crate::analysis::classify::owner_pin::dyn_box;
+    let boxed_types = match trait_qualified_receiver(masked, at, trait_name) {
+        Some(QualifiedReceiver::Local(receiver)) => {
+            dyn_box::local_receiver_types(test, masked, receiver, at, trait_name, index)
+        }
+        Some(QualifiedReceiver::Place) => dyn_box::element_receiver_types(test, trait_name),
+        None => dyn_box::trait_object_receiver_types(test, masked, at, trait_name, index),
+    };
+    let Some(boxed_types) = boxed_types else {
         return false;
     };
     let override_types: Option<Vec<String>> = override_ids
@@ -149,6 +233,98 @@ fn trait_object_call_may_run_override(
             declared_once(ty, index) && !override_types.iter().any(|other| other == ty)
         })
     })
+}
+
+/// The first argument of a trait-qualified call, read as its receiver.
+enum QualifiedReceiver<'t> {
+    /// A plain local or parameter: its bindings type the call.
+    Local(&'t str),
+    /// An indexed element or a field (`&*v[0]`, `&*h.s`): it may hold any
+    /// value the test boxes as the trait object, as for `v[0].area()`.
+    Place,
+}
+
+/// #15752: the receiver a trait-qualified call at byte `at` of `text`
+/// passes as its first argument. The qualifier is `Shape::` (any path
+/// ending in the trait) or `<dyn Shape>::`; the argument is a local
+/// (`&*s`, `&**s`, `&s`, `s`, `s.as_ref()`) or a place (`&*v[0]`,
+/// `&*h.s`). The value behind it is `Self`, so it types the call the way a
+/// method-call receiver does.
+fn trait_qualified_receiver<'t>(
+    text: &'t str,
+    at: usize,
+    trait_name: &str,
+) -> Option<QualifiedReceiver<'t>> {
+    let qualifier_end = at
+        .checked_sub(2)
+        .filter(|end| text.get(*end..at) == Some("::"))?;
+    if ident_ending_at(text, qualifier_end) != Some(trait_name)
+        && !names_dyn_trait_qualifier(&text[..qualifier_end], trait_name)
+    {
+        return None;
+    }
+    let name_end = at
+        + text[at..]
+            .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .unwrap_or(text.len() - at);
+    let (start, end) = first_argument_span(text, name_end)?;
+    let mut argument = text[start..end].trim();
+    loop {
+        let before = argument;
+        argument = argument.strip_prefix('&').unwrap_or(argument).trim_start();
+        argument = argument.strip_prefix('*').unwrap_or(argument).trim_start();
+        if let Some(rest) = argument.strip_prefix("mut")
+            && rest.starts_with(char::is_whitespace)
+        {
+            argument = rest.trim_start();
+        }
+        for suffix in [".as_ref()", ".as_mut()"] {
+            argument = argument
+                .strip_suffix(suffix)
+                .map_or(argument, str::trim_end);
+        }
+        if argument == before {
+            break;
+        }
+    }
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|character| character.is_alphanumeric() || character == '_')
+            && !part.starts_with(|character: char| character.is_ascii_digit())
+    };
+    if plain(argument) {
+        return Some(QualifiedReceiver::Local(argument));
+    }
+    // `v[0]` or `h.s`: a plain local followed by an index or field.
+    let head_len = argument
+        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .unwrap_or(argument.len());
+    let rest = &argument[head_len..];
+    let field = rest
+        .strip_prefix('.')
+        .is_some_and(|field| field.split('.').all(plain));
+    let indexed = rest.starts_with('[') && rest.ends_with(']');
+    (plain(&argument[..head_len]) && (field || indexed)).then_some(QualifiedReceiver::Place)
+}
+
+/// Whether `before` (the text ending at a call's `::`) ends in the
+/// qualifier `<dyn Shape>` or `<dyn path::Shape>` naming `trait_name`.
+fn names_dyn_trait_qualifier(before: &str, trait_name: &str) -> bool {
+    let Some(inner) = before.trim_end().strip_suffix('>') else {
+        return false;
+    };
+    let Some(open) = inner.rfind('<') else {
+        return false;
+    };
+    inner[open + 1..]
+        .trim()
+        .strip_prefix("dyn")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim)
+        .and_then(|path| path.rsplit("::").next())
+        .is_some_and(|last| last.trim() == trait_name)
 }
 
 /// `Counter::advance(&Fast)`: a trait-qualified call whose first argument is

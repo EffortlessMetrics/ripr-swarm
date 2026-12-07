@@ -3412,12 +3412,20 @@ fn existing_target_scratch(
 #[test]
 fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), String> {
     let other = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    // The fourth field leaves the root package out of `default-members`
+    // (#17235): the printed run must name it with `-p` or Cargo looks for
+    // the target in the default member instead.
     let cases = [
-        ("2015", other.to_string(), false),
-        ("2015", format!("autotests = true\n{other}"), true),
-        ("2018", other.to_string(), true),
+        ("2015", other.to_string(), false, false),
+        ("2015", format!("autotests = true\n{other}"), true, false),
+        ("2018", other.to_string(), true, false),
+        ("2015", other.to_string(), false, true),
+        // #17260: an edition inherited from `[workspace.package]` resolves
+        // to 2015 the same way, so the unrelated `[[test]]` turns discovery
+        // off and the undiscovered tests/discount.rs is not a target.
+        ("workspace 2015", other.to_string(), false, false),
     ];
-    for (edition, tail, registered) in cases {
+    for (edition, tail, registered, outside_defaults) in cases {
         let scratch = existing_target_scratch(
             &tail,
             "src/lib.rs",
@@ -3430,11 +3438,39 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
         std::fs::write(
             &manifest,
-            text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            match edition.strip_prefix("workspace ") {
+                Some(inherited) => text
+                    .replace("edition = \"2024\"", "edition.workspace = true")
+                    .replace(
+                        "\n[workspace]\n",
+                        &format!(
+                            "\n[workspace]\n\n[workspace.package]\nedition = \"{inherited}\"\n"
+                        ),
+                    ),
+                None => text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            },
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
             .map_err(|error| error.to_string())?;
+        if outside_defaults {
+            let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                text.replace(
+                    "\n[workspace]\n",
+                    "\n[workspace]\nmembers = [\"tools\"]\ndefault-members = [\"tools\"]\n",
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(root.join("tools/src")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                root.join("tools/Cargo.toml"),
+                "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(root.join("tools/src/lib.rs"), "").map_err(|error| error.to_string())?;
+        }
         let mut registered_run = None;
         if !registered {
             let human = ripr_stub(root, "src/lib.rs:2");
@@ -3459,9 +3495,13 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
                 .lines()
                 .find_map(|line| line.strip_prefix("Then run it: "))
                 .map(ToString::to_string);
+            let selects_package = registered_run
+                .as_deref()
+                .is_some_and(|run| run.contains(" -p stub_existing "));
+            assert_eq!(selects_package, outside_defaults, "{edition}: {text}");
         }
         let document = stub_json(root, "src/lib.rs:2")?;
-        let case = format!("{edition} {tail}: {document}");
+        let case = format!("{edition} {tail} outside_defaults={outside_defaults}: {document}");
         let placed = if registered {
             "tests/discount.rs"
         } else {

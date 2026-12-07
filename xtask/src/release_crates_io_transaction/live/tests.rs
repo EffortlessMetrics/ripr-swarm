@@ -382,3 +382,24 @@ fn other_bytes_or_another_request_never_open_an_attempt_record() -> Result<(), S
     assert_eq!(scene.puts(), 0);
     Ok(())
 }
+
+#[test]
+fn a_held_attempt_record_refuses_a_second_writer() -> Result<(), String> {
+    let scene = Scene::new()?;
+    let held = super::journal::AttemptJournal::open(
+        &scene.dir,
+        &scene.authorization.authorization_id,
+        &scene.authorization.transaction_request_id,
+        true,
+    )?;
+    assert!(
+        scene
+            .run(1, PutFault::None, 0)
+            .is_err_and(|e| e == "another writer holds the attempt record")
+    );
+    assert_eq!(scene.puts(), 0);
+    drop(held);
+    let (outcome, _) = scene.run(1, PutFault::None, 0)?;
+    assert_eq!(outcome, Outcome::Complete);
+    Ok(())
+}

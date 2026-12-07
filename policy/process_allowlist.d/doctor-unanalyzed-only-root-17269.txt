@@ -1,0 +1,2 @@
+crates/ripr/tests/doctor_unanalyzed_only_root.rs|Command::new|1|doctor-census-tests|#17269: one helper runs `git init/add/commit` and the built CLI `ripr doctor` inside an isolated temporary project to prove a Go-only root skips the Rust checks. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/doctor_unanalyzed_only_root.rs|use std::process::Command|1|doctor-census-tests|#17269: the import for that single spawn site, kept beside the row above.

@@ -50,6 +50,7 @@ use super::workspace::ProviderPass;
 use crate::analysis::cancellation;
 use crate::analysis_outcome::AnalysisLimitation;
 use crate::config::RiprConfig;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3065,6 +3066,21 @@ pub(crate) trait ScopedEvidenceConsumer {
     fn second_stage_scope(&self) -> Option<SecondStageScope<'_>> {
         None
     }
+    /// Time the caller keeps back when the second stage may stop early
+    /// (#12940). `None` (the default) runs the second stage under the
+    /// caller's own deadline, so an expiry there stops the whole attempt.
+    /// `Some(reserve)` runs it on a sub-budget that ends `reserve` (at most a
+    /// fifth of the time left) before the caller's deadline; when only that sub-budget runs out, the stage stops,
+    /// [`Self::second_stage_stopped`] is called, and the inventory returns.
+    fn second_stage_reserve(&self) -> Option<Duration> {
+        None
+    }
+    /// Called before the second stage, only when it may stop early.
+    fn begin_second_stage(&mut self) {}
+    /// The second stage ran out of its sub-budget with `pending` seams it
+    /// would still have evaluated. The consumer must not present anything it
+    /// observed in the second stage as part of a complete selection.
+    fn second_stage_stopped(&mut self, _pending: usize) {}
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3168,7 +3184,14 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
             rest.push(ordinal);
         }
     }
-    let mut evaluated = classify_evidence_windows(seams, &first, &pass, consumer, window_size)?;
+    let mut evaluated = classify_evidence_windows(
+        seams,
+        &first,
+        &pass,
+        consumer,
+        window_size,
+        &StageProgress::default(),
+    )?;
     if consumer.first_stage_sufficient() {
         trace_latency_phase(
             "evidence_for_seams",
@@ -3177,20 +3200,78 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
         );
         return Ok((evaluated, rest.len(), pass.limitations()?));
     }
-    // Skipped seams are not counted as unevaluated: the consumer proved it
-    // would discard them, so no scoped result can depend on them.
-    if let Some(scope) = consumer.second_stage_scope() {
-        rest = narrow_second_stage(seams, rest, &pass, &scope)?;
-    }
-    evaluated = evaluated
-        .checked_add(classify_evidence_windows(
+    let caller = cancellation::current_token();
+    // The reserve is capped at a fifth of what is left, so a short caller
+    // budget still gives the second stage most of its time.
+    let sub_budget = consumer.second_stage_reserve().and_then(|reserve| {
+        let caller = caller.as_ref()?;
+        let left = caller.remaining_budget()?;
+        caller.sub_budget(reserve.min(left / 5))
+    });
+    let Some(sub_budget) = sub_budget else {
+        let second = run_second_stage(
             seams,
-            &rest,
+            rest,
             &pass,
             consumer,
             window_size,
-        )?)
-        .ok_or("review evidence evaluation count overflow")?;
+            &StageProgress::default(),
+        )?;
+        evaluated = evaluated
+            .checked_add(second)
+            .ok_or("review evidence evaluation count overflow")?;
+        return finish_evidence_pass(&pass, evaluated);
+    };
+    consumer.begin_second_stage();
+    let progress = StageProgress {
+        pending: Cell::new(rest.len()),
+        evaluated: Cell::new(0),
+    };
+    let second = cancellation::with_token(&sub_budget, || {
+        run_second_stage(seams, rest, &pass, consumer, window_size, &progress)
+    });
+    match second {
+        Ok(second) => {
+            evaluated = evaluated
+                .checked_add(second)
+                .ok_or("review evidence evaluation count overflow")?;
+        }
+        Err(error) => {
+            // Only the sub-budget's own expiry is a stop. A caller abort or
+            // expiry, or an ordinary failure, ends the attempt as before; the
+            // caller's checkpoint hands its abort to this work as observed.
+            cancellation::checkpoint()?;
+            if sub_budget.observed_abort()
+                != Some(cancellation::AnalysisAbortKind::DeadlineExceeded)
+            {
+                return Err(error);
+            }
+            evaluated = evaluated
+                .checked_add(progress.evaluated.get())
+                .ok_or("review evidence evaluation count overflow")?;
+            // With nothing pending, every kept seam was observed before the
+            // expiry was seen: the stage is complete and its selection stands.
+            let pending = progress.pending.get();
+            if pending > 0 {
+                trace_latency_phase(
+                    "evidence_for_seams",
+                    &format!("second_stage_stopped_pending_{pending}"),
+                    Duration::ZERO,
+                );
+                consumer.second_stage_stopped(pending);
+            }
+        }
+    }
+    finish_evidence_pass(&pass, evaluated)
+}
+
+/// The terminal filesystem recapture (#4292) and caller checkpoint shared by
+/// every second-stage exit, including a budget stop (#12940): evidence
+/// observed before the stop is still checked against a changing workspace.
+fn finish_evidence_pass(
+    pass: &test_grip_evidence::EvidencePass<'_>,
+    evaluated: usize,
+) -> Result<(usize, usize, Vec<AnalysisLimitation>), String> {
     if !pass.finalize_filesystem_currentness() {
         return Err(
             "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
@@ -3199,6 +3280,32 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     cancellation::checkpoint()?;
     Ok((evaluated, 0, pass.limitations()?))
+}
+
+/// Seams a stage still has to evaluate and has evaluated, kept current per
+/// window so a stopped stage can report them (#12940).
+#[derive(Default)]
+struct StageProgress {
+    pending: Cell<usize>,
+    evaluated: Cell<usize>,
+}
+
+/// Narrows (when the consumer scopes it) and evaluates the second stage.
+fn run_second_stage(
+    seams: &[RepoSeam],
+    mut rest: Vec<usize>,
+    pass: &test_grip_evidence::EvidencePass<'_>,
+    consumer: &mut dyn ScopedEvidenceConsumer,
+    window_size: usize,
+    progress: &StageProgress,
+) -> Result<usize, String> {
+    // Skipped seams are not counted as unevaluated: the consumer proved it
+    // would discard them, so no scoped result can depend on them.
+    if let Some(scope) = consumer.second_stage_scope() {
+        rest = narrow_second_stage(seams, rest, pass, &scope)?;
+    }
+    progress.pending.set(rest.len());
+    classify_evidence_windows(seams, &rest, pass, consumer, window_size, progress)
 }
 
 /// The remaining ordinals `scope` keeps (#12940). The pool is the tests a
@@ -3253,6 +3360,7 @@ fn classify_evidence_windows(
     pass: &test_grip_evidence::EvidencePass<'_>,
     consumer: &mut dyn ScopedEvidenceConsumer,
     window_size: usize,
+    progress: &StageProgress,
 ) -> Result<usize, String> {
     let mut evaluated = 0usize;
     struct PendingWindow {
@@ -3305,6 +3413,10 @@ fn classify_evidence_windows(
         evaluated = evaluated
             .checked_add(batch.ordinals.len())
             .ok_or("review evidence evaluation count overflow")?;
+        progress
+            .pending
+            .set(progress.pending.get().saturating_sub(batch.ordinals.len()));
+        progress.evaluated.set(evaluated);
         trace_latency_phase(
             "review_evidence_window",
             &format!(

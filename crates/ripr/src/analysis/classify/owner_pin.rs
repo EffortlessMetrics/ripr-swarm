@@ -42,6 +42,8 @@
 //! names the method is not detected.
 
 mod call_term_fold;
+mod offset_core;
+pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
 pub(in crate::analysis::classify) mod deref_receiver;
@@ -9999,6 +10001,21 @@ fn closed_guard_return(
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
 
+/// #15274: whether [`closed_guard_return`] reads the changed guard `return`
+/// on `changed_line` in both versions of the owner. The propagation witness
+/// asks only that the changed exit leaves the owner directly; the pin's
+/// per-call reading stays [`OwnerReturnPin`]'s.
+pub(in crate::analysis) fn closed_guard_return_reads(
+    body: &str,
+    name: &str,
+    changed_line: usize,
+    expression: &str,
+    before: Option<&str>,
+) -> bool {
+    expression.trim_start().starts_with("return ")
+        && closed_guard_return(body, name, changed_line, expression, before).is_some()
+}
+
 /// Whether the owner's return value can only have come through the changed
 /// expression, and if so what the pinned value must look like.
 /// `changed_line` is the changed line's offset from the body's first line;
@@ -10422,11 +10439,98 @@ fn err_variant_gate(
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
     let tail = collapse_whitespace(&inner_text[after_semicolon.max(after_brace)..]);
-    (changed_returns == 1 && other_exit(tail.trim())).then(|| ReturnPathGate::ErrVariant {
+    // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
+    // tail `if COND { A } else { B }`, and no `return` builds it. The other
+    // arm must then be an exit that cannot build the variant, like the tail
+    // beside an early return.
+    let tail_arm = || {
+        let [first, second] = tail_if_else_arms(inner)?;
+        let arm = |(start, end): (usize, usize)| collapse_whitespace(&inner_text[start..end]);
+        let (changed_arm, other_arm) = if arm(first) == changed {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (arm(changed_arm) == changed
+            && spans_changed_line(changed_arm.0, changed_arm.1)
+            && other_exit(arm(other_arm).trim()))
+        .then_some(())
+    };
+    let exits_agree = match changed_returns {
+        1 => other_exit(tail.trim()),
+        0 => tail_arm().is_some(),
+        _ => false,
+    };
+    exits_agree.then(|| ReturnPathGate::ErrVariant {
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),
     })
+}
+
+/// #15274: the two arm values of the owner's tail `if COND { A } else { B }`,
+/// as `(start, end)` spans of `inner` (comments and strings masked). `None`
+/// unless the last top-level item is exactly that one `if`/`else` (not an
+/// `else if` chain, not a `let` or statement), each arm is one expression
+/// with no `;`, `return` or nested block, and the condition has no block
+/// or `return` that could leave the function or build another exit.
+fn tail_if_else_arms(inner: &str) -> Option<[(usize, usize); 2]> {
+    let (_, tail_start) = top_level_tail_starts(inner);
+    // The tail `if` is the last top-level `if` that no `else` precedes; an
+    // earlier guard `if c { return ..; }` ends before it.
+    let mut depth = 0usize;
+    let mut candidate = None;
+    let words = whole_word_offsets(inner, "if");
+    for (offset, byte) in inner.bytes().enumerate() {
+        if depth == 0 && words.contains(&offset) {
+            candidate = Some(offset);
+        }
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let at = candidate?;
+    if inner[..at].trim_end().ends_with("else") {
+        return None;
+    }
+    // Everything before the `if` must be complete statements: a `;` or a
+    // block's `}` ends it, so the `if` is not the value of a `let` or call.
+    let before = inner[..at].trim_end();
+    if !(before.is_empty() || before.ends_with(';') || before.ends_with('}')) {
+        return None;
+    }
+    let then_open = at + inner[at..].find('{')?;
+    let condition = &inner[at + "if".len()..then_open];
+    if condition.trim().is_empty()
+        || condition.contains(['{', '}', ';', '?'])
+        || !whole_word_offsets(condition, "return").is_empty()
+    {
+        return None;
+    }
+    let then_close = matching_close(inner, then_open, b'{', b'}')?;
+    let rest = inner[then_close + 1..].trim_start();
+    let else_open = then_close + 1 + (inner[then_close + 1..].len() - rest.len());
+    let rest = rest.strip_prefix("else")?.trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let else_open = else_open + (inner[else_open..].len() - rest.len());
+    let else_close = matching_close(inner, else_open, b'{', b'}')?;
+    if !inner[else_close + 1..].trim().is_empty() || tail_start != else_close + 1 {
+        return None;
+    }
+    let arm = |open: usize, close: usize| {
+        let text = &inner[open + 1..close];
+        let start = open + 1 + (text.len() - text.trim_start().len());
+        let end = open + 1 + text.trim_end().len();
+        (start < end
+            && !text.contains([';', '{', '}'])
+            && whole_word_offsets(text, "return").is_empty())
+        .then_some((start, end))
+    };
+    Some([arm(then_open, then_close)?, arm(else_open, else_close)?])
 }
 
 /// Whether `text` starts with the whole word `word`.
@@ -14831,6 +14935,45 @@ fn parameter_annotation(test: &TestSummary, receiver: &str) -> Option<String> {
     annotation
 }
 
+/// #15752: whether the method call whose name starts at byte `at` of
+/// `masked_body` (the masked text of `test.body`) has a plain receiver that
+/// is a parameter of `test`'s function, never rebound, annotated exactly
+/// `ty`, `&ty` or `&mut ty`. An assertion helper's `fn check(s: &Square)`
+/// types `s.area()` as a call on `Square`.
+pub(in crate::analysis::classify) fn receiver_parameter_is_type(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+    ty: &str,
+) -> bool {
+    let Some(dot) = at.checked_sub(1) else {
+        return false;
+    };
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return false;
+    }
+    let start = masked_body[..dot]
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let receiver = &masked_body[start..dot];
+    if !is_plain_identifier(receiver) || masked_body[..start].trim_end().ends_with(['.', ':']) {
+        return false;
+    }
+    // `parameter_annotation` refuses a name the body binds again.
+    parameter_annotation(test, receiver).is_some_and(|annotation| {
+        let annotation = annotation.trim();
+        let annotation = annotation.strip_prefix('&').map_or(annotation, |rest| {
+            let rest = rest.trim_start();
+            rest.strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start)
+        });
+        annotation == ty
+    })
+}
+
 /// The text after the name in every `let [mut] receiver [: T] = ..;` of the
 /// test body (the optional annotation and the initializer), or `None` when
 /// the name may be bound some other way ripr does not read.
@@ -15508,10 +15651,13 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
     }
     let body = mask_comments_and_strings(&owner.body);
     let uses = bound.iter().any(|name| contains_as_whole_word(&body, name));
-    memo.borrow_mut()
-        .entry(key)
-        .or_default()
-        .push((owner.body.clone(), uses));
+    // Another worker may have answered the same body while this one
+    // computed; keep one entry per body.
+    let mut memo = memo.borrow_mut();
+    let seen = memo.entry(key).or_default();
+    if !seen.iter().any(|(body, _)| *body == owner.body) {
+        seen.push((owner.body.clone(), uses));
+    }
     uses
 }
 
@@ -18407,9 +18553,19 @@ fn constructor_returns_self(
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
+    // #16976: a return type spelled through another path (`other_crate::Req`)
+    // is a different type that happens to share the base name, so only `Self`,
+    // the bare name or a `crate::`/`self::`/`super::` path names this type.
     let names_type = |text: &str| {
         let text = text.trim();
-        text == "Self" || path_base_name(text) == Some(type_name)
+        let unqualified = text
+            .strip_prefix(type_name)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with('<'));
+        let own_path = ["crate::", "self::", "super::"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+            && path_base_name(text) == Some(type_name);
+        text == "Self" || unqualified || own_path
     };
     if unwrapped {
         ["Result<", "Option<"].iter().any(|wrapper| {
