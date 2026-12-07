@@ -9,6 +9,7 @@ id = "RIPR-SPEC-0001"
 tests = [
   "crates/ripr/tests/rust_trait_default_override_receivers.rs::unread_receivers_of_an_override_get_no_credit",
   "crates/ripr/tests/rust_trait_default_override_receivers.rs::untyped_receivers_of_a_default_type_keep_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::unit_struct_receivers_beside_an_override_keep_credit",
 ]
 code = [
   "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",

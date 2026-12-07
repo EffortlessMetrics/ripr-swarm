@@ -21,7 +21,7 @@ fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValu
         let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
         generated: None,
     };
-    owner_field_value_flow(&test, assertion, "over", kept_field, None)
+    owner_field_value_flow(&test, assertion, "over", kept_field, None, &|_| false)
 }
 
 /// #14726: under the strict pairing reading, one reaching part does not
@@ -465,4 +465,63 @@ fn a_name_bound_more_than_once_or_by_a_pattern_is_not_followed() {
         ),
         OwnerValueFlow::Absent
     );
+}
+
+/// #17066: a helper the test file declares once, whose body never reads its
+/// one parameter, ignores the owner value; any read, a second item of the
+/// name, a method or an unparsed file keeps the forwarding reading.
+#[test]
+fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
+    let file = |helpers: &str| format!("pub fn over(q: u32) -> bool {{ q > 1 }}\n{helpers}\n");
+    for (helpers, name) in [
+        ("fn ignore(v: bool) -> bool { let _ = v; true }", "ignore"),
+        ("fn ignore(_: bool) -> bool { true }", "ignore"),
+        ("fn ignore<T>(_v: T) -> bool { true }", "ignore"),
+        ("fn ignore(v: bool) -> bool { v; true }", "ignore"),
+        ("fn ignore(v: bool) -> bool { _ = v; true }", "ignore"),
+        ("fn r#ignore(v: bool) -> bool { true }", "ignore"),
+    ] {
+        assert!(
+            helper_ignores_its_argument(&file(helpers), name),
+            "{helpers}"
+        );
+    }
+    for (helpers, name) in [
+        ("fn keep(v: bool) -> bool { v }", "keep"),
+        ("fn keep(v: bool) -> bool { let _ = v; v }", "keep"),
+        ("fn keep(v: bool) -> bool { !v }", "keep"),
+        ("fn keep(v: bool) -> String { format!(\"{v}\") }", "keep"),
+        ("fn keep(v: bool) -> bool { let w = v; true }", "keep"),
+        // Two items of the name: the call cannot be resolved to one.
+        (
+            "fn twice(_: bool) -> bool { true } mod m { pub fn twice(v: bool) -> bool { v } }",
+            "twice",
+        ),
+        // A method is not what a bare call names.
+        (
+            "struct S; impl S { fn ignore(_: bool) -> bool { true } }",
+            "ignore",
+        ),
+        // Two parameters, or a destructuring pattern.
+        ("fn ignore(_: bool, b: bool) -> bool { b }", "ignore"),
+        ("fn ignore((a, _): (bool, bool)) -> bool { true }", "ignore"),
+        // A `use` binds the name the test calls; the declared one is a decoy.
+        (
+            "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::ignore;",
+            "ignore",
+        ),
+        (
+            "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::keep as ignore;",
+            "ignore",
+        ),
+        // Not declared at all.
+        ("", "ignore"),
+        // A file that does not parse cleanly.
+        ("fn ignore(_: bool) -> bool { true", "ignore"),
+    ] {
+        assert!(
+            !helper_ignores_its_argument(&file(helpers), name),
+            "{helpers}"
+        );
+    }
 }
