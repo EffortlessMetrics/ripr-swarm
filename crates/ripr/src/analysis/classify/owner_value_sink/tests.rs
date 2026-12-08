@@ -480,6 +480,11 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
         ("fn ignore(v: bool) -> bool { v; true }", "ignore"),
         ("fn ignore(v: bool) -> bool { _ = v; true }", "ignore"),
         ("fn r#ignore(v: bool) -> bool { true }", "ignore"),
+        // #17276: `use super::*` in an inline module reads this file.
+        (
+            "mod tests { use super::*; fn ignore(_: bool) -> bool { true } }",
+            "ignore",
+        ),
     ] {
         assert!(
             helper_ignores_its_argument(&file(helpers), name),
@@ -512,6 +517,24 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
         ),
         (
             "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::keep as ignore;",
+            "ignore",
+        ),
+        // #17276: a glob may bring a forwarding `ignore` from another file.
+        (
+            "mod decoy { pub fn ignore(_: bool) -> bool { true } } use crate::fwd::*;",
+            "ignore",
+        ),
+        (
+            "mod tests { use crate::fwd::*; fn ignore(_: bool) -> bool { true } }",
+            "ignore",
+        ),
+        (
+            "mod tests { use super::{*}; fn ignore(_: bool) -> bool { true } }",
+            "ignore",
+        ),
+        // `super` of the file's top level is another file.
+        (
+            "use super::*; fn ignore(_: bool) -> bool { true }",
             "ignore",
         ),
         // Not declared at all.
