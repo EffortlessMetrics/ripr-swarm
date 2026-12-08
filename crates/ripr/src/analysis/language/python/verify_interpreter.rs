@@ -221,8 +221,12 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
         return false;
     }
     let test_dir = test_file.and_then(Path::parent);
-    if !test_imports_bare_src_package(project, test_file, test_dir, &packages) {
-        return false;
+    match src_import_need(project, test_file, test_dir, &packages) {
+        SrcImportNeed::None => return false,
+        // A module pytest loads that cannot be read or tokenized can fail
+        // collection whatever the path setup is: no evidence clears it.
+        SrcImportNeed::Unreadable => return true,
+        SrcImportNeed::Import => {}
     }
     !(pytest_pythonpath_names_src(project)
         || conftest_edits_sys_path(project, test_dir)
@@ -240,18 +244,19 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 /// lives beside the project or test, or a relative import (a helper whose own
 /// imports are not read); `importlib.import_module` or `__import__` of such a
 /// module or of anything but a complete plain string literal; the name
-/// `pytest_plugins` in code; and a module that cannot be read or tokenized.
-fn test_imports_bare_src_package(
+/// `pytest_plugins` in code or as a literal key written on the current module;
+/// and a module that cannot be read or tokenized.
+fn src_import_need(
     project: &Path,
     test_file: Option<&Path>,
     test_dir: Option<&Path>,
     packages: &[String],
-) -> bool {
+) -> SrcImportNeed {
     let Some(test_file) = test_file else {
-        return true;
+        return SrcImportNeed::Import;
     };
     let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
-        return true;
+        return SrcImportNeed::Unreadable;
     };
     let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
@@ -261,7 +266,7 @@ fn test_imports_bare_src_package(
             // An absent conftest loads nothing; one that exists but cannot be
             // read may import anything.
             Err(_) if !conftest.exists() => {}
-            Err(_) => return true,
+            Err(_) => return SrcImportNeed::Unreadable,
         }
     }
     let local = |head: &str| {
@@ -273,18 +278,33 @@ fn test_imports_bare_src_package(
             .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
     };
     let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
-    texts.iter().any(|text| {
+    let mut need = SrcImportNeed::None;
+    for text in &texts {
         let Some(facts) = import_scan::scan(text) else {
-            return true;
+            return SrcImportNeed::Unreadable;
         };
-        facts.relative
+        if facts.relative
             || facts.pytest_plugins
             || facts.heads.iter().any(|head| needs(head))
             || facts
                 .dynamic
                 .iter()
                 .any(|head| head.as_deref().is_none_or(&needs))
-    })
+        {
+            need = SrcImportNeed::Import;
+        }
+    }
+    need
+}
+
+/// What the modules pytest loads for a test need from the import path.
+enum SrcImportNeed {
+    /// Nothing they import needs `src` on `sys.path`.
+    None,
+    /// Something may need `src` on `sys.path`; path evidence can establish it.
+    Import,
+    /// A module cannot be read or tokenized; no path evidence clears it.
+    Unreadable,
 }
 
 /// Names of the importable packages and modules directly under `src`: a
@@ -370,16 +390,60 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
 }
 
 /// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
-/// code adds a `src` directory to `sys.path` (`sys.path.insert(0, "src")`).
-/// A comment, `print(sys.path)` or an edit naming another directory is not
-/// evidence.
+/// code adds the project's own `src` directory to `sys.path`
+/// (`sys.path.insert(0, "src")`, or `os.path.join(os.path.dirname(__file__),
+/// "..", "src")` from `tests/`). The added directory is rebuilt from the
+/// call and must resolve, through the file system, to `project/src`: a comment, `print(sys.path)`, `'vendor'` or
+/// `'vendor/src'` is not evidence.
 fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
-    conftest_dirs(project, test_dir).iter().any(|dir| {
+    let Ok(project) = std::path::absolute(project) else {
+        return false;
+    };
+    // Python resolves a `sys.path` entry through the file system, so
+    // `jump/../src` follows a `jump` symlink before `..` applies. Compare
+    // canonical paths; an entry that does not exist adds nothing.
+    let Ok(target) = std::fs::canonicalize(project.join("src")) else {
+        return false;
+    };
+    conftest_dirs(&project, test_dir).iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py"))
             .ok()
             .and_then(|text| import_scan::scan(&text))
-            .is_some_and(|facts| facts.adds_src_to_path)
+            .is_some_and(|facts| {
+                facts.path_edits.iter().any(|edit| {
+                    path_edit_target(&project, dir, edit)
+                        .and_then(|added| std::fs::canonicalize(added).ok())
+                        .is_some_and(|added| added == target)
+                })
+            })
     })
+}
+
+/// The directory `edit` adds when pytest runs from `project` and the edit
+/// sits in `module_dir`'s `conftest.py`, before the file system resolves it.
+fn path_edit_target(
+    project: &Path,
+    module_dir: &Path,
+    edit: &import_scan::PathEdit,
+) -> Option<std::path::PathBuf> {
+    let mut path = match edit.from_module_dir {
+        Some(up) => {
+            let mut base = module_dir.to_path_buf();
+            for _ in 0..up {
+                if !base.pop() {
+                    return None;
+                }
+            }
+            base
+        }
+        None => project.to_path_buf(),
+    };
+    for part in &edit.parts {
+        // `push` of an absolute part replaces the base, as `os.path.join`
+        // and `Path /` do.
+        path.push(part);
+    }
+    Some(path)
 }
 
 /// Whether the project venv's site-packages holds one of `packages`, an
