@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -175,7 +176,9 @@ def main_run(ns):
         outfile.parent.mkdir(parents=True, exist_ok=True)
         outfile.write_bytes(so)
         outfile.with_suffix(".err").write_bytes(se)
+        argv = dict(zip(args[::1], args[1:]))
         return dict(variant=variant, fixture=n, format=fmt, exit=code,
+                    root=argv.get("--root"), diff=argv.get("--diff"),
                     ms=int((time.monotonic() - t) * 1000), bytes=len(so))
 
     workers = os.cpu_count() or 2
@@ -227,13 +230,18 @@ def main_run(ns):
             if rdir.exists():
                 shutil.rmtree(rdir)
             rdir.mkdir(parents=True)
+            (rdir / "README.md").write_bytes(b"receipt sweep\n")
+            git(rdir, "init", "--quiet", "--initial-branch=main")
+            git(rdir, "config", "core.autocrlf", "false")
+            git(rdir, "add", "--all")
+            git(rdir, "commit", "--quiet", "--no-verify", "--message", "receipt")
             args = ["receipt", "write", "--gap", gid, "--verify-command", "cargo test",
                     "--status", "passed", "--json"]
             manifest.append(one("receipt", n, "write-default", args, rdir, env,
                                 out / "receipt" / n / "write-default.out"))
             listing = sorted(str(p.relative_to(rdir)).replace("\\", "/") + "\t" +
                              hashlib.sha256(p.read_bytes()).hexdigest()
-                             for p in rdir.rglob("*") if p.is_file())
+                             for p in rdir.rglob("*") if p.is_file() and ".git" not in p.relative_to(rdir).parts)
             (out / "receipt" / n / "written-files.out").write_text("\n".join(listing) + "\n", encoding="utf-8")
             manifest.append(one("receipt", n, "write-out", args + ["--out", "r.json"], rdir, env,
                                 out / "receipt" / n / "write-out.out"))
@@ -328,6 +336,12 @@ def main_compare(ns):
             if b not in man:
                 continue
             a = mask(outfile(o, k).read_bytes(), meta)
+            for arg in ("root", "diff"):
+                frm, to = man[k].get(arg), man[b].get(arg)
+                if frm and to and frm != to:
+                    for f2, t2 in ((frm.replace("\\", "\\\\"), to), (frm, to)):
+                        f2 = mask(f2.encode(), meta)
+                        a = re.sub(r"(?<!--root )(?<!--diff )" + re.escape(f2), lambda _m: t2, a)
             c = mask(outfile(o, b).read_bytes(), meta)
             if a != c:
                 intra.setdefault((label, v, f), []).append(n)
