@@ -1,5 +1,15 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.247 for smoke-only owner-result propagation (#17378)
+
+A smoke-only probe method applied to the owner's own call result now
+propagates a tail-if predicate or return seam, which bumps the analyzer cache
+schema to 1.247 (1.244 to 1.246 are claimed in flight by #17228, #17415 and
+#17499). The portable unchanged-attempt snapshots now carry generation
+1.247. Their content commitments, verify bindings and receipt hashes were
+recomputed. The test evidence and unchanged movement are identical to the
+prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
