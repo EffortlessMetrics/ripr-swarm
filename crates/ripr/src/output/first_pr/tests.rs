@@ -4168,6 +4168,7 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
             check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
             ..FirstPrOptions::default()
         },
+        None,
     )?;
     let ledger = read_packet(&repo.join(DEFAULT_GAP_LEDGER))?;
     fs::remove_file(&check_path).map_err(|err| format!("remove check: {err}"))?;

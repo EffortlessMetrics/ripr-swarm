@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An exact pin on an error arm no longer reads `exposed` when the owner's only changed line holds a whole reroute, such as `if count > 50 { Err(OrderError::TooMany(2)) } else { Ok(count) }` replacing a line whose other arm already returned that error at the test's input. The edit must stay inside one `Err(..)` payload of that line; otherwise the finding stays `weakly_exposed` (#17305).

@@ -107,6 +107,19 @@ fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
             options.root
         )
     })?;
+    use output::first_run_ledger::{self, Transaction};
+    first_run_ledger::check_output_path(&options.out, &selected_root, true)?;
+    first_run_ledger::check_output_path(&options.out_md, &selected_root, false)?;
+    let transaction = Transaction::acquire(&options.out, &selected_root)?;
+    let preview = transaction.as_ref().and_then(|owner| {
+        let base = std::env::var(first_run_ledger::PACKET_BASE).ok()?;
+        if !matches!(options.source, GapDecisionLedgerSource::RepoExposure(_))
+            || !owner.is_canonical(&options.out)
+        {
+            return None;
+        }
+        owner.preview(&selected_root, &base)
+    });
     let records_path = ledger_source_path(options.source.path())?;
     // An unreadable source means the command could not complete for the same
     // reason: refuse before writing a `blocked` ledger.
@@ -144,8 +157,18 @@ fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
     )?;
     let rendered_json = output::gap_decision_ledger::render_gap_decision_ledger_json(&report)?;
     let rendered_md = output::gap_decision_ledger::render_gap_decision_ledger_markdown(&report);
+    let selected = preview.filter(|_| {
+        serde_json::from_str(&rendered_json)
+            .is_ok_and(|ledger| first_run_ledger::repo_scoped_only(&ledger))
+    });
+    if let Some(owner) = &transaction {
+        owner.begin(&options.out, rendered_json.as_bytes(), selected.as_ref())?;
+    }
     write_text_file(&options.out, &rendered_json)?;
     write_text_file(&options.out_md, &rendered_md)?;
+    if let Some(owner) = &transaction {
+        owner.finish(rendered_json.as_bytes(), selected.as_ref())?;
+    }
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
     // A readable source that is not this kind's input (invalid JSON, an

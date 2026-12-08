@@ -17,7 +17,28 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let options = parse_first_action_options(args)?;
+    let mut options = parse_first_action_options(args)?;
+    let root = std::path::Path::new(&options.root);
+    output::first_run_ledger::check_output_path(&options.out, root, false)?;
+    output::first_run_ledger::check_output_path(&options.out_md, root, false)?;
+    let packet_base = std::env::var(output::first_run_ledger::PACKET_BASE).ok();
+    let path = options.gap_ledger.as_deref().unwrap_or_else(|| {
+        std::path::Path::new(output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT)
+    });
+    let transaction = if packet_base.is_some() {
+        output::first_run_ledger::Transaction::acquire(path, root)?
+    } else {
+        None
+    };
+    if let (Some(owner), Some(base)) = (&transaction, packet_base) {
+        let selected = owner.select(path, root, &base)?;
+        if options.gap_ledger.is_some() || selected.is_file() {
+            options.gap_ledger = Some(selected);
+            if !base.is_empty() {
+                options.gap_base = Some(base);
+            }
+        }
+    }
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()

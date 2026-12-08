@@ -200,6 +200,22 @@ checkout-relative paths to the same ledger identify the same input. A current
 blocked start-here packet retains its reason while stale first-action advice
 and its artifact navigation are withheld.
 
+Within `target/ripr/reports`, packet producers and first-run consumers share
+a persistent, nonblocking file lock for `gap-decision-ledger.json` and
+`first-run-gap-decision-ledger.json`. Standalone `reports gap-ledger` and
+`first-pr --check-output` participate when writing either ledger. Contention
+refuses the operation before replacing the reports. A redirected reports
+directory must still resolve to a physical `target/ripr/reports` directory
+so writers addressing it directly can identify the same lock. The packet child that
+renders the canonical ledger binds its own bytes to the saved Python input.
+Each packet consumer checks that pair and the live Python subject while holding
+ownership through consumption. If publication was interrupted with a pending
+choice, the next lock owner restores any displaced saved input from its
+digest-checked rollback file. A producer retry may recover its selected
+Python input only when the pending receipt still matches the rendered canonical
+bytes, the retained bytes and the live Python subject. Rerun the ledger
+producer to commit a decision before either packet consumer uses it.
+
 When an actionable Python ledger selection also consumed PR guidance, the
 report records the SHA-256 of the guidance bytes in `inputs.pr_guidance_sha256`
 and identifies the digest basis as `file_bytes` in `inputs.pr_guidance_digest_basis`. CI summary

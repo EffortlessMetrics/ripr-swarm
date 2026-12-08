@@ -5786,12 +5786,23 @@ impl OwnerReturnPin {
     /// variant; when the diff also removes other lines of the owner
     /// (`removes_unpaired`), a removed arm or early return may have built
     /// the pinned error at the test's input, so the old owner is not
-    /// established. Every other gate answers `true`.
+    /// established. When the changed line is the owner's only change
+    /// (`sole_change`, its old and new text), the edit must stay inside one
+    /// `Err(..)` payload of that line (#17305): a one-line reroute that also
+    /// changed a condition or another arm is the same unestablished old
+    /// owner. Every other gate answers `true`.
     pub(in crate::analysis) fn err_variant_old_owner_established(
         &self,
         removes_unpaired: bool,
+        sole_change: Option<(&str, &str)>,
     ) -> bool {
-        !(removes_unpaired && matches!(self.path, ReturnPathGate::ErrVariant { .. }))
+        if !matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
+            return true;
+        }
+        if removes_unpaired {
+            return false;
+        }
+        sole_change.is_none_or(|(old, new)| edit_inside_one_err_payload(old, new))
     }
 
     /// #16968: whether this is a guard-return / tail-branch pin
@@ -20068,6 +20079,85 @@ struct HelperCallProbe {
     spelling: &'static str,
     skip: usize,
     selected: Cell<bool>,
+}
+
+/// #17305: whether every byte that differs between `old` and `new` (one
+/// line's text before and after the edit, outer whitespace ignored) lies
+/// inside the argument parentheses of a single `Err(` call on the new line.
+/// The common prefix and suffix are the unchanged text; the changed span of
+/// the new line must open after that call's `(` and close at or before its
+/// matching `)`. Brackets are matched with string bodies masked; a line with
+/// a raw string, char literal or comment answers `false` (fail closed). An
+/// identical line answers `true` (nothing changed there).
+fn edit_inside_one_err_payload(old: &str, new: &str) -> bool {
+    let (old, new) = (old.trim(), new.trim());
+    if old == new {
+        return true;
+    }
+    if [old, new]
+        .iter()
+        .any(|line| line.contains(['\'', '#']) || line.contains("//") || line.contains("/*"))
+    {
+        return false;
+    }
+    let Some(masked) = mask_string_bodies(new) else {
+        return false;
+    };
+    let (old_bytes, new_bytes) = (old.as_bytes(), new.as_bytes());
+    let prefix = old_bytes
+        .iter()
+        .zip(new_bytes)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let room = old_bytes.len().min(new_bytes.len()) - prefix;
+    let suffix = old_bytes
+        .iter()
+        .rev()
+        .zip(new_bytes.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (start, end) = (prefix, new_bytes.len() - suffix);
+    masked.match_indices("Err(").any(|(found, _)| {
+        let open = found + "Err".len();
+        // `Err` itself, or a path ending in `::Err`, not `MyErr(`.
+        let starts_name = masked[..found]
+            .bytes()
+            .next_back()
+            .is_none_or(|byte| !is_ident_byte(byte));
+        starts_name
+            && open < start
+            && matching_close(&masked, open, b'(', b')').is_some_and(|close| end <= close)
+    })
+}
+
+/// `line` with every byte inside a `"..."` literal replaced by `_`, keeping
+/// byte offsets. `None` when a literal does not close on the line.
+fn mask_string_bodies(line: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(line.len());
+    let mut inside = false;
+    let mut escaped = false;
+    for &byte in line.as_bytes() {
+        if !inside {
+            inside = byte == b'"';
+            out.push(byte);
+        } else if escaped {
+            escaped = false;
+            out.push(b'_');
+        } else if byte == b'\\' {
+            escaped = true;
+            out.push(b'_');
+        } else if byte == b'"' {
+            inside = false;
+            out.push(byte);
+        } else {
+            out.push(if byte.is_ascii() { b'_' } else { byte });
+        }
+    }
+    if inside {
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
