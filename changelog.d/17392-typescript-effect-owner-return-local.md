@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: when a side effect changes (`log.push("a")` to `log.push("b")`), a test that stores the function's return value in a local first (`const result = day(0); expect(result).toBe(1)`) no longer makes the change read `exposed`. It reads `weakly_exposed`, the same as `expect(day(0)).toBe(1)`, because both check the return value rather than the effect. An assertion on the effect's own state still counts (#17392).

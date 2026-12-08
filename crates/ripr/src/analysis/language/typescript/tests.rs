@@ -23171,6 +23171,7 @@ mod derived_operand_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
 mod dropped_term_tests;
+mod effect_owner_return_local_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;

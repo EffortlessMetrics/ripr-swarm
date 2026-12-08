@@ -655,6 +655,19 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 .iter()
                 .any(|name| observed.contains(name));
             if !observes_owner_alias {
+                // #17392: a bare local bound once to the owner call holds the
+                // owner's return value, the same sink as the inline
+                // `expect(owner(...))` above, not a side channel of the
+                // changed effect.
+                if ts_effect_local_holds_owner_return(
+                    observed,
+                    &effect_owner_names,
+                    &changed_tokens,
+                    candidate.test,
+                ) {
+                    merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                    continue;
+                }
                 // #11244 staged-(b): the side-channel theory above over-claims
                 // when the expression affirmatively observes a DIFFERENT sink:
                 // a call to a non-owner/non-alias callee the test never binds
@@ -811,6 +824,51 @@ fn ts_effect_observed_is_affirmatively_foreign(
         return true;
     }
     ts_effect_call_callee_is_foreign(observed, owner_names, changed_tokens, test)
+}
+
+/// #17392: whether `observed` is a bare local whose only, unmutated
+/// declaration is a call of the owner (or an admitted owner alias):
+/// `const result = day(0)` or `const r = await svc.process(x)`. Such a local
+/// holds the owner's return value, so on an effect seam it observes the same
+/// other sink as `expect(day(0))`. An initializer that names a changed token,
+/// reads past the call, or is not a call keeps the side-channel reading.
+fn ts_effect_local_holds_owner_return(
+    observed: &str,
+    owner_names: &[&str],
+    changed_tokens: &[String],
+    test: &TypeScriptTest,
+) -> bool {
+    if !ts_effect_is_bare_identifier(observed) {
+        return false;
+    }
+    let Some(initializer) = ts_effect_single_declaration_initializer(test, observed.trim()) else {
+        return false;
+    };
+    let initializer = initializer.trim();
+    let initializer = initializer
+        .strip_prefix("await ")
+        .map_or(initializer, str::trim_start);
+    if changed_tokens
+        .iter()
+        .any(|tok| ts_references_identifier(initializer, tok))
+    {
+        return false;
+    }
+    let Some(open) = initializer.find('(') else {
+        return false;
+    };
+    if !ts_effect_call_spans_expression(open, initializer) {
+        return false;
+    }
+    let callee = initializer.get(..open).unwrap_or_default().trim_end();
+    // `owner`, `recv.owner`, `recv?.owner`: the called name is the last
+    // member segment of a plain identifier chain.
+    let plain_chain = !callee.is_empty()
+        && callee
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?' | '!'));
+    let called = callee.rsplit('.').next().unwrap_or_default();
+    plain_chain && owner_names.contains(&called)
 }
 
 pub(super) fn ts_direct_owner_call_reads_shorthand(

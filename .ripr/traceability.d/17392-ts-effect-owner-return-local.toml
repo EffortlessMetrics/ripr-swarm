@@ -1,0 +1,18 @@
+# Registers the effect-seam owner-return local tests and fixtures (#17392) under RIPR-SPEC-0098 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0098"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/effect_owner_return_local_tests.rs::a_local_bound_to_the_owner_call_reads_the_return_not_the_effect",
+  "crates/ripr/src/analysis/language/typescript/tests/effect_owner_return_local_tests.rs::an_observer_of_the_effect_state_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_effect_owner_return_local",
+  "fixtures/typescript_effect_state_observer_local",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_effect_owner_return_local",
+  "fixtures/typescript_effect_state_observer_local",
+]
